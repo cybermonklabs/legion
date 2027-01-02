@@ -1,6 +1,6 @@
 import type { Dirent } from "node:fs"
 import { readdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 
 export interface ClaudeSessionEnvironment {
@@ -38,11 +38,24 @@ export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   )
 }
 
+export function transcriptSessionId(
+  sessionId: string,
+  environment: ClaudeSessionEnvironment,
+): string {
+  return sessionId === configuredValue(environment.ENVOY_SESSION_ID)
+    ? claudeSessionId({ CLAUDE_CODE_SESSION_ID: environment.CLAUDE_CODE_SESSION_ID })
+    : sessionId
+}
+
 export function claudeProjectDirectory(
   environment: ClaudeSessionEnvironment,
   fallback: string,
 ): string {
   return configuredValue(environment.CLAUDE_PROJECT_DIR) ?? fallback
+}
+
+export function claudeHostRecordsFile(configDir: string, sessionId: string): string {
+  return resolve(configDir, `envoy-host-records-${sessionId}.ndjson`)
 }
 
 export function isNativeClaudeSessionId(sessionId: string): boolean {

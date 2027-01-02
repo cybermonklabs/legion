@@ -177,7 +177,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
       "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
     );
   }
-  console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
+  console.error(`startup phase ${Date.now() / 1000} browser stacks begin`);
   if (
     supervised &&
     (prepareLayoutAfterSharding ||
@@ -199,7 +199,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
         ]),
       ]
     : await (await import("./harness-pool")).startStacks(count, {
-        bus: bus || githubEventsRun,
+        bus,
         databaseTemplate,
       });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
@@ -210,7 +210,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
+  console.error(`startup phase ${Date.now() / 1000} browser stacks ready`);
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {

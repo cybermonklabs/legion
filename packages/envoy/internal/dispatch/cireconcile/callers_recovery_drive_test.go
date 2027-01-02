@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +28,7 @@ func newLossHarness(t *testing.T, uri string) *harness {
 	t.Helper()
 	h := newHarnessOn(t, verdictAppID, uri, bustest.Held(t, bus.WithReconnectWait(10*time.Millisecond))...)
 	h.listenerBus = bustest.HeldClient(t, testnats.URL(t))
-	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatch.WithStreamProbeInterval(0))
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatchtest.WithoutStreamProbe())
 	return h
 }
 
@@ -99,10 +99,10 @@ func TestAReadRequestDeleteLostWithItsConnectionIsReadAgainByTheNextListing(t *t
 		t.Fatalf("after the lost delete the bucket lists the read requests %+v, want the one the delete left", listed)
 	}
 
-	advance(ReadRequestInterval)
+	advance(time.Minute)
 	d.verifyPass()
 	if reads := d.github.sincePath(0, runsOf(pull)); len(reads) != 2 {
-		t.Fatalf("the pass a ReadRequestInterval on read the head %d times in all, want twice: the request listed again and read again", len(reads))
+		t.Fatalf("the pass a minute on read the head %d times in all, want twice: the request listed again and read again", len(reads))
 	}
 	if listed := d.readRequests(); len(listed) != 0 {
 		t.Fatalf("after the pass that read it again the bucket lists the read requests %+v, want none", listed)

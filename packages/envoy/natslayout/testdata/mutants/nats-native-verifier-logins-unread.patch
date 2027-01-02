@@ -1,0 +1,14 @@
+# nats-native-verifier-logins-unread: nobody compares the logins with the reviewed list.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-login-that-nobody-reviewed
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-login-in-another-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -22,7 +22,6 @@
+ 	staticUserAccount,
+ 	systemAccount,
+ 	placementAccount,
+-	reviewedLogin,
+ 	storeOccupant,
+ 	storePlaced,
+ 	exportDestination,

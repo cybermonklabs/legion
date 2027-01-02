@@ -1,0 +1,39 @@
+{
+  "id": "20270102031358-dispatch-architecture-importer-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/architecture/importer.go"],
+  "destinations": ["packages/envoy/internal/dispatch/architecture/components.go"],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/architecture/importer.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/architecture/importer.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/architecture/importer.go",
+    "packages/envoy/internal/dispatch/architecture/BUILD.bazel",
+    "packages/envoy/internal/dispatch/embedqueue/coverage_counts_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/architecture/importer.go",
+    "packages/envoy/internal/dispatch/architecture/components.go",
+    "packages/envoy/internal/dispatch/architecture/BUILD.bazel",
+    "packages/envoy/internal/dispatch/embedqueue/coverage_counts_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "073f8ea61c84d7fe7568aeb624cf1ced838affe7"
+}

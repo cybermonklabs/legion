@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  The descriptions of `GET /api/v1/ci-reconcile/passes` and `GET /api/v2/ci-reconcile-passes` say that
-  `cancelled` also stands for a pass that ended because NATS went down under one of its writes. No
-  value is new.
+  The description of `GET /api/v2/ci-reconcile-passes` says that `cancelled` also stands for a pass
+  that ended because NATS went down under one of its writes. No value is new.
 time: 2026-12-28T10:55:00Z
 custom:
     Issue: INFRA-8447

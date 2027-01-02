@@ -31,7 +31,7 @@ func TestAWriteWhoseCreateOrUpdateTheDropLostIsReadBackOnceTheConnectionIsBack(t
 			conn := client.Connection()
 			checks := 1
 			if row.seeded {
-				if err := s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+				if _, err := s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 					t.Fatalf("seed the record: %v", err)
 				}
 				checks = 2
@@ -45,7 +45,8 @@ func TestAWriteWhoseCreateOrUpdateTheDropLostIsReadBackOnceTheConnectionIsBack(t
 			held := hold.Hold(ciWrites + h.key())
 			wrote := make(chan error, 1)
 			go func() {
-				wrote <- s.Record(context.Background(), h.check("check-1", 802, "completed", "success", "2026-09-24T01:01:00Z"))
+				_, err := s.Record(context.Background(), h.check("check-1", 802, "completed", "success", "2026-09-24T01:01:00Z"))
+				wrote <- err
 				steps <- writeStep{returned: true}
 			}()
 			testwait.Receive(t, "the hold to withhold the reply of the record's write", held.Withheld())

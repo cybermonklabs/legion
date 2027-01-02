@@ -32,7 +32,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case $prefix in
-  legion-v | legion-envoy-v | pi-envoy-v | pi-legion-v | claude-envoy-v | envoy-infra-v)
+  legion-v | legion-envoy-v | pi-envoy-v | pi-legion-v | pi-dispatch-v | claude-envoy-v | codex-envoy-v | envoy-infra-v | pi-cipher-v | claude-code-cipher-v | codex-cipher-v | claude-code-dispatch-v | codex-dispatch-v)
     provider=false ;;
   envoy-infra-aws-v)
     provider=true ;;
@@ -141,6 +141,11 @@ for candidate in $versions; do
       public)
         printf 'Release source %s has been superseded by public release %s at %s; re-run all jobs for a fresh plan.\n' \
           "$sha" "$tag" "$tag_commit" >&2
+        # A superseded publisher skips its writes and succeeds; the run's summary says why.
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          printf '%s is not published: public release %s at %s supersedes source %s.\n' \
+            "$exact_tag" "$tag" "$tag_commit" "$sha" >> "$GITHUB_STEP_SUMMARY"
+        fi
         printf 'current=false\n'
         exit 0 ;;
       unpublished) continue ;;

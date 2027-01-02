@@ -105,26 +105,25 @@ func TestRunLeasedOnANilClockTicksOnTheWallClock(t *testing.T) {
 func TestRunLeasedAfterEachPassOnANilClockTicksOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	requireNilClockTicks(t, "RunLeasedAfterEachPassOn", func(ctx context.Context, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
-		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, func(ctx context.Context, _ time.Duration) time.Duration {
+		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, duty.BetweenTicks{}, func(ctx context.Context, _ time.Duration) time.Duration {
 			pass(ctx)
 			return interval
 		})
 	})
 }
 
-func TestFreeSessionLockOnANilClockGivesBackTheLock(t *testing.T) {
+func TestFreeSessionUnlockOnANilClockGivesBackTheLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const key int64 = 7010
-	conn := heldSessionLock(t, leasesOf(t, database), key)
+	conn, take := heldSessionLock(t, leasesOf(t, database), "session-lock-7010")
 	defer conn.Release()
 
-	callWithNilClock(t, "FreeSessionLockOn", func() {
-		if err := duty.FreeSessionLockOn(nil, conn, `select pg_advisory_unlock($1)`, key); err != nil {
-			t.Fatalf("FreeSessionLockOn of a held lock: %v", err)
+	callWithNilClock(t, "FreeSessionUnlockOn", func() {
+		if err := duty.FreeSessionUnlockOn(nil, conn, take.Unlock()); err != nil {
+			t.Fatalf("FreeSessionUnlockOn of a held lock: %v", err)
 		}
 	})
 	if !t.Failed() {
-		requireLockFree(t, database.Pool, key)
+		requireLockFree(t, database.Pool, "session-lock-7010")
 	}
 }

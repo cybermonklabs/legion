@@ -26,12 +26,15 @@ import (
 
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
-	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
+	"  export LEGION_TESTPG_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
 	"Elsewhere, start one and set the variable:\n" +
 	"  docker run -d --name legion-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
+// RequireUnderBazel fails a test whose Bazel target has lost its Postgres server. rules_go's
+// generated test main unsets GO_TEST_RUN_FROM_BAZEL, which the public test sets, before any test
+// runs, so a test that must know Bazel runs it reads TEST_SRCDIR, as RequireUnderBazel does.
 func RequireUnderBazel(t testing.TB) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv(dsnName) == "" {

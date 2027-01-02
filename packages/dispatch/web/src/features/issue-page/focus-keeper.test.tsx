@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { hearPresses } from "@legion/design/ui";
 // biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,10 +9,10 @@ import { createPortal } from "react-dom";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
-import { holdHandOff } from "../../components/focus-place";
+import { focusLossOwnerOf, holdHandOff } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
+import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 type SaveControl = "drawn" | "disabled" | "removed" | "replaced";
@@ -526,17 +527,13 @@ test.each([
 const firstInBox: FocusFallback = ({ place }) =>
   place?.closest("[data-box]")?.querySelector("button");
 
-function BoxRegion({ shown = true }: { shown?: boolean }) {
+function BoxRegion({ act: acts = true, shown = true }: { act?: boolean; shown?: boolean }) {
   const region = useRef<HTMLDivElement>(null);
   useFocusKeeper(region, [firstInBox]);
   return (
     <div ref={region}>
       <div data-box>
-        {shown ? (
-          <span>
-            <button type="button">Act</button>
-          </span>
-        ) : null}
+        {shown ? <span>{acts ? <button type="button">Act</button> : null}</span> : null}
         <button type="button">Chip</button>
       </div>
     </div>
@@ -547,6 +544,18 @@ test("a control removed with its wrapper hands the focus to the one beside where
   const view = render(<BoxRegion />);
   try {
     act(() => button("Act").focus());
+    view.rerender(<BoxRegion shown={false} />);
+    await waitFor(() => expect(button("Chip")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a control removed just before its wrapper hands the focus to the one beside where it stood", async () => {
+  const view = render(<BoxRegion />);
+  try {
+    act(() => button("Act").focus());
+    view.rerender(<BoxRegion act={false} />);
     view.rerender(<BoxRegion shown={false} />);
     await waitFor(() => expect(button("Chip")).toHaveFocus());
   } finally {
@@ -671,6 +680,24 @@ test("a layer that closes after a write removed its opener hands the focus to th
       expect(document.body).toHaveFocus();
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the loss of a layer's opener is the keeper's own from the moment the opener goes until the reader is back on the page", async () => {
+  const view = render(<LayerRegion loadMore />);
+  try {
+    await onFakeClock(async () => {
+      const owns = focusLossOwnerOf(button("Opener"));
+      await openLayer();
+      expect(owns?.(), "the opener still stands").toBe(false);
+      view.rerender(<LayerRegion loadMore opener={false} />);
+      await jump(1);
+      expect(owns?.(), "the opener is gone and its layer is open").toBe(true);
+      act(() => button("Load more").focus());
+      expect(owns?.(), "the reader is back on the page").toBe(false);
     });
   } finally {
     view.unmount();

@@ -51,30 +51,31 @@ func shimGo(t *testing.T) string {
 
 // TestStandardExportsRetriesWithoutTheHelper drives both failures that make standardExports list
 // again without the cache helper: a package go could not build, and an export file the listing
-// names that is not there. Each case ends with io's real export file, which only the second
-// listing, running the declared go, can give. That listing uses the test's own GOCACHE, as a
-// carry's does, so only the first case to run compiles io and the packages it imports.
+// names that is not there. Each case ends with unicode/utf8's real export file, which only the
+// second listing, running the declared go, can give. That listing uses the test's own GOCACHE, as a
+// carry's does. unicode/utf8 imports nothing, so it compiles one small package, where a package
+// with imports would compile each of them too.
 func TestStandardExportsRetriesWithoutTheHelper(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		listing string
 	}{
-		{"a package go reports an error for", `{"ImportPath":"io","Standard":true,"Export":"%[1]s","Error":{"Err":"GOCACHEPROG: fork/exec /nonexistent/seedcache: no such file or directory"}}`},
-		{"an export file the listing names but does not leave on disk", `{"ImportPath":"io","Standard":true,"Export":"%[1]s.gone"}`},
+		{"a package go reports an error for", `{"ImportPath":"unicode/utf8","Standard":true,"Export":"%[1]s","Error":{"Err":"GOCACHEPROG: fork/exec /nonexistent/seedcache: no such file or directory"}}`},
+		{"an export file the listing names but does not leave on disk", `{"ImportPath":"unicode/utf8","Standard":true,"Export":"%[1]s.gone"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listing := shimGo(t)
 			if err := os.WriteFile(listing, []byte(strings.ReplaceAll(tc.listing, "%[1]s", listing)+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			e := &extraction{names: map[string]pkgName{"io": {"io", true}}}
+			e := &extraction{names: map[string]pkgName{"unicode/utf8": {"utf8", true}}}
 			exports := e.standardExports(t.Context())
-			export := exports["io"]
+			export := exports["unicode/utf8"]
 			if export == "" || export == listing || strings.HasSuffix(export, ".gone") {
-				t.Fatalf("io's export is %q: standardExports kept the failed listing instead of listing again without the helper", export)
+				t.Fatalf("unicode/utf8's export is %q: standardExports kept the failed listing instead of listing again without the helper", export)
 			}
 			if info, err := os.Stat(export); err != nil || !info.Mode().IsRegular() {
-				t.Fatalf("io's export %q: %v, %v", export, info, err)
+				t.Fatalf("unicode/utf8's export %q: %v, %v", export, info, err)
 			}
 			if e.standardUnavailable {
 				t.Error("standardUnavailable after a listing that worked")
@@ -91,13 +92,13 @@ func TestStandardExportsRetriesWhenTheHelperStopsGo(t *testing.T) {
 	}
 	t.Setenv("GOCACHEPROG", "/nonexistent/seedcache")
 	t.Setenv("SEEDCACHE_GOCACHEPROG", "/nonexistent/seedcache")
-	e := &extraction{names: map[string]pkgName{"io": {"io", true}}}
+	e := &extraction{names: map[string]pkgName{"unicode/utf8": {"utf8", true}}}
 	exports := e.standardExports(t.Context())
-	if exports["io"] == "" {
-		t.Fatalf("io has no export: %v", exports)
+	if exports["unicode/utf8"] == "" {
+		t.Fatalf("unicode/utf8 has no export: %v", exports)
 	}
-	if info, err := os.Stat(exports["io"]); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("io's export %q: %v, %v", exports["io"], info, err)
+	if info, err := os.Stat(exports["unicode/utf8"]); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("unicode/utf8's export %q: %v, %v", exports["unicode/utf8"], info, err)
 	}
 	if e.standardUnavailable {
 		t.Error("standardUnavailable after a listing that worked")

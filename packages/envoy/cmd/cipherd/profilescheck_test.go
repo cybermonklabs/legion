@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -67,6 +69,7 @@ kind "openai": placeholder_prefix the default, agent-secrets-placeholder-
 kind "openai": max_grant none
 profile "GITHUB_ADMIN_PAT": added
 profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
+profile "GITHUB_ADMIN_PAT": loginAlias no
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
@@ -77,6 +80,7 @@ profile "GITHUB_ADMIN_PAT": google none
 profile "GITHUB_ADMIN_PAT": proxy block none
 profile "OPENAI": added
 profile "OPENAI": source OPENAI
+profile "OPENAI": loginAlias no
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
 profile "OPENAI": maxGrant the source's
@@ -144,6 +148,182 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 		if strings.HasPrefix(line, "namespace ") || strings.Contains(line, " declares the namespaces") {
 			t.Errorf("a file that declares no namespace prints %q; want no namespace line", line)
 		}
+	}
+}
+
+func TestProfilesCheckHoldsOneLiveTokenTagRules(t *testing.T) {
+	t.Parallel()
+	source := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagOneLiveToken] = "true"
+	tags := gcloudList(t, []memory.Secret{source})
+	const kinds = `[{"name":"gcp","hosts":["*.googleapis.com"],"ways":["mint"]}]`
+	path := profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT","proxy":"gcp"}`))
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-proxy") {
+		t.Fatalf("proxied profile check = %d, %s; want one-live-token-proxy", code, stderr)
+	}
+	path = profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}`))
+	// operate.md ("Ordering a profiles change") documents exit 3 for an UNKNOWN, so the test holds the
+	// literal 3 rather than exitUnknown, which a renumbering would move with it.
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 3 || !strings.Contains(stderr, "bindings and account aliases were not checked") {
+		t.Fatalf("direct profile check = %d, %s; want unchecked account bindings", code, stderr)
+	}
+	source.Tags[policy.TagOneLiveToken] = "false"
+	tags = gcloudList(t, []memory.Secret{source})
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-malformed") {
+		t.Fatalf("invalid tag profile check = %d, %s; want one-live-token-malformed", code, stderr)
+	}
+}
+
+// refusalLine is one refusal `profiles check` writes, read back into its parts: the subject
+// ("secret" or "profile"), the name, the reason code and the detail after it, "" for none.
+type refusalLine struct{ subject, name, reason, detail string }
+
+// readRefusal reads one refusal written after "profiles check: <path>: ".
+func readRefusal(t *testing.T, line, path string) refusalLine {
+	t.Helper()
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "profiles check: "+path+": ")
+	if !ok {
+		t.Fatalf("stderr line %q is no refusal of %s", line, path)
+	}
+	subject, rest, _ := strings.Cut(rest, " ")
+	quoted, rest, _ := strings.Cut(rest, ": ")
+	name, err := strconv.Unquote(quoted)
+	if err != nil {
+		t.Fatalf("stderr line %q names no quoted name: %v", line, err)
+	}
+	reason, detail, _ := strings.Cut(rest, ": ")
+	return refusalLine{subject, name, reason, detail}
+}
+
+// TestProfilesCheckUsesOneLiveTokenAccountBindings: with --secrets-json and a --config descriptor,
+// the check holds the store's tags to the descriptor's account rules: a tagged secret with no
+// binding, an untagged secret bound to the tagged secret's account, and a name whose
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES entry, a member of the descriptor, names that account. Each
+// refusal is read back into its subject, name and reason, and the detail is held to each value the
+// check computes (the account, the tagged secret, the name), never to its sentence. The control: a
+// minting source that names an untagged account passes. Without --config, the check says, for
+// each tagged secret alone, that the minting sources were not checked, naming the flag that gives
+// them; so it does with a --config descriptor of version 1 or 2, which holds no minting sources,
+// where a configuration this version refuses passes.
+func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
+	t.Parallel()
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	source := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagOneLiveToken] = "true"
+	alias := policytest.TypeSecret("GOOGLE_ALIAS", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	tags := gcloudList(t, []memory.Secret{source, alias})
+	path := profilesFile(t, `{"generation":2,"profiles":[{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}]}`)
+	old := profilesFile(t, `{"generation":1,"profiles":[]}`)
+	descriptor := func(t *testing.T, bindings, mintSources string) string {
+		t.Helper()
+		settings := withSettings(map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": bindings, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES": mintSources})
+		inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := descriptorLine(inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return writeTempFile(t, "descriptor.json", line)
+	}
+	baseline := descriptor(t, "GOOGLE_ACCOUNT="+account, "")
+	valid := "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=other-robot@example-project.iam.gserviceaccount.com"
+	// want is one refusal the check must write: its subject, name and reason, and each value its
+	// detail must name.
+	type want struct {
+		subject, name, reason string
+		names                 []string
+	}
+	for _, test := range []struct {
+		name, bindings, mintSources string
+		// refusals is the exact set of refusals the check writes, by subject and then name, and
+		// nil for a check that passes.
+		refusals []want
+	}{
+		{name: "valid", bindings: valid},
+		{name: "missing_binding", refusals: []want{
+			{"profile", "GOOGLE_PROFILE", policy.ReasonProfileSourceMissing, []string{"GOOGLE_ACCOUNT", policy.ReasonOneLiveTokenBinding}},
+			{"secret", "GOOGLE_ACCOUNT", policy.ReasonOneLiveTokenBinding, nil},
+		}},
+		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusals: []want{
+			{"secret", "GOOGLE_ALIAS", policy.ReasonOneLiveTokenAccount, nil},
+		}},
+		{name: "mint_source_of_an_untagged_account", bindings: valid, mintSources: "GOOGLE_ALIAS=third-robot@example-project.iam.gserviceaccount.com"},
+		{name: "mint_source_of_the_tagged_account", bindings: valid, mintSources: "GOOGLE_ALIAS=" + account, refusals: []want{
+			{"secret", "GOOGLE_ALIAS", policy.ReasonOneLiveTokenMintSource, []string{account, "GOOGLE_ALIAS", "GOOGLE_ACCOUNT"}},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings, test.mintSources), "--against-config", baseline)
+			if test.refusals == nil {
+				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") || strings.Contains(stdout, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES") {
+					t.Errorf("configured check = exit %d, stdout %q, stderr %q; want success, no unknowns, and no line on the minting sources the descriptor gave", code, stdout, stderr)
+				}
+				return
+			}
+			var got []refusalLine
+			for line := range strings.Lines(stderr) {
+				got = append(got, readRefusal(t, line, path))
+			}
+			slices.SortFunc(got, func(a, b refusalLine) int {
+				return cmp.Or(strings.Compare(a.subject, b.subject), strings.Compare(a.name, b.name))
+			})
+			if code != 1 || stdout != "" || len(got) != len(test.refusals) {
+				t.Fatalf("configured check = exit %d, stdout %q, refusals %+v; want exit 1 and the %d refusals %+v", code, stdout, got, len(test.refusals), test.refusals)
+			}
+			for i, w := range test.refusals {
+				if got[i].subject != w.subject || got[i].name != w.name || got[i].reason != w.reason {
+					t.Errorf("refusal %d = %s %q %s; want %s %q %s", i, got[i].subject, got[i].name, got[i].reason, w.subject, w.name, w.reason)
+				}
+				for _, value := range w.names {
+					if !strings.Contains(got[i].detail, value) {
+						t.Errorf("refusal %d's detail %q does not name %s", i, got[i].detail, value)
+					}
+				}
+			}
+		})
+	}
+	// mintSourceLines are the lines of stdout that say the minting sources were not checked.
+	mintSourceLines := func(stdout string) []string {
+		var lines []string
+		for line := range strings.Lines(stdout) {
+			if strings.Contains(line, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	t.Run("no_configuration", func(t *testing.T) {
+		code, stdout, _ := runCheck(t, path, "--secrets-json", tags)
+		notChecked := mintSourceLines(stdout)
+		if code != exitUnknown || len(notChecked) != 1 || !strings.Contains(notChecked[0], `"GOOGLE_ACCOUNT"`) || !strings.Contains(notChecked[0], "--"+configFlag) {
+			t.Errorf("check without --config = exit %d, minting-source lines %q; want exit %d and one line that names GOOGLE_ACCOUNT and --%s", code, notChecked, exitUnknown, configFlag)
+		}
+	})
+	// A descriptor of a version before service_account_mint_sources holds no minting sources: the
+	// same configuration, whose minting source names the tagged account and is refused at this
+	// version, passes at version 1 or 2, with one line saying the minting sources were not
+	// checked and the exit status the bindings alone decide.
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version_%d_configuration", version), func(t *testing.T) {
+			current := descriptor(t, valid, "GOOGLE_ALIAS="+account)
+			if code, _, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", current, "--against-config", baseline); code != 1 || !strings.Contains(stderr, policy.ReasonOneLiveTokenMintSource) {
+				t.Fatalf("precondition: at descriptor_version %d the check = exit %d, stderr %q; want exit 1 and %s", policy.DescriptorVersion, code, stderr, policy.ReasonOneLiveTokenMintSource)
+			}
+			older := rewrittenDescriptor(t, current, true, func(members, inputs map[string]json.RawMessage) {
+				members["descriptor_version"] = json.RawMessage(strconv.Itoa(version))
+				delete(inputs, mintSourcesMember)
+				if version < 2 {
+					delete(inputs, "azure_login_secret")
+				}
+			})
+			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", older, "--against-config", older)
+			notChecked := mintSourceLines(stdout)
+			if code != 0 || stderr != "" || len(notChecked) != 1 || !strings.Contains(notChecked[0], `"GOOGLE_ACCOUNT"`) || !strings.Contains(notChecked[0], "--"+configFlag) {
+				t.Errorf("check with a descriptor_version %d --config = exit %d, stderr %q, minting-source lines %q; want exit 0, no stderr, and one line that names GOOGLE_ACCOUNT and --%s", version, code, stderr, notChecked, configFlag)
+			}
+		})
 	}
 }
 
@@ -228,14 +408,14 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 		want []string
 	}{
 		{
-			"a proxy block of no kind in a file of kinds, which the kinds replaced",
-			`{"kinds": [{"name": "github", "hosts": ["api.github.com"], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"]}}]}`,
-			[]string{`profiles[0] "GITHUB_ADMIN_PAT"`, "proxy block is no longer read", "declare the kind under kinds", "GITHUB_ADMIN_PAT, proxy=<kind>"},
+			"a legacy proxy block with a host-specific allow row",
+			`{"kinds":[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["legacy.example.test"],"allow":[{"method":"GET","pathPrefix":"/","host":"legacy.example.test"}]}}]}`,
+			[]string{`profiles[0] "EXAMPLE_READ"`, "proxy", "names the host", "legacy.example.test"},
 		},
 		{
-			"a proxy block of kind azure in a file of kinds, which the kinds replaced",
-			`{"kinds": [{"name": "azure", "hosts": ["login.microsoftonline.com"], "ways": ["exchange"]}], "profiles": [{"name": "AZURE_ADMIN", "proxy": {"hosts": ["login.microsoftonline.com"], "kind": "azure"}}]}`,
-			[]string{`profiles[0] "AZURE_ADMIN"`, "proxy block is no longer read", "kinds"},
+			"an azure proxy block with a host scheme",
+			`{"kinds":[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"AZURE_EXAMPLE","proxy":{"hosts":["https://legacy.example.test"],"kind":"azure"}}]}`,
+			[]string{`profiles[0] "AZURE_EXAMPLE"`, "proxy.hosts[0]", "holds a scheme"},
 		},
 		{
 			"a proxy block of a kind no block took, in a file of no kinds",
@@ -722,6 +902,7 @@ profile "GITHUB_READ": github.permissions pull_requests read added
 profile "GITHUB_READ": github.value installations → token
 profile "LEGACY": removed
 profile "LEGACY": source LEGACY
+profile "LEGACY": loginAlias no
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
 profile "LEGACY": maxGrant the source's
@@ -869,6 +1050,15 @@ func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T)
 	}
 	if strings.Contains(stdout, "judge") || strings.Contains(stdout, "guidance") {
 		t.Fatalf("the report names the old block's judge or guidance:\n%s", stdout)
+	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			code, stdout, stderr := runCheck(t, path, "--against", old)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, path+": ") || !strings.Contains(stderr, c.refusal) {
+				t.Fatalf("proposed profiles check = exit %d, stdout %q, stderr %q; want exit 1, no report, and a refusal naming %s and %q", code, stdout, stderr, path, c.refusal)
+			}
+		})
 	}
 }
 
@@ -1122,6 +1312,7 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	versionOne := rewrittenDescriptor(t, base, true, func(members, inputs map[string]json.RawMessage) {
 		members["descriptor_version"] = json.RawMessage("1")
 		delete(inputs, "azure_login_secret")
+		delete(inputs, mintSourcesMember)
 	})
 	versionOneEdited := rewrittenDescriptor(t, versionOne, false, func(_, inputs map[string]json.RawMessage) {
 		inputs["uppercase_names_off"] = json.RawMessage("true")
@@ -1147,8 +1338,8 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
 		{"version 1 on both sides at an equal generation", equal, []string{configArg, versionOne, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
-		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 2", `azure_login_secret absent → ""`}, true},
-		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 2", `profiles check: policy configuration: azure_login_secret absent → ""`}, false},
+		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", fmt.Sprintf("descriptor_version 1 → %d", policy.DescriptorVersion), `azure_login_secret absent → ""`, mintSourcesMember + " absent → {}"}, true},
+		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{fmt.Sprintf("profiles check: policy configuration: descriptor_version 1 → %d", policy.DescriptorVersion), `profiles check: policy configuration: azure_login_secret absent → ""`, "profiles check: policy configuration: " + mintSourcesMember + " absent → {}"}, false},
 		{"a version-1 descriptor edited after its digest", greater, []string{configArg, base, againstConfigArg, versionOneEdited}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a version-1 descriptor that holds azure_login_secret", greater, []string{configArg, base, againstConfigArg, versionOneWithAzure}, 1, []string{"is not the canonical inputs of descriptor_version 1"}, true},
 		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},

@@ -15,29 +15,18 @@ var routeWriterRows = []struct {
 	name    string
 	prepare func(t *testing.T) (*store.Pool, func(context.Context) error)
 }{
-	{name: "API route: POST of a handoff completion", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+	{name: "API route: POST of a handoff completion that reports a production check's look", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
 		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-		request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: implementer.report("implement", 2)}
+		seedIssueAt(t, h, "LEGION-208", phase.Done)
+		seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
+		tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
+		request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
+			CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
 		return h.store.Pool(), func(context.Context) error {
 			h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete", request, nil)
 			return nil
 		}
 	}},
-	{name: "API route: POST of the operator's pod release confirmation (ConfirmPodRelease)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		h := newPodReleaseHarness(t)
-		h.runtime.ScriptIssuePod("LEGION-208", "pod-a")
-		request := OperatorPodReleaseConfirmationRequest{Issue: "LEGION-208", PodUID: "pod-a", Reason: "The operator lets the workspace go."}
-		return h.store.Pool(), func(context.Context) error {
-			h.requestUnsettled(http.MethodPost, operatorPodReleaseConfirmationRoute, request, operatorAuthorization())
-			return nil
-		}
-	}},
-}
-
-func operatorAuthorization() http.Header {
-	return http.Header{"Authorization": {"Bearer " + testOperatorToken}}
 }
 
 func TestEveryRouteWriterTakesTheSharedBarrier(t *testing.T) {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -70,7 +73,7 @@ func newRecoveryRigOn(t *testing.T, verify bool, on func(*clocktest.Fake) clock.
 func keepOnlyTheStoresOwnReads(t *testing.T, store *Store) {
 	t.Helper()
 	store.StopWatch()
-	store.watcher = kvwatch.New("cistore", store.kv(), ciCache{store}, kvwatch.WithLogger(store.logger.Slog()), kvwatch.WithStreamProbeInterval(0))
+	store.watcher = kvwatch.New("cistore", store.kv(), ciCache{store}, kvwatch.WithLogger(store.logger.Slog()), kvwatchtest.WithoutStreamProbe())
 	store.watcher.Start()
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the cache of the watcher that checks no stream is not ready: %v", err)
@@ -202,9 +205,9 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 		r.fake.Advance(time.Millisecond)
 		r.pass(r.pub)
 		settled := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-		if lines := warnings(r.logs, "checks settlement refused"); len(lines) != refusals || !settled.Overflowed || settled.Claim != nil {
-			t.Fatalf("once the claim's window had passed the loop logged %d refusals and left the record overflowed %v with the claim %+v, want %d refusals, overflowed and no claim:\n%s",
-				len(lines), settled.Overflowed, settled.Claim, refusals, r.logs)
+		if lines := warnings(r.logs, "checks settlement refused"); len(lines) != refusals || settled.RefusedHash != settled.Hash() || settled.Overflowed || settled.Claim != nil {
+			t.Fatalf("once the claim's window had passed the loop logged %d refusals and left the refused snapshot %q of %s, overflowed %v, with the claim %+v, want %d refusals, the snapshot marked refused, no overflow and no claim:\n%s",
+				len(lines), settled.RefusedHash, settled.Hash(), settled.Overflowed, settled.Claim, refusals, r.logs)
 		}
 		requirePublished(t, r.pub, 0, "of a settlement NATS refuses")
 	}
@@ -337,45 +340,31 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 				t.Fatalf("the passes after the lost mark left the record settled %v with the claim %+v, want it marked settled", settled.SettledEmitted, settled.Claim)
 			}
 		}},
-		{"the release of a claim whose settlement NATS refuses (Store.ReleaseClaim)", false, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the refusal mark of a settlement NATS refuses (Store.refuseSettlement)", false, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			claimedAt := r.fake.Now()
 			r.pub.setErr(bus.ErrTooLarge)
-			refusing := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
-			r.lose(t, "the release's "+lost.name, refusing.held, func() { r.pass(refusing) })
-			r.requireWarnedLoss(t, "checks release failed")
-			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if (stored.Claim != nil) != lost.read || stored.Overflowed {
-				t.Fatalf("a release whose %s the drop lost left the claim %+v and overflowed %v, want the claim held only where the read was lost, and the record not marked", lost.name, stored.Claim, stored.Overflowed)
-			}
-			waitCached(t, r.store, h.key(), func(cached State) bool { return (cached.Claim != nil) == lost.read })
-			refusedSettles(t, r, claimedAt, 2)
-		}},
-		{"the overflow mark of a settlement NATS refuses (Store.markOverflowed)", false, func(t *testing.T, r *recoveryRig, lost loss) {
-			r.ready(t, h)
-			r.fake.Advance(recoveryDebounce)
-			claimedAt := r.fake.Now()
-			r.pub.setErr(bus.ErrTooLarge)
-			arm := 3
+			arm := 2
 			if lost.read {
-				arm = 2
+				arm = 1
 			}
 			held := make(chan *testnats.HeldReplies, 1)
 			swaps := 0
-			r.store.casHook = func(string) {
+			r.store.testHooks.casHook = func(string) {
 				if swaps++; swaps == arm {
 					held <- r.hold.Hold(lost.prefix)
 				}
 			}
-			r.lose(t, "the overflow mark's "+lost.name, held, func() { r.pass(r.pub) })
-			r.store.casHook = nil
-			r.requireWarnedLoss(t, "checks overflow not recorded")
+			r.lose(t, "the refusal mark's "+lost.name, held, func() { r.pass(r.pub) })
+			r.store.testHooks.casHook = nil
+			r.requireWarnedLoss(t, "checks refusal not recorded")
 			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if stored.Claim != nil || stored.Overflowed == lost.read {
-				t.Fatalf("an overflow mark whose %s the drop lost left the claim %+v and overflowed %v, want the claim let go and the record overflowed only where the mark landed", lost.name, stored.Claim, stored.Overflowed)
+			if (stored.Claim != nil) != lost.read || (stored.RefusedHash == stored.Hash()) == lost.read || stored.Overflowed {
+				t.Fatalf("a refusal mark whose %s the drop lost left the claim %+v, the refused snapshot %q of %s and overflowed %v, want the claim let go and the snapshot marked refused only where the mark landed, and no overflow",
+					lost.name, stored.Claim, stored.RefusedHash, stored.Hash(), stored.Overflowed)
 			}
-			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil && cached.Overflowed == stored.Overflowed })
+			waitCached(t, r.store, h.key(), func(cached State) bool { return (cached.Claim != nil) == lost.read })
 			refusals := 1
 			if lost.read {
 				refusals = 2
@@ -560,9 +549,7 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			if wait, waiting := r.z.waitOf(h.key()); !waiting || wait.requested == 0 {
 				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", wait, waiting)
 			}
-			if err := r.store.markOverflowed(h.key()); err != nil {
-				t.Fatalf("mark the record overflowed under its claim: %v", err)
-			}
+			overflowRecord(t, r.store, h.key())
 			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Overflowed })
 			r.fake.Advance(time.Millisecond)
 			lostAt := r.fake.Now()

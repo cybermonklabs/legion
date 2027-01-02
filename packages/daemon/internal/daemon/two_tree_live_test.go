@@ -16,10 +16,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -48,6 +50,7 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 
@@ -246,14 +249,16 @@ type twoTreeObservation struct {
 }
 
 type twoTreeSeenPane struct {
-	boot int
-	pane twoTreePane
+	boot             int
+	pane             twoTreePane
+	launchSourceRoot string
 }
 
 type twoTreeHarness struct {
 	t                              *testing.T
 	cfg                            config.Config
 	home, profile, proxy, ca, work string
+	configChecked                  string
 	process                        *exec.Cmd
 	exited                         chan struct{}
 	logs                           *syncBuffer
@@ -263,6 +268,7 @@ type twoTreeHarness struct {
 	socket                         *os.File
 	currentServer                  twoTreeBuild
 	profiles                       map[string]twoTreeProfile
+	installed                      map[string]string
 	ompLauncher, claudeLauncher    string
 	initialPause                   bool
 	claude                         tmux.ClaudeLaunch
@@ -282,11 +288,22 @@ func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca
 	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxLinkDir: tmuxLinkDir}
+		profiles: map[string]twoTreeProfile{}, installed: map[string]string{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxLinkDir: tmuxLinkDir}
 	t.Cleanup(h.close)
 	return h
 }
 
+type twoTreeHashed struct {
+	file   os.FileInfo
+	digest string
+}
+
+var twoTreeHashes struct {
+	sync.Mutex
+	done []twoTreeHashed
+}
+
+// twoTreeDigest hashes one unchanged file once: each boot asks for the digest of the same few large programs.
 func twoTreeDigest(t *testing.T, path string) string {
 	t.Helper()
 	file, err := os.Open(path)
@@ -294,11 +311,24 @@ func twoTreeDigest(t *testing.T, path string) string {
 		t.Fatalf("read identity %s: %v", path, err)
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatalf("read identity %s: %v", path, err)
+	}
+	twoTreeHashes.Lock()
+	defer twoTreeHashes.Unlock()
+	for _, known := range twoTreeHashes.done {
+		if os.SameFile(known.file, info) && known.file.Size() == info.Size() && known.file.ModTime().Equal(info.ModTime()) {
+			return known.digest
+		}
+	}
 	sum := sha256.New()
 	if _, err := io.Copy(sum, file); err != nil {
 		t.Fatalf("digest %s: %v", path, err)
 	}
-	return hex.EncodeToString(sum.Sum(nil))
+	digest := hex.EncodeToString(sum.Sum(nil))
+	twoTreeHashes.done = append(twoTreeHashes.done, twoTreeHashed{file: info, digest: digest})
+	return digest
 }
 
 func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []string) *daemon {
@@ -336,18 +366,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatal(err)
 	}
 	path := filepath.Join(bin, "legion")
-	h.copyExecutable(server.Legion, path+".server-next")
-	if err := os.Rename(path+".server-next", path); err != nil {
-		h.t.Fatal(err)
-	}
+	h.install(server.Legion, path)
+	daemonPath, daemonDigest := path, server.Digests["legion"]
 	legiond := filepath.Join(bin, "legiond")
-	if _, err := os.Stat(filepath.Join(filepath.Dir(server.Legion), "legiond")); err == nil {
-		h.copyExecutable(filepath.Join(filepath.Dir(server.Legion), "legiond"), legiond+".server-next")
-		if err := os.Rename(legiond+".server-next", legiond); err != nil {
-			h.t.Fatal(err)
-		}
+	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
+	if _, err := os.Stat(sourceDaemon); err == nil {
+		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
+		h.install(sourceDaemon, legiond)
+	} else if !os.IsNotExist(err) {
+		h.t.Fatal(err)
 	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
 		h.t.Fatal(err)
+	} else {
+		delete(h.installed, legiond)
 	}
 	h.helper = helpers
 	app := func(role string) string {
@@ -408,15 +439,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
-	check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
-	check.Dir, check.Env = h.home, env
-	check.ExtraFiles = []*os.File{h.socket}
-	checked, err := check.CombinedOutput()
-	if err != nil {
-		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
+	// The daemon judges its config at each start. This check only names the program that refuses it.
+	if checked := server.Digests["legion"]; h.configChecked != checked {
+		h.configChecked = checked
+		check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
+		check.Dir, check.Env = h.home, env
+		check.ExtraFiles = []*os.File{h.socket}
+		output, err := check.CombinedOutput()
+		if err != nil {
+			h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, output)
+		}
+		h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(output)})
 	}
-	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
-	cmd := exec.Command(path, "start", "--config", cfg)
+	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
 	h.logs = &syncBuffer{}
@@ -432,10 +467,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	exited := h.exited
 	go func() { _ = cmd.Wait(); close(exited) }()
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
-	daemonPath, daemonDigest := path, server.Digests["legion"]
-	if digest := server.Digests["legiond"]; digest != "" {
-		daemonPath, daemonDigest = legiond, digest
-	}
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
 		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
@@ -444,11 +475,8 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if actual != daemonDigest {
 		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
-	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
-	h.copyExecutable(helpers.Legion, path+".next")
-	if err := os.Rename(path+".next", path); err != nil {
-		h.t.Fatal(err)
-	}
+	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
+	h.install(helpers.Legion, path)
 	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
@@ -516,15 +544,23 @@ func (h *twoTreeHarness) await(what string, ready func() bool) {
 	}
 }
 
-func (h *twoTreeHarness) copyExecutable(from, to string) {
+// install puts the program from at to, unless it stands there already. A build's programs never change during a run.
+func (h *twoTreeHarness) install(from, to string) {
 	h.t.Helper()
+	if h.installed[to] == from {
+		return
+	}
 	body, err := os.ReadFile(from)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if err := execfile.Write(to, body, 0700); err != nil {
+	if err := execfile.Write(to+".next", body, 0700); err != nil {
 		h.t.Fatal(err)
 	}
+	if err := os.Rename(to+".next", to); err != nil {
+		h.t.Fatal(err)
+	}
+	h.installed[to] = from
 }
 
 func (h *twoTreeHarness) stop() {
@@ -598,6 +634,9 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
 	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
+	if seen.pane.ShimPID != pane.ShimPID || seen.pane.HostPID != pane.HostPID || seen.pane.HostStart != pane.HostStart {
+		seen.launchSourceRoot = h.currentServer.Root
+	}
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
 		seen.boot = h.bootCount
 	}
@@ -620,23 +659,16 @@ func (h *twoTreeHarness) descendants(pid int) []int {
 	found := []int{pid}
 	seen := map[int]bool{pid: true}
 	for i := 0; i < len(found); i++ {
-		lists, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", found[i]))
+		children, err := procchildren.Of(found[i])
 		if err != nil {
-			h.t.Fatal(err)
+			continue
 		}
-		for _, list := range lists {
-			body, err := os.ReadFile(list)
-			if err != nil {
+		for _, child := range children {
+			if seen[child] || !threadGroupLeader(child) {
 				continue
 			}
-			for _, word := range strings.Fields(string(body)) {
-				child, err := strconv.Atoi(word)
-				if err != nil || seen[child] || !threadGroupLeader(child) {
-					continue
-				}
-				seen[child] = true
-				found = append(found, child)
-			}
+			seen[child] = true
+			found = append(found, child)
 		}
 	}
 	return found

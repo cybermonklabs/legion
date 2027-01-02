@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The index `search_items_author` holds the time of writing after the author, so a search by an author with only words to leave out, such as `-ferry`, reads that author's newest items and no newer item of the others. On a database of 1.4 million items it took 1 to 7 seconds for an author whose items are old or few. Dispatch builds the index again in the background after the upgrade, and the earlier one serves until the new one is ready.
+time: 2027-01-01T13:21:00Z
+custom:
+    Issue: INFRA-4896

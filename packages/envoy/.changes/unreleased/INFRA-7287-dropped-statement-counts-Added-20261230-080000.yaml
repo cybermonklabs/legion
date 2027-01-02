@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `/metrics` counts what becomes of a dropped statement's connection. `dispatch_db_dropped_statements_total{pool,outcome}` counts each statement whose client left while it ran as `kept`, `cancel_undelivered`, `cancel_refused`, `past_bound` or `connection_lost`; every outcome but `kept` closed the connection. `dispatch_db_foreign_cancels_total{pool}` counts each statement that a cancel request ended while the process had sent none for its connection. The health, room-appends, listener, lease and registry pools have no series.
+time: 2026-12-30T08:00:00Z
+custom:
+  Issue: INFRA-7287

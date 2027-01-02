@@ -60,7 +60,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				creates := len(h.server.creates)
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				_, err = names.Select(ctx, key, h.server.create(key))
+				_, err = names.SelectCreating(ctx, key, h.server.create(key))
 				if tc.served {
 					if err != nil {
 						t.Fatalf("Select of %+v = %v, want it served", record, err)
@@ -70,7 +70,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				if !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Select of %+v = %v, want ErrMalformedRecord", record, err)
 				}
-				if _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
+				if _, _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Cleanup of %+v = %v, want ErrMalformedRecord", record, err)
 				}
 				if _, err := names.Delete(ctx, key, nil); !errors.Is(err, ErrMalformedRecord) {
@@ -99,7 +99,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "a candidate Step 0 would adopt", owner: other, record: Record{Start: 3, Op: &Op{Kind: OpCreate, Candidate: "session~X", ReservedAt: testEpoch}}, call: selectCall},
 		{name: "a retired name", owner: other, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 		{name: "a listed current on Delete", owner: other, record: Record{Current: "session~X", Start: 3}, call: func(ctx context.Context, names *Names, h *harness) error {
@@ -112,7 +112,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "control: its own current", owner: key, record: Record{Current: "session~X", Start: 3}, call: selectCall},
 		{name: "control: its own retired name", owner: key, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 	} {
@@ -151,7 +151,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 }
 
 func selectCall(ctx context.Context, names *Names, h *harness) error {
-	_, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
+	_, err := names.SelectCreating(ctx, "ses-1", h.server.create("ses-1"))
 	return err
 }
 
@@ -182,7 +182,7 @@ func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 				names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				sel, err := names.Select(ctx, key, h.server.create(key))
+				sel, err := names.SelectCreating(ctx, key, h.server.create(key))
 				switch {
 				case tc.adopted:
 					if err != nil || sel.Record.Current != "session~N" {

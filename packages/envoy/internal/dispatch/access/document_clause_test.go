@@ -4,10 +4,12 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
+func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
@@ -24,8 +26,14 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 		values ('ses_priv', 'plan', 'plan.md', 'doc', '{"kind":"session","id":"ses_priv"}');
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('ses_pub_carol', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_pub_carol"}');
+		insert into comments (id, issue_key, artifact_id, author, body)
+		select gen_random_uuid(), null, id, created_by, slug from artifacts
+		union all select gen_random_uuid(), key, null, created_by, key from issues;
+		insert into asks (id, issue_key, artifact_id, author, question)
+		select gen_random_uuid(), null, id, created_by, slug from artifacts
+		union all select gen_random_uuid(), key, null, created_by, key from issues;
 	`); err != nil {
-		t.Fatalf("seed the documents: %v", err)
+		t.Fatalf("seed the documents, and a comment and an ask on each document and on the issue: %v", err)
 	}
 	callers := map[string]model.Actor{
 		"alice": cookie(alice), "bob": cookie(bob), "carol's token naming PRIV": personalToken(carol, "PRIV"),
@@ -40,50 +48,62 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 		viewers[name] = viewer
 	}
 	want := map[string]map[string]bool{
-		"spec":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
-		"notes": {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"plan":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"PRIV-1": {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
+		"spec":   {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
+		"notes":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"plan":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"shot":   {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 	}
-	read := func(viewer model.Viewer) map[string][2]bool {
+	owned := []struct {
+		kind, clause, owner, rows string
+		owners                    int
+	}{
+		{"document", DocumentClause("a", "$1"), ItemOwnerClause("a.issue_key", "a.id", "$1"), "(select *, slug as label from artifacts) a", len(want) - 1},
+		{"comment", ItemClause("c", "$1"), ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"), "(select *, body as label from comments) c", len(want)},
+		{"ask", ItemClause("k", "$1"), ItemOwnerClause("k.issue_key", "k.artifact_id", "$1"), "(select *, question as label from asks) k", len(want)},
+	}
+	type row struct{ kind, owner string }
+	read := func(viewer model.Viewer) map[row][2]bool {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, `
-			select a.slug, `+DocumentClause("a", "$1")+`, `+ItemOwnerClause("a.issue_key", "a.id", "$1")+`
-			from artifacts a order by a.slug`, viewerArg(t, viewer))
-		if err != nil {
-			t.Fatalf("read the documents: %v", err)
-		}
-		defer rows.Close()
-		answers := map[string][2]bool{}
-		for rows.Next() {
-			var slug string
-			var document, owner bool
-			if err := rows.Scan(&slug, &document, &owner); err != nil {
-				t.Fatalf("scan: %v", err)
+		answers := map[row][2]bool{}
+		for _, one := range owned {
+			rows, err := database.Pool.Query(ctx, `select label, `+one.clause+`, `+one.owner+` from `+one.rows, viewerArg(t, viewer))
+			if err != nil {
+				t.Fatalf("read each %s: %v", one.kind, err)
 			}
-			answers[slug] = [2]bool{document, owner}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the documents: %v", err)
+			var owner string
+			var clause, itemOwner bool
+			if _, err := pgx.ForEachRow(rows, []any{&owner, &clause, &itemOwner}, func() error {
+				answers[row{one.kind, owner}] = [2]bool{clause, itemOwner}
+				return nil
+			}); err != nil {
+				t.Fatalf("read each %s: %v", one.kind, err)
+			}
 		}
 		return answers
 	}
-	compared := 0
 	for name, viewer := range viewers {
-		for slug, answer := range read(viewer) {
-			compared++
-			if answer[0] != answer[1] {
-				t.Errorf("%s reads %s: DocumentClause %t, ItemOwnerClause %t", name, slug, answer[0], answer[1])
+		answers := read(viewer)
+		for _, one := range owned {
+			answered := 0
+			for of := range answers {
+				if of.kind == one.kind {
+					answered++
+				}
 			}
-			if expected, ok := want[slug][name]; !ok || answer[0] != expected {
-				t.Errorf("%s reads %s: DocumentClause %t, want %t (known %t)", name, slug, answer[0], expected, ok)
+			if answered != one.owners {
+				t.Fatalf("%s reads %d %ss, want the %d of the seed", name, answered, one.kind, one.owners)
+			}
+		}
+		for of, answer := range answers {
+			if answer[0] != answer[1] {
+				t.Errorf("%s reads the %s of %s: its clause %t, ItemOwnerClause %t", name, of.kind, of.owner, answer[0], answer[1])
+			}
+			if expected, ok := want[of.owner][name]; !ok || answer[0] != expected {
+				t.Errorf("%s reads the %s of %s: its clause %t, want %t (known %t)", name, of.kind, of.owner, answer[0], expected, ok)
 			}
 		}
 	}
-	if compared != len(viewers)*len(want) {
-		t.Fatalf("compared %d documents, want %d: the seed's documents were not all read", compared, len(viewers)*len(want))
-	}
-
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
 		t.Fatalf("make every project public: %v", err)
 	}
@@ -95,9 +115,11 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 		t.Fatalf("alice resolves as %+v with every project public, want an open viewer and no private project", alice)
 	}
 	answers := read(alice)
-	for _, slug := range []string{"plan", "shot"} {
-		if answer, ok := answers[slug]; !ok || !answer[0] || !answer[1] {
-			t.Errorf("with no private project alice reads %s: DocumentClause and ItemOwnerClause %v (read %t), want both true (R9)", slug, answer, ok)
+	for _, one := range owned {
+		for _, slug := range []string{"plan", "shot"} {
+			if answer, ok := answers[row{one.kind, slug}]; !ok || !answer[0] || !answer[1] {
+				t.Errorf("with no private project alice reads the %s of %s: its clause and ItemOwnerClause %v (read %t), want both true (R9)", one.kind, slug, answer, ok)
+			}
 		}
 	}
 }

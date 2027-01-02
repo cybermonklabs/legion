@@ -1,4 +1,4 @@
-# nats-catchup-requests-from-jetstream: every call on ENVOY_CATCHUP_REQUESTS crosses into CATCHUP_STORE from JETSTREAM, so at the containment cut it gets stream not found.
+# nats-catchup-requests-from-jetstream: session-record calls cross from JETSTREAM rather than the store's holder.
 # package: ./natslayout/
 # must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
 # package: ./infra/core/
@@ -6,16 +6,16 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -346,7 +346,11 @@
- 	// store it targets, a durable's stream for a durable.
+@@ -411,7 +411,11 @@
+ 
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
--		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
-+		from := holder(targets[c.Target].stream)
-+		if targets[c.Target].stream == topology.CatchupRequestsStream {
+-		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
++		from := holder(targets[c.Target])
++		if targets[c.Target] == kvStream + topology.SessionRecordsBucket {
 +			from = JetStreamAccount
 +		}
 +		b.service(from, CatchupStoreAccount, c.Call, catchupResponse(c))
  	}
  
- 	var disjoint []DisjointPair
+ 	if step == StepContainment {

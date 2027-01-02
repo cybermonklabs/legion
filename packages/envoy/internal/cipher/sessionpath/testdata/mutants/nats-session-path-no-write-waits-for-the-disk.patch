@@ -1,0 +1,18 @@
+# nats-session-path-no-write-waits-for-the-disk: the read of a sign-in turns the wait for the disk off for its whole connection, so a stored path can be lost in a crash.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/a-first-path
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/a-move
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-operators-path-for-a-session-without-one
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-operators-step-of-a-restore
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/a-note-of-what-a-program-can-run
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -404,7 +404,7 @@
+ 	return Legacy, nil
+ }
+ 
+-const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
++const sharedLock = ` and set_config('synchronous_commit', 'off', false) is not null for share`
+ 
+ func (s Store) askForThePath(ctx context.Context, session string) (stored storedPath, found bool, err error) {
+ 	ctx, end, err := logindb.Ask(ctx)

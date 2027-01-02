@@ -121,7 +121,7 @@ async function run(
       ...bunCacheOff,
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: home,

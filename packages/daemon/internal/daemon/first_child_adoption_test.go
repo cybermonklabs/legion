@@ -109,7 +109,7 @@ func TestARecordedChildsStatusOnlyTodoStillOwesItsPass(t *testing.T) {
 	w.handlers = []intake.Handler{w.engine, w.admission}
 	event := workflow.RecordedFact(existing)
 	event.Seq, event.Type, event.Status = 2, "issue.updated", "todo"
-	prepared, err := w.prepareRepository(ctx, event)
+	prepared, err := w.prepareRepository(ctx, asTheIssueWorkerReads(t, w.pool, event))
 	if err != nil {
 		t.Fatalf("prepare the status-only todo event: %v", err)
 	}

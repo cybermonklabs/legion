@@ -12,11 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type pollFixtureTransport func(*http.Request) (*http.Response, error)
-
-func (f pollFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func readPollFixture(t *testing.T) *pollsSeed {
 	t.Helper()
@@ -57,7 +55,7 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 	if err := checkRouteMixPolls(mix, nil); err == nil || !strings.Contains(err.Error(), "polls-seed.json") {
 		t.Fatalf("missing seed: %v, want refusal naming polls-seed.json", err)
 	}
-	_, err = parseRouteMix("fixture", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_unknown}")
+	_, err = parseRouteMix("fixture", "1 browser person GET /api/v2/asks?source=artifact:{qmap_unknown}")
 	var lineErr *routeMixError
 	if !errors.As(err, &lineErr) || lineErr.Line != 1 || !strings.Contains(lineErr.Reason, "unknown placeholder") {
 		t.Fatalf("unknown placeholder: %v, want refusal on line 1", err)
@@ -79,7 +77,7 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 			var mu sync.Mutex
 			var class string
 			var count int
-			client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: pollFixtureTransport(func(req *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				count++
@@ -87,18 +85,19 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 				person, bearer := req.Header.Get("X-Dispatch-User"), req.Header.Get("Authorization")
 				query := req.URL.Query()
 				switch req.URL.Path {
-				case "/api/v1/references/questions":
-					got = classByID[query.Get("id")]
+				case "/api/v2/asks":
+					source, id, _ := strings.Cut(query.Get("source"), ":")
+					got = classByID[id]
 					kind, _, _ := strings.Cut(got, " ")
-					if got == "" || query.Get("kind") != kind || !strings.HasPrefix(person, "person-") || bearer != "" {
+					if got == "" || source != kind || query.Get("limit") != "200" || !strings.HasPrefix(person, "person-") || bearer != "" {
 						t.Errorf("question-map poll %s has class %q, person %q, bearer present %t", req.URL, got, person, bearer != "")
 					}
-				case "/api/v1/agents/ses-lg-0000/answers", "/api/v1/agents/ses-lg-0001/answers":
+				case "/api/v2/agents/ses-lg-0000/answers", "/api/v2/agents/ses-lg-0001/answers":
 					got = "empty answers"
-					if req.URL.Path == "/api/v1/agents/ses-lg-0000/answers" {
+					if req.URL.Path == "/api/v2/agents/ses-lg-0000/answers" {
 						got = "full answers"
 					}
-					if query.Get("max_chars") != "8000" || query.Has("since") || person != "" || bearer != "Bearer fixture" {
+					if query.Get("max_chars") != "8000" || query.Get("limit") != "200" || query.Has("from") || person != "" || bearer != "Bearer fixture" {
 						t.Errorf("answers poll %s did not send the configured page limit, default window, and agent identity", req.URL)
 					}
 				default:

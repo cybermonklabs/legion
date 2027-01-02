@@ -63,7 +63,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	name := SandboxName(rootToken)
 	uid := g.sandbox(name).UID
 	authorize := authorizeClose(st, store.IssueClose{Issue: testTree, Tree: testTree, IssueGeneration: 1, TreeGeneration: 1, Row: 1})
-	stored := supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: testTree, Role: claim.RoleArchitect,
+	stored := supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateWorking, Locator: &old, Session: "retained-session", SessionFile: resumeSession}
 	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if err := g.r.Stop(g.ctx, child); err != nil {
 				t.Fatal(err)
 			}
-			stored := supervise.Claim{Token: childToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: childIssue, Role: claim.RoleImplementer,
+			stored := supervise.Claim{Token: childToken, Project: testProject, Tree: testTree, Issue: childIssue, Role: claim.RoleImplementer,
 				Generation: 1, State: tc.state}
 			if tc.session {
 				stored.Session, stored.SessionFile = "child-session", resumeSession
@@ -574,7 +574,7 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 			!ownedBy(pod, running.UID) || pod.UID == latePod.UID {
 			return false
 		}
-		_, ready := g.r.launchers.state(spec.Claim, string(pod.UID))
+		_, ready := g.r.launchers.State(spec.Claim, string(pod.UID))
 		return ready
 	})
 	fc.Advance(recheckInterval)

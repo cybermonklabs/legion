@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -56,6 +57,9 @@ func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
 		return nil, err
 	}
 	url := strings.TrimSuffix(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)), "/")
+	if err := cipheraddr.New(url).RefuseProxiedLocalhost(cipherclient.BrokerURLVar); err != nil {
+		return nil, err
+	}
 	return &paneBroker{client: &cipher.Client{URL: url, HTTP: cipherclient.HTTPClient(), Machine: identity, Log: log}, url: url}, nil
 }
 

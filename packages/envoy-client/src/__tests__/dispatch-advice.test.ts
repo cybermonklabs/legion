@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type {
+  DecisionBlockCheck,
   DocumentWriteAdvice,
   MovedApprovalRequest,
+  RelatedCheckInput,
   SearchAsk,
   Suggestions,
   SupersededApprovalGate,
@@ -9,6 +11,8 @@ import type {
   WriteSuggestion,
 } from "@legion/contracts";
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { until } from "@legion/test-fixtures/wait";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -16,7 +20,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
-const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+const decisionSupportLine =
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
@@ -77,23 +82,42 @@ const earlierAnswers: Record<
   a9: { user: "sami", selected: [], text: "Back off exponentially.", at: "2026-09-09T00:00:00Z" },
 };
 
+interface RelatedStandIn {
+  readonly asked: RelatedCheckInput[];
+  readonly answer: (
+    body: RelatedCheckInput,
+    signal: AbortSignal | undefined
+  ) => Response | Promise<Response>;
+  readonly onWritten?: (line: string) => void;
+}
+
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,
   advice?: AdviceFixture,
   requestPaths?: string[],
-  chain: Record<string, ChainIssue | "refused"> = {}
+  chain: Record<string, ChainIssue | "refused"> = {},
+  check?: RelatedStandIn
 ) {
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
     requestPaths?.push(target.pathname);
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+    if (
+      check !== undefined &&
+      `${target.pathname}${target.search}` ===
+        "/api/v2/projects/DSP/related-searches?include=other_projects" &&
+      method === "POST"
+    ) {
+      check.asked.push(body);
+      return check.answer(body, init?.signal ?? undefined);
+    }
     const text = textRead(target, method);
     if (text !== undefined) return text;
 
     const issueRead =
-      method === "GET" ? /^\/api\/v1\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
+      method === "GET" ? /^\/api\/v2\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
     const chained = issueRead === undefined ? undefined : chain[issueRead];
     if (chained === "refused") {
       return response({ code: "FORBIDDEN", message: "not this credential's project" }, 403);
@@ -109,7 +133,7 @@ async function executeWrite(
       });
     }
 
-    if (target.pathname === "/api/v1/issues" && method === "POST") {
+    if (target.pathname === "/api/v2/issues" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -129,16 +153,16 @@ async function executeWrite(
         201
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-      return new Response("[]", { headers: { "Content-Type": "application/json" } });
+    if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+      return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
     if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
       return response([]);
     }
-    if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+    if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
       return response({ markdown: body.markdown });
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -157,7 +181,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/messages" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/messages" && method === "POST") {
       return response(withAdvice({ id: "message-1", issue_key: "DSP-42" }, advice));
     }
     if (target.pathname === "/api/v1/issues/DSP-42/comments" && method === "POST") {
@@ -175,7 +199,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "POST") {
+    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -193,8 +217,8 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "GET")
-      return response([]);
+    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET")
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
     if (target.pathname === "/api/v1/projects/DSP/artifacts/spec" && method === "GET") {
       return response({
         id: "artifact-42",
@@ -210,7 +234,7 @@ async function executeWrite(
         versions: [],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/comments" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/comments" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -224,7 +248,10 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/asks" && method === "POST") {
+    if (target.searchParams.has("dry_run")) {
+      return response({ id: body.comparison, outcome: "passed" });
+    }
+    if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -237,7 +264,21 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/asks" && method === "POST") {
+      return response(
+        withAdvice(
+          {
+            id: "ask-new",
+            issue_key: null,
+            artifact_id: "artifact-42",
+            question: body.question,
+            urgency: body.urgency ?? "med",
+          },
+          advice
+        )
+      );
+    }
+    if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
       return response({
         key: "DSP-42",
         title: "Original title",
@@ -259,10 +300,10 @@ async function executeWrite(
         ],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
-    if (target.pathname === "/api/v1/issues/DSP-42" && method === "PATCH") {
+    if (target.pathname === "/api/v2/issues/DSP-42" && method === "PATCH") {
       return response(
         withAdvice(
           {
@@ -326,6 +367,7 @@ async function executeWrite(
     exec: repoExec(),
     fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
     subscriptions: async () => [],
+    ...(check?.onWritten === undefined ? {} : { onWritten: check.onWritten }),
   });
 }
 
@@ -354,7 +396,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).toEndWith(zeroBlocks);
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("renders only decision-block advice for a project document", async () => {
@@ -369,7 +411,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).not.toContain("messages on DSP");
     expect(result.text).not.toContain("still in triage");
     expect(result.text).not.toContain("still have an open ask");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test.each([
     [
@@ -388,7 +430,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).not.toContain("holds no ask blocks");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -416,14 +458,14 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     const openers =
-      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the `dispatch-writing-specs` skill, "Questions".';
+      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Run `dispatch doc-edit --help` for how to write one.';
     expect(result.text).toContain(openers);
     if (primary) {
       expect(result.text).toEndWith(`${openers}\n${zeroBlocks}`);
     } else {
       expect(result.text).toEndWith(openers);
     }
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test("handles decision-only advice on a project-document ask reply", async () => {
     const ask = "01234567-0000-4000-8000-000000000042";
@@ -443,7 +485,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).not.toContain("messages on DSP");
     expect(result.text).not.toContain("still in triage");
     expect(result.text).not.toContain("still have an open ask");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -458,7 +500,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       "Posted. You've sent 3 messages on DSP-42 with no human response. Progress ledger or scratchpad? If so, stop. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -471,9 +513,9 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
+      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test.each([
@@ -488,7 +530,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
     );
   });
 
@@ -509,7 +551,7 @@ describe("Dispatch write advice", () => {
       const result = await executeWrite(tool, args, rawAdvice, undefined, legionChain);
 
       expect(result.text).not.toContain("no human response");
-      expect(result.details.advice).toEqual(rawAdvice);
+      expect(result.details["advice"]).toEqual(rawAdvice);
     }
   );
 
@@ -571,7 +613,7 @@ describe("Dispatch write advice", () => {
       legionChain
     );
 
-    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+    expect(requestPaths).not.toContain("/api/v2/issues/DSP-42");
   });
 
   test("takes Dispatch's legion_managed_status in place of reading the chain", async () => {
@@ -588,7 +630,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).not.toContain("no human response");
-    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+    expect(requestPaths).not.toContain("/api/v2/issues/DSP-42");
   });
 
   test("renders the triage pointer once per issue per process", async () => {
@@ -610,8 +652,8 @@ describe("Dispatch write advice", () => {
     expect(second.text).toBe(
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
-    expect(first.details.advice).toEqual(rawAdvice);
-    expect(second.details.advice).toEqual(rawAdvice);
+    expect(first.details["advice"]).toEqual(rawAdvice);
+    expect(second.details["advice"]).toEqual(rawAdvice);
   });
 
   test("drops the triage pointer when Legion owns the issue's status", async () => {
@@ -625,7 +667,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
     const later = await executeWrite(
       "dispatch_message",
       { issue: "DSP-42", body: "Second" },
@@ -669,7 +711,7 @@ describe("Dispatch write advice", () => {
       ].join("\n")
     );
     expect(result.text).not.toContain("ask-3");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test.each([
     ["dispatch_comment", { issue: "DSP-42", body: "Update" }],
@@ -691,7 +733,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `using-dispatch` skill.'
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a reply to another ask still renders the caller's open ask", async () => {
@@ -710,7 +752,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       'You still have an open ask on DSP-42: "Choose the format?" (aaaaaaaa-0000-4000-8000-000000000042). Still needed? See the `using-dispatch` skill.'
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -731,7 +773,7 @@ describe("Dispatch write advice", () => {
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a status-setting issue update is exempt from the triage pointer", async () => {
@@ -743,7 +785,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toBe(`DSP-42: status in_progress -> testing ${issueSuffix}`);
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a non-status issue update renders the triage pointer", async () => {
@@ -757,7 +799,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test.each([
@@ -881,13 +923,9 @@ describe("the related-item check", () => {
         advice({ suggestions: { outcome: "none", related: [] } }),
       ]) {
         const result = await executeWrite(tool, args, serverAdvice);
-        expect(
-          result.text
-            .split("\n")
-            .filter(
-              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
-            )
-        ).toHaveLength(1);
+        expect(result.text.split("\n").filter((line) => line === decisionSupportLine)).toHaveLength(
+          1
+        );
       }
     }
   });
@@ -909,7 +947,7 @@ describe("the related-item check", () => {
         decisionSupportLine,
       ].join("\n")
     );
-    expect(result.details.advice).toEqual(advice({ suggestions }));
+    expect(result.details["advice"]).toEqual(advice({ suggestions }));
   });
 
   test("a keywords-only search names why in its header", async () => {
@@ -997,7 +1035,7 @@ describe("the related-item check", () => {
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
-        if (target.pathname === "/api/v1/issues" && method === "POST") {
+        if (target.pathname === "/api/v2/issues" && method === "POST") {
           return response({
             key: "DSP-42",
             title: "External issue",
@@ -1019,8 +1057,8 @@ describe("the related-item check", () => {
             }),
           });
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return response([]);
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1370,6 +1408,26 @@ describe("dispatch_doc_edit's ask block checks", () => {
   });
 });
 
+test("dispatch_doc_edit names the answered ask whose decided words come back", async () => {
+  const result = await executeWrite(
+    "dispatch_doc_edit",
+    { issue: "DSP-42", artifact: "spec", ops: [{ op: "replace", find: "carries", with: "moves" }] },
+    advice({
+      answered_asks_reverting: [
+        {
+          id: "01234567-0000-4000-8000-000000000042",
+          question: "Which train carries the parcels?",
+        },
+      ],
+    })
+  );
+
+  expect(result.text).toEndWith(
+    'This edit changed what the answered ask 01234567-0000-4000-8000-000000000042 asks: "Which train carries the parcels?". ' +
+      "Dispatch writes back what the person answered when the document next settles, so this change does not last. A different question needs a new ask."
+  );
+});
+
 describe("a document write that superseded a person's approval", () => {
   const stored =
     "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
@@ -1481,7 +1539,7 @@ describe("a document write that superseded a person's approval", () => {
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
         const text = textRead(target, method);
         if (text !== undefined) return text;
-        if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+        if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
             title: "Original title",
@@ -1507,19 +1565,19 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
           return response([plan]);
         }
-        if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+        if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "POST") {
+        if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-43/edits" && method === "POST") {
+        if (target.pathname === "/api/v2/artifacts/artifact-43/edits" && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1601,7 +1659,7 @@ describe("a document write that superseded a person's approval", () => {
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
         const text = textRead(target, method);
         if (text !== undefined) return text;
-        if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+        if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
             title: "Original title",
@@ -1627,8 +1685,27 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
           return response([roleLessPlan]);
         }
-        if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "GET") {
-          return response([projectPlan]);
+        if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET") {
+          return response({
+            items: [
+              {
+                ...projectPlan,
+                session_id: null,
+                ref_key: "DSP/plan-md",
+                kind: "doc",
+                created_by: { kind: "user", id: "alice" },
+                created_at: "2026-09-27T00:00:00Z",
+                latest_version: 1,
+                latest_version_at: "2026-09-27T00:00:00Z",
+                latest_version_size: 12,
+                version_count: 1,
+                unsettled: null,
+              },
+            ],
+            limit: 200,
+            offset: 0,
+            total: 1,
+          });
         }
         if (
           (target.pathname === "/api/v1/projects/DSP/artifacts/plan-md" ||
@@ -1637,23 +1714,23 @@ describe("a document write that superseded a person's approval", () => {
         ) {
           return response(projectPlan);
         }
-        if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+        if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
         if (
-          (target.pathname === "/api/v1/issues/DSP-42/artifacts" ||
-            target.pathname === "/api/v1/projects/DSP/artifacts") &&
+          (target.pathname === "/api/v2/issues/DSP-42/artifacts" ||
+            target.pathname === "/api/v2/projects/DSP/artifacts") &&
           method === "POST"
         ) {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
         }
-        if (target.pathname === `/api/v1/artifacts/${document.id}/edits` && method === "POST") {
+        if (target.pathname === `/api/v2/artifacts/${document.id}/edits` && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1924,7 +2001,7 @@ describe("dispatch_related", () => {
       const target = new URL(String(url));
       requests.push({
         method: init?.method ?? "GET",
-        path: target.pathname,
+        path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response(answer);
@@ -1964,7 +2041,7 @@ describe("dispatch_related", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects/DSP/related",
+        path: "/api/v2/projects/DSP/related-searches?include=other_projects",
         body: {
           title: "Retry failed webhook deliveries",
           text: "Back off exponentially.",
@@ -2240,5 +2317,407 @@ describe("the answered questions of other projects", () => {
         followsLine,
       ].join("\n")
     );
+  });
+});
+
+const meaningTimedOut = {
+  search: "keywords_only",
+  search_note: "meaning search did not answer within the write's 200ms search budget",
+} as const;
+
+const wordsHeader = `Related items (searched by keywords only: ${meaningTimedOut.search_note}):`;
+const meaningHeader = "Related items (searched by meaning and keywords):";
+
+const byWords: Suggestions = {
+  outcome: "found",
+  ...meaningTimedOut,
+  related: [issueItem("DSP-7", "Found by its words")],
+};
+
+function byMeaning(related: WriteSuggestion[], more: Partial<Suggestions> = {}): Suggestions {
+  return { outcome: "found", search: "meaning_and_keywords", related, ...more };
+}
+
+function documentItem(id: string, artifact: string): WriteSuggestion {
+  return {
+    kind: "ask",
+    owner: {
+      kind: "document",
+      artifact_id: artifact,
+      project: "DSP",
+      slug: artifact,
+      name: `${artifact}.md`,
+    },
+    id,
+    snippet: "Should the billing service retry?",
+    href: `/projects/DSP/documents/${artifact}#ask-${id}`,
+    ask: { state: "open" },
+  };
+}
+
+function standIn(
+  answer: Suggestions | RelatedStandIn["answer"],
+  onWritten?: (line: string) => void
+): RelatedStandIn {
+  return {
+    asked: [],
+    answer: typeof answer === "function" ? answer : () => response(answer),
+    ...(onWritten === undefined ? {} : { onWritten }),
+  };
+}
+
+const question = "Should the billing service retry?";
+const issueArgs = { project: "DSP", title: "Created issue", spec: "Bills are sent twice." };
+const askArgs = { issue: "DSP-42", question };
+const editArgs = {
+  issue: "DSP-42",
+  artifact: "spec",
+  ops: [{ op: "insert", after: "end", markdown: `:::ask{urgency="med"}\n${question}\n:::\n` }],
+};
+const onDocument = { project: "DSP", artifact: "spec" };
+
+function blockCheck(suggestions: Suggestions, place = 1): DecisionBlockCheck {
+  return { block_id: `ask-block-${place}`, question: `${question} ${place}`, suggestions };
+}
+
+function blockAdvice(...checks: Suggestions[]): WriteAdvice {
+  return advice({
+    decision_blocks_added: checks.length,
+    decision_block_checks: checks.map((suggestions, index) => blockCheck(suggestions, index + 1)),
+  });
+}
+
+function checkedWrites(
+  first: Suggestions
+): readonly (readonly [string, Record<string, unknown>, WriteAdvice])[] {
+  return [
+    ["dispatch_issue", issueArgs, advice({ suggestions: first })],
+    ["dispatch_ask", askArgs, advice({ suggestions: first })],
+    ["dispatch_doc_edit", editArgs, blockAdvice(first)],
+  ];
+}
+
+describe("the check asked again by meaning", () => {
+  const found = byMeaning([issueItem("DSP-9", "Says it in other words")], {
+    other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
+  });
+  const meaningLines = [
+    meaningHeader,
+    "- DSP-9 [backlog] Says it in other words → http://dispatch.test/issues/DSP-9",
+    "Answered questions in other projects:",
+    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
+  ];
+
+  test("its answer by meaning is the one list, right under the line of the new item", async () => {
+    const issue = standIn(found);
+    const created = await executeWrite(
+      "dispatch_issue",
+      issueArgs,
+      advice({ suggestions: byWords }),
+      undefined,
+      {},
+      issue
+    );
+    expect(created.text.split("\n").slice(0, 7)).toEqual([
+      createdLine,
+      ...meaningLines,
+      "  Answered. Open the link to read the answer.",
+      decisionSupportLine,
+    ]);
+    expect(created.text).not.toContain("DSP-7");
+    expect(created.details["advice"]).toEqual(advice({ suggestions: found }));
+    expect(issue.asked).toEqual([
+      { title: "Created issue", text: "Bills are sent twice.", exclude_issue: "DSP-42" },
+    ]);
+
+    const ask = standIn(found);
+    const asked = await executeWrite(
+      "dispatch_ask",
+      askArgs,
+      advice({ suggestions: byWords }),
+      undefined,
+      {},
+      ask
+    );
+    expect(asked.text.split("\n").slice(0, 8)).toEqual([
+      askedLine,
+      ...meaningLines,
+      "  Answered by sami at 2026-09-09T00:00:00Z · options chosen: none",
+      "  Answer text: Back off exponentially.",
+      decisionSupportLine,
+    ]);
+    expect(asked.text).not.toContain("DSP-7");
+    expect(asked.details["advice"]).toEqual(advice({ suggestions: found }));
+    expect(ask.asked).toEqual([{ text: question, exclude_issue: "DSP-42" }]);
+  });
+
+  test("an edit asks again for each new question whose meaning half ran out, and for no other", async () => {
+    const check = standIn((body) =>
+      response(byMeaning([issueItem(body.text?.endsWith("1") ? "DSP-91" : "DSP-93", "Same ask")]))
+    );
+    const second = byMeaning([issueItem("DSP-5", "Compared at once")]);
+    const result = await executeWrite(
+      "dispatch_doc_edit",
+      editArgs,
+      blockAdvice(byWords, second, byWords),
+      undefined,
+      {},
+      check
+    );
+
+    expect(result.text.split("\n").slice(0, 10)).toEqual([
+      `Applied 1 ops (no new version) ${issueSuffix}`,
+      "Ask block ask-block-1:",
+      meaningHeader,
+      "- DSP-91 [backlog] Same ask → http://dispatch.test/issues/DSP-91",
+      "Ask block ask-block-2:",
+      meaningHeader,
+      "- DSP-5 [backlog] Compared at once → http://dispatch.test/issues/DSP-5",
+      "Ask block ask-block-3:",
+      meaningHeader,
+      "- DSP-93 [backlog] Same ask → http://dispatch.test/issues/DSP-93",
+    ]);
+    expect(check.asked).toEqual([
+      { text: `${question} 1`, exclude_issue: "DSP-42" },
+      { text: `${question} 3`, exclude_issue: "DSP-42" },
+    ]);
+    expect(result.details["advice"]).toEqual(
+      blockAdvice(
+        byMeaning([issueItem("DSP-91", "Same ask")]),
+        second,
+        byMeaning([issueItem("DSP-93", "Same ask")])
+      )
+    );
+  });
+
+  test.each<[string, RelatedStandIn["answer"]]>([
+    ["is refused", () => response({ code: "INTERNAL", error: "internal error" }, 500)],
+    ["finds no route", () => response({ code: "NOT_FOUND", error: "no route for POST" }, 404)],
+    ["loses its connection", () => Promise.reject(new TypeError("fetch failed"))],
+    ["is not JSON", () => new Response("<html>", { status: 200 })],
+    [
+      "is by words again",
+      () =>
+        response({
+          outcome: "found",
+          search: "keywords_only",
+          search_note: "meaning search did not answer within 3s",
+          related: [issueItem("DSP-8", "Another by words")],
+        }),
+    ],
+    [
+      "is a check not made",
+      () => response({ outcome: "not_made", related: [], missing: "the search behind it failed" }),
+    ],
+  ])("the list by words stands where the second answer %s", async (_, answer) => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const check = standIn(answer);
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+
+      expect(result.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
+      );
+      expect(result.text.match(/Related items/g), tool).toHaveLength(1);
+      expect(result.details["advice"], tool).toEqual(first);
+      expect(result.refused, tool).toBeUndefined();
+      expect(check.asked, tool).toHaveLength(1);
+    }
+  });
+
+  test("a second answer that does not come is given up after five seconds", async () => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const deadlines = holdDeadlines(5_000);
+      try {
+        const check = standIn(
+          (_, signal) =>
+            new Promise((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+            })
+        );
+        const written = executeWrite(tool, args, first, undefined, {}, check);
+        await until(`${tool} asks again`, () => check.asked.length === 1);
+        deadlines.end();
+        const result = await written;
+
+        expect(result.text, tool).toContain(`\n${wordsHeader}\n- DSP-7 `);
+        expect(check.asked, tool).toHaveLength(1);
+      } finally {
+        deadlines.restore();
+      }
+    }
+  });
+
+  test.each<[string, Suggestions]>([
+    ["compared by meaning", byMeaning([issueItem("DSP-7", "Existing issue")])],
+    ["found nothing by meaning", { outcome: "none", search: "meaning_and_keywords", related: [] }],
+    ...[
+      "meaning search is off on this server",
+      "the text could not be embedded for meaning search",
+      "meaning search failed",
+      "keywords only was asked for",
+    ].map((note): [string, Suggestions] => [
+      `searched by words because ${note}`,
+      { ...byWords, search_note: note },
+    ]),
+    ["was not made", { outcome: "not_made", related: [], missing: "the search behind it failed" }],
+    ["names no reason", { outcome: "found", search: "keywords_only", related: byWords.related }],
+    ["is an older server's", { outcome: "found", related: byWords.related }],
+  ])("nothing is asked again where the first answer %s", async (_, first) => {
+    for (const [tool, args, given] of checkedWrites(first)) {
+      const check = standIn(found, () => {
+        throw new Error("nothing is written early");
+      });
+      const result = await executeWrite(tool, args, given, undefined, {}, check);
+
+      expect(check.asked, tool).toEqual([]);
+      expect(result.details["advice"], tool).toEqual(given);
+    }
+  });
+
+  test("no other write asks again", async () => {
+    for (const [tool, args] of [
+      ["dispatch_artifact", { issue: "DSP-42", name: "notes.md", content: "Hello\n" }],
+      ["dispatch_comment", { issue: "DSP-42", body: "Hello" }],
+      ["dispatch_message", { issue: "DSP-42", body: "Hello" }],
+      ["dispatch_issue_update", { issue: "DSP-42", title: "Another title" }],
+    ] as const) {
+      const check = standIn(found);
+      await executeWrite(
+        tool,
+        args,
+        { ...blockAdvice(byWords), suggestions: byWords },
+        undefined,
+        {},
+        check
+      );
+      expect(check.asked, tool).toEqual([]);
+    }
+  });
+
+  test("a question on a project document leaves out what that document holds, and nothing else", async () => {
+    const own = documentItem("ask-new", "artifact-42");
+    const other = documentItem("a4", "artifact-7");
+    const otherLine =
+      "- artifact-7.md (DSP/artifact-7) → http://dispatch.test/projects/DSP/documents/artifact-7#ask-a4";
+    for (const [tool, args, first] of [
+      ["dispatch_ask", { ...onDocument, question }, advice({ suggestions: byWords })],
+      ["dispatch_doc_edit", { ...onDocument, ops: editArgs.ops }, blockAdvice(byWords)],
+    ] as const) {
+      const check = standIn(byMeaning([own, other]));
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+      expect(check.asked[0], tool).not.toHaveProperty("exclude_issue");
+      expect(result.text, tool).toContain(`\n${meaningHeader}\n${otherLine}\n`);
+      expect(result.text, tool).not.toContain("artifact-42.md");
+
+      const alone = await executeWrite(tool, args, first, undefined, {}, standIn(byMeaning([own])));
+      expect(alone.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
+      );
+      expect(alone.details["advice"], tool).toEqual(first);
+
+      const elsewhere = await executeWrite(
+        tool,
+        args,
+        first,
+        undefined,
+        {},
+        standIn({
+          ...byMeaning([own]),
+          other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
+        })
+      );
+      expect(elsewhere.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n` +
+          "Answered questions in other projects:\n- OPS: OPS-9 ["
+      );
+
+      const nothing: Suggestions = { ...byMeaning([]), outcome: "none" };
+      const none = await executeWrite(tool, args, first, undefined, {}, standIn(nothing));
+      expect(none.text, tool).toContain(
+        "\nRelated-item check searched (meaning and keywords) and found nothing.\n"
+      );
+    }
+  });
+
+  test.each<[string, unknown]>([
+    ["one entry is null", [null]],
+    ["an entry beside a readable one is null", [blockCheck(byWords), null]],
+    ["they are no list", { block_id: "ask-block-1" }],
+  ])("a saved edit is told as saved where %s in its checks", async (_, checks) => {
+    const given = { ...blockAdvice(), decision_block_checks: checks } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toStartWith(`Applied 1 ops (no new version) ${issueSuffix}\n`);
+    expect(result.text).toContain("this client could not read the ask blocks' checks (");
+    expect(result.details["advice"]).toEqual(given);
+    expect(result.refused).toBeUndefined();
+    expect(check.asked).toEqual([]);
+  });
+
+  test("a check that holds no suggestions is told as not made, and the one beside it is asked again", async () => {
+    const bare = { block_id: "ask-block-1", question };
+    const given = {
+      ...blockAdvice(),
+      decision_block_checks: [bare, blockCheck(byWords, 2)],
+    } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toContain("the server sent no check result");
+    expect(result.text).toContain(`\nAsk block ask-block-2:\n${meaningLines.join("\n")}\n`);
+    expect(check.asked).toEqual([{ text: `${question} 2`, exclude_issue: "DSP-42" }]);
+  });
+
+  test("what the create alone looked for stays under the second answer", async () => {
+    const forced = {
+      key: "DSP-3",
+      title: "Created issues",
+      status: "todo",
+      snippet: "Created issues",
+      shared_terms: 2,
+      href: "/issues/DSP-3",
+    } as const;
+    const result = await executeWrite(
+      "dispatch_issue",
+      issueArgs,
+      advice({
+        suggestions: {
+          ...byWords,
+          likely_duplicate: forced,
+          near_copy_check: "its text could not be compared",
+          title_matches: [forced],
+        },
+      }),
+      undefined,
+      {},
+      standIn(byMeaning([issueItem("DSP-9", "Says it in other words")]))
+    );
+
+    expect(result.text.split("\n").slice(1, 7)).toEqual([
+      ...meaningLines.slice(0, 2),
+      "Likely duplicate: DSP-3 [todo] Created issues → http://dispatch.test/issues/DSP-3",
+      "Read it. If it is the same work, fold this issue into it by the duplicate rule of skill://using-dispatch.",
+      "No near-copy check was made: its text could not be compared.",
+      "Near copy you forced past: DSP-3 [todo] Created issues → http://dispatch.test/issues/DSP-3",
+    ]);
+  });
+
+  test("the line of the new item is told before the second question is asked, once, as the result prints it", async () => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const told: string[] = [];
+      let toldBefore = 0;
+      const check = standIn(
+        () => {
+          toldBefore = told.length;
+          return response(found);
+        },
+        (line) => told.push(line)
+      );
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+
+      expect(toldBefore, tool).toBe(1);
+      expect(told, tool).toEqual([result.text.split("\n")[0] ?? ""]);
+    }
   });
 });

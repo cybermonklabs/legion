@@ -1,7 +1,6 @@
+import type { IssueChild } from "@legion/contracts";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueChild } from "../../api/types";
 import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
@@ -41,7 +40,7 @@ export function ChildIssueFacts({
   const blockers = child.needs ?? [];
   return (
     <span
-      className={`ml-1.5 text-xs leading-6 [overflow-wrap:anywhere] ${pageQuietText}`}
+      className={`ml-2 text-xs [overflow-wrap:anywhere] ${pageQuietText}`}
       data-child-facts=""
       data-child-status={child.status}
     >

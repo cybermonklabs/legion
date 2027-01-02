@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message whose Stop ended with the word that its outcome is not known no longer comes back where
+  Claude Code drops its prompt, or lets it in, only after that.
+time: 2026-12-31T09:20:00Z
+custom:
+  Issue: INFRA-8612

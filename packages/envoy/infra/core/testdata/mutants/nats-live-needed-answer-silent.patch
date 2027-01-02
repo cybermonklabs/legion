@@ -3,12 +3,12 @@
 # must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -376,7 +376,7 @@
- 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
- 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
- 	// stored-message delete; and its wakes.
--	for _, stream := range fanoutReaderStreams() {
-+	for _, stream := range []string{kvStream + native.PositionsBucket} {
- 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
+@@ -386,7 +386,7 @@
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
  	}
- 	for _, reader := range in.FanoutReaders {
+ 	for _, entry := range natsgrant.Fanout().Publish {
+-		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
++		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") && entry != jsAPI+"STREAM.INFO."+kvStream+native.PresenceBucket {
+ 			b.service(holder(stream), FanoutAccount, entry, Response{})
+ 		}
+ 	}

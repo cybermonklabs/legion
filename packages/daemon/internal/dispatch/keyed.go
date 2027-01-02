@@ -3,19 +3,7 @@ package dispatch
 import (
 	"errors"
 	"net/http"
-	"strconv"
 )
-
-type AcceptanceWrite struct {
-	Key      string
-	Issue    string
-	Status   string
-	Sequence int64
-}
-
-func statusWriteKey(writeID string, readSeq int64, keyRound int) string {
-	return "legion:status-write:" + writeID + ":" + strconv.FormatInt(readSeq, 10) + ":" + strconv.Itoa(keyRound)
-}
 
 type Verdict int
 
@@ -59,15 +47,12 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 }
 
 func retriesUnderKey(status int, code string) bool {
-	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
-		return false
-	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
 func storedKeyAnswer(status int, code string) bool {
-	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+	return storedKeyStatus(status) && !(status == http.StatusConflict && code == StaleEpochCode)
 }
 
 func storedKeyStatus(status int) bool {

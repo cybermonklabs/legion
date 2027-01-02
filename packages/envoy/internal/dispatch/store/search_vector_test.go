@@ -7,12 +7,14 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedSearchDocument(t, ctx, store)
 	text := searchtest.DistinctWords(100_000, "\n")
 
@@ -41,6 +43,7 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 			t.Errorf("%s: write text past the search vector limit: %v", row.table, err)
 			continue
 		}
+		makeVersionWords(t, store)
 		var opening bool
 		if err := store.Pool.QueryRow(ctx, `select (`+row.vector+`) @@ to_tsquery('english', 'w000001')`).Scan(&opening); err != nil {
 			t.Fatalf("%s: read the vector: %v", row.table, err)

@@ -19,6 +19,7 @@ const KEYS = {
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
   Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
   "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
   ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
@@ -75,6 +76,10 @@ export function typeText(
     handle === skip ? undefined : handle(view, from, to, text, deflt)
   );
   if (!handled) view.dispatch(deflt());
+}
+
+export function words(handle: ProofEditorHandle): string {
+  return handle.getMarkdown().replace(/<\/?span[^>]*>/g, "");
 }
 
 export interface MarksEditor {

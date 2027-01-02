@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A serving Dispatch process that still runs one second after its exit deadline, 26 seconds after
+  SIGTERM, logs `dispatch: the stop still waits after its exit deadline`: the step of the stop that
+  holds it (`waits_for`), for how long (`waited`), and the connections in use of each pool but the
+  health pool (`connections_in_use`). It also covers the waits after the connection pools close,
+  such as the CI passes and the NATS connections, but not the last write of the log lines, which has
+  a limit of its own. Requests in flight and connections in use are named separately. The stop
+  itself does not change: it has no new limit.
+time: 2026-12-30T21:45:00Z
+custom:
+  Issue: INFRA-7369

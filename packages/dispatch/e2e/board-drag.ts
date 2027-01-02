@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 async function boardAtRest(page: Page): Promise<void> {
-  await page.getByRole("region", { name: "Project board" }).evaluate(async (board) => {
+  await page.getByRole("region", { exact: true, name: "Project board" }).evaluate(async (board) => {
     for (;;) {
       const running = board.getAnimations({ subtree: true });
       if (running.length === 0) {
@@ -12,7 +12,7 @@ async function boardAtRest(page: Page): Promise<void> {
   });
 }
 
-async function clicksDelivered(page: Page): Promise<void> {
+export async function clicksDelivered(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const probe = document.body.appendChild(document.createElement("div"));
     let delivered = false;
@@ -57,7 +57,13 @@ export async function viewAtRest(element: Locator): Promise<string> {
   });
 }
 
-export async function mouseDrag(page: Page, source: Locator, target: Locator, yOffset?: number) {
+export async function mouseDrag(
+  page: Page,
+  source: Locator,
+  target: Locator,
+  yOffset?: number,
+  reachTarget?: () => Promise<unknown>
+) {
   await boardAtRest(page);
   await source.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   await viewAtRest(source);
@@ -68,6 +74,7 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   }
   await page.mouse.down();
   await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 10, sourceBox.y + sourceBox.height / 2);
+  await reachTarget?.();
   await target.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   const aimedAt = await viewAtRest(target);
   await boardAtRest(page);

@@ -3,14 +3,14 @@ import { sleep } from "./clock";
 import { asDaemon, daemon, type Json, must, req } from "./http";
 import { options } from "./options";
 import { lastSeq, logAfter, logHead, stepRecord, withoutAudience, withoutChanged } from "./reads";
-import { recordSubject, recordTypes } from "./records";
+import { recordSubjects, recordTypes } from "./records";
 import { check } from "./report";
 import { sessions } from "./state";
 
 export async function makeProject(name: string): Promise<void> {
   const answer = await req(
     "POST",
-    "/api/v1/projects",
+    "/api/v2/projects",
     { cookie: sessions.alice },
     { key: options.project, name }
   );
@@ -23,7 +23,7 @@ export async function newIssue(title: string, who = sessions.alice): Promise<str
     (
       await must(
         "POST",
-        "/api/v1/issues",
+        "/api/v2/issues",
         { cookie: who },
         { project: options.project, spec: "A run.\n", title }
       )
@@ -146,16 +146,17 @@ export async function recordWrite(
     row.notify === false && row.actor?.id === daemon().id,
     { actor: row.actor, notify: row.notify }
   );
-  const copies = await framesOf(row.id, 1);
+  const wanted = recordSubjects(key, expect.type);
+  await framesOf(row.id, wanted.length);
   await sleep(300);
   const all = frames().filter((frame) => frame.event.id === row.id);
   const subjects = all.map((frame) => frame.subject);
   check(
-    `${label}: published once, on ${recordSubject(key, expect.type)}, and on no other subject`,
-    Bun.deepEquals(subjects, [recordSubject(key, expect.type)]),
+    `${label}: published once on ${wanted.join(" and once on ")}, and on no other subject`,
+    Bun.deepEquals(subjects.toSorted(), wanted.toSorted()),
     subjects
   );
-  const event = copies[0]?.event ?? {};
+  const event = all.find((frame) => frame.subject === wanted[0])?.event ?? {};
   check(
     `${label}: the published event carries issue_key, project, seq 0, quiet and the stored payload`,
     event.issue_key === key &&

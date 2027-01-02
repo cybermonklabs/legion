@@ -59,6 +59,8 @@ var gitFailures = func() []gitFailure {
 		{"a TLS handshake closed under OpenSSL", fatal(access + "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n"), true, true},
 		{"an HTTP/2 stream on the first request", fatal(access + "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"), true, true},
 		{"a pack stream that ended early", fatal("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"), true, true},
+		{"a pack answer that ended before its pack", fatal("fatal: protocol error: bad pack header\n"), true, true},
+		{"a host that did not resolve, for a URL with an apostrophe", fatal("fatal: unable to access 'https://github.com/o'reilly/widgets/': Could not resolve host: github.com\n"), true, true},
 
 		{"the token refused", fatal("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/acme/widgets/'\n"), false, true},
 		{"no credential reached git", fatal("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), false, false},
@@ -76,6 +78,18 @@ var gitFailures = func() []gitFailure {
 		{"a bad object in the clone", Result{ExitCode: 1, Stderr: "fatal: bad object refs/jj/keep/1111111111111111111111111111111111111111\nerror: file:///tmp/bad-object/remote.git did not send all necessary objects\n"}, false, false},
 		{"a transient text under another exit", Result{ExitCode: 1, Stderr: "error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\n"}, false, false},
 		{"a clone killed by a signal", Result{ExitCode: -1, Stderr: "error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\n"}, false, false},
+		{"a server's refused connection after git's report of its error", fatal("fatal: remote error: Negotiation failed.\n" + access +
+			"Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server\n"), false, false},
+		{"a server's error that quotes curl's words", fatal("fatal: remote error: RPC failed; curl 56 Recv failure: Connection reset by peer\n"), false, false},
+		{"a server's cut stream after git's report of its error", fatal("fatal: remote error: Negotiation failed.\nfatal: early EOF\n"), false, false},
+		{"a server's 503 after a carriage return, then git's 403", fatal("remote: Permission denied.\r" + access + "The requested URL returned error: 503\n" + access +
+			"The requested URL returned error: 403\n"), false, true},
+		{"a server's stream cut in git's report of its error", fatal("fatal: remote error: Negotiation failed: early EOF\n"), false, false},
+		{"a server's stream cut in a ref list git cannot read", fatal("fatal: invalid ls-refs response: malformed response: early EOF\n"), false, false},
+		{"a 404 body with curl's words after a carriage return", fatal("remote: Not found.\rerror: RPC failed; curl 56 Recv failure: Connection reset by peer\n" +
+			"fatal: repository 'https://github.com/acme/widgets/' not found\n"), false, false},
+		{"a connection reset after the server's progress", fatal("remote: Counting objects: 10%        \rerror: RPC failed; curl 56 Recv failure: Connection reset by peer\n" +
+			"fatal: expected 'packfile'\n"), true, true},
 		{"a clone that timed out", Result{ExitCode: -1, TimedOut: true}, false, true},
 	}
 }()
@@ -97,6 +111,42 @@ func TestAFailureOutsideTheVolumeIsReadFromGitsOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := outsideVolumeFailure(tc.result); got != tc.outside {
 				t.Fatalf("outsideVolumeFailure(%q, exit %d, timed out %t) = %t, want %t", tc.result.Stderr, tc.result.ExitCode, tc.result.TimedOut, got, tc.outside)
+			}
+		})
+	}
+}
+
+func TestAServersWordsAreNoTransportFailure(t *testing.T) {
+	t.Parallel()
+	access := "fatal: unable to access 'https://github.com/acme/widgets/': "
+	for _, tc := range []struct{ name, said string }{
+		{"a refused connection after the server's error", "Negotiation failed.\n" + access + "Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server"},
+		{"a cut stream after the server's error", "Negotiation failed.\nfatal: early EOF"},
+		{"a 403 after the server's error", "Negotiation failed.\n" + access + "The requested URL returned error: 403"},
+		{"a cut stream in the server's error", "Negotiation failed: early EOF"},
+		{"a status in the server's error", "Negotiation failed: The requested URL returned error: 503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+					_, _ = io.WriteString(w, packetLine("version 2")+packetLine("ls-refs")+packetLine("fetch")+"0000")
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+				_, _ = io.WriteString(w, packetLine("ERR "+tc.said)+"0000")
+			}))
+			t.Cleanup(server.Close)
+			env := merge(os.Environ(), []string{"no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "LC_ALL=C"})
+			result, err := NewRunnerIn(procgroup.NoReaper, env, testTimeout, testTools(t)).Run(t.Context(), Command{Argv: []string{"git", "ls-remote", server.URL + "/acme/widgets"},
+				Dir: t.TempDir(), Timeout: time.Minute, Env: []string{"GIT_ALLOW_PROTOCOL=http"}})
+			if err != nil || result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, "fatal: remote error: "+tc.said+"\n") {
+				t.Fatalf("Run = exit %d, stderr %q, %v; want git's remote error with the server's words", result.ExitCode, result.Stderr, err)
+			}
+			if transientCloneFailure(result) || outsideVolumeFailure(result) || reviewTransportFailure(result) {
+				t.Fatalf("the server's words %q read as a transport failure: transient %t, outside the volume %t, review %t",
+					tc.said, transientCloneFailure(result), outsideVolumeFailure(result), reviewTransportFailure(result))
 			}
 		})
 	}
@@ -277,6 +327,43 @@ func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	}
 }
 
+func TestTransientRetriesStartNoAttemptPastTheirDeadlineOrLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		left      time.Duration
+		overshoot time.Duration
+		attempts  int
+		waits     []time.Duration
+		says      string
+	}{
+		{name: "a retry would start past the deadline", left: 3 * time.Second, attempts: 1,
+			says: "review fetch attempt 1 failed, and a retry in 5s would start past its deadline, 2026-10-13T17:49:26Z"},
+		{name: "the wait ends past the deadline", left: 5*time.Second + time.Millisecond, overshoot: 2 * time.Millisecond, attempts: 1, waits: fetchBackoff[:1],
+			says: "review fetch attempt 1 failed, and its retry after the 5s wait would start past its deadline"},
+		{name: "every retry spent", left: time.Hour, attempts: 5, waits: fetchBackoff,
+			says: "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			clock.overshoot = tc.overshoot
+			attempts := 0
+			retries := transientRetries{verb: "review fetch", clock: clock, log: func(string) {}, deadline: clock.Now().Add(tc.left)}
+			err := retries.run(t.Context(), func() (Result, error) {
+				attempts++
+				return Result{ExitCode: gitFatalExit, Stderr: "fatal: early EOF\nfatal: unpack-objects failed\n"}, errors.New("command failed (exit 128)")
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "command failed (exit 128)") {
+				t.Fatalf("the retries = %v, want the last failure and %q", err, tc.says)
+			}
+			if attempts != tc.attempts || !slices.Equal(clock.waits, tc.waits) {
+				t.Fatalf("the retries made %d attempts and waited %v, want %d attempts and waits %v", attempts, clock.waits, tc.attempts, tc.waits)
+			}
+		})
+	}
+}
+
 func TestAFirstFillsRetryStartsWithoutWhatTheFailedAttemptLeft(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -406,7 +493,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 func fillIssueClone(t *testing.T, run Runner, clock Clock, source remote) (string, error) {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
-	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubURL(ghrepo.MustParse("acme/widgets")), source)
+	return clone, ensureRepoClone(t.Context(), run, clock, clone, GitHubURL(ghrepo.MustParse("acme/widgets")), source)
 }
 
 func TestGitHubTransfersKeepThePodRoute(t *testing.T) {
@@ -519,6 +606,10 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []fixturegit.PackFailure{fixturegit.ResetStream},
 				logged: [][]string{{"error: RPC failed; curl 92 HTTP/2 stream", "was not closed cleanly"}},
 			},
+			{
+				name: "a pack answer that ended before its pack", failures: []fixturegit.PackFailure{fixturegit.EndBeforePack},
+				logged: [][]string{{"fatal: protocol error: bad pack header"}},
+			},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -596,6 +687,183 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 				github.TokensPresented(t, testInstallationToken)
 			})
 		}
+	}
+}
+
+func issueRefspecsWritten(bookmark string, keptLeftOut bool) []string {
+	refspecs := []string{"+refs/heads/main:refs/remotes/origin/main", "+refs/heads/" + bookmark + "*:refs/remotes/origin/" + bookmark + "*"}
+	for _, digit := range "0123456789" {
+		refspecs = append(refspecs, "^refs/heads/"+bookmark+string(digit)+"*")
+	}
+	if keptLeftOut {
+		refspecs = append(refspecs, "^refs/heads/"+bookmark+"-kept-*")
+	}
+	return refspecs
+}
+
+func originFetchConfig(t *testing.T, clone string) []string {
+	t.Helper()
+	return OutputLines(runSetup(t, clone, "git", "config", "--get-all", "remote.origin.fetch"))
+}
+
+func holdsCommit(clone, commit string) bool {
+	probe := exec.Command("git", "cat-file", "-e", commit+"^{commit}")
+	probe.Dir = clone
+	probe.Env = append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
+	return probe.Run() == nil
+}
+
+func TestAnIssuePodFetchesItsBranchesAndNoKeptCopyOfThem(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+	}{
+		{name: "a first fill", fresh: true},
+		{name: "a clone that holds no kept branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+			for _, branch := range []string{"legion/WIDGETS-42", "legion/WIDGETS-42.d", "legion/WIDGETS-42-rescue-1", "legion/WIDGETS-420"} {
+				pushRemoteBranch(t, github.Remote, branch, strings.ReplaceAll(branch, "/", "-")+".txt")
+			}
+			tip := pushRemoteBranch(t, github.Remote, kept, "kept.txt")
+			clone := filepath.Join(t.TempDir(), "widgets")
+			runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+			gitDir := filepath.Join(clone, ".git")
+			if !tc.fresh {
+				runSetup(t, clone, "git", "--git-dir="+gitDir, "fetch", "--quiet", github.Remote, "+refs/heads/main:refs/remotes/origin/main")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, issuePodRemote(t, staticToken(testInstallationToken), "", newTestClock(), func(string) {}), tc.fresh, 0); err != nil {
+				t.Fatalf("the issue pod's fetch: %v", err)
+			}
+			want := []string{
+				"refs/remotes/origin/HEAD", "refs/remotes/origin/legion/WIDGETS-42", "refs/remotes/origin/legion/WIDGETS-42-rescue-1",
+				"refs/remotes/origin/legion/WIDGETS-42.d", "refs/remotes/origin/main",
+			}
+			if got := OutputLines(runSetup(t, clone, "git", "--git-dir="+gitDir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")); !slices.Equal(got, want) {
+				t.Errorf("after the issue pod's fetch the clone holds %q, want the issue's branches and no kept copy: %q", got, want)
+			}
+			if holdsCommit(clone, tip) {
+				t.Errorf("the issue pod's fetch brought %s, the kept branch's tip on GitHub", tip)
+			}
+			if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", true); !slices.Equal(got, want) {
+				t.Errorf("the clone's remote.origin.fetch is %q, want %q, which leaves the kept branches out", got, want)
+			}
+		})
+	}
+}
+
+func TestAnIssuePodCloneThatHoldsAKeptBranchFollowsGitHubForIt(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+	pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "issue.txt")
+	pushRemoteBranch(t, github.Remote, kept, "kept.txt")
+	clone := filepath.Join(t.TempDir(), "widgets")
+	runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+	gitDir := filepath.Join(clone, ".git")
+	runSetup(t, clone, "git", "--git-dir="+gitDir, "fetch", "--quiet", github.Remote, "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/"+kept+":refs/remotes/origin/"+kept)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	provision := func() {
+		t.Helper()
+		if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, issuePodRemote(t, staticToken(testInstallationToken), "", newTestClock(), func(string) {}), false, 0); err != nil {
+			t.Fatalf("the issue pod's fetch: %v", err)
+		}
+	}
+	held := func() string {
+		return strings.TrimSpace(runSetup(t, clone, "git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+kept))
+	}
+
+	moved := pushRemoteBranch(t, github.Remote, kept, "kept-next.txt")
+	provision()
+	if at := held(); at != moved {
+		t.Errorf("after GitHub moved %s the clone's ref of it is at %q, want %s, as before kept branches were left out", kept, at, moved)
+	}
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", false); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that holds a kept branch is %q, want %q, the list from before kept branches were left out", got, want)
+	}
+
+	runSetup(t, clone, "git", "--git-dir="+github.Remote, "update-ref", "-d", "refs/heads/"+kept)
+	provision()
+	if at := held(); at != "" {
+		t.Errorf("after GitHub deleted %s the clone still holds it at %s, want it pruned, as before kept branches were left out", kept, at)
+	}
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", false); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that held a kept branch when the fetch began is %q, want %q", got, want)
+	}
+
+	provision()
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", true); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that holds no kept branch any more is %q, want %q, which leaves the kept branches out", got, want)
+	}
+}
+
+func TestAnIssuePodFetchesADefaultBranchNamedLikeAKeptCopy(t *testing.T) {
+	t.Parallel()
+	const named, other = "legion/WIDGETS-42-kept-default", "legion/WIDGETS-42-kept-other"
+	for _, tc := range []struct {
+		name, head, recorded string
+	}{
+		{name: "GitHub's default", head: named, recorded: "main"},
+		{name: "the recorded default", head: "main", recorded: named},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+			pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "issue.txt")
+			tip := pushRemoteBranch(t, github.Remote, named, "default.txt")
+			pushRemoteBranch(t, github.Remote, other, "other.txt")
+			clone := filepath.Join(t.TempDir(), "widgets")
+			runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "symbolic-ref", "HEAD", "refs/heads/"+tc.head)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			provision := func(fresh bool) {
+				t.Helper()
+				source := ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, func(string) {})
+				if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
+					t.Fatal(err)
+				}
+				opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", tc.recorded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = opened.remove() })
+				if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, opened, fresh, 0); err != nil {
+					t.Fatalf("a provision of a clone whose default branch is %s: %v", named, err)
+				}
+			}
+			held := func(branch string) string {
+				return strings.TrimSpace(runSetup(t, clone, "git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+branch))
+			}
+
+			provision(true)
+			if at := held(named); at != tip {
+				t.Errorf("the clone's ref of its default branch %s is at %q, want %s", named, at, tip)
+			}
+			want := issueRefspecsWritten("legion/WIDGETS-42", false)
+			want[0] = "+refs/heads/" + tc.head + ":refs/remotes/origin/" + tc.head
+			if got := originFetchConfig(t, clone); !slices.Equal(got, want) {
+				t.Errorf("the clone's remote.origin.fetch is %q, want %q, the list from before kept branches were left out, which fetches the default branch", got, want)
+			}
+			if held(other) == "" {
+				t.Fatalf("control: the first fill did not fetch %s, so the next provision cannot show that it prunes it", other)
+			}
+
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "symbolic-ref", "HEAD", "refs/heads/main")
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "update-ref", "-d", "refs/heads/"+other)
+			provision(false)
+			if at := held(other); at != "" {
+				t.Errorf("after GitHub deleted %s, which the clone fetched with its default branch, the clone still holds it at %s, want it pruned", other, at)
+			}
+		})
 	}
 }
 
@@ -812,6 +1080,84 @@ func (r *failsListings) Run(ctx context.Context, command Command) (Result, error
 	return fatal("fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 502\n"), nil
 }
 
+type listsForAClone struct {
+	clock      *testClock
+	head, refs string
+	ran        []Command
+}
+
+func (r *listsForAClone) Timeout() time.Duration { return time.Minute }
+
+func (r *listsForAClone) Run(_ context.Context, command Command) (Result, error) {
+	r.ran = append(r.ran, command)
+	last := command.Argv[len(command.Argv)-1]
+	if isClone(command.Argv) {
+		return Result{}, os.MkdirAll(filepath.Join(last, ".jj"), 0o700)
+	}
+	r.clock.advance(20 * time.Second)
+	if last == "HEAD" {
+		return Result{Stdout: r.head}, nil
+	}
+	return Result{Stdout: r.refs}, nil
+}
+
+func TestATmuxCloneListsEveryRefOnlyWhereHeadNamesNoFormat(t *testing.T) {
+	t.Parallel()
+	const url = "https://github.com/acme/widgets"
+	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
+	for _, tc := range []struct {
+		name, head, refs string
+		lists, clones    []string
+		refused          string
+	}{
+		{name: "HEAD at a commit", head: "ref: refs/heads/main\tHEAD\n" + sha256 + "\tHEAD\n",
+			lists: []string{url + " HEAD"}, clones: []string{"--object-hash sha256 " + url}},
+		{name: "no HEAD, and a SHA-256 branch", refs: sha256 + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, clones: []string{"--object-hash sha256 " + url}},
+		{name: "no HEAD, and a SHA-1 branch", refs: sha1 + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, clones: []string{url}},
+		{name: "no ref", lists: []string{url + " HEAD", url}, clones: []string{url}},
+		{name: "no HEAD, and a branch at no commit id", refs: sha256[:63] + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, refused: "read the clone origin's object format: git ls-remote listed refs/heads/trunk at " + strconv.Quote(sha256[:63])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			source, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = source.remove() }()
+			run := &listsForAClone{clock: clock, head: tc.head, refs: tc.refs}
+
+			err = ensureRepoClone(t.Context(), run, clock, filepath.Join(t.TempDir(), "widgets"), url, source)
+			if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+				t.Errorf("ensureRepoClone = %v, want the refusal %q", err, tc.refused)
+			}
+			var lists, clones []string
+			for i, command := range run.ran {
+				spent := time.Duration(i) * 20 * time.Second
+				if isClone(command.Argv) {
+					clones = append(clones, strings.Join(command.Argv[3:len(command.Argv)-1], " "))
+					assertCredentialedEnvironmentBounded(t, command, CloneTimeout-spent)
+					continue
+				}
+				lists = append(lists, strings.Join(command.Argv[4:], " "))
+				assertCredentialedEnvironmentBounded(t, command, time.Minute-spent)
+				if first := run.ran[0]; command.Dir != first.Dir || command.Argv[1] != first.Argv[1] {
+					t.Errorf("a listing ran %q in %s, want the first one's repository %s in %s", command.Argv, command.Dir, first.Argv[1], first.Dir)
+				}
+			}
+			if !slices.Equal(lists, tc.lists) {
+				t.Errorf("the format read listed %q, want %q", lists, tc.lists)
+			}
+			if !slices.Equal(clones, tc.clones) {
+				t.Errorf("jj git clone took %q, want %q", clones, tc.clones)
+			}
+		})
+	}
+}
+
 func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	run := newLocalRunner(t)
 	pushRemoteBranch(t, run.remote, "release/v7.1", "other.txt")
@@ -820,7 +1166,7 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere/\"]\n\tinsteadOf = file://\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere\"]\n\tinsteadOf = https://github.com/acme/widgets\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
@@ -1225,6 +1571,9 @@ func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
 	for _, id := range []string{"abc123", sha256[:63], strings.ToUpper(sha1)} {
 		if listing, err := parseRemoteListing(id + "\trefs/heads/main\n"); err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) {
 			t.Errorf("the listing of main at %q reads as %+v (%v), want a refusal naming it", id, listing, err)
+		}
+		if format, ok := (remoteListing{HeadID: id}).Format(); ok || format != "" {
+			t.Errorf("a listing with HEAD at %q has the format %q (%t), want none", id, format, ok)
 		}
 	}
 }
@@ -1979,12 +2328,15 @@ const testCacheToken = "cache-token-of-acme-widgets"
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
+	fetching       int
 	repo, tarRepo  string
 	verified       string
+	refusal        string
 
 	mu                sync.Mutex
 	healthAsked       int
 	healthCredentials []string
+	tips              []string
 	tarAsked          int
 }
 
@@ -1998,6 +2350,8 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if credential := r.Header.Get("Authorization"); credential != "" {
 			c.healthCredentials = append(c.healthCredentials, credential)
 		}
+		tip := r.URL.Query().Get("tip")
+		c.tips = append(c.tips, tip)
 		w.Header().Set(CacheRepositoryHeader, repo)
 		switch {
 		case c.healthAsked <= c.notReady:
@@ -2005,9 +2359,24 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"ready":false,"repo":"` + repo + `","bytes":0}`))
 		case c.healthAsked-c.notReady <= c.wide:
 			_, _ = w.Write([]byte(`{"ready":true,"repo":"` + repo + `","bytes":1}`))
+		case tip != "" && c.fetching > 0:
+			c.fetching--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1,"fetching":"` + tip + `"}`))
 		default:
 			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1}`))
 		}
+	case c.refusal != "":
+		if r.URL.Path == "/tar" {
+			c.tarAsked++
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "HTTP/1.1 403 "+c.refusal+"\r\n"+CacheRepositoryHeader+": "+repo+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	case r.Method == http.MethodGet && r.URL.Path == "/tar":
 		c.tarAsked++
 		if r.Header.Get("Authorization") != "Bearer "+testCacheToken {
@@ -2049,7 +2418,7 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	body := cacheTar(t, cacheOf(t, run.remote))
-	served := &fakeCache{body: body, notReady: 2, wide: 1}
+	served := &fakeCache{body: body, notReady: 2, wide: 1, verified: "Bearer " + testCacheToken}
 	url := served.serve(t)
 	clock := newTestClock()
 	var logged []string
@@ -2061,6 +2430,9 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	}
 	if report.Bytes != int64(len(body)) || served.tarAsked != 1 || served.healthAsked != 4 {
 		t.Fatalf("StreamCache reported %+v after %d health polls and %d tars, want the tar's %d bytes streamed once after 4 polls", report, served.healthAsked, served.tarAsked, len(body))
+	}
+	if !strings.HasPrefix(report.VouchMissed, "Bearer *** vouched for, ") {
+		t.Errorf("StreamCache reports the vouched history as %q, want it named with the token scrubbed", report.VouchMissed)
 	}
 	if want := []time.Duration{CachePoll, CachePoll, CachePoll}; !slices.Equal(clock.waits, want) {
 		t.Errorf("StreamCache waited %v between polls, want %v", clock.waits, want)
@@ -2193,6 +2565,10 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			"is the repository cache of acme/gadgets, not of acme/widgets", 1, 1},
 		{"a cache that names no repository", &fakeCache{tarRepo: " "}, testCacheToken,
 			`is the repository cache of "", not of acme/widgets`, 1, 1},
+		{"a cache that names the token as its repository", &fakeCache{tarRepo: "Bearer " + testCacheToken}, testCacheToken,
+			"is the repository cache of Bearer ***, not of acme/widgets", 1, 1},
+		{"a cache whose refusal repeats the token", &fakeCache{refusal: "Bearer " + testCacheToken}, testCacheToken,
+			"/tar answered 403 Bearer ***", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2204,9 +2580,12 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			stream.Token = tc.token
 			gitDir := filepath.Join(t.TempDir(), "widgets.git")
 
-			_, err := StreamCache(context.Background(), run, stream, gitDir)
+			report, err := StreamCache(context.Background(), run, stream, gitDir)
 			if err == nil || !strings.Contains(err.Error(), url) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("StreamCache = %v, want a refusal naming %q", err, tc.says)
+			}
+			if said := report.TarReason + "\n" + err.Error(); strings.Contains(said, tc.token) {
+				t.Errorf("StreamCache reports %q, which carries the token it sent", said)
 			}
 			if !errors.Is(err, ErrOutsideVolume) {
 				t.Errorf("StreamCache = %v, want a refusal outside the volume (ErrOutsideVolume)", err)

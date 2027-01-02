@@ -22,9 +22,10 @@ import (
 const roleTakenMargin = 15 * time.Second
 
 type releaseStoppedClaims struct {
-	mu          sync.Mutex
-	tokens      map[claim.Token]struct{}
-	deliveryNow func(claim.Token) time.Time
+	mu                sync.Mutex
+	tokens            map[claim.Token]struct{}
+	deliveryNow       func(claim.Token) time.Time
+	projectReleaseIDs []int64
 }
 
 func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project string, claims []supervise.Claim, log *slog.Logger) (*releaseStoppedClaims, error) {
@@ -43,7 +44,13 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 			stopSet[line.Token] = true
 		}
 	}
-	return newReleaseStoppedClaims(claims, stopSet, release.EndedAt), nil
+	ids, err := st.EndedProjectReleaseIDs(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	stopped := newReleaseStoppedClaims(claims, stopSet, release.EndedAt)
+	stopped.projectReleaseIDs = ids
+	return stopped, nil
 }
 
 func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool, endedAt time.Time) *releaseStoppedClaims {
@@ -178,7 +185,7 @@ func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role
 func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
 	var starts bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
+		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, r.now())
 		starts = start.Starts()
 		return err
 	}); err != nil {

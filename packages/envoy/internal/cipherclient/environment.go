@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -42,6 +43,7 @@ const (
 	DefaultSignInIssuer = "https://accounts.google.com"
 
 	IdentityKubernetes    = "kubernetes"
+	IdentityOIDC          = "oidc"
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
@@ -109,6 +111,12 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 			return nil, err
 		}
 		return NewProjectedToken(path), nil
+	case IdentityOIDC:
+		path, err := required(getenv, MachineTokenFileVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return NewOIDCToken(path), nil
 	case IdentityMetadata:
 		audience, err := required(getenv, MachineAudienceVar, kind)
 		if err != nil {
@@ -156,12 +164,35 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
 	case identityDeviceLogin:
-		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
-			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s or %s",
+			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 	}
+}
+
+// NewMachineClient trades the identity that the environment names for a login of one session.
+func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	subject, err := MachineIdentity(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if subject == nil {
+		return nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", IdentityVar)
+	}
+	projects, err := TradeProjects(getenv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := MachineKey(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return New(Config{
+		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
+		Projects: projects, NoLauncherCredential: true, HTTP: HTTPClient(),
+	})
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
@@ -170,7 +201,7 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	if kind == IdentityTokenFile && dir == "" {
 		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
 	}
-	if kind != IdentityTokenFile && (kind != IdentityKubernetes || dir == "") {
+	if kind != IdentityTokenFile && ((kind != IdentityKubernetes && kind != IdentityOIDC) || dir == "") {
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))

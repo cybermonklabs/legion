@@ -1,4 +1,14 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  CommentRead,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -11,8 +21,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -21,20 +31,23 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
-  askQuery,
+  agentArtifactQuery,
   blockQuery,
-  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
-  prefetchReference,
   questionsQuery,
+} from "./reference-queries";
+import {
+  askQuery,
+  commentQuery,
+  prefetchReference,
+  useReferenceHref,
   useReferenceLabel,
   useReferenceTarget,
   watchPicturePath,
@@ -86,7 +99,6 @@ function spyReads() {
       primary_artifact_id: "spec-1",
     } as never),
     getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
-    getMessage: spyOn(api, "getMessage").mockResolvedValue({} as never),
     getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
     getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "doc-9",
@@ -185,29 +197,36 @@ function answerPosts(
   [ask, comment, message]: readonly [string, string, string]
 ): void {
   reads.getAsk.mockResolvedValue({ ask: { ...anchoredAsk, question: ask } } as never);
-  reads.getComment.mockResolvedValue({
-    comment: { ...commentFixture, body: comment },
-    replies: [],
-  } as never);
-  reads.getMessage.mockResolvedValue({
-    message: { body: message, ...messageCorrectionFields() },
-    replies: [],
-  } as never);
+  reads.getComment.mockImplementation(
+    async (id) =>
+      ({
+        comment: { ...commentFixture, body: id === "m-1" ? message : comment, id },
+        replies: [],
+      }) as never
+  );
 }
 
 test("a link to an ask, a comment or a message whose read failed is fetched again when the window regains focus", async () => {
   const reads = spyReads();
   const titles = ["Should this ship?", "why?", "Ship on Friday."] as const;
   answerPosts(reads, titles);
-  const posts = [reads.getAsk, reads.getComment, reads.getMessage];
+  const commentReads = (id: string) =>
+    reads.getComment.mock.calls.filter(([read]) => read === id).length;
   const failNext = () => {
-    for (const read of posts) read.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+    reads.getAsk.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+    reads.getComment
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"))
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"));
   };
-  const calls = () => posts.map((read) => read.mock.calls.length);
+  const calls = () => [
+    reads.getAsk.mock.calls.length,
+    commentReads("comment-1"),
+    commentReads("m-1"),
+  ];
   const keys = [
     askQuery("ask-1").queryKey,
     commentQuery("comment-1").queryKey,
-    messageQuery("CORE-1", "m-1").queryKey,
+    commentQuery("m-1").queryKey,
   ];
   const client = appClient();
   const statuses = () => keys.map((queryKey) => client.getQueryState(queryKey)?.status);
@@ -438,6 +457,34 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
 });
 
+test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
+  const reads = spyReads();
+  const refreshed = Promise.withResolvers<IssueDetails>();
+  reads.getIssue.mockReturnValue(refreshed.promise as never);
+  const queryClient = new QueryClient();
+  const held = {
+    artifacts: [{ id: "spec-1", kind: "doc" }],
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+  };
+  const whole = ["issue", "CORE-1", "full"];
+  queryClient.setQueryData(whole, held);
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await waitFor(() =>
+    expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
+  );
+  expect(reads.getIssue).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(whole)?.fetchStatus).toBe("fetching");
+  refreshed.resolve({ ...held, title: "Revised issue" } as never);
+  await waitFor(() =>
+    expect(queryClient.getQueryData(whole)).toMatchObject({ title: "Revised issue" })
+  );
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1", "full"],
+    ["artifact", "spec-1", "text"],
+  ]);
+});
+
 // If this test fails because it is brittle, delete it.
 test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
   const reads = spyReads();
@@ -483,7 +530,7 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
   await expectKeys(queryClient, [
     ["ask", "ask-1"],
     ["comment", "comment-1"],
-    ["issue-message", "CORE-1", "m-1"],
+    ["comment", "m-1"],
     ["ask", "ask-2"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
@@ -523,7 +570,6 @@ test("hovering a block of a comment or message warms its graph read alone, no su
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
   expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
   expect(reads.getComment).not.toHaveBeenCalled();
-  expect(reads.getMessage).not.toHaveBeenCalled();
 });
 
 function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["node"]["pin"]>) {
@@ -614,11 +660,9 @@ test.each([
       );
     const standing = { body: "Beta as written.", deleted_at: null, deleted_by: null };
     const getComment = spyOn(api, "getComment").mockResolvedValue({ comment: standing } as never);
-    const getMessage = spyOn(api, "getMessage").mockResolvedValue({ message: standing } as never);
     restore = () => {
       getReferences.mockRestore();
       getComment.mockRestore();
-      getMessage.mockRestore();
     };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
@@ -683,7 +727,6 @@ test.each([
     await waitFor(() => expect(hook.result.current.missing).toBe(!documentBlock));
     expect(hook.result.current.title).toBeUndefined();
     expect(reads.getComment).not.toHaveBeenCalled();
-    expect(reads.getMessage).not.toHaveBeenCalled();
   } finally {
     hook.unmount();
   }
@@ -695,14 +738,16 @@ test("a reference answers the edit and the deletion of the post it names, or who
     deleted_at: "2026-09-09T03:00:00Z",
     deleted_by: { id: "alice", kind: "user" },
   };
-  reads.getMessage.mockImplementation((_key, id) =>
+  reads.getComment.mockImplementation((id) =>
     Promise.resolve(
       (id === "m-1"
-        ? { message: { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion } }
-        : { message: { body: "Still here.", deleted_at: null, deleted_by: null } }) as never
+        ? { comment: { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion }, replies: [] }
+        : id === "m-2"
+          ? { comment: { body: "Still here.", deleted_at: null, deleted_by: null }, replies: [] }
+          : { comment: { body: "", ...deletion }, replies: [] }) as never
     )
   );
-  reads.getComment.mockResolvedValue({ comment: { body: "", ...deletion }, replies: [] } as never);
+  const commentReadIds = () => reads.getComment.mock.calls.map(([id]) => id);
   const standing = blockRead("Beta as written.");
   let m1Deleted = false;
   reads.getReferences.mockImplementation((reference) =>
@@ -771,16 +816,14 @@ test("a reference answers the edit and the deletion of the post it names, or who
       })
     );
     expect(deleted.result.current.edited).toBeNull();
-    expect(reads.getMessage).toHaveBeenCalledWith("CORE-1", "m-1");
-    expect(reads.getComment).not.toHaveBeenCalled();
+    expect(commentReadIds()).toContain("m-1");
+    expect(commentReadIds()).not.toContain("c-1");
 
     await waitFor(() =>
-      expect(queryClient.getQueryState(messageQuery("CORE-1", "m-2").queryKey)?.status).toBe(
-        "success"
-      )
+      expect(queryClient.getQueryState(commentQuery("m-2").queryKey)?.status).toBe("success")
     );
     expect(gone.result.current.deleted).toBeNull();
-    expect(reads.getMessage).toHaveBeenCalledTimes(2);
+    expect(commentReadIds().filter((id) => id.startsWith("m-")).length).toBe(2);
   } finally {
     gone.unmount();
     deleted.unmount();
@@ -805,30 +848,14 @@ function useCitation(route: DispatchReferenceRoute) {
 test("a post's reference whose refetch fails after its edit and delete reads as edited, then deleted", async () => {
   let failing = false;
   const refuse = () => Promise.reject(new Error("the read failed"));
-  const getComment = spyOn(api, "getComment").mockImplementation(() =>
+  const getComment = spyOn(api, "getComment").mockImplementation((id) =>
     failing
       ? refuse()
       : Promise.resolve({
-          comment: { ...commentFixture, body: "Hold the deploy.", id: CITED_COMMENT },
-          replies: [],
-        })
-  );
-  const getMessage = spyOn(api, "getMessage").mockImplementation(() =>
-    failing
-      ? refuse()
-      : Promise.resolve({
-          message: {
-            author: { id: "alice", kind: "user" },
-            body: "Ship on Friday.",
-            broadcast_id: null,
-            created_at: "2026-11-19T00:00:00Z",
-            deliveries: [],
-            id: CITED_MESSAGE,
-            in_reply_to: null,
-            issue_key: "CORE-1",
-            reply_block: null,
-            target: null,
-            ...messageCorrectionFields(),
+          comment: {
+            ...commentFixture,
+            body: id === CITED_MESSAGE ? "Ship on Friday." : "Hold the deploy.",
+            id,
           },
           replies: [],
         })
@@ -850,7 +877,6 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
   );
   restore = () => {
     getComment.mockRestore();
-    getMessage.mockRestore();
     getReferences.mockRestore();
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -874,7 +900,11 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
         createElement(QueryClientProvider, { client: queryClient }, children),
     }
   );
-  const commentReads = [["comment"], ["references", "to"]];
+  const commentReads = [
+    ["comment", CITED_COMMENT],
+    ["references", "to"],
+  ];
+  const messageReads = [["comment", CITED_MESSAGE]];
   const edited = (words: string, citation: string) => ({
     deleted: null,
     edited: EDITED_AT,
@@ -906,7 +936,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     failing = true;
 
     await feed.deliver(correction("comment", CITED_COMMENT, true), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, true), [["issue-message"]]);
+    await feed.deliver(correction("message", CITED_MESSAGE, true), messageReads);
     expect(hook.result.current).toEqual({
       block: edited("Beta as written.", "CORE-1 · block of a comment"),
       comment: edited("Hold the deploy.", "CORE-1 · comment by alice"),
@@ -914,7 +944,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     });
 
     await feed.deliver(correction("comment", CITED_COMMENT, false), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, false), [["issue-message"]]);
+    await feed.deliver(correction("message", CITED_MESSAGE, false), messageReads);
     await waitFor(() =>
       expect(hook.result.current).toEqual({
         block: deleted(undefined),
@@ -955,11 +985,9 @@ test("watchPicturePath reports an image's latest version and follows its summary
     (path) => reported.push(path)
   );
 
-  expect(reported).toEqual(["/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"]);
+  expect(reported).toEqual(["/api/v2/artifacts/shot/versions/2"]);
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 3));
-  await waitFor(() =>
-    expect(reported.at(-1)).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3")
-  );
+  await waitFor(() => expect(reported.at(-1)).toBe("/api/v2/artifacts/shot/versions/3"));
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("doc", 4));
   await waitFor(() => expect(reported.at(-1)).toBeUndefined());
 
@@ -970,6 +998,31 @@ test("watchPicturePath reports an image's latest version and follows its summary
   stop();
   expect(query?.getObserversCount()).toBe(0);
 });
+
+test.each(["image", "file", "doc"] as const)(
+  "a picture keeps the version that it names where the file is now a %s, and a link has a thumbnail of an image alone",
+  async (kind) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reported: (string | undefined)[] = [];
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([{ ...pictureDocument("shot-png"), kind, latest_version: 3 }])
+    );
+    const route = { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 } as const;
+    const address = "/api/v2/artifacts/artifact-shot-png/versions/1";
+    const stop = watchPicturePath(queryClient, route, (path) => reported.push(path));
+    const link = renderTarget(queryClient, route);
+    try {
+      expect(reported).toEqual([undefined]);
+      await waitFor(() => expect(link.result.current.title).toBe("shot-png"));
+      expect(reported.at(-1)).toBe(address);
+      expect(link.result.current.picture).toBe(kind === "image" ? address : undefined);
+    } finally {
+      link.unmount();
+      stop();
+      getIssueSummary.mockRestore();
+    }
+  }
+);
 
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
@@ -985,6 +1038,265 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
       createElement(QueryClientProvider, { client: queryClient }, children),
   });
 }
+
+test("a mounted target follows issue, document, agent artifact and message routes without accepting old answers", async () => {
+  const reads = spyReads();
+  const oldIssue = Promise.withResolvers<IssueReferenceSummary>();
+  const oldDocument = Promise.withResolvers<DocumentReferenceSummary>();
+  const oldArtifact = Promise.withResolvers<ArtifactWithTrees>();
+  const oldMessage = Promise.withResolvers<CommentRead>();
+  const summary: IssueReferenceSummary = {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Ship the repair",
+  };
+  reads.getIssueSummary.mockImplementation((key) =>
+    key === "CORE-2"
+      ? oldIssue.promise
+      : Promise.resolve(
+          key === "CORE-3"
+            ? { ...summary, key, status: "done", title: "Confirm the release" }
+            : summary
+        )
+  );
+  reads.getProjectDocumentSummary.mockImplementation((_project, slug) =>
+    slug === "old-md"
+      ? oldDocument.promise
+      : Promise.resolve({
+          id: "doc-9",
+          kind: "doc",
+          latest_version: 4,
+          name: "Runbook.md",
+          project: "CORE",
+          slug: "runbook-md",
+        })
+  );
+  const picture: ArtifactWithTrees = {
+    ...artifactFixture("picture-1", "face-png"),
+    issue_key: null,
+    kind: "image",
+    name: "face.png",
+    project: "",
+    ref_key: "agent/ses-1/face-png",
+    session_id: "ses-1",
+    versions: [
+      { authors: [], created_at: "2026-12-01T00:00:00Z", named: false, number: 2, summary: null },
+      { authors: [], created_at: "2026-12-02T00:00:00Z", named: false, number: 7, summary: null },
+    ],
+  };
+  const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation((_session, slug) =>
+    slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)
+  );
+  const message: CommentRead = {
+    comment: { ...commentFixture, body: "Ship on Friday.", id: "m-1", issue_key: "CORE-1" },
+    replies: [],
+  };
+  reads.getComment.mockImplementation((id) =>
+    id === "m-2" ? oldMessage.promise : Promise.resolve(message)
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const initialProps: { route: DispatchReferenceRoute | undefined } = { route: undefined };
+  const hook = renderHook(
+    ({ route }: { route: DispatchReferenceRoute | undefined }) => ({
+      href: useReferenceHref(route),
+      target: useReferenceTarget(route, { text: false }),
+    }),
+    {
+      initialProps,
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const shown = () => {
+    const { href, target } = hook.result.current;
+    return {
+      href,
+      missing: target.missing,
+      picture: target.picture,
+      refused: target.refused,
+      status: target.status,
+      title: target.title,
+    };
+  };
+  try {
+    const absent = shown();
+    expect(absent).toEqual({
+      href: undefined,
+      missing: false,
+      picture: undefined,
+      refused: false,
+      status: undefined,
+      title: undefined,
+    });
+    hook.rerender({ route: { key: "CORE-1", kind: "issue" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/issues/CORE-1",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: "in_progress",
+        title: "Ship the repair",
+      })
+    );
+    hook.rerender({ route: { key: "CORE-2", kind: "issue" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2");
+    hook.rerender({ route: { key: "CORE-3", kind: "issue" } });
+    await waitFor(() => expect(hook.result.current.target.title).toBe("Confirm the release"));
+    expect(hook.result.current.target.status).toBe("done");
+    await act(async () => oldIssue.resolve({ ...summary, key: "CORE-2", title: "Old issue" }));
+    await waitFor(() =>
+      expect(client.getQueryData(issueSummaryQuery("CORE-2").queryKey)).toHaveProperty(
+        "title",
+        "Old issue"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("Confirm the release");
+    expect(hook.result.current.target.status).toBe("done");
+    hook.rerender({ route: { kind: "document", project: "CORE", slug: "runbook-md" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/projects/CORE/documents/runbook-md",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: undefined,
+        title: "Runbook.md",
+      })
+    );
+
+    hook.rerender({ route: { kind: "document", project: "CORE", slug: "old-md" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "old-md");
+    hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "face-png" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/agents/ses-1/artifacts/face-png",
+        missing: false,
+        picture: "/api/v2/artifacts/picture-1/versions/7",
+        refused: false,
+        status: undefined,
+        title: "face.png",
+      })
+    );
+    await act(async () =>
+      oldDocument.resolve({
+        id: "old-doc",
+        kind: "doc",
+        latest_version: 1,
+        name: "Old document.md",
+        project: "CORE",
+        slug: "old-md",
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(documentSummaryQuery("CORE", "old-md").queryKey)).toHaveProperty(
+        "name",
+        "Old document.md"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("face.png");
+    expect(hook.result.current.target.picture).toBe("/api/v2/artifacts/picture-1/versions/7");
+
+    hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "old-png" } });
+    expect(hook.result.current.target.picture).toBeUndefined();
+    expect(getAgentArtifact).toHaveBeenCalledWith("ses-1", "old-png");
+    hook.rerender({ route: { id: "m-1", key: "CORE-1", kind: "message" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/issues/CORE-1/messages/m-1",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: undefined,
+        title: "Ship on Friday.",
+      })
+    );
+    await act(async () =>
+      oldArtifact.resolve({
+        ...picture,
+        id: "old-picture",
+        name: "Old picture.png",
+        ref_key: "agent/ses-1/old-png",
+        slug: "old-png",
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(agentArtifactQuery("ses-1", "old-png").queryKey)).toHaveProperty(
+        "name",
+        "Old picture.png"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("Ship on Friday.");
+    expect(hook.result.current.target.picture).toBeUndefined();
+
+    hook.rerender({ route: { id: "m-2", key: "CORE-1", kind: "message" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getComment).toHaveBeenCalledWith("m-2");
+    hook.rerender({ route: undefined });
+    expect(shown()).toEqual(absent);
+    await act(async () =>
+      oldMessage.resolve({
+        ...message,
+        comment: { ...message.comment, body: "Old message", id: "m-2" },
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(commentQuery("m-2").queryKey)).toHaveProperty(
+        "comment.body",
+        "Old message"
+      )
+    );
+    expect(shown()).toEqual(absent);
+  } finally {
+    hook.unmount();
+    client.clear();
+    getAgentArtifact.mockRestore();
+  }
+});
+
+test("a mounted target clears missing and refused answers when its route changes", async () => {
+  const reads = spyReads();
+  reads.getProjectDocumentSummary.mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no document" })
+  );
+  reads.getComment.mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "message refused" })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(
+    ({ route }: { route: DispatchReferenceRoute | undefined }) =>
+      useReferenceTarget(route, { text: false }),
+    {
+      initialProps: { route: { kind: "document", project: "CORE", slug: "missing-md" } },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.missing).toBe(true));
+    expect(hook.result.current.refused).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+    hook.rerender({ route: { key: "CORE-1", kind: "issue" } });
+    await waitFor(() => expect(hook.result.current.title).toBe("Design decision"));
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.refused).toBe(false);
+    hook.rerender({ route: { id: "m-1", key: "CORE-1", kind: "message" } });
+    await waitFor(() => expect(hook.result.current.refused).toBe(true));
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+    hook.rerender({ route: undefined });
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.refused).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});
 
 test("an artifact reference finds its document by slug or by its current name, and a file by its slug alone", () => {
   spyReads();
@@ -1025,12 +1337,16 @@ test("an artifact reference finds its document by slug or by its current name, a
   expect(read("shot")).toEqual({ missing: true, title: undefined });
 });
 
-test("artifactAtAddress finds an artifact by slug first, then a document by its name, and nothing else", () => {
+test("artifactAtAddress finds an artifact by slug first, then a document by a name that it alone has, and nothing else", () => {
   const artifacts = [
     { id: "notes", kind: "doc", name: "launch-notes", slug: "notes-md" },
     { id: "shot", kind: "image", name: "shot", slug: "shot-png" },
     { id: "plan", kind: "doc", name: "notes-md", slug: "plan" },
+    { id: "log-1", kind: "doc", name: "log.md", slug: "log-md" },
+    { id: "log-2", kind: "doc", name: "log.md", slug: "log-md-2" },
   ];
+  expect(artifactAtAddress(artifacts, "log.md")).toBeUndefined();
+  expect(artifactAtAddress(artifacts, "log-md-2")?.id).toBe("log-2");
   expect(artifactAtAddress(artifacts, "notes-md")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "launch-notes")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "shot-png")?.id).toBe("shot");
@@ -1083,4 +1399,20 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgentStates).not.toHaveBeenCalled();
+});
+
+test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
+  const reads = spyReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(
+    ["issue", "CORE-1"],
+    { artifacts: [{ id: "spec-1", kind: "doc" }], key: "CORE-1", primary_artifact_id: "spec-1" },
+    { updatedAt: Date.now() - 600_000 }
+  );
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1"],
+    ["artifact", "spec-1", "text"],
+  ]);
+  expect(reads.getIssue, "the hover left its held answer unrefreshed").toHaveBeenCalledTimes(1);
 });

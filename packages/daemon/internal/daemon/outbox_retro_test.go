@@ -122,7 +122,7 @@ func (r *retroOutboxRig) claimOf(issue record.Issue, role claim.Role, state supe
 func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, state supervise.ClaimState, session string) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: role,
 		Generation: 1, State: state, Session: session, SessionFile: sessionFileOf(session)})
 	if err != nil {
 		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
@@ -147,7 +147,7 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
+		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, agent, entry)
 	}); err != nil {
 		r.t.Fatalf("open the retro after the close of %s: %v", issue.Key, err)
 	}
@@ -330,7 +330,7 @@ func (r *retroOutboxRig) completionRoute() func(machine *supervise.Machine, req 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: r.pool, Handlers: []intake.Handler{r.facts}, Record: r.records, Grants: grants,
-		Dispatch: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}, Log: quietLogger(),
+		Dispatch: &fleetHandoffs{}, Log: quietLogger(),
 	}).Handler
 	return func(machine *supervise.Machine, req api.HandoffCompleteRequest) (int, string) {
 		r.t.Helper()
@@ -563,52 +563,6 @@ func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
 	}
 }
 
-func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
-	t.Parallel()
-	t.Run("the retro is open", func(t *testing.T) {
-		closed := retroClosedChild()
-		r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-		run := r.openRetroAfterClose(closed, mustClaimToken(t, closed.Key, claim.RoleImplementer))
-		bound := mustOutboxRow(t, closed.Key, record.RetroBound{Generation: run}, time.Now())
-		bound.ID = 75
-		for range 2 {
-			if err := r.runner.execute(r.ctx, bound); err != nil {
-				t.Fatalf("the retro_bound row = %v", err)
-			}
-		}
-		want := intake.RetroBoundEnded{Issue: closed.Key, Generation: run}
-		if got := r.facts.facts(); len(got) != 1 || got[0] != want {
-			t.Fatalf("facts applied = %+v, want %+v once: the row run again is the same event", got, want)
-		}
-	})
-	for _, tc := range []struct {
-		name  string
-		bound func(r *retroOutboxRig, issue record.Issue, run uint64) record.RetroBound
-	}{
-		{name: "the retro its report ended", bound: func(r *retroOutboxRig, issue record.Issue, run uint64) record.RetroBound {
-			r.endRetroAfterClose(issue, run, record.RetroOutcomePassed, record.RetroEndReport)
-			return record.RetroBound{Generation: run}
-		}},
-		{name: "a row of a run the later run replaced", bound: func(_ *retroOutboxRig, _ record.Issue, run uint64) record.RetroBound {
-			return record.RetroBound{Generation: run - 1}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			closed := retroClosedChild()
-			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-			run := r.openRetroAfterClose(closed, mustClaimToken(t, closed.Key, claim.RoleImplementer))
-			row := mustOutboxRow(t, closed.Key, tc.bound(r, closed, run), time.Now())
-			row.ID = 76
-			if err := r.runner.execute(r.ctx, row); err != nil {
-				t.Fatalf("the retro_bound row = %v, want it finished without acting", err)
-			}
-			if got := r.facts.facts(); len(got) != 0 {
-				t.Fatalf("facts applied = %+v, want none", got)
-			}
-		})
-	}
-}
-
 func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -652,80 +606,6 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	}
 	if got := r.runRetro(closed, run); got == nil || !got.Open() || got.Agent != token {
 		t.Fatalf("the record of run %d after the restart = %+v, want its retro open by %s", run, got, token)
-	}
-}
-
-func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		retroFirst bool
-	}{
-		{name: "the retro's start first, then the look's", retroFirst: true},
-		{name: "the look's start first, then the retro's"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := checkRoot()
-			r := newRetroOutboxRig(t, []record.Issue{root})
-			check := openCheck(root, "a1b2c3d4")
-			putProductionCheck(t, r.pool, r.records, check)
-			machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateQueued)
-			run := r.openRetroAfterClose(root, token)
-			complete := r.completionRoute()
-
-			retroRow := retroStart(t, root, claim.RoleImplementer, run, 78)
-			lookRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
-				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
-			lookRow.ID = 79
-			first, second := lookRow, retroRow
-			if tc.retroFirst {
-				first, second = retroRow, lookRow
-			}
-			opened := check.OpenedAt
-			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened, LookID: checkLookID}
-			report := func(row record.OutboxRow) api.HandoffCompleteRequest {
-				if row.ID == retroRow.ID {
-					return retroReport()
-				}
-				return lookReport
-			}
-			takenAs := func(row record.OutboxRow, fact intake.Fact) bool {
-				if row.ID == retroRow.ID {
-					_, ok := fact.(intake.RetroReport)
-					return ok
-				}
-				_, ok := fact.(intake.CheckReport)
-				return ok
-			}
-
-			if err := r.runner.execute(r.ctx, first); err != nil {
-				t.Fatalf("the first start = %v, want the implementer resumed with its task", err)
-			}
-			bringUp(r.ctx, t, machine, token)
-			takeHeldTask(r.ctx, t, machine, token)
-			if err := r.runner.execute(r.ctx, second); err != nil {
-				t.Fatalf("the second start behind the running turn = %v, want its task queued", err)
-			}
-			if p := machine.Claim().Pending; p == nil || p.ID != fmt.Sprintf("outbox:%d", second.ID) || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the implementer's pending delivery = %+v, want the second start's task queued unconfirmed behind the running turn", p)
-			}
-			if status, body := complete(machine, report(first)); status != http.StatusOK {
-				t.Fatalf("the first turn's report = %d %s, want 200", status, body)
-			}
-			if got := r.facts.facts(); len(got) != 1 || !takenAs(first, got[0]) {
-				t.Fatalf("facts after the first turn's report = %+v, want it taken as the report of its own task (row %d)", got, first.ID)
-			}
-
-			endTurn(r.ctx, t, machine, token)
-			awaitSent(t, machine)
-			takeHeldTask(r.ctx, t, machine, token)
-			if status, body := complete(machine, report(second)); status != http.StatusOK {
-				t.Fatalf("the second turn's report = %d %s, want 200", status, body)
-			}
-			if got := r.facts.facts(); len(got) != 2 || !takenAs(second, got[1]) {
-				t.Fatalf("facts after the second turn's report = %+v, want it taken as the report of its own task (row %d)", got, second.ID)
-			}
-		})
 	}
 }
 
@@ -787,9 +667,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle after the retro's start = %+v, want epoch 2 open under the workflow", lc)
 	}
-	if got := machine.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.LastStartRow != startRow {
-		t.Fatalf("the implementer after the retro's start = %s in epoch %d with last start %d, want relaunched by row %d in epoch 2",
-			got.State, got.TreeEpoch, got.LastStartRow, startRow)
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.LastStartRow != startRow {
+		t.Fatalf("the implementer after the retro's start = %s (in the operator's tree %t) with last start %d, want relaunched by row %d in the workflow's tree",
+			got.State, got.OperatorTree, got.LastStartRow, startRow)
 	}
 	if got := r.provisioned.Load(); got != 1 {
 		t.Fatalf("the retro's start provisioned %d workspaces, want the one the linger removed, again", got)
@@ -806,9 +686,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the implementer after the retro's end = %s, want retired", got)
 	}
-	if got := architect.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.Pending == nil || !got.Pending.RetroWake() {
-		t.Fatalf("the architect after the finding's wake = %s in epoch %d holding %+v, want it relaunched in epoch 2 holding the wake's task",
-			got.State, got.TreeEpoch, got.Pending)
+	if got := architect.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.Pending == nil || !got.Pending.RetroWake() {
+		t.Fatalf("the architect after the finding's wake = %s (in the operator's tree %t) holding %+v, want it relaunched in the workflow's tree holding the wake's task",
+			got.State, got.OperatorTree, got.Pending)
 	}
 	relaunchedInSession(t, r.rt, architectToken, retroArchitectSession)
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
@@ -1016,7 +896,8 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
-				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
+				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", StatusChanged: true,
+				Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
 			}
 			if retro := r.runRetro(closed, run); retro == nil || retro.Open() || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndTodo {
@@ -1377,7 +1258,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			if status, body := r.completionRoute()(machine, retroReport()); status != http.StatusOK {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
-			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
+			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run, Task: "default",
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)

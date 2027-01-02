@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process, and panics in a parallel test.
 func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 	const names = 64
 	st := State{Checks: make(map[string]Check, names), ChecksByApp: make(map[string]map[string]AppRun, names)}
@@ -59,6 +60,7 @@ func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 }
 
 func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	actionsPassed := appsRun(100, appsActions, "completed", "success", at+"4:00Z")
 	otherFailed := appsRun(200, appsOther, "completed", "failure", at+"5:00Z")
@@ -82,7 +84,9 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
-			recordAll(t, s, row.then)
+			if decision, err := s.Record(t.Context(), row.then); err != nil || decision != DecisionTransition {
+				t.Fatalf("run %d of App %s answered %q, %v, want transition", row.then.CheckRunID, row.then.AppID, decision, err)
+			}
 			st, written := recordRunsStored(t, s)
 			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
@@ -103,11 +107,17 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 
 			recordAll(t, s, appsRun(90, appsActions, "completed", "failure", at+"2:00Z"))
 			archived, archiveRevision := recordRunsStored(t, s)
-			if archiveRevision <= written || archived.Hash() != st.Hash() || archived.Generation != st.Generation ||
-				archived.LastEventAt != st.LastEventAt || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) ||
-				!slices.Equal(settledRunsByApp(t, archived), wantByApp) ||
+			if archiveRevision <= written || archived.Hash() == st.Hash() || archived.Generation <= st.Generation ||
+				!slices.Equal(settledRunsByApp(t, archived), wantByApp) || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) ||
 				!slices.ContainsFunc(archived.Runs[appsCIOK], func(run Check) bool { return run.CheckRunID == 90 }) {
-				t.Fatalf("archiving App %s's older run 90 changed its published evidence, or left it out of the name's other runs: before %+v, after %+v", appsActions, st, archived)
+				t.Fatalf("the ambiguous Actions run did not change reporting while preserving the App and name fences: before %+v, after %+v", st, archived)
+			}
+			report := SummaryOf(archived)
+			if report.RunCounts == nil || report.RunCounts.Unresolved != 2 ||
+				!slices.ContainsFunc(report.CheckRunDetails, func(run CheckRunDetail) bool {
+					return run.ID == 90 && run.Conclusion == "failure" && run.Disposition == dispositionUnresolved
+				}) {
+				t.Fatalf("the Actions run without attempt facts was hidden instead of unresolved: %+v", report.CheckRunDetails)
 			}
 			recordAll(t, s, row.then)
 			if _, again := recordRunsStored(t, s); again != archiveRevision {
@@ -118,6 +128,7 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 }
 
 func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -179,16 +190,19 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 
 // Under another App's newer run of the window's or the bot's name, the record keeps the App's own
 // displaced run 300 and another App's older run 350 among the name's other runs (State.Runs), and
-// neither run 300's completion nor run 350 changes the published evidence: run 300 keeps its mark,
-// and run 350 is of the App of the name's run.
-func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
+// neither run 300's completion nor run 350 changes the snapshot: run 300 keeps its mark, and run 350
+// is replaced by its App's run 400. One more settlement tells the window's result, which the bot's
+// never needs, and that run 350 is replaced.
+func TestTheWindowsAndTheBotsArchivedRunsKeepTheSnapshot(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
 		name, app string
 		option    Option
+		told      bool
 	}{
-		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp)},
-		{checknames.MergeBotCheck, appsOther, WithMergeBotApp(appsOther)},
+		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp), true},
+		{checknames.MergeBotCheck, appsOther, WithMergeBotApp(appsOther), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -210,14 +224,14 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 			fake.Advance(time.Second)
 			recordAll(t, s, own("completed", "success", at+"6:00Z"))
 			st, again := recordRunsStored(t, s)
-			if again <= revision || !st.SettledEmitted || st.Hash() != settled.Hash() ||
-				st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || len(st.ChecksByApp[row.name]) != 0 {
-				t.Fatalf("the %s App's older completion should change only the archive: before %+v, after %+v", row.name, settled, st)
+			if again <= revision || st.Hash() != settled.Hash() || len(st.ChecksByApp[row.name]) != 0 ||
+				st.SettledEmitted == row.told || (st.Generation != settled.Generation) != row.told || (st.LastEventAt != settled.LastEventAt) != row.told {
+				t.Fatalf("the %s App's older completion asks for another settlement %t, want %t, and the same snapshot: before %+v, after %+v", row.name, !st.SettledEmitted, row.told, settled, st)
 			}
 			if got := st.Runs[row.name]; len(got) != 1 || got[0].CheckRunID != 300 || got[0].Status != "completed" {
 				t.Fatalf("archived %s runs = %+v, want run 300 completed", row.name, got)
 			}
-			completed := again
+			settled, completed := settleRecordRunsHead(t, s, fake)
 			olderForeign := recordRunsCheck(row.name, 350, "completed", "failure", at+"4:00Z")
 			olderForeign.AppID = foreignApp
 			recordAll(t, s, olderForeign)
@@ -226,15 +240,16 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 				t.Fatalf("App %s's older run 350 of %s left the record at revision %d (was %d) with the name's other runs %+v; want it written and runs 300 and 350 kept",
 					foreignApp, row.name, again, completed, got)
 			}
-			if st.Hash() != settled.Hash() || st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || !st.SettledEmitted ||
-				len(st.ChecksByApp[row.name]) != 0 {
-				t.Fatalf("keeping App %s's older run 350 of %s changed its published evidence: before %+v, after %+v", foreignApp, row.name, settled, st)
+			if st.Hash() != settled.Hash() || st.Generation != settled.Generation+1 || st.SettledEmitted || len(st.ChecksByApp[row.name]) != 0 ||
+				!slices.Equal(SummaryOf(st).SupersededRunIDs, []uint64{350}) {
+				t.Fatalf("keeping App %s's older run 350 of %s did more than name it as replaced: before %+v, after %+v", foreignApp, row.name, settled, st)
 			}
 		})
 	}
 }
 
 func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *testing.T) {
+	t.Parallel()
 	completed := time.Date(2026, 12, 24, 13, 37, 56, 0, time.UTC)
 	for _, row := range []struct {
 		name, app string
@@ -322,6 +337,7 @@ func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *te
 }
 
 func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	type delivery struct {
 		id                             uint64
@@ -357,7 +373,7 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 				actions := func(d delivery) (contracts.CIObservation, CheckRunRef) {
 					run := recordRunsCheck(tc.name, d.id, d.status, d.conclusion, d.observedAt)
 					run.AppID = appsActions
-					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, AppID: 15368}
+					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, Status: openStatus(d.status), AppID: 15368}
 				}
 				first, firstRef := actions(row.first)
 				newer := recordRunsCheck(tc.name, 300, "completed", "success", at+"5:00Z")
@@ -395,6 +411,7 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 }
 
 func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
+	t.Parallel()
 	head := func() State {
 		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	}
@@ -426,6 +443,7 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 }
 
 func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
+	t.Parallel()
 	const name = checknames.MergeBotCheck
 	older := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 100}}}
 	newer := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 200, MergeBot: true}}}
@@ -444,6 +462,7 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 // run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
 // own run, another App's newer one, in its place.
 func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

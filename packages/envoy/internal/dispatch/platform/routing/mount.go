@@ -19,6 +19,7 @@ const (
 )
 
 type Row struct {
+	Module  string `json:"module"`
 	Package string `json:"package"`
 	Mux     string `json:"mux"`
 	Method  string `json:"method"`
@@ -44,22 +45,14 @@ type Mux interface {
 	HandleFunc(string, func(http.ResponseWriter, *http.Request))
 }
 
-type MountRecorder interface {
-	RecordMount(row Row, mounterPackage string)
-}
-
 func (p Path) Handle(mux Mux, handler http.Handler) {
 	mux.Handle(p.row.muxPattern(), handler)
-	if recorder, ok := mux.(MountRecorder); ok {
-		recorder.RecordMount(p.row, callerPackage(2))
-	}
+	afterMount(mux, p.row)
 }
 
 func (p Path) HandleFunc(mux Mux, handler func(http.ResponseWriter, *http.Request)) {
 	mux.HandleFunc(p.row.muxPattern(), handler)
-	if recorder, ok := mux.(MountRecorder); ok {
-		recorder.RecordMount(p.row, callerPackage(2))
-	}
+	afterMount(mux, p.row)
 }
 
 type table struct {
@@ -70,12 +63,12 @@ type table struct {
 
 var registry table
 
-func Mount(mux, method, pattern, serves string) Path {
-	return registry.mount(1, mux, method, pattern, serves)
+func Mount(module, mux, method, pattern, serves string) Path {
+	return registry.mount(1, module, mux, method, pattern, serves)
 }
 
-func (t *table) mount(skip int, mux, method, pattern, serves string) Path {
-	row := Row{Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
+func (t *table) mount(skip int, module, mux, method, pattern, serves string) Path {
+	row := Row{Module: module, Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sorted != nil {

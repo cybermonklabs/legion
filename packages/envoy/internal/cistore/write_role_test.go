@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -63,13 +65,13 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 			var second atomic.Bool
 			firstTaken, secondTaken := make(chan struct{}), make(chan struct{})
 			var firstOnce, secondOnce sync.Once
-			s.queueHook = func(changed string) {
+			s.testHooks.queueHook = func(changed string) {
 				if changed != key {
 					return
 				}
 				s.combineMu.Lock()
 				c := s.combiners[key]
-				writing := c != nil && len(c.queue) == 0
+				writing := c != nil && !c.vacant && len(c.queue) == 0
 				s.combineMu.Unlock()
 				switch {
 				case writing && second.Load():
@@ -81,14 +83,16 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 
 			first := make(chan error, 1)
 			down.meet(conn, func() {
-				first <- s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z"))
+				_, err := s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z"))
+				first <- err
 				steps <- writeStep{returned: true}
 			})
 			testwait.Receive(t, "the first write to take its batch", firstTaken)
 			second.Store(true)
 			later := make(chan error, 1)
 			go func() {
-				later <- s.Record(context.Background(), h.check("check-1", 802, "completed", "success", "2026-09-24T01:01:00Z"))
+				_, err := s.Record(context.Background(), h.check("check-1", 802, "completed", "success", "2026-09-24T01:01:00Z"))
+				later <- err
 				steps <- writeStep{returned: true}
 			}()
 			testwait.Receive(t, "the second caller of the record to take its observation into a batch of its own while the first write waits for its connection", secondTaken)

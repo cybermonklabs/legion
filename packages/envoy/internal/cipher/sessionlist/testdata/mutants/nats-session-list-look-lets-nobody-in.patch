@@ -1,0 +1,19 @@
+# nats-session-list-look-lets-nobody-in: another list waits until the held one is over, also once each server has said that no connection of the session is left.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListConsumesOnlyAnUnchangedFinishedLook/a-finished-look-admits-one-list
+# package: ./cmd/cipherd/
+# must fail: TestRestartedProgramChangesListAfterAbsentLook/on/tcp
+# must fail: TestRestartedProgramChangesListAfterAbsentLook/on/websocket
+# must fail: TestPresentOrRenewedFirstListBlocksAReplacement/on/the-first-comes-and-goes-between-the-questions/tcp
+# must fail: TestPresentOrRenewedFirstListBlocksAReplacement/on/the-first-comes-and-goes-between-the-questions/websocket
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -78,7 +78,7 @@
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+ 		where ` + same + ` or held.ends_at <= clock_timestamp()
+-			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
++			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null and false)
+ 		returning id`
+ }
+ 

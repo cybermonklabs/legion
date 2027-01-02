@@ -27,12 +27,6 @@ var markedItems = []markedItem{{
 	writeText: `update comments set body = 'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid`,
 	writeElse: `update comments set resolved = true where id = $1::uuid`,
 }, {
-	kind: ItemMessage,
-	insert: `insert into messages (issue_key, author, body)
-	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one paragraph.')
-	         returning id::text`,
-	writeElse: `update messages set target = 'inbox' where id = $1::uuid`,
-}, {
 	kind: ItemAsk,
 	insert: `insert into asks (issue_key, author, question, options)
 	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]')
@@ -84,19 +78,17 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 			requireWindowsOwed(t, database, item.kind, id, false, "a write of another column of the "+string(item.kind))
 
-			if item.writeText != "" {
-				if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
-					t.Fatalf("write the %s's text again: %v", item.kind, err)
-				}
-				requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
-				requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
-				indexOwedItem(t, database, item.kind, id, "the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
-				windowItem(t, database, item.kind, id, "the index of the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
+			if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
+				t.Fatalf("write the %s's text again: %v", item.kind, err)
 			}
+			requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
+			requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
+			indexOwedItem(t, database, item.kind, id, "the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
+			windowItem(t, database, item.kind, id, "the index of the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
 
 			if _, err := database.Pool.Exec(ctx, `
 				delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2
@@ -143,13 +135,14 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
 		t.Fatalf("hold the comment's owner lock: %v", err)
 	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the window arm's transaction: %v", err)
+	}
+	armPID := storetest.ConnOf(tx).PgConn().PID()
 	windowed := make(chan error, 1)
 	go func() {
 		windowed <- func() error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
 			defer tx.Rollback(ctx)
 			if _, err := WriteItemWindows(ctx, tx, ItemComment, id); err != nil {
 				return err
@@ -157,11 +150,16 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 			return tx.Commit(ctx)
 		}()
 	}()
-	if err, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the window arm", windowed); early {
+	if err, early := storetest.WaitForQueuedBehind(t, holder, armPID, windowed); early {
 		t.Fatalf("the window arm answered (%v) while this test held the comment's owner lock: it wrote the windows "+
 			"under no owner lock", err)
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+	}
+	holdingXid, err := storetest.HoldsTransactionID(ctx, database, armPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holdingXid {
+		t.Fatal("the window arm waits on the owner lock holding a transaction id, want none")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
@@ -278,7 +276,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
+	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}

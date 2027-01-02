@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -105,7 +105,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 		return tmux.WorkspaceDir(r.stateDir, repo, issue)
 	}
 	if r.runtime == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		place = rolestart.WorkspaceDir
 	}
 	dir, err := place(repo, workingCopyIssue)
 	if err != nil {
@@ -115,7 +115,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 }
 
 func workingCopyTaskOpening(text, line string) string {
-	const command = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
+	const command = "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`"
 	const continued = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 	rest, found := strings.CutPrefix(text, line+"\n")

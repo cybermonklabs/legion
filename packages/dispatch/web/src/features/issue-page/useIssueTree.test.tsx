@@ -1,15 +1,4 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { liveSocketFor } from "../../api/live-socket";
-import { referenceTargetsQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactBlock,
@@ -21,7 +10,17 @@ import type {
   IssueAskRow,
   IssueDetails,
   ReferenceTarget,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { liveSocketFor } from "../../api/live-socket";
+import { referenceTargetsQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -130,6 +129,8 @@ const comment: Comment = {
   anchor: null,
   answers: null,
   artifact_id: null,
+  direct_session_id: null,
+  broadcast_id: null,
   ask_id: null,
   author: { id: "alice", kind: "user" },
   body: "One more turn of the conversation.",
@@ -150,15 +151,7 @@ const comment: Comment = {
   turn: null,
 };
 
-type TreeRead =
-  | "asks"
-  | "blocks"
-  | "comments"
-  | "coverage"
-  | "decisions"
-  | "login"
-  | "messages"
-  | "results";
+type TreeRead = "asks" | "blocks" | "comments" | "coverage" | "decisions" | "login" | "results";
 
 function stubTreeReads(
   answerNames: (refs: readonly string[]) => Promise<{
@@ -166,10 +159,12 @@ function stubTreeReads(
   }>,
   {
     asks = [],
+    blocks = [task],
     comments = [],
     held,
   }: {
     readonly asks?: readonly IssueAskRow[];
+    readonly blocks?: readonly ArtifactBlock[];
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
@@ -203,13 +198,9 @@ function stubTreeReads(
       await answered("comments");
       return [...comments];
     }),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => {
-      await answered("messages");
-      return [];
-    }),
     spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
       await answered("blocks");
-      return [task];
+      return [...blocks];
     }),
     spyOn(api, "whoAmI").mockImplementation(async () => {
       await answered("login");
@@ -407,7 +398,6 @@ const TREE_READS: readonly TreeRead[] = [
   "asks",
   "coverage",
   "decisions",
-  "messages",
   "results",
   "blocks",
   "login",
@@ -828,6 +818,47 @@ test("a published name of an ask is its citation, never its question's markdown"
       { wrapper }
     );
     await waitFor(() => expect(view.result.current).toBe(`${KEY} · question by alice`));
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+test("a need the server names nothing for costs the tree no other name", async () => {
+  const needed = "dispatch://HIDE-1";
+  const defaultTask = "dispatch://HIDE-1/tasks/default/change";
+  const stubs = stubTreeReads(
+    async (refs) => {
+      if (refs.includes(defaultTask))
+        throw new Error("the server holds no node for a default task");
+      return namedTargets(refs);
+    },
+    {
+      blocks: [
+        {
+          ...task,
+          attributes: [
+            { kind: "string", name: "role", value: "implementer" },
+            { kind: "block[]", name: "needs", value: `${needed} ${defaultTask}` },
+          ],
+        },
+      ],
+    }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(issue).root, { wrapper });
+    await waitFor(() => expect(taskWords(view.result.current)).toBe(TASK_WORDS));
+    const drawn = nodesInOrder(view.result.current).find((node) => node.id === `${PLAN}#b-t1`);
+    expect(drawn?.chips.map(({ answered, ref }) => ({ answered, ref }))).toEqual([
+      { answered: true, ref: needed },
+      { answered: false, ref: defaultTask },
+    ]);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();

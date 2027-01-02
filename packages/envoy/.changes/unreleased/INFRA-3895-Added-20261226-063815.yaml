@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch shows audio and video files with playback controls on their file pages.
+time: 2026-12-26T06:38:15Z
+custom:
+    Issue: INFRA-3895

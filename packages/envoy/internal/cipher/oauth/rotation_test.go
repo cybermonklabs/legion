@@ -170,7 +170,7 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	status, body = stale["exchange"].exchange(t, exchangeForm(stale["exchange"].podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), podKey)
 	refused(t, "token exchange", status, body)
 	var staleMint *oauthstore.IssuerGenerationError
-	if _, err := stale["mint"].provider.MintGrantToken(ctx, mintedGrant("test-scope", time.Now().Add(15*time.Minute)), thumbprint(t, podKey)); !errors.As(err, &staleMint) || !staleMint.Stale {
+	if _, err := stale["mint"].provider.MintGrantToken(ctx, storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute))), thumbprint(t, podKey)); !errors.As(err, &staleMint) || !staleMint.Stale {
 		t.Errorf("the mint of a minted grant's token on a broker whose ring an activation replaced = %v, want a stale *oauthstore.IssuerGenerationError", err)
 	}
 
@@ -211,7 +211,7 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 		t.Fatalf("a device authorization on a broker that read the new ring = %d %v, want 200", status, body)
 	}
 	exchanged := fresh.exchanged(t, exchangeForm(fresh.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), podKey)
-	minted, err := fresh.provider.MintGrantToken(ctx, mintedGrant("test-scope", time.Now().Add(15*time.Minute)), thumbprint(t, podKey))
+	minted, err := fresh.provider.MintGrantToken(ctx, storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute))), thumbprint(t, podKey))
 	if err != nil {
 		t.Fatalf("MintGrantToken on a broker that read the new ring: %v", err)
 	}

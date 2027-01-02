@@ -1,12 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -26,6 +26,9 @@ var bindingMoveWindows = []string{
 	"second-unbound-process",
 	"holder-never-relayed",
 	"rebind-unseen-holder",
+	"started-after-gain",
+	"machine-move-unmarked",
+	"lease-without-binding",
 	"clustered-clock-skew",
 }
 
@@ -86,10 +89,11 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 	}
 }
 
-// W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session; B, of A's
-// machine id, starts with its bind held. With A's health probe held, A's run pauses on an
+// W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session. B has
+// an old grant without the lease bucket and starts with its bind held. With A's health probe held, A's run pauses on an
 // unanswered setup frame and sends it again as its probe; the session's received to the probe
-// takes A's run to the full restart, which recreates the consumer after B's start, and A is held
+// takes A's run to the full restart, which recreates the consumer after B's start, since another
+// pull request waits on it (leavePullWaiting), and A is held
 // before it pulls: the test's own read of the consumer finds it created after a server time read
 // after B started, with nothing delivered. The test deletes A's machine durable, so B's bind finds
 // no holder; B binds, keeps the consumer and is held before it pulls, each start having reported
@@ -101,7 +105,17 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
+	seed, public := testnats.User(t)
+	_, uri := testnats.StartConfig(t, fmt.Sprintf(`no_auth_user: operator
+authorization {
+	users: [
+		{user: operator, password: operator}
+		{nkey: "%s", permissions: {
+			publish: {allow: [">"], deny: ["$JS.API.STREAM.*.KV_envoy_listener", "$JS.API.CONSUMER.*.KV_envoy_listener.>", "$KV.envoy_listener.>"]}
+			subscribe: {allow: [">"]}
+		}}
+	]
+}`, public), []string{"-js"}, true)
 	const machine, sessionID = "move-windows", "ses_move_windows"
 	publisher := connectPublisher(t, uri)
 	a := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false)
@@ -111,13 +125,14 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	beat.register(t, a.Port, consumerRegistration(sessionID, "epoch-1"))
 	requireFrameOf(t, standIn, publisher, sessionID, "A relays "+sessionID)
 
-	b := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, true)
+	b := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, true, bus.NkeySeedEnvVar+"="+seed)
 	health := a.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	afterB := serverNow(t, publisher)
 
 	aStart := a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})
 	setupSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.setup)
 	first := nextOf(t, standIn, session.setup)
+	leavePullWaiting(t, publisher.Connection(), sessionID)
 	if probe := nextOf(t, standIn, session.setup); probe.Msg.Reply != first.Msg.Reply {
 		t.Fatalf("UNKNOWN: the setup frame's second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
 	}
@@ -131,7 +146,7 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	}
 
 	a.Control.AwaitReached(t, 0, health)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
+	if err := deleteStoredConsumer(t, publisher.Conn, bus.ListenerDurable(machine)); err != nil {
 		t.Fatalf("delete A's machine durable: %v", err)
 	}
 	bStart := b.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})

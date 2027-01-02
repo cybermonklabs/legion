@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] [--project <KEY> --context <kube-context> --daemon <namespace>/<deployment> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
   echo "  <owner/repo> is the deployment repository for the listener and session stack pins" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS names the deployment's JSON project manifest, required for daemon and client checks" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS_RENDERER names the trusted deployment executable that renders the same production revision" >&2
   echo "  --deployment-ref selects a candidate deployment commit for daemon checks; the default is the deployment's default branch" >&2
+  echo "  --project checks one project: the pin of its daemon, and each daemon that <deployment> runs in the cluster of <kube-context>" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
   exit 2
@@ -23,6 +24,9 @@ dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
 clients=0
+target_project=""
+running_daemon=""
+kube_context=""
 
 renderer_path_valid() {
   [[ $projects_renderer = /* ]] && [ -f "$projects_renderer" ] && [ -x "$projects_renderer" ]
@@ -32,6 +36,9 @@ while [ "$#" -gt 1 ]; do
   case "$1" in
     --listeners) listeners=1; shift ;;
     --clients) clients=1; shift ;;
+    --project) [ -n "$2" ] || usage "--project must not be empty"; target_project=$2; shift 2 ;;
+    --daemon) running_daemon=$2; shift 2 ;;
+    --context) kube_context=$2; shift 2 ;;
     --deployment) deployment=$2; shift 2 ;;
     --deployment=*) deployment=${1#--deployment=}; shift ;;
     --deployment-ref) deployment_ref=$2; deployment_ref_given=1; shift 2 ;;
@@ -47,15 +54,25 @@ done
 [[ $deployment =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--deployment ${deployment} is not <owner>/<repo>"
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
+if [ -n "$target_project" ]; then
+  [[ $target_project =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || usage "--project must be a Dispatch project key"
+  [ "$listeners$clients" = 00 ] || usage "--project selects a daemon, not listeners or clients"
+  [ -n "$running_daemon" ] || usage "--project needs --daemon <namespace>/<deployment>, the Deployment that runs the project's daemon"
+  [[ $running_daemon =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] ||
+    usage "--daemon $running_daemon is not <namespace>/<deployment>"
+  [ -n "$kube_context" ] || usage "--project needs --context <kube-context>, the cluster of the project's daemon"
+else
+  [ -z "$running_daemon$kube_context" ] || usage "--daemon and --context are read only with --project"
+fi
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
 if [ "$deployment_ref_given" = 1 ]; then
   [ "$mode" = daemons ] || usage "--deployment-ref is for direct daemon checks"
-  [[ $deployment_ref =~ ^[0-9a-f]{40}$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
+  [[ $deployment_ref =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
 fi
 [ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
 [ "$mode" = listeners ] || renderer_path_valid || usage "DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
-readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest projects_renderer
+readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest projects_renderer running_daemon kube_context
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -348,7 +365,7 @@ resolve_deployment_head() {
     deployment_error="cannot read ${deployment} at $deployment_ref: $(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $answer =~ ^[0-9a-f]{40}$ ]] ||
+  if ! [[ $answer =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] ||
     { [ "$deployment_ref" != HEAD ] && [ "$answer" != "$deployment_ref" ]; }; then
     deployment_error="cannot identify ${deployment} at $deployment_ref: GitHub answered $(printable "$answer")"
     return 1
@@ -459,8 +476,8 @@ if not isinstance(repository, str) or repository.lower() != sys.argv[2].lower():
 if manifest.get("stack") != "prod":
     sys.exit("stack must be prod")
 revision = manifest.get("revision")
-if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-    sys.exit("revision must be a full lowercase deployment commit ID")
+if not isinstance(revision, str):
+    sys.exit("revision must be a deployment commit ID")
 
 projects = {}
 for index, entry in enumerate(manifest["projects"], start=1):
@@ -503,11 +520,11 @@ load_entries() {
     return 0
   fi
   local manifest_revision status=0
-  if ! manifest_revision=$(jq -er '.revision' "$work/candidate.json" 2>"$work/err"); then
+  if ! manifest_revision=$(jq -ae '.revision' "$work/candidate.json" 2>"$work/err"); then
     entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
-  if [ "$manifest_revision" != "$deployment_head" ]; then
+  if [ "$manifest_revision" != "\"$deployment_head\"" ]; then
     entries_error="project manifest $manifest_label names revision $manifest_revision, but $deployment at $deployment_ref is $deployment_head"
     return 0
   fi
@@ -739,7 +756,7 @@ PY
 }
 
 judge() {
-  local key=$1 ref=$2 repo via=""
+  local key=$1 ref=$2 verb=${3:-runs} repo via=""
   compared=$((compared + 1))
   if ! read_pin "$key" "$ref"; then
     unknown=$((unknown + 1))
@@ -755,7 +772,7 @@ judge() {
       return
     fi
     if ! grep -qxF -- "$repo" "$work/aliases"; then
-      printf 'GATE SHUT: %s runs an image built from %s\n' "$key" "$(printable "$source")"
+      printf 'GATE SHUT: %s %s an image built from %s\n' "$key" "$verb" "$(printable "$source")"
       shut=$((shut + 1))
       return
     fi
@@ -766,11 +783,11 @@ judge() {
     unknown=$((unknown + 1))
     return
   fi
-  compare_revision "$key" "$revision" "$revision" "$via"
+  compare_revision "$key" "$revision" "$revision" "$via" "$verb"
 }
 
 compare_revision() {
-  local key=$1 runs=$2 revision=$3 via=$4 answer status behind_by
+  local key=$1 runs=$2 revision=$3 via=$4 verb=${5:-runs} answer status behind_by
   if ! answer=$(gh api "repos/cybermonklabs/legion/compare/${commit}...${revision}" --jq '{status,behind_by}' 2>"$work/err"); then
     printf 'UNKNOWN: %s: cannot compare %s...%s in cybermonklabs/legion: %s\n' "$key" "$commit" "$revision" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
@@ -782,14 +799,14 @@ compare_revision() {
     return
   fi
   case "$status:$behind_by" in
-    ahead:0) printf 'PASS: %s runs %s (ahead of %s)%s\n' "$key" "$runs" "$commit" "$via" ;;
-    identical:0) printf 'PASS: %s runs %s (identical to %s)%s\n' "$key" "$runs" "$commit" "$via" ;;
+    ahead:0) printf 'PASS: %s %s %s (ahead of %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
+    identical:0) printf 'PASS: %s %s %s (identical to %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
     behind:*)
-      printf 'GATE SHUT: %s runs %s (behind %s by %s)%s\n' "$key" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (behind %s by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     diverged:*)
-      printf 'GATE SHUT: %s runs %s (diverged from %s, behind by %s)%s\n' "$key" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (diverged from %s, behind by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     *)
@@ -878,6 +895,8 @@ gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 readonly gate_lib
 # shellcheck source=lib/daemon-release-gate-read-vm-hub.sh
 source "${gate_lib}/daemon-release-gate-read-vm-hub.sh"
+# shellcheck source=lib/daemon-release-gate-read-running-daemon.sh
+source "${gate_lib}/daemon-release-gate-read-running-daemon.sh"
 # shellcheck source=lib/daemon-release-gate-read-image-clients.sh
 source "${gate_lib}/daemon-release-gate-read-image-clients.sh"
 # shellcheck source=lib/daemon-release-gate-read-developer-box.sh
@@ -910,7 +929,12 @@ else
     printf 'UNKNOWN: cannot read projects from %s: %s\n' "$(printable "$projects_manifest")" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
   fi
+  listed=0
   while IFS=$'\t' read -r key what detail daemon_pin pin_kind; do
+    if [ -n "$target_project" ] && [ "$key" != "$target_project" ]; then
+      continue
+    fi
+    listed=1
     case "$what:$mode" in
       SKIP:*) printf 'SKIPPED: %s runs no daemon (%s)\n' "$key" "$detail" ;;
       CLIENTS:clients) project_clients "$key" "$detail" "$daemon_pin" "$pin_kind" ;;
@@ -918,7 +942,7 @@ else
         printf 'UNKNOWN: %s needs a manifest image to check runtime.kubernetes.image\n' "$key"
         unknown=$((unknown + 1))
         ;;
-      READ:*) judge "$key" "$detail" ;;
+      READ:*) if [ -n "$target_project" ]; then project_daemon "$key" "$detail"; else judge "$key" "$detail"; fi ;;
       NOIMAGE:*)
         printf 'UNKNOWN: %s runs a daemon and names neither daemonImage nor image\n' "$key"
         unknown=$((unknown + 1))
@@ -946,7 +970,13 @@ else
     esac
   done <"$work/pins"
   if [ "$compared" -eq 0 ] && [ "$unknown" -eq 0 ]; then
-    echo "UNKNOWN: the deployment's Legion projects run no daemon, so no pin was read"
+    if [ -n "$target_project" ] && [ "$listed" = 0 ]; then
+      printf "UNKNOWN: %s is not in the deployment's list of projects\n" "$target_project"
+    elif [ -n "$target_project" ]; then
+      printf 'UNKNOWN: %s has no daemon to read\n' "$target_project"
+    else
+      echo "UNKNOWN: the deployment's Legion projects run no daemon, so no pin was read"
+    fi
     unknown=1
   fi
   if [ "$mode" = clients ]; then

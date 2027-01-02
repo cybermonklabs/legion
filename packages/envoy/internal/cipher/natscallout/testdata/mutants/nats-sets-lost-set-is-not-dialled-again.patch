@@ -1,0 +1,17 @@
+# nats-sets-lost-set-is-not-dialled-again: the auth service does not dial servers again that it has lost.
+# package: ./cmd/cipherd/
+# must fail: TestOneSetAwayStopsNothingOnTheOther/the_new_servers_later
+# must fail: TestOneSetAwayStopsNothingOnTheOther/todays_servers_later
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -203,9 +203,7 @@
+ 	}
+ 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
+ 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
+-	if rs.redialWait != nil {
+-		options = append(options, bus.WithRedialWait(rs.redialWait))
+-	}
++	options = append(options, bus.WithRedialWait(func(int, time.Duration) time.Duration { return time.Hour }))
+ 	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
+ 	if err != nil {
+ 		return nil, connectError(settings, err)

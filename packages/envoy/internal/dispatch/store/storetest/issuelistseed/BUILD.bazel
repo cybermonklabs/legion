@@ -19,7 +19,9 @@ go_test(
         "seed_test.go",
     ],
     embed = [":issuelistseed"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
+    shards = 7,  # keep
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/docs",

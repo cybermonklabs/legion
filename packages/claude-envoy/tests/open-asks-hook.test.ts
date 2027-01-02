@@ -26,6 +26,12 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import {
+  readForkedFrom,
+  readLeftSession,
+  readSessionHandoff,
+  sessionHandoffFile,
+} from "../src/session-identity"
 import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { collected, rowStarted } from "./row-deadline"
@@ -584,6 +590,39 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
     for (const text of [result.stdout, result.stderr]) {
       expect(text.toLowerCase()).not.toContain(tail.toLowerCase())
     }
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("a SessionStart of a fork names the session it came from, and one of a /clear alone names the session that it replaces, until the person resumes that one", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-fork-"))
+  const pluginData = join(scratch, "plugin-data")
+  const file = sessionHandoffFile(pluginData, process.pid)
+  const start = async (session: string, source: string): Promise<number> => {
+    const input = { ...hookInput, session_id: session, source }
+    return (await runHook(input, { HOME: scratch, CLAUDE_PLUGIN_DATA: pluginData })).exitCode
+  }
+  try {
+    expect(await start("s-1", "startup")).toBe(0)
+    expect(await start("s-fork", "fork")).toBe(0)
+    expect(await readSessionHandoff(file)).toBe("s-fork")
+    expect(await readForkedFrom(file, "s-fork")).toEqual(["s-1"])
+
+    expect(await start("s-cleared", "clear")).toBe(0)
+    expect(await readSessionHandoff(file)).toBe("s-cleared")
+    expect(await readForkedFrom(file, "s-cleared")).toEqual([])
+    expect(await readLeftSession(pluginData, "s-cleared")).toBe("s-fork")
+
+    expect(await start("s-resumed", "resume")).toBe(0)
+    for (const session of ["s-fork", "s-resumed"]) {
+      expect(await readLeftSession(pluginData, session)).toBeUndefined()
+    }
+
+    expect(await start("s-later", "clear")).toBe(0)
+    expect(await start("s-fork", "resume")).toBe(0)
+    expect(await readLeftSession(pluginData, "s-cleared")).toBeUndefined()
+    expect(await readLeftSession(pluginData, "s-later")).toBe("s-resumed")
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

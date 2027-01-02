@@ -213,7 +213,7 @@ func (arm *standaloneReaderArm) checkExport(t *testing.T) {
 			fault := false
 			switch spec.name {
 			case "bytes":
-				fault = command.Code == 1 && standaloneAbsent(file) && strings.Contains(command.Stderr, "parse error") && strings.Contains(command.Stderr, "GET /artifacts/"+spec.id+"/versions/1 answered no markdown")
+				fault = command.Code == 1 && standaloneAbsent(file) && strings.Contains(command.Stderr, "parse error") && strings.Contains(command.Stderr, "GET /artifacts/"+spec.id+"/versions/1 answered 200 with no whole JSON")
 			case "json-empty":
 				fault = command.Code == 0 && standaloneFileIs(file, "")
 			default:

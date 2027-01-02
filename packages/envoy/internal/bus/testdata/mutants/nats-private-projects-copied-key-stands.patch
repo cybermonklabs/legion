@@ -1,0 +1,16 @@
+# nats-private-projects-copied-key-stands: a key that only another copy gives stays unreadable at the leader where nothing else changes it.
+# package: ./envoybus/
+# must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_private_value
+# must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/an_old_deletion
+# must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_switch_that_the_database_does_not_explain
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -489,7 +489,7 @@
+ 		standing.unproven = unprovenDeletions(listed)
+ 		for _, key := range listed.FromCopy {
+ 			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
+-				standing.copied = append(standing.copied, key)
++				continue
+ 			}
+ 		}
+ 		if standing.projects, err = read(ctx, standing.named()); err != nil {

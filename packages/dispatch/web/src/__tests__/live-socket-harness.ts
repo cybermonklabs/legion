@@ -1,7 +1,4 @@
 import { spyOn } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
-
-import { RECONNECT_SPREAD_MS } from "../api/live-socket";
 import type {
   DeliveryLiveBody,
   DeliveryLiveRevs,
@@ -12,7 +9,8 @@ import type {
   LiveSubscribe,
   LiveUnsubscribe,
   LiveView,
-} from "../api/types";
+} from "@legion/contracts";
+import { RECONNECT_SPREAD_MS } from "../api/live-socket";
 
 type Listener = (event: Event) => void;
 

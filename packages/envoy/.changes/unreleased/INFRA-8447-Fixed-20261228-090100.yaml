@@ -17,7 +17,6 @@ body: |-
   go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
   the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not
   wait for it. Before, the listener answered that delivery with a 503, or kept the others waiting.
-  A settlement that NATS refuses lets its claim go even when the overflow mark that follows is lost.
   When the listener loses the release of a claim on a head that is no longer ready to settle, it
   releases the claim a second later. `checks verify gave up` is now logged when the write that gives
   up landed but its reply was lost, and its `verified` field comes from the record that write left,

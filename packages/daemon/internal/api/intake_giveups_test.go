@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -93,7 +93,7 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: clocktest.New(giveUpsNow), PrepareRepository: prepare, ReadDispatchEvent: readBack,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up route's spec")}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec},
 		handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
@@ -137,9 +137,30 @@ func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeM
 		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))}
 }
 
+// ownedBy records the Legion issue whose event message is, so that a give-up of it keeps its record.
+func ownedBy(t *testing.T, h *harness, message record.IntakeMessage) {
+	t.Helper()
+	key, ok := record.GiveUpIssue(message.Project, message.Subject)
+	if !ok {
+		t.Fatalf("the subject %s names no issue of %s", message.Subject, message.Project)
+	}
+	var recorded *record.Issue
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = record.NewStore().Issue(ctx, tx, key)
+		return err
+	}); err != nil {
+		t.Fatalf("read the issue %s: %v", key, err)
+	}
+	if recorded == nil {
+		seedIssueAt(t, h, key, phase.Implementing)
+	}
+}
+
 func givenUp(t *testing.T, h *harness, message record.IntakeMessage) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
+	ownedBy(t, h, message)
 	var given record.IntakeFailure
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -164,6 +185,7 @@ func givenUpUndecodable(t *testing.T, h *harness, seq uint64) record.IntakeFailu
 	ctx := context.Background()
 	message := record.IntakeMessage{Project: testDispatchProject, Consumer: giveUpConsumer,
 		Subject: "notifications.dispatch.issue.LEGION-999.issue.updated", StreamSeq: seq, StoredAt: giveUpsNow.Add(-3 * time.Hour), Payload: []byte(`{`)}
+	ownedBy(t, h, message)
 	var given record.IntakeFailure
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -268,7 +290,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			door := giveUpDoorOf(t, h, name)
 			applied := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-501", 11))
 			again := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-501", 12))
-			noFact := givenUp(t, h, giveUpMessage(t, testDispatchProject, "OTHER-3", 13))
 			failed := givenUpUndecodable(t, h, 14)
 
 			for _, row := range []struct {
@@ -279,7 +300,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			}{
 				{"applied", applied, intake.ReplayApplied, 0},
 				{"already applied", again, intake.ReplayAlreadyApplied, 0},
-				{"no fact", noFact, intake.ReplayNoFact, 0},
 				{"failed", failed, intake.ReplayFailed, 1},
 			} {
 				read := calls.reads.Load()
@@ -374,7 +394,11 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 		return intake.Result{}, nil
 	})
 	serveGiveUps(h, giveUpsApplying(t, h, nil, nil, handler))
-	server := httptest.NewServer(h.handler)
+	replayed := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(replayed)
+		h.handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 	var ids []int64
 	for seq := uint64(1); seq <= 3; seq++ {
@@ -396,14 +420,12 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 		_ = response.Body.Close()
 		t.Fatalf("the replay answered %d to a caller that hung up during its first record", response.StatusCode)
 	}
-	testwait.Eventually(t, "every record the replay took closed as applied", func() bool {
-		for _, id := range ids {
-			if giveUpRecord(t, h, id).ClosedHow != record.IntakeApplied {
-				return false
-			}
+	testwait.Receive(t, "the replay to finish after the caller hung up", replayed)
+	for _, id := range ids {
+		if got := giveUpRecord(t, h, id).ClosedHow; got != record.IntakeApplied {
+			t.Errorf("the replayed record %d closed as %s, want applied", id, got)
 		}
-		return true
-	})
+	}
 	if calls := applied.Load(); calls != 3 {
 		t.Errorf("the handler applied %d facts, want the three the replay took", calls)
 	}

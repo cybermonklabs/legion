@@ -655,11 +655,13 @@ func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
 		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
 			`", "refresh_token": "` + marker + `"}`,
 		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
+		policy.TypeGoogleSession:        `{"kms_key_version":"` + marker + `","issuer":"` + marker + `","audience":"` + marker + `","kid":"` + marker + `","accounts":{"fleet":["` + marker + `"]}}`,
 		policy.TypeAzureLogin:           `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
-		policy.TypeSlackLogin: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,
-		policy.TypeUserData:   `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
+		policy.TypeTailscaleFederation: `{"client_id": "` + marker + `", "client_secret": "` + marker + `"}`,
+		policy.TypeSlackLogin:          `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,
+		policy.TypeUserData:            `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
 	}
 	const profile = "GITHUB_APP_OBJECT_READ"
 	var stored []memory.Secret

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `dispatch config` no longer has the setting `delivery`. `dispatch config list` leaves it out, and `dispatch config get delivery` and `dispatch config set delivery` answer `Unknown setting delivery.`, exit 2 and send no request. `dispatch deploys --repo <owner>/<repo>` shows the deploys that Dispatch holds.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-10519

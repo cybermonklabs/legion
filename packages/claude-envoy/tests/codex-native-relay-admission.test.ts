@@ -1,3 +1,4 @@
+import type { registeredGroup as accept } from "./codex-native-relay-accept.test"
 import type { registeredGroup as admissionRestart } from "./codex-native-relay-admission-restart.test"
 import type { registeredGroup as fallbackRecovery } from "./codex-native-relay-fallback-recovery.test"
 import { type ManagedRelayGroup, nativeRelayFixture } from "./codex-native-relay-fixture"
@@ -8,6 +9,7 @@ import type { registeredGroup as waitRecovery } from "./codex-native-relay-wait-
 const admission = nativeRelayFixture().registerManagedTests("admission")
 
 type RegisteredRelayGroup =
+  | typeof accept
   | typeof admission
   | typeof admissionRestart
   | typeof fallbackRecovery
@@ -16,4 +18,6 @@ type RegisteredRelayGroup =
   | typeof waitRecovery
 
 type RequireEveryGroup<T extends never> = T
-export type UnregisteredRelayGroup = RequireEveryGroup<Exclude<ManagedRelayGroup, RegisteredRelayGroup>>
+export type UnregisteredRelayGroup = RequireEveryGroup<
+  Exclude<ManagedRelayGroup, RegisteredRelayGroup>
+>

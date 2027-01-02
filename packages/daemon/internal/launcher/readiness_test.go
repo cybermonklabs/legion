@@ -198,7 +198,7 @@ var readinessFixtures = []struct {
 
 func orderedFleet(t *testing.T, roles ...string) (*fleet, map[string]*shimwire.Writer) {
 	t.Helper()
-	f := &fleet{t: t, rolesDir: t.TempDir(), stderr: &lockedBuffer{}, conns: map[string]*roleConn{}}
+	f := &fleet{t: t, rolesDir: t.TempDir(), temp: t.TempDir(), stderr: &lockedBuffer{}, conns: map[string]*roleConn{}}
 	launchers := map[string]*shimwire.Writer{}
 	for _, role := range roles {
 		daemon, launcher := net.Pipe()
@@ -256,7 +256,7 @@ func fleetReadiness(t *testing.T, generation uint64) readinessRig {
 
 func peerReadiness(t *testing.T, generation uint64) readinessRig {
 	t.Helper()
-	g := &peerGeneration{t: t, writerRig: &writerRig{m: &manager{}, rolesDir: t.TempDir(), log: &lockedBuffer{}}, generation: generation}
+	g := &peerGeneration{t: t, writerRig: &writerRig{m: &manager{}, rolesDir: t.TempDir(), log: &lockedBuffer{}}, generation: generation, temp: t.TempDir()}
 	saw := g.roleTmp(peerAgentSaw)
 	if err := os.MkdirAll(filepath.Dir(saw), 0o755); err != nil {
 		t.Fatal(err)

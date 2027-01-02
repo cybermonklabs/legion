@@ -6,7 +6,7 @@ For `nats-callout-sessions.sh` it keeps the Codex sessions' lifecycle, and the s
 [`envoy-session-delivery.sh --codex`](../envoy-session-delivery.md#envoy-session-deliverysh) sources this file for `codex_pack` alone, with `root` set to its plugins tree, `hosts` to `plugins` and no `manifest_drops`, and starts its one Codex session itself.
 `codex_start` starts each Codex session and makes its first prompt: under the stand-in in the default mode, and as the pinned Codex CLI in a tmux server of its own with `--real-hosts`.
 That tmux is `$host_bin/tmux`, the real one the caller linked there ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), since each session runs under a HOME of its own.
-`codex_stop` keeps each real Codex's terminal in the evidence and quits it (`codex_interrupt` for every session, then `codex_reap` for every session), and `codex_clean` keeps the stand-in transcripts and removes the real sessions' Codex homes and sockets.
+`codex_stop` keeps each real Codex's terminal in the evidence and quits it (`codex_interrupt` for every session, then `codex_reap` for every session), and `codex_clean` keeps the stand-ins' transcripts and hook logs in the evidence and removes the real sessions' Codex homes and sockets.
 Sourced, never run: it defines functions and starts nothing of its own.
 
 The steps of one real Codex session's life are functions of their own: `codex_pack`, `codex_start` and `codex_stop` call them for `nats-callout-sessions.sh`, and `envoy-session-delivery.sh` calls them one by one for its one Codex session, built from its plugins' tree into a Codex home of that session's own.
@@ -17,6 +17,7 @@ They ask of their caller only `work`, a directory holding `logs/`, the variables
   It sets `codex_plugin`, `codex_manifest`, `codex_market_name` and `codex_plugin_version`.
 
 - `codex_config CODEX_HOME CWD PROVIDER ENV_KEY` writes `CODEX_HOME/config.toml`: Codex runs `codex_model` on `codex_base_url` with the Responses wire API, through a provider of its own named `PROVIDER` (a bare TOML key) whose key is in the variable `ENV_KEY` names, so the key is in Codex's environment and never in an argument or a file of Codex's.
+  For that it turns `shell_snapshot` off: with it on, Codex writes each exported variable of its environment, the key included, to a file in `CODEX_HOME/shell_snapshots`.
   It asks no approval, runs commands read-only and trusts `CWD`, so no screen of Codex's start waits for an answer about them.
 
 - `codex_install_plugin LABEL CODEX_HOME HOME TMP LOG` installs the plugin into `CODEX_HOME` from the run's marketplace with `codex plugin marketplace add` and `codex plugin add`, run with `HOME`, `TMP` as `TMPDIR` and nothing else but `PATH`, their output appended to `LOG`.

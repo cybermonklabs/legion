@@ -1,0 +1,17 @@
+# service-end-cut-leaves-the-connection: the connection of a cut call waits for its command to read the closing message.
+# package: ./internal/cipher/proxy/
+# must fail: TestACommandThatReadsNothingHoldsNoCutConnectionOpen
+# must fail: TestASharedConnectionOutlivesTheGrantItDoesNotBelongTo
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -706,9 +706,7 @@
+ 	w.mu.Lock()
+ 	closing := conn.requests <= conn.ended && (conn.over || !call.left)
+ 	w.mu.Unlock()
+-	if closing {
+-		_ = conn.Conn.Close()
+-	}
++	_ = closing
+ }
+ 
+ // credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values

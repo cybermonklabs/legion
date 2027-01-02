@@ -1,0 +1,367 @@
+//go:build testhooks
+
+package conversations_test
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func onePayloadOf(t *testing.T, handler http.Handler, issueKey, eventType, id string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issueKey) {
+		if event.Type == eventType && event.Payload["id"] == id {
+			found = append(found, event.Payload)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the issue holds %d %s events of %s, want the one the write appended", len(found), eventType, id)
+	}
+	return found[0]
+}
+
+func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The correction events", "A spec")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first comment body"}, "alice")
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "the first message body"}, "alice")
+
+	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
+		map[string]any{"body": "the comment body that replaces it"}, "alice")
+	if edited.Code != http.StatusOK {
+		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", comment.ID); payload["body"] != "the comment body that replaces it" {
+		t.Fatalf("the comment's comment.edited payload body = %v, want the new body", payload["body"])
+	}
+	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
+	apitest.EditIssueMessage(t, handler, message.ID, "the message body that replaces it", "alice")
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", message.ID); payload["body"] != "the message body that replaces it" {
+		t.Fatalf("the message's comment.edited payload body = %v, want the new body", payload["body"])
+	}
+	apitest.DeleteIssueMessage(t, handler, message.ID, "alice")
+
+	posts := map[string]string{comment.ID: "comment", message.ID: "message"}
+	var order []string
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if event.Type != "comment.edited" && event.Type != "comment.deleted" {
+			continue
+		}
+		id, _ := event.Payload["id"].(string)
+		order = append(order, posts[id]+" "+event.Type)
+	}
+	want := []string{"comment comment.edited", "comment comment.deleted", "message comment.edited", "message comment.deleted"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("the issue's correction events = %v, want %v in the order they were written", order, want)
+	}
+
+	for _, post := range []struct{ name, id string }{{"comment", comment.ID}, {"message", message.ID}} {
+		deleted := onePayloadOf(t, handler, issue.Key, "comment.deleted", post.id)
+		eventType := post.name + "'s comment.deleted"
+		requireNoBody(t, eventType, deleted)
+		requirePayloadKeys(t, eventType, deleted, "id", "issue_key", "author", "reply_to", "ask_id")
+		requireDeletedMark(t, eventType, deleted, "alice")
+	}
+}
+
+func requireNoBody(t *testing.T, eventType string, payload map[string]any, more ...string) {
+	t.Helper()
+	if body, present := payload["body"]; present && body != "" {
+		t.Fatalf("the %s payload body = %v, want no body at all", eventType, body)
+	}
+	for _, key := range more {
+		if value, present := payload[key]; present && value != nil && value != false {
+			t.Fatalf("the %s payload carries %s = %v, which gives part of the body it must not carry", eventType, key, value)
+		}
+	}
+}
+
+func requirePayloadKeys(t *testing.T, eventType string, payload map[string]any, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, present := payload[key]; !present {
+			t.Fatalf("the %s payload = %v, want the routing field %s", eventType, payload, key)
+		}
+	}
+}
+
+func requireDeletedMark(t *testing.T, eventType string, payload map[string]any, by string) {
+	t.Helper()
+	if at, _ := payload["deleted_at"].(string); at == "" {
+		t.Fatalf("the %s payload deleted_at = %v, want the time of the delete", eventType, payload["deleted_at"])
+	}
+	actor, _ := payload["deleted_by"].(map[string]any)
+	if actor == nil || actor["id"] != by {
+		t.Fatalf("the %s payload deleted_by = %v, want the actor %s", eventType, payload["deleted_by"], by)
+	}
+}
+
+func storedThreadRootID(t *testing.T, database *store.Store, eventType, id string) (string, bool) {
+	t.Helper()
+	var root *string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select payload->>'thread_root_id' from events where type = $1 and payload->>'id' = $2 order by id desc limit 1
+	`, eventType, id).Scan(&root); err != nil {
+		t.Fatalf("read the %s event of %s: %v", eventType, id, err)
+	}
+	if root == nil {
+		return "", false
+	}
+	return *root, true
+}
+
+func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A corrected thread", "A spec")
+	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Who reviews this?"}, "alice")
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "I will.", "reply_to": root.ID}, "bob")
+	created, carried := apitest.ThreadLoginsOf(t, database, "comment.created", reply.ID)
+	if !carried || !slices.Equal(created, []string{"alice", "bob"}) {
+		t.Fatalf("the reply's comment.created thread_logins = %#v (carried %v), want alice and bob", created, carried)
+	}
+	if rootID, _ := storedThreadRootID(t, database, "comment.created", reply.ID); rootID != root.ID {
+		t.Fatalf("the reply's comment.created thread_root_id = %q, want its reply_to %s", rootID, root.ID)
+	}
+
+	apitest.EditThreadComment(t, handler, reply.ID, "I will, on Friday.", "bob")
+	apitest.DeleteThreadComment(t, handler, reply.ID, "bob")
+	apitest.EditThreadComment(t, handler, root.ID, "Who reviews this today?", "alice")
+	apitest.DeleteThreadComment(t, handler, root.ID, "alice")
+
+	for _, eventType := range []string{"comment.edited", "comment.deleted"} {
+		if rootID, carried := storedThreadRootID(t, database, eventType, reply.ID); rootID != root.ID {
+			t.Fatalf("the reply's %s thread_root_id = %q (carried %v), want its reply_to %s, as its comment.created carried", eventType, rootID, carried, root.ID)
+		}
+		apitest.RequireThreadLogins(t, database, eventType, reply.ID, created...)
+		if rootID, carried := storedThreadRootID(t, database, eventType, root.ID); carried {
+			t.Fatalf("the root comment's %s thread_root_id = %q, want none: a root heads its own thread", eventType, rootID)
+		}
+		apitest.RequireThreadLogins(t, database, eventType, root.ID, "alice", "bob")
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A deleted comment's events", "A spec")
+	const phrase = "the withdrawn claim no reader may meet again"
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body":       phrase + "\n\n" + apitest.ParagraphBody(3, 15_000),
+		"anchor":     map[string]any{"artifact": "spec", "quote": "A spec"},
+		"suggestion": map[string]string{"replace_with": "the withdrawn replacement"},
+	}, "alice")
+	resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "alice")
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("resolve the comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "the reply that quotes it", "reply_to": comment.ID, "reply_to_block": "b1",
+	}, "bob")
+	if reply.ReplyBlock == nil || reply.ReplyBlock.Text != phrase {
+		t.Fatalf("the reply's block preview = %#v, want the deleted comment's own text frozen into it", reply.ReplyBlock)
+	}
+	carried := map[string]bool{}
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if event.Payload["id"] != comment.ID {
+			continue
+		}
+		if body, _ := event.Payload["body"].(string); body != "" {
+			carried["body"] = true
+		}
+		if event.Payload["body_truncated"] == true {
+			carried["body_truncated"] = true
+		}
+		if event.Payload["suggestion"] != nil {
+			carried["suggestion"] = true
+		}
+	}
+	if !carried["body"] || !carried["body_truncated"] || !carried["suggestion"] {
+		t.Fatalf("the standing comment's events carry %v, want a body, body_truncated and a suggestion", carried)
+	}
+
+	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
+
+	frozen := 0
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if event.Payload["id"] == comment.ID {
+			requireNoBody(t, event.Type, event.Payload, "body_truncated", "suggestion")
+			requireDeletedMark(t, event.Type, event.Payload, "alice")
+			continue
+		}
+		block, _ := event.Payload["reply_block"].(map[string]any)
+		if block != nil && block["text"] == phrase {
+			frozen++
+		}
+	}
+	if frozen != 1 {
+		t.Fatalf("the reply's frozen block preview is in %d events, want the one comment.created that froze it", frozen)
+	}
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=200", nil, "alice")
+	if count := strings.Count(listed.Body.String(), phrase); count != 1 {
+		t.Fatalf("the issue's events hold the deleted text %d times, want the reply's one frozen preview", count)
+	}
+}
+
+func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A deleted message's events", "A spec")
+	const phrase = "the withdrawn message no reader may meet again"
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\n" + apitest.ParagraphBody(3, 15_000)}, "alice")
+	apitest.EditIssueMessage(t, handler, message.ID, phrase+", corrected once", "alice")
+	reply := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "the reply that quotes it", "in_reply_to": message.ID, "in_reply_to_block": "b1",
+	}, "bob")
+	carried := map[string]bool{}
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if event.Payload["id"] != message.ID {
+			continue
+		}
+		if body, _ := event.Payload["body"].(string); body != "" {
+			carried["body"] = true
+		}
+		if event.Payload["body_truncated"] == true {
+			carried["body_truncated"] = true
+		}
+	}
+	if !carried["body"] || !carried["body_truncated"] {
+		t.Fatalf("the standing message's events carry %v, want a body and body_truncated", carried)
+	}
+
+	apitest.DeleteIssueMessage(t, handler, message.ID, "alice")
+
+	frozen := 0
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if event.Payload["id"] == message.ID {
+			requireNoBody(t, event.Type, event.Payload, "body_truncated")
+			requireDeletedMark(t, event.Type, event.Payload, "alice")
+			continue
+		}
+		if event.Payload["id"] == reply.ID {
+			if block, _ := event.Payload["reply_block"].(map[string]any); block != nil {
+				if text, _ := block["text"].(string); strings.Contains(text, phrase) {
+					frozen++
+				}
+			}
+		}
+	}
+	if frozen != 1 {
+		t.Fatalf("the reply's frozen preview of the deleted message is in %d of the reply's events, want the one that froze it", frozen)
+	}
+}
+
+func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply's delete event", "A spec")
+	const phrase = "the standing parent whose words its replies quote"
+	parent := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\nIts second paragraph."}, "alice")
+	block := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "a block reply to withdraw", "in_reply_to": parent.ID, "in_reply_to_block": "b1",
+	}, "bob")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": phrase}, "alice")
+	commentReply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "a comment reply to withdraw", "reply_to": comment.ID, "reply_to_block": "b1",
+	}, "bob")
+	quotes := func(payload map[string]any) bool {
+		preview, _ := payload["reply_body"].(string)
+		blockText := ""
+		if quoted, _ := payload["reply_block"].(map[string]any); quoted != nil {
+			blockText, _ = quoted["text"].(string)
+		}
+		return strings.Contains(preview, phrase) || strings.Contains(blockText, phrase)
+	}
+	replies := []string{block.ID, commentReply.ID}
+	for _, id := range replies {
+		froze := false
+		for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+			if event.Payload["id"] == id && quotes(event.Payload) {
+				froze = true
+			}
+		}
+		if !froze {
+			t.Fatalf("no event of reply %s quotes its parent before the delete, so its delete event proves nothing", id)
+		}
+	}
+
+	apitest.DeleteIssueMessage(t, handler, block.ID, "bob")
+	apitest.DeleteThreadComment(t, handler, commentReply.ID, "bob")
+
+	deleted := map[string]int{}
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		id, _ := event.Payload["id"].(string)
+		if event.Type != "comment.deleted" || !slices.Contains(replies, id) {
+			continue
+		}
+		deleted[id]++
+		if quotes(event.Payload) {
+			t.Fatalf("the %s of reply %s carries reply_body %q and reply_block %v, its parent's text: a delete event writes no copy of another post's text",
+				event.Type, id, event.Payload["reply_body"], event.Payload["reply_block"])
+		}
+	}
+	for _, id := range replies {
+		if deleted[id] != 1 {
+			t.Fatalf("the log holds %d comment.deleted events of reply %s, want the one its delete appended", deleted[id], id)
+		}
+	}
+}
+
+func TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edited post's events", "A spec")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the comment as first written"}, "alice")
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "the message as first written"}, "alice")
+	standing := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "the message nobody edits"}, "alice")
+
+	commentEdited := apitest.EditThreadComment(t, handler, comment.ID, "the comment as corrected", "alice")
+	apitest.EditIssueMessage(t, handler, message.ID, "the message as corrected once", "alice")
+	messageEdited := apitest.EditIssueMessage(t, handler, message.ID, "the message as corrected twice", "alice").EditedAt
+	if messageEdited == nil {
+		t.Fatal("the second edit of the message answered no edited_at")
+	}
+
+	want := map[string]struct {
+		at      *time.Time
+		created string
+	}{
+		comment.ID:  {at: &commentEdited, created: "the comment as first written"},
+		message.ID:  {at: messageEdited, created: "the message as first written"},
+		standing.ID: {at: nil, created: "the message nobody edits"},
+	}
+	read := map[string]int{}
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		id, _ := event.Payload["id"].(string)
+		post, found := want[id]
+		if !found {
+			continue
+		}
+		read[id]++
+		at, _ := event.Payload["edited_at"].(string)
+		if post.at == nil {
+			if at != "" {
+				t.Fatalf("the %s payload of a post nobody edited carries edited_at %q", event.Type, at)
+			}
+		} else if parsed, err := time.Parse(time.RFC3339Nano, at); err != nil || !parsed.Equal(*post.at) {
+			t.Fatalf("the %s payload of %s edited_at = %v, want the post's last edit at %s", event.Type, id, event.Payload["edited_at"], post.at)
+		}
+		if strings.HasSuffix(event.Type, ".created") && event.Payload["body"] != post.created {
+			t.Fatalf("the %s payload of %s body = %v, want the body as first written", event.Type, id, event.Payload["body"])
+		}
+	}
+	if read[comment.ID] != 2 || read[message.ID] != 3 || read[standing.ID] != 1 {
+		t.Fatalf("the issue's events of the three posts = %v, want 2, 3 and 1", read)
+	}
+}

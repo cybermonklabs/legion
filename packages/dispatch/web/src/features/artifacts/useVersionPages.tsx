@@ -1,8 +1,9 @@
+import type { Version } from "@legion/contracts";
+import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
-import { api } from "../../api/client";
-import type { Version } from "../../api/types";
+import { api, canReadAgain } from "../../api/client";
+import { QueryError } from "../../components/QueryError";
 
 export function useVersionPages(
   artifactId: string,
@@ -14,7 +15,7 @@ export function useVersionPages(
   const query = useInfiniteQuery({
     enabled: open && paged,
     queryKey: ["artifact", artifactId, "versions"],
-    queryFn: ({ pageParam }) => api.listArtifactVersions(artifactId, pageParam),
+    queryFn: ({ pageParam, signal }) => api.listArtifactVersions(artifactId, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: ({ items, offset, total }) => {
       const next = offset + (items?.length ?? 0);
@@ -36,13 +37,17 @@ export function useVersionPages(
     else if (query.isError && pages === undefined) void query.refetch();
   };
   const afterOptions = !paged ? null : query.isFetching ? (
-    <p className="px-3 py-2 text-sm" role="status">
+    <p className="px-2 py-1 text-sm" role="status">
       Loading versions…
     </p>
+  ) : query.isError && !canReadAgain(query.error) ? (
+    <div className="px-2 py-1">
+      <QueryError error={query.error} message="Could not load older versions." />
+    </div>
   ) : query.isError || query.hasNextPage ? (
-    <button className="min-h-11 w-full px-3 py-2 text-left text-sm" onClick={more} type="button">
+    <ListboxAction onClick={more}>
       {query.isError ? "Retry loading versions" : "Load older versions"}
-    </button>
+    </ListboxAction>
   ) : null;
   return {
     afterOptions,

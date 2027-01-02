@@ -3,41 +3,71 @@ package docs
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 
+	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 type roomServer struct {
 	*websocket.Server
-	beforeClose       func(room string)
-	afterClose        func(room string)
-	awaitingCloseGate func(room string)
-	gatesMu           sync.Mutex
-	gates             map[string]*closeGate
+	closeGateSeams
+	beforeClose func(room string)
+	afterUse    func(room string)
+	gatesMu     sync.Mutex
+	gates       map[string]*closeGate
 }
 
+const wholeCloseGate = math.MaxInt64
+
 type closeGate struct {
-	sync.RWMutex
+	*semaphore.Weighted
 	holders int
+}
+
+func (g *closeGate) acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.TryAcquire(wholeCloseGate) {
+		return nil
+	}
+	return roomwork.Wait(ctx, func() error { return g.Acquire(ctx, wholeCloseGate) })
 }
 
 func newRoomServer(server *websocket.Server) *roomServer {
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
 }
 
-func (r *roomServer) CloseRoom(room string, force bool) error {
-	return r.closeRoom(context.Background(), room, force)
+// Apply, like Inject, keeps the room open until it returns. A close for the limit that meets it
+// gives way, so the limit is checked again then.
+func (r *roomServer) Apply(ctx context.Context, room string, fn func(doc *crdt.Doc, transact func(func(*crdt.Transaction)))) error {
+	defer r.used(room)
+	return r.Server.Apply(ctx, room, fn)
+}
+
+func (r *roomServer) Inject(ctx context.Context, in cluster.Inbound) error {
+	defer r.used(in.Room)
+	return r.Server.Inject(ctx, in)
+}
+
+func (r *roomServer) used(room string) {
+	if r.afterUse != nil {
+		r.afterUse(room)
+	}
 }
 
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		return r.closeHeld(room, func() error { return r.Server.CloseRoom(room, force) })
+		return r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, force) })
 	})
 }
 
@@ -56,23 +86,23 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	defer r.releaseGate(room, gate)
 	var wait time.Duration
 	for {
-		if !gate.TryLock() {
-			if r.awaitingCloseGate != nil {
-				r.awaitingCloseGate(room)
+		if !gate.TryAcquire(wholeCloseGate) {
+			r.closeGateSeams.onGateWait(room)
+			if err := gate.acquire(ctx); err != nil {
+				return err
 			}
-			gate.Lock()
 		}
 		if err := ctx.Err(); err != nil {
-			gate.Unlock()
+			gate.Release(wholeCloseGate)
 			return err
 		}
 		err := try()
-		gate.Unlock()
+		gate.Release(wholeCloseGate)
 		if !errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
 		wait = roomInUseBackoff.Next(wait)
-		if err := clock.Real().Sleep(ctx, wait); err != nil {
+		if err := roomwork.Wait(ctx, func() error { return clock.Real().Sleep(ctx, wait) }); err != nil {
 			return err
 		}
 	}
@@ -82,35 +112,41 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	if r.beforeClose != nil {
 		r.beforeClose(room)
 	}
-	err := attempt()
-	if err == nil && r.afterClose != nil {
-		r.afterClose(room)
-	}
-	return err
+	return r.closeGateSeams.afterClose(room, attempt())
 }
 
-func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
+func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	gate.Lock()
-	defer gate.Unlock()
+	if err := gate.acquire(ctx); err != nil {
+		return false, err
+	}
+	defer gate.Release(wholeCloseGate)
 	if r.GetDoc(room) != doc {
 		return false, nil
 	}
-	if err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithin(room, doc, true) }); err != nil {
-		if errors.Is(err, websocket.ErrRoomNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return r.closeWithin(room, doc)
 }
 
-func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
+func (r *roomServer) closeWithin(room string, doc *crdt.Doc) (bool, error) {
+	err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithin(room, doc, true) })
+	if errors.Is(err, websocket.ErrRoomNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, tryGate bool, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	gate.Lock()
-	defer gate.Unlock()
+	if !tryGate {
+		if err := gate.acquire(ctx); err != nil {
+			return false, err
+		}
+	} else if !gate.TryAcquire(wholeCloseGate) {
+		return false, nil
+	}
+	defer gate.Release(wholeCloseGate)
 	if r.GetDoc(room) != doc || !unadopted() {
 		return false, nil
 	}
@@ -139,12 +175,12 @@ func (r *roomServer) closeOwned(room string, owns func() bool, after func(error)
 
 func (r *roomServer) holdOpen(room string, doc *crdt.Doc) (release func(), open bool) {
 	gate := r.acquireGate(room)
-	if !gate.TryRLock() {
+	if !gate.TryAcquire(1) {
 		r.releaseGate(room, gate)
 		return nil, false
 	}
 	release = func() {
-		gate.RUnlock()
+		gate.Release(1)
 		r.releaseGate(room, gate)
 	}
 	if r.GetDoc(room) != doc {
@@ -159,7 +195,7 @@ func (r *roomServer) acquireGate(room string) *closeGate {
 	defer r.gatesMu.Unlock()
 	gate := r.gates[room]
 	if gate == nil {
-		gate = &closeGate{}
+		gate = &closeGate{Weighted: semaphore.NewWeighted(wholeCloseGate)}
 		r.gates[room] = gate
 	}
 	gate.holders++

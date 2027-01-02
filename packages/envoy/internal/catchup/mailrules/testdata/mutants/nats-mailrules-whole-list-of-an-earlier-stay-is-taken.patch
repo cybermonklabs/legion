@@ -1,0 +1,15 @@
+# nats-mailrules-whole-list-of-an-earlier-stay-is-taken: a whole list that was made before the session's newest move is stored after it.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListOfAnEarlierStayIsNotTaken/made_for_an_earlier_stay
+# must fail: TestAWholeListOfAnEarlierStayIsNotTaken/made_before_the_first_move
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -144,7 +144,7 @@
+ 		if current != nil && !current.BeforeMove && !f.FirstAfterMove {
+ 			cameBy = current.CameBy
+ 		}
+-		if !r.Whole || r.LastWrite != f.LastWrite || r.CameBy != cameBy {
++		if !r.Whole || r.LastWrite != f.LastWrite {
+ 			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
+ 		}
+ 		current = nil

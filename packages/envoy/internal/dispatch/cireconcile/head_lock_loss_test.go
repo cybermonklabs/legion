@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cireconcile
 
 import (
@@ -60,21 +62,20 @@ func (l *headLockCut) reached(cut connectionCut, subject string) {
 
 func (l *headLockCut) arm(cut connectionCut, pull fakePull) {
 	armed := false
-	l.h.reconciler.hooks = &passHooks{headLocked: func(_ string, _ int, sha string) {
+	setAfterHeadLocked(l.h.t, l.h.reconciler, func(_ string, _ int, sha string) {
 		if sha != pull.sha || armed {
 			return
 		}
 		armed = true
 		l.reached(cut, recordReadOf(pull))
-	}}
+	})
 }
 
 const (
 	workflowRunsWrite = "the workflow runs"
-	checkRunsWrite    = "the check runs"
-	suiteWrite        = "a check suite"
-	statusWrite       = "a commit status"
-	answerWrite       = "the verify answer"
+	checkRunsWrite    = "the check runs and suites"
+	evidenceWrite     = "the commit statuses"
+	verifyAnswerWrite = "the verify answer"
 )
 
 type cutWriter struct {
@@ -115,23 +116,18 @@ func (w *cutWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHea
 	return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites)
 }
 
-func (w *cutWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
+func (w *cutWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
 	w.wrote(head.SHA, checkRunsWrite)
-	return w.Writer.RecordHeadRuns(ctx, head, runs)
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
-func (w *cutWriter) RecordSuite(ctx context.Context, suite contracts.CIObservation) (bool, error) {
-	w.wrote(suite.SHA, suiteWrite)
-	return w.Writer.RecordSuite(ctx, suite)
-}
-
-func (w *cutWriter) RecordStatus(ctx context.Context, status contracts.StatusObservation) (bool, error) {
-	w.wrote(status.SHA, statusWrite)
-	return w.Writer.RecordStatus(ctx, status)
+func (w *cutWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+	w.wrote(head.SHA, evidenceWrite)
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
 }
 
 func (w *cutWriter) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	w.wrote(head.SHA, answerWrite)
+	w.wrote(head.SHA, verifyAnswerWrite)
 	return w.Writer.MarkVerified(ctx, head, revision, stream)
 }
 
@@ -218,7 +214,7 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 					leases, probe := l.leases(t)
 					h.startListener()
 					h.besideAListenerThatMarksRecords()
-					instance := registerProcess(t, h.pool, 0)
+					instance := registerProcess(t, h.pool)
 					h.reconciler.Instance = func() string { return instance }
 					h.listHeads(pull)
 					pushed := fakePull{number: pull.number, sha: row.after}
@@ -234,7 +230,7 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 
 					l.cut(t)
 					l.endedInTheOutage(t, passed, probe, Lease)
-					if passes := recent(t, h.pool); len(passes) != 1 || passes[0].State != outcomeCancelled {
+					if passes := passRows(t, h.pool); len(passes) != 1 || passes[0].outcome != outcomeCancelled {
 						t.Fatalf("the rows of the passes are %+v, want one that reads %q: the write that met its connection down cut the pass short", passes, outcomeCancelled)
 					}
 					for key, wait := range h.reconciler.headWaits {
@@ -277,8 +273,7 @@ func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 		{at: workflowRunsWrite, cut: refused, writes: []string{workflowRunsWrite}},
 		{at: workflowRunsWrite, cut: lost, writes: []string{workflowRunsWrite}},
 		{at: checkRunsWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite}},
-		{at: suiteWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite}},
-		{at: statusWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite, suiteWrite, statusWrite}},
+		{at: evidenceWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, evidenceWrite}},
 	} {
 		t.Run(row.at+", "+row.cut.name, func(t *testing.T) {
 			t.Parallel()
@@ -388,7 +383,7 @@ func TestAVerifyAnswerWhoseRecordWriteLostItsConnectionEndsThePassAndFreesItsLea
 		seen        map[string][]string
 	}{
 		{at: checkRunsWrite, subject: recordReadOf(pull)},
-		{at: answerWrite, subject: "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket, seen: map[string][]string{"900": {"1", "2"}}},
+		{at: verifyAnswerWrite, subject: "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket, seen: map[string][]string{"900": {"1", "2"}}},
 	} {
 		t.Run(row.at, func(t *testing.T) {
 			t.Parallel()

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,6 +218,7 @@ func assertNatsGoHeartbeatBound(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
+	t.Parallel()
 	assertNatsGoHeartbeatBound(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -237,7 +239,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 		repaired.Store(true)
 		return clock.Now()
 	}
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	var seen []testnats.ConsumerCreate
 	takeCreates := func() int {
@@ -340,6 +342,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 var stalledRequestSHA = strings.Repeat("a", 40)
 
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
@@ -348,7 +351,7 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := newVerifyWatch(t)
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	timedOut := listWhileStalled(t, requests, dispatchWriter(t, relayed).store.kv(), waits)
 	clock.advance(timedOut.d)

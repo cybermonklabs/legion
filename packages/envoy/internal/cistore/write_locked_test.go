@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -25,7 +27,7 @@ func TestAWriteUnderACallersLockAnswersWhileAReconnectsHandshakeIsHeld(t *testin
 			return err
 		}},
 		{"the check runs", func(ctx context.Context, w *Writer, _ int64) error {
-			_, err := w.RecordHeadRuns(ctx, ciHead, []contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
+			_, err := w.RecordHeadRuns(ctx, ciHead, HeadListing{Runs: []contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")}})
 			return err
 		}},
 		{"the verify answer", func(ctx context.Context, w *Writer, stream int64) error {
@@ -77,7 +79,7 @@ func TestAWholeListingUnderACallersLockAnswersTheLossOfItsReadOfOtherSpellings(t
 	t.Cleanup(cancel)
 	requireLost(t, "a whole listing whose read of the head's other spellings the drop lost", r.lose(t, "$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket, func() error {
 		_, err := w.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
+			HeadListing{Runs: []contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")}})
 		return err
 	}))
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" {

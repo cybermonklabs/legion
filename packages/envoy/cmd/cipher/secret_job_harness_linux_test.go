@@ -319,7 +319,7 @@ func (c *labelCheck) Write(p []byte) (int, error) {
 //nolint:paralleltest // it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 func TestPromptJobHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_JOB_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_JOB_HELPER is unset: the parent sets it when it starts this child")
 	}
 	if os.Getenv("AGENT_SECRETS_JOB_PROBE") != "" {
 		tio, err := unix.IoctlGetTermios(0, unix.TCGETS)
@@ -532,15 +532,6 @@ func (s *promptShell) allInputRead() {
 			s.t.Fatalf("the prompt left %d bytes unread", queued)
 		}
 	}
-}
-
-func processState(t *testing.T, pid int) string {
-	t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+2:]))[0]
 }
 
 func catches(t *testing.T, pid int, sig syscall.Signal) bool {

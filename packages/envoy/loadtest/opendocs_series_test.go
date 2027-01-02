@@ -372,7 +372,6 @@ func TestOpenDocsSeriesCountsBothCounts(t *testing.T) {
 		`resource.labels.namespace_name="loadtest"`,
 		`resource.labels.container_name="envoy-dispatch"`,
 		`labels."k8s-pod/dispatch-loadtest/run"="run-1"`,
-		`textPayload:"route=/ws/doc/{room}"`,
 		`timestamp>="2026-11-30T23:11:00Z"`,
 		`timestamp<"2026-11-30T23:16:45Z"`,
 	} {
@@ -565,31 +564,50 @@ func TestOpenDocsSeriesMarksAnEndFromTheSnapshots(t *testing.T) {
 	pprof := func(restarts int, reason string) string {
 		return line("pprof", "dispatch-pod-a", "pprof", restarts, reason)
 	}
+	b := func(restarts int, reason string) string {
+		return line("dispatch", "dispatch-pod-b", "envoy-dispatch", restarts, reason)
+	}
+	replaced := func() []string {
+		return append(podA(-13, 22), openDocsSeriesTestSamples("dispatch-pod-b", sec(32), sec(57), openDocsSeriesTestGiB, "34359738368")...)
+	}
 	for _, c := range []struct {
 		name          string
 		before, after []string
 		samples       []string
 		want          map[string]string
+		rolled        []string
 	}{
-		{"restartCount rose", []string{a(0, "-"), pprof(0, "-")}, []string{a(1, "Error"), pprof(0, "-")},
-			podA(-13, 57), map[string]string{"dispatch-pod-a": "restart"}},
-		{"restartCount rose, lastState.terminated.reason OOMKilled", []string{a(0, "-"), pprof(0, "-")}, []string{a(1, "OOMKilled"), pprof(0, "-")},
-			podA(-13, 57), map[string]string{"dispatch-pod-a": "oom_killed"}},
-		{"OOMKilled before the run, restartCount unchanged", []string{a(2, "OOMKilled")}, []string{a(2, "OOMKilled")},
-			podA(-13, 57), map[string]string{"dispatch-pod-a": "running"}},
-		{"the pod's pprof container restarted", []string{a(0, "-"), pprof(0, "-")}, []string{a(0, "-"), pprof(3, "OOMKilled")},
-			podA(-13, 57), map[string]string{"dispatch-pod-a": "running"}},
-		{"the pod replaced", []string{a(0, "-")}, []string{line("dispatch", "dispatch-pod-b", "envoy-dispatch", 0, "-")},
-			append(podA(-13, 57), openDocsSeriesTestSamples("dispatch-pod-b", sec(52), sec(57), openDocsSeriesTestGiB, "34359738368")...),
-			map[string]string{"dispatch-pod-a": "gone", "dispatch-pod-b": "running"}},
-		{"samples stop 33 s before the end, no snapshots", nil, nil,
-			podA(-13, 27), map[string]string{"dispatch-pod-a": "gone"}},
-		{"samples stop 30 s before the end, no snapshots", nil, nil,
-			podA(-10, 30), map[string]string{"dispatch-pod-a": "running"}},
-		{"samples stop 33 s before the end, snapshots unchanged", []string{a(0, "-")}, []string{a(0, "-")},
-			podA(-13, 27), map[string]string{"dispatch-pod-a": "gone"}},
-		{"nothing changed", []string{a(0, "-"), pprof(0, "-")}, []string{a(0, "-"), pprof(0, "-")},
-			podA(-13, 57), map[string]string{"dispatch-pod-a": "running"}},
+		{name: "restartCount rose", before: []string{a(0, "-"), pprof(0, "-")}, after: []string{a(1, "Error"), pprof(0, "-")},
+			samples: podA(-13, 57), want: map[string]string{"dispatch-pod-a": "restart"}},
+		{name: "restartCount rose, lastState.terminated.reason OOMKilled", before: []string{a(0, "-"), pprof(0, "-")}, after: []string{a(1, "OOMKilled"), pprof(0, "-")},
+			samples: podA(-13, 57), want: map[string]string{"dispatch-pod-a": "oom_killed"}},
+		{name: "OOMKilled before the run, restartCount unchanged", before: []string{a(2, "OOMKilled")}, after: []string{a(2, "OOMKilled")},
+			samples: podA(-13, 57), want: map[string]string{"dispatch-pod-a": "running"}},
+		{name: "the pod's pprof container restarted", before: []string{a(0, "-"), pprof(0, "-")}, after: []string{a(0, "-"), pprof(3, "OOMKilled")},
+			samples: podA(-13, 57), want: map[string]string{"dispatch-pod-a": "running"}},
+		{name: "the pod replaced", before: []string{a(0, "-")}, after: []string{b(0, "-")},
+			samples: append(podA(-13, 57), openDocsSeriesTestSamples("dispatch-pod-b", sec(52), sec(57), openDocsSeriesTestGiB, "34359738368")...),
+			want:    map[string]string{"dispatch-pod-a": "gone", "dispatch-pod-b": "running"}},
+		{name: "a roll replaced the pod", before: []string{a(1, "Error"), pprof(0, "-")}, after: []string{b(0, "-")},
+			samples: replaced(), rolled: []string{a(1, "Error"), pprof(0, "-")},
+			want: map[string]string{"dispatch-pod-a": "rollout", "dispatch-pod-b": "running"}},
+		{name: "the pod restarted before the roll replaced it", before: []string{a(0, "-")}, after: []string{b(0, "-")},
+			samples: replaced(), rolled: []string{a(1, "OOMKilled")},
+			want: map[string]string{"dispatch-pod-a": "oom_killed", "dispatch-pod-b": "running"}},
+		{name: "a roll replaced another pod", before: []string{a(0, "-")}, after: []string{b(0, "-")},
+			samples: replaced(), rolled: []string{line("dispatch", "dispatch-pod-c", "envoy-dispatch", 0, "-")},
+			want: map[string]string{"dispatch-pod-a": "gone", "dispatch-pod-b": "running"}},
+		{name: "a second roll replaced the pod of the first", before: []string{line("dispatch", "dispatch-pod-c", "envoy-dispatch", 0, "-")}, after: []string{b(0, "-")},
+			samples: replaced(), rolled: []string{line("dispatch", "dispatch-pod-c", "envoy-dispatch", 0, "-"), a(0, "-")},
+			want: map[string]string{"dispatch-pod-a": "rollout", "dispatch-pod-b": "running", "dispatch-pod-c": "rollout"}},
+		{name: "samples stop 33 s before the end, no snapshots",
+			samples: podA(-13, 27), want: map[string]string{"dispatch-pod-a": "gone"}},
+		{name: "samples stop 30 s before the end, no snapshots",
+			samples: podA(-10, 30), want: map[string]string{"dispatch-pod-a": "running"}},
+		{name: "samples stop 33 s before the end, snapshots unchanged", before: []string{a(0, "-")}, after: []string{a(0, "-")},
+			samples: podA(-13, 27), want: map[string]string{"dispatch-pod-a": "gone"}},
+		{name: "nothing changed", before: []string{a(0, "-"), pprof(0, "-")}, after: []string{a(0, "-"), pprof(0, "-")},
+			samples: podA(-13, 57), want: map[string]string{"dispatch-pod-a": "running"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, sec(60), 1), c.samples)
@@ -599,6 +617,9 @@ func TestOpenDocsSeriesMarksAnEndFromTheSnapshots(t *testing.T) {
 				args = append(args,
 					"-snapshot-before", openDocsSeriesTestFile(t, dir, "containers-before.tsv", c.before),
 					"-snapshot-after", openDocsSeriesTestFile(t, dir, "containers-after.tsv", c.after))
+				if c.rolled != nil {
+					args = append(args, "-snapshot-rolled", openDocsSeriesTestFile(t, dir, "containers-rolled.tsv", c.rolled))
+				}
 			}
 			series := openDocsSeriesTestRun(t, args...).mustSeries(t)
 			got := map[string]string{}
@@ -607,6 +628,108 @@ func TestOpenDocsSeriesMarksAnEndFromTheSnapshots(t *testing.T) {
 			}
 			if !maps.Equal(got, c.want) {
 				t.Errorf("ends %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestOpenDocsJudgePassesOnlyAReplacedPodThatARollNames(t *testing.T) {
+	s := openDocsSeriesTestStart
+	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }
+	const podA, podB = "dispatch\tdispatch-pod-a\tenvoy-dispatch\t0\t-", "dispatch\tdispatch-pod-b\tenvoy-dispatch\t0\t-"
+	samples := append(
+		openDocsSeriesTestSamples("dispatch-pod-a", sec(-13), sec(22), openDocsSeriesTestGiB, "34359738368"),
+		openDocsSeriesTestSamples("dispatch-pod-b", sec(32), sec(57), openDocsSeriesTestGiB, "34359738368")...)
+	for _, c := range []struct {
+		name, rolled string
+		state        string
+		ended        float64
+	}{
+		{"the roll names it", podA, "pass", 0},
+		{"the roll names another pod", podB, "fail", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, sec(60), 1), samples)
+			series := openDocsSeriesTestRun(t, append(args,
+				"-lines", openDocsSeriesTestExtract(t, openDocsSeriesTestLine("doc-0", "opendocs-0-0", sec(-1), sec(61))),
+				"-snapshot-before", openDocsSeriesTestFile(t, dir, "containers-before.tsv", []string{podA}),
+				"-snapshot-after", openDocsSeriesTestFile(t, dir, "containers-after.tsv", []string{podB}),
+				"-snapshot-rolled", openDocsSeriesTestFile(t, dir, "containers-rolled.tsv", []string{c.rolled}))...)
+			series.mustSeries(t)
+			path := filepath.Join(dir, "series.json")
+			if err := os.WriteFile(path, series.raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout bytes.Buffer
+			judged := openDocsJudgeRunWith([]string{"-series", path, "-out", dir}, &stdout)
+			var report openDocsJudgeReport
+			if err := readJSONFile(filepath.Join(dir, "open-docs-judge.json"), &report); err != nil {
+				t.Fatalf("read the judge's measures: %v (the judge: %v)", err, judged)
+			}
+			i := slices.IndexFunc(report.Clauses, func(m openDocsJudgeMeasure) bool { return m.ID == "open_docs.processes.ended" })
+			if i < 0 {
+				t.Fatalf("the judge measured no process ends:\n%s", stdout.String())
+			}
+			if m := report.Clauses[i]; m.State != c.state || m.Value == nil || *m.Value != c.ended {
+				t.Errorf("process ends: %+v, want state %s with %v ended\n%s", m, c.state, c.ended, stdout.String())
+			}
+		})
+	}
+}
+
+func TestOpenDocsMarkerJudgeReportsRollDipsAndKeepsOtherFailures(t *testing.T) {
+	at := func(n int) string { return openDocsSeriesTestAt(time.Duration(n) * time.Second) }
+	for _, tc := range []struct {
+		name    string
+		markers bool
+		missing bool
+		memory  int64
+		want    string
+	}{
+		{name: "a marker roll's document dip", markers: true, memory: 100},
+		{name: "an ordinary run's document dip", memory: 100, want: "documents"},
+		{name: "a marker run with a missing reading", markers: true, missing: true, memory: 100, want: "documents"},
+		{name: "a marker run above the memory limit", markers: true, memory: 800, want: "memory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			series := openDocsSeries{
+				Schema: 1, Kind: "run", Target: 100,
+				CadenceS: openDocsSeriesCadence{Memory: 15, Documents: 15},
+				Measured: openDocsSeriesWindow{From: at(15), To: at(45)},
+				Drive:    &openDocsSeriesDrive{Started: at(0), WarmupS: 15, Markers: tc.markers},
+				Documents: []openDocsDocumentReading{
+					{At: at(0), All: 100}, {At: at(15), All: 100}, {At: at(30), All: 70}, {At: at(45), All: 100},
+				},
+				Processes: []openDocsProcessSeries{{Name: "pod", Ended: "running", Readings: []openDocsMemoryReading{
+					{At: at(15), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+					{At: at(30), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+					{At: at(45), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+				}}},
+			}
+			if tc.missing {
+				series.Documents = slices.Delete(series.Documents, 2, 3)
+			}
+			path := filepath.Join(dir, "series.json")
+			writeFixtureJSON(t, path, series)
+			err := openDocsJudgeRunWith([]string{"-series", path, "-count", "all", "-out", dir}, &bytes.Buffer{})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("judge %v, want failure %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report openDocsJudgeReport
+			if err := readJSONFile(filepath.Join(dir, "open-docs-judge.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(report.Clauses, func(m openDocsJudgeMeasure) bool { return m.ID == "open_docs.documents.min_share" })
+			if i < 0 || report.Clauses[i].Value == nil || *report.Clauses[i].Value != 0.7 || report.Clauses[i].State != "not_judged" {
+				t.Fatalf("the marker run's document share was not retained as a reading: %+v", report.Clauses)
 			}
 		})
 	}

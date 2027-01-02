@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -198,7 +196,7 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 			commit := rulesCommitEvent(0x10 + index)
 			server.github.setMain(commit, malformed.text)
 			server.sync(t, "RRI", commit)
-			refused := server.process.logLines(`msg="dispatch: refused the CI checks map"`, "repo="+rulesRepoEvent, "commit="+commit)
+			refused := server.process.linesMatching(logLine("dispatch: refused the CI checks map", "repo", rulesRepoEvent, "commit", commit))
 			t.Logf("the process's lines of the refusal: %q", refused)
 			if len(refused) != 1 {
 				t.Errorf("the process logged %d lines refusing the CI checks map of %s at %s, want 1", len(refused), rulesRepoEvent, commit)
@@ -265,6 +263,13 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 			held <- ended{run, err}
 		}()
 		testwait.Receive(t, "the first sync's read of the blob of "+staleCommit, hold.reached)
+		expired, err := server.database.Pool.Exec(testwait.Context(t), `
+			update architecture_sources set read_claim_until = clock_timestamp()
+			where project_key = 'RRI' and repo = $1 and read_claim_until > clock_timestamp()
+		`, rulesRepoEvent)
+		if err != nil || expired.RowsAffected() != 1 {
+			t.Fatalf("expire the held sync's claim before the second sync: %v, %d rows", err, expired.RowsAffected())
+		}
 		server.github.setMain(freshCommit, fresh)
 		run := server.dispatchAt(t, second, "architecture-sync", "--project", "RRI")
 		if want := fmt.Sprintf("Synced RRI architecture from %s@main: commit %s", rulesRepoEvent, freshCommit); run.code != 0 || !strings.Contains(run.stdout, want) {
@@ -298,8 +303,8 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 	})
 
 	retiredLines := func() int {
-		return len(server.process.logLines(`msg="dispatch: retired the CI checks map no source on its default branch refreshes"`,
-			"repo="+rulesRepoEvent, "default_branch=main"))
+		return len(server.process.linesMatching(logLine("dispatch: retired the CI checks map no source on its default branch refreshes",
+			"repo", rulesRepoEvent, "default_branch", "main")))
 	}
 	t.Run("once the source of main is disabled, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
@@ -319,7 +324,7 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 
 	t.Run("once no source imports main, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
-		server.process.call(t, http.MethodDelete, "/api/v1/projects/RRI/architecture-sources/"+rulesRepoEvent, "", http.StatusNoContent)
+		server.process.call(t, http.MethodDelete, "/api/v2/projects/RRI/architecture-sources/"+rulesRepoEvent, "", http.StatusNoContent)
 		server.syncRepo(t, "RRR", rulesRepoEvent, "release", releaseCommit)
 		server.requireMap(t, stored, rulesStoredVersionEvent{blob: "(no version)"})
 		if retired := retiredLines() - before; retired != 1 {

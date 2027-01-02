@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -136,7 +137,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			return runtime.GitIdentity{Name: string(app)}, nil
 		}}
 	custom := planRoleOn(selected, record.PlanRole{Role: "builder", Type: "implementation", Model: "omp-example", Prompt: "Build the task."})
-	s, err := openSupervision(ctx, cfg, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: selected, Title: "Fresh issue", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "m", HandedOver: true, LastSeq: 2},
 		{Key: operatorTree, Title: "Existing operator tree", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "n", HandedOver: true, LastSeq: 3},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 	if got := readIssue(t, pool, selected); got.Key != selected || got.Generation != 1 {
 		t.Fatalf("first Legion admission: %+v", got)
 	}
@@ -249,7 +250,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		changed.CodexIssues = []string{legacy}
 		p.stream = "unix://" + filepath.Join(cfg.StateDir, "removed-key.sock")
 		p.release = &projectRelease{}
-		reopened, err := openSupervision(ctx, changed, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,20 +376,18 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			}
 			before := machine.Claim()
 			launches := len(launchesSince(r.rt, owner.Token, 0))
-			_ = machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-				Locator: *before.Locator, Kind: runtime.Gone, At: time.Now(),
-			}})
-			testwait.Returns(t, "the lost root architect's failure to settle", machine.Wait)
+			const refused = "session name not its own"
+			_ = machine.Handle(ctx, supervise.SessionConflict{Claim: owner.Token, Reason: refused})
+			testwait.Returns(t, "the root architect's failure to settle", machine.Wait)
 			failed, found, err := r.st.ClaimOfProject(ctx, owner.Project, owner.Token)
-			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied ||
-				failed.Budgets.LaunchFailures != 1 || failed.LastDeathCause != "gone" || failed.Failure != "launch failures ran out" ||
-				failed.Session != before.Session || failed.SessionFile != before.SessionFile {
-				t.Fatalf("lost architect: found=%t, error=%v, state=%s, cause=%s, launch failures=%d, death=%q, failure=%q, same session=%t",
-					found, err, failed.State, failed.FailureCause, failed.Budgets.LaunchFailures, failed.LastDeathCause, failed.Failure,
+			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+				failed.Failure != refused || failed.Session != before.Session || failed.SessionFile != before.SessionFile {
+				t.Fatalf("failed architect: found=%t, error=%v, state=%s, cause=%s, failure=%q, same session=%t",
+					found, err, failed.State, failed.FailureCause, failed.Failure,
 					failed.Session == before.Session && failed.SessionFile == before.SessionFile)
 			}
 			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
-				t.Fatalf("the lost architect made %d more launches after spending its budget, want none", got-launches)
+				t.Fatalf("the failed architect made %d more launches, want none", got-launches)
 			}
 			r.drainFailedOwnerPrerequisite(t, owner, "worker-died")
 			r.notices.mu.Lock()
@@ -526,35 +525,65 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 	}
 }
 
+func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
+	t.Helper()
+	if r.records == nil {
+		t.Fatal("the rig's daemon handed over no workflow records")
+	}
+	return r.records
+}
+
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
-	records := record.NewStore()
-	repo := readIssue(t, pool, c.Issue).Repo
+	pool.UseProject(c.Project)
+	records := r.daemonRecords(t)
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const number, head = 86, "code"
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	cfg := engineConfig(r.daemon.cfg, "", nil)
+	cfg.Repositories = servedRepositories{scopedTaskRepository: "main", scopedOwnerCorrectedRepo: "main"}
+	engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
+	place, ok := record.PlaceOn(phase.Order, phase.Accepting)
+	if !ok {
+		t.Fatal("the retained workflow has no acceptance step")
+	}
+
+	// The fixture starts with a settled review and pull mirror. The retained core
+	// door creates the acceptance run and its notice for the live outbox to deliver.
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), pool, "accept the scoped review", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(ctx, tx, c.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Phase != phase.Reviewing {
+			return fmt.Errorf("issue before the approved review = %+v, want reviewing", issue)
+		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
-			Issue: c.Issue, Repo: repo, Number: number, Branch: claim.IssueBranch(c.Issue),
-			HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: 1, Snapshot: "settled",
-			CheckRuns: []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
+			Issue: c.Issue, Repo: issue.Repo, Number: number, Branch: claim.IssueBranch(c.Issue), Base: issue.DefaultBranch,
+			HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: int64(issue.Generation), Snapshot: "settled",
+			CheckRuns:    []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: time.Now(),
 		}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: c.Issue, Role: claim.RoleReviewer, Claim: reviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: head}})
+		approved := record.PhaseRow{Issue: c.Issue, Role: claim.RoleReviewer, Claim: reviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: head}}
+		if err := records.PutPhase(ctx, tx, approved); err != nil {
+			return err
+		}
+		started, err := engine.EnterStep(ctx, tx, *issue, "default", place, phase.Accepting, approved, false, "", record.ObligationRef{}, 0, time.Time{})
+		if err != nil {
+			return err
+		}
+		if !started {
+			return fmt.Errorf("the approved review of %s did not start acceptance", c.Issue)
+		}
+		return engine.SettleFact(ctx, tx)
 	}); err != nil {
-		t.Fatalf("record the approved pull request whose merge state is still unknown: %v", err)
-	}
-	result, err := r.apply(t.Context(), "github", "read-clean-merge-state", intake.PullRequestMergeability{
-		Repo: repo, Number: number, Base: "main", HeadSHA: head,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
-	})
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("apply the clean merge state: %+v, %v", result.Refusal, err)
+		t.Fatalf("enter acceptance for the approved clean pull request: %v", err)
 	}
 	if issue := readIssue(t, pool, c.Issue); issue == nil || issue.Phase != phase.Accepting {
 		t.Fatalf("the approved issue after the clean merge state = %+v, want accepting", issue)
@@ -854,7 +883,7 @@ func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Cl
 func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	ctx := t.Context()
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	cfg := r.daemon.cfg
 	engine := workflow.New(records, workflow.Config{Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -1192,6 +1221,7 @@ type scopedCodexTaskRig struct {
 	logs              *syncBuffer
 	notices           *noticeListener
 	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	records           record.Store
 	supervisor        *supervisor
 }
 
@@ -1304,6 +1334,10 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			c.State, c.Locator, c.WorkingRepository = supervise.StateQueued, nil, nil
 		}
 		c.SessionRun.Backend = runtime.BackendOmp
+		if ownerNotice && key == target {
+			c.LaunchProfile = runtime.RebuiltRoleProfile
+			c.SessionRun.Profile = c.LaunchProfile
+		}
 		if key == selected && role == claim.RoleImplementer {
 			c.SessionRun.Backend = runtime.BackendCodex
 			c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
@@ -1317,7 +1351,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		}
 		if key == selected {
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(cfg.Project), key)
+				_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(cfg.Project), key)
 				return err
 			}); err != nil {
 				t.Fatalf("record the selected issue's first admission: %v", err)
@@ -1331,6 +1365,13 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			seedWorkflowTreeIn(t, st, project, issue)
 		} else {
 			seedWorkflowTreeIn(t, st, project, issue, c)
+			if c.LaunchProfile != "" {
+				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().KeepLaunch(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, c.LaunchProfile)
+				}); err != nil {
+					t.Fatalf("record the retained owner's launch: %v", err)
+				}
+			}
 		}
 		if role == claim.RoleImplementer {
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1411,6 +1452,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.supervisor = sup
 		r.apply = apply
 	}
+	o.workflowRecords = func(records record.Store) { r.records = records }
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
 }
@@ -1453,4 +1495,13 @@ func testScopedCodexResumeTask(t *testing.T, role claim.Role, at phase.Phase, ru
 	if got := strings.Count(r.logs.String(), `"rule":"`+rule+`"`); got != len(r.claims) {
 		t.Errorf("claims/task logged %d %s answers, want %d", got, rule, len(r.claims))
 	}
+}
+
+func liveClaimsOf(t *testing.T, st *store.Store, project string) []supervise.Claim {
+	t.Helper()
+	claims, err := st.LiveClaims(t.Context(), project)
+	if err != nil {
+		t.Fatalf("read the live claims: %v", err)
+	}
+	return claims
 }

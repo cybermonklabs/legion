@@ -1,0 +1,17 @@
+# nats-stores-message-takes-the-first-answer: a read of a message takes the first answer, also from a server that knows no leader.
+# package: ./internal/catchup/stores/
+# must fail: TestARecordIsReadBesideAPlayedServerThatKnowsNoLeader/the_message_of_the_other_server_comes_first_at_every_other_asking
+# must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
+--- a/packages/envoy/internal/catchup/stores/store.go
++++ b/packages/envoy/internal/catchup/stores/store.go
+@@ -59,9 +59,7 @@
+ 		return s.askIndex(ctx, conn, stream, subject, data)
+ 	}
+ 	return Request(ctx, conn, s.places, s.kind, func() (*nats.Msg, error) {
+-		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+-			return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+-		})
++		return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+ 	})
+ }
+ 

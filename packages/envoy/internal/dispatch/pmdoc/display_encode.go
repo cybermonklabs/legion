@@ -1,6 +1,7 @@
 package pmdoc
 
 func (n *Node) toDisplayJSON() *jsonNode {
+	countDisplayNode()
 	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, true)), Text: n.Text}
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))

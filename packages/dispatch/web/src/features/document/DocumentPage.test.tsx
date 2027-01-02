@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, GraphEdge, Subscriber, Version } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -10,19 +11,21 @@ import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { openList, pickNamed, rows } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerVersionReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
+import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
+import { AgentFilePage } from "./AgentFilePage";
 import { DocumentPage } from "./DocumentPage";
 
 beforeAll(async () => {
@@ -65,14 +68,17 @@ const artifact: Artifact = {
   ],
 };
 
-function renderDocumentPage(beside: ReactNode = null) {
+function renderDocumentPage(
+  beside: ReactNode = null,
+  address = "/projects/CORE/documents/design-notes"
+) {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/documents/design-notes"]}>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <MarginProvider>
@@ -81,6 +87,7 @@ function renderDocumentPage(beside: ReactNode = null) {
             <main>
               <Routes>
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+                <Route element={<AgentFilePage />} path="/agents/:sessionId/artifacts/:slug" />
               </Routes>
             </main>
           </MarginProvider>
@@ -93,8 +100,10 @@ function renderDocumentPage(beside: ReactNode = null) {
 
 test("renders the header, the document, versions, and Referenced by for an unlinked document", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -166,8 +175,10 @@ test("renders the header, the document, versions, and Referenced by for an unlin
 
 test("Referenced by leaves out an edge whose kind or node kind the page does not render", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -254,8 +265,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
       "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet",
   });
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -263,7 +276,39 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     token: "sha256:design-notes",
   });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([deleted]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_project, query) => {
+      const offset = query.offset ?? 0;
+      const { versions, ...row } = deleted;
+      const filler = Array.from({ length: 200 }, (_, index) => ({
+        ...row,
+        id: `other-${index}`,
+        slug: `other-${index}`,
+        name: `Other ${index}`,
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
+        version_count: 0,
+        unsettled: null,
+      }));
+      return {
+        items: [
+          ...filler,
+          {
+            ...row,
+            latest_version: 1,
+            latest_version_at: deleted.created_at,
+            latest_version_size: null,
+            version_count: versions?.length ?? 0,
+            unsettled: null,
+          },
+        ].slice(offset, offset + 200),
+        limit: 200,
+        offset,
+        total: 201,
+      };
+    }
+  );
   const live = renderDocumentPage();
 
   try {
@@ -277,10 +322,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const marked = renderDocumentPage();
   try {
     const page = await screen.findByTestId("deleted-document");
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", {
-      include_deleted: true,
-      unlinked: true,
-    });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 199 }],
+    ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
@@ -296,10 +341,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   }
 });
 
-test("shows Subscribed agents and unsubscribes after confirming the dialog", async () => {
+test("shows Subscribed agents and requests an unsubscribe after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -317,11 +362,14 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
     },
   ];
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockImplementation(
-    async () => currentSubscribers
+    async () => ({ rows: currentSubscribers })
   );
   const unsubscribeArtifactSession = spyOn(api, "unsubscribeArtifactSession").mockImplementation(
     async () => {
-      currentSubscribers = [];
+      currentSubscribers = currentSubscribers.map((row) => ({
+        ...row,
+        unsubscribe_requested: true,
+      }));
     }
   );
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
@@ -362,7 +410,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
     await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent(
-      "Unsubscribe Planner (live) from CORE/design-notes? They will be told."
+      "Unsubscribe Planner (live) from CORE/design-notes? The agent's program ends the subscription when it gets your request, and tells the agent."
     );
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
@@ -373,9 +421,8 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
         keyedAttempt
       )
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
-    );
+    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
+    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
     unsubscribeArtifactSession.mockRestore();
@@ -398,12 +445,12 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
       topics: [],
     },
   ];
-  const getSubscribers = spyOn(api, "getArtifactSubscribers").mockImplementation(async () => [
-    ...subscribers,
-  ]);
+  const getSubscribers = spyOn(api, "getArtifactSubscribers").mockImplementation(async () => ({
+    rows: [...subscribers],
+  }));
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
@@ -449,10 +496,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     await userOnFakeClock().click(page.confirm);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();
@@ -460,25 +504,9 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
-  const page = await unsubscribing(async (subscribers) => {
-    subscribers.splice(0);
-    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
-  });
-  try {
-    await userEvent.setup().click(page.confirm);
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
-    );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  } finally {
-    page.restore();
-  }
-});
-
 test("Unsubscribe hands the focus on once its write lands", async () => {
   const saved = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<Subscriber[]>();
+  const read = Promise.withResolvers<SubscriberList>();
   const stopFixup = emulateChromiumFocusFixup();
   const page = await unsubscribing(() => saved.promise);
   const readsBefore = page.getSubscribers.mock.calls.length;
@@ -493,7 +521,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     await afterFrameAndTasks();
     const drawing = holdNotifications();
     try {
-      await act(async () => read.resolve([]));
+      await act(async () => read.resolve({ rows: [] }));
     } finally {
       drawing.tell();
     }
@@ -503,31 +531,40 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   } finally {
     await act(async () => {
       saved.resolve();
-      read.resolve([]);
+      read.resolve({ rows: [] });
     });
     stopFixup();
     page.restore();
   }
 });
 
-test("an Unsubscribe that may have been made reads the subscribers again and hands the focus on once that read lands", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const page = await unsubscribing(async (subscribers) => {
-    subscribers.splice(0);
-    throw new SendStoppedError();
-  });
-  try {
-    act(() => page.confirm.focus());
-    await page.user.keyboard("{Enter}");
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
-    expect(page.opener).not.toBeInTheDocument();
-  } finally {
-    stopFixup();
-    page.restore();
+test.each([
+  ["that may have been made", new SendStoppedError()],
+  [
+    "of an agent that is not subscribed",
+    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" }),
+  ],
+])(
+  "an Unsubscribe %s reads the subscribers again and hands the focus on once that read lands",
+  async (_which, refusal) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const page = await unsubscribing(async (subscribers) => {
+      subscribers.splice(0);
+      throw refusal;
+    });
+    try {
+      act(() => page.confirm.focus());
+      await page.user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
+      expect(page.opener).not.toBeInTheDocument();
+    } finally {
+      stopFixup();
+      page.restore();
+    }
   }
-});
+);
 
 test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
   const stopFixup = emulateChromiumFocusFixup();
@@ -604,7 +641,7 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
     spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
       slug === releaseNotes.slug ? releaseNotes : artifact
     ),
-    spyOn(api, "getArtifact").mockImplementation(async (id) =>
+    spyOn(api, "getArtifactWithVersions").mockImplementation(async (id) =>
       id === releaseNotes.id ? releaseNotes : artifact
     ),
     spyOn(api, "getArtifactText").mockResolvedValue({
@@ -613,16 +650,18 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
       unsettled: false,
       token: "sha256:design-notes",
     }),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([
-      {
-        last_seen: 1,
-        live: true,
-        removable: true,
-        session_id: "0123456789abcdef",
-        title: "Planner (live)",
-        topics: [],
-      },
-    ]),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+      rows: [
+        {
+          last_seen: 1,
+          live: true,
+          removable: true,
+          session_id: "0123456789abcdef",
+          title: "Planner (live)",
+          topics: [],
+        },
+      ],
+    }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     unsubscribeArtifactSession,
   ];
@@ -636,7 +675,9 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await confirmUnsubscribe(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not unsubscribe this agent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not request the unsubscribe."
+    );
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await waitFor(() =>
@@ -666,8 +707,8 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const user = userEvent.setup();
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
@@ -680,6 +721,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const { queryClient, runtime, view } = renderDocumentPage();
   const opener = () =>
     within(screen.getByTestId("artifact-header")).getByRole<HTMLButtonElement>("button", {
+      hidden: true,
       name: /^(?:Name version|Naming…)$/,
     });
   try {
@@ -710,5 +752,420 @@ test("the header's Name version takes the focus back from its dialog cancelled w
     queryClient.clear();
     createArtifactVersion.mockRestore();
     for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+const day = (number: number) => `2026-09-${String(number).padStart(2, "0")}T00:00:00Z`;
+
+function savedVersion(number: number, fields: Partial<Version> = {}): Version {
+  return {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: day(number),
+    named: false,
+    number,
+    summary: null,
+    ...fields,
+  };
+}
+
+const agentFile: Artifact = {
+  ...artifact,
+  id: "file-1",
+  kind: "image",
+  name: "search-runs.png",
+  ref_key: "agent/search-runs-png",
+  session_id: "ses-1",
+  slug: "search-runs-png",
+  versions: [10, 20, 30].map((size, index) =>
+    savedVersion(index + 1, {
+      mime: "image/png",
+      sha256: `${index + 1}${"ab".repeat(31)}c`,
+      size,
+    })
+  ),
+};
+
+const AGENT_FILE = "/agents/ses-1/artifacts/search-runs-png";
+
+function agentFileReads() {
+  return [
+    spyOn(api, "getAgentArtifact").mockResolvedValue(agentFile),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+  ];
+}
+
+const inHeader = () => within(screen.getByTestId("artifact-header"));
+
+for (const { address, saved, shown } of [
+  { address: AGENT_FILE, saved: 2, shown: 2 },
+  { address: `${AGENT_FILE}?v=1`, saved: 3, shown: 1 },
+]) {
+  test(`an agent's file at ${address} shows version ${shown} of ${saved} with its facts, its download and its comparison at the top`, async () => {
+    const user = userEvent.setup();
+    const mocks = agentFileReads();
+    spyOn(api, "getAgentArtifact").mockResolvedValue({
+      ...agentFile,
+      versions: agentFile.versions?.slice(0, saved) ?? null,
+    });
+    const { queryClient, view } = renderDocumentPage(null, address);
+
+    try {
+      await screen.findByRole("img", { name: `search-runs.png version ${shown}` });
+      expect(inHeader().getByRole("heading", { name: "search-runs.png" })).toBeVisible();
+      expect(inHeader().getByText("Agent")).toBeVisible();
+      const header = screen.getByTestId("artifact-header").textContent;
+      expect(header).toContain(`${shown}0 B · Version ${shown} uploaded `);
+      expect(header).toContain(`SHA-256 ${shown}abababa…`);
+      expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
+        "href",
+        `/api/v2/artifacts/file-1/versions/${shown}?download=true`
+      );
+      expect(screen.queryByRole("heading", { name: "Versions" })).toBeNull();
+      expect(screen.getAllByRole("link", { name: /^Download/u })).toHaveLength(1);
+      expect(screen.getAllByRole("region", { name: "Referenced by" })).toHaveLength(1);
+      expect(document.title).toBe("search-runs.png · Dispatch");
+      await user.click(inHeader().getByRole("button", { name: "Copy the whole SHA-256" }));
+      expect(await navigator.clipboard.readText()).toBe(`${shown}${"ab".repeat(31)}c`);
+      await user.click(inHeader().getByRole("button", { name: "Compare" }));
+      const compared = screen.getByRole("region", { name: "Blob version comparison" }).textContent;
+      expect(compared).toContain("From · Version 1");
+      expect(compared).toContain(`To · Version ${saved}`);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  });
+}
+
+test("an agent's file compares two versions of which neither is the newest, and offers no live text", async () => {
+  const user = userEvent.setup();
+  const mocks = agentFileReads();
+  const { queryClient, view } = renderDocumentPage(null, AGENT_FILE);
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Compare" }));
+    expect(screen.queryByRole("img", { name: "search-runs.png version 3" })).toBeNull();
+    const from = await openList(user, "Compare search-runs.png from");
+    await user.click(within(from).getByRole("option", { name: /^Version 1,/u }));
+    const to = await openList(user, "Compare search-runs.png to");
+    expect(within(to).queryByRole("option", { name: "Current" })).toBeNull();
+    await user.click(within(to).getByRole("option", { name: /^Version 2,/u }));
+    const compared = screen.getByRole("region", { name: "Blob version comparison" }).textContent;
+    expect(compared).toContain("From · Version 110 BSHA-256 1ab");
+    expect(compared).toContain("To · Version 220 BSHA-256 2ab");
+
+    await user.click(screen.getByRole("button", { name: "Close comparison" }));
+    expect(screen.getByRole("img", { name: "search-runs.png version 3" })).toBeVisible();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("an agent's file the reader may not see, and an address no file can have, each lead back to the agents", async () => {
+  const getAgentArtifact = spyOn(api, "getAgentArtifact").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "not found" })
+  );
+
+  try {
+    for (const { address, heading } of [
+      { address: AGENT_FILE, heading: "Artifact not found" },
+      { address: `${AGENT_FILE}?v=newest`, heading: "Page not found" },
+    ]) {
+      const { queryClient, view } = renderDocumentPage(null, address);
+      await screen.findByRole("heading", { name: heading });
+      expect(screen.getByRole("link", { name: "Back to agents" })).toHaveAttribute(
+        "href",
+        "/agents"
+      );
+      view.unmount();
+      queryClient.clear();
+    }
+    expect(getAgentArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    getAgentArtifact.mockRestore();
+  }
+});
+
+const fourVersions: Artifact = {
+  ...artifact,
+  versions: [
+    savedVersion(1, { size: 11 }),
+    savedVersion(2, { named: true, size: 12, summary: "First draft" }),
+    savedVersion(3, { size: 13 }),
+    savedVersion(4, { sha256: "d0c", size: 14 }),
+  ],
+};
+
+const liveText = {
+  markdown: "Use Postgres\n",
+  version: 4,
+  unsettled: true,
+  token: "sha256:design-notes",
+};
+
+function documentReads() {
+  return [
+    spyOn(api, "getProjectArtifact").mockResolvedValue(fourVersions),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(fourVersions),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
+    spyOn(api, "getArtifactText").mockResolvedValue(liveText),
+    spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => ({
+      ...savedVersion(Number(number)),
+      markdown: number === 1 ? "Use SQLite\n" : "Use MySQL\n",
+    })),
+  ];
+}
+
+test("a project's document compares a version with its current text, and the editor's read of that text stays whole", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const header = screen.getByTestId("artifact-header");
+    expect(header.textContent).toContain("14 B · Version 4 saved ");
+    expect(header.textContent).not.toContain("SHA-256");
+    expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
+      "href",
+      "/api/v2/artifacts/artifact-1/versions/4?download=true"
+    );
+
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
+    const from = await openList(user, "Compare Design notes from");
+    await user.click(within(from).getByRole("option", { name: "All versions (4)" }));
+    await user.click(within(from).getByRole("option", { name: /^Version 1,/u }));
+    const changes = await screen.findByTestId("change-view");
+    expect(changes.querySelector("del")?.textContent).toBe("SQLite");
+    expect(changes.querySelector("ins")?.textContent).toBe("Postgres");
+    expect(queryClient.getQueryData<unknown>(["artifact", "artifact-1", "text"])).toEqual(liveText);
+
+    await user.click(inHeader().getByRole("button", { name: "Name version" }));
+    const naming = await screen.findByRole("dialog", { name: "Name this version" });
+    expect(naming).toBeVisible();
+    await user.click(within(naming).getByRole("button", { name: "Cancel" }));
+
+    await user.click(await inHeader().findByRole("button", { name: "Close comparison" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const version = await openList(user, "Version");
+    await user.click(within(version).getByRole("option", { name: /^Version 2 /u }));
+    expect(await screen.findByTestId("version-view")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /^Version 2/u })).toBeNull();
+    const current = await openList(user, "Version");
+    await user.click(within(current).getByRole("option", { name: "Current" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+    expect(runtime.connections).toHaveLength(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("a comparison with an older version reviews nothing until the reader opens the current version", async () => {
+  const user = userEvent.setup();
+  const review = answerVersionReviews();
+  const mocks = documentReads();
+  const waiting: Artifact = {
+    ...fourVersions,
+    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  };
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
+    spyOn(api, read).mockResolvedValue(waiting);
+  }
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const to = await openList(user, "Compare Design notes to");
+    await user.click(within(to).getByRole("option", { name: /^Version 2 /u }));
+    for (const name of ["Approve", "Request changes"]) {
+      const button = inHeader().getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      await user.click(button);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(review).not.toHaveBeenCalled();
+
+    const version = await openList(user, "Version");
+    await user.click(within(version).getByRole("option", { name: "Current" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+    await user.click(inHeader().getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    review.mockRestore();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("a comparison with the current text reviews only the version whose text it shows", async () => {
+  const user = userEvent.setup();
+  const review = answerVersionReviews();
+  const mocks = documentReads();
+  const third = Promise.withResolvers<void>();
+  const savedFifth = Promise.withResolvers<void>();
+  const waitingAt = (latest: number): Artifact => ({
+    ...fourVersions,
+    approval: { carries_version: null, latest_version: latest, state: "awaiting" },
+    versions: [...(fourVersions.versions ?? []), savedVersion(5)].slice(0, latest),
+  });
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
+    spyOn(api, read).mockResolvedValue(waitingAt(4));
+  }
+  spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => {
+    if (Number(number) === 3) await third.promise;
+    return { ...savedVersion(Number(number)), markdown: "Use MySQL\n" };
+  });
+  const { queryClient, runtime, view } = renderDocumentPage();
+  const approve = () => inHeader().getByRole("button", { name: "Approve" });
+  const reviewsNothing = async () => {
+    expect(approve()).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve());
+    expect(review).not.toHaveBeenCalled();
+  };
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    await waitFor(() =>
+      expect(queryClient.getQueryData<unknown>(["artifact", "artifact-1", "text"])).toEqual(
+        liveText
+      )
+    );
+    await reviewsNothing();
+    await act(async () => third.reject(new Error("no version 3")));
+    await screen.findByText("Could not load versions to compare.");
+    await reviewsNothing();
+    const from = await openList(user, "Compare Design notes from");
+    await user.click(within(from).getByRole("option", { name: /^Version 2 /u }));
+    await screen.findByTestId("change-view");
+    expect(approve()).not.toHaveAttribute("aria-disabled", "true");
+
+    spyOn(api, "getArtifactText").mockImplementation(async () => {
+      await savedFifth.promise;
+      return { ...liveText, markdown: "Use Redis\n", version: 5 };
+    });
+    for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
+      spyOn(api, read).mockResolvedValue(waitingAt(5));
+    }
+    act(() => void queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(screen.getByTestId("artifact-header").textContent).toContain("Version 5 saved ")
+    );
+    expect(screen.getByTestId("change-view").textContent).toContain("Postgres");
+    await reviewsNothing();
+
+    await act(async () => savedFifth.resolve());
+    await waitFor(() => expect(screen.getByTestId("change-view").textContent).toContain("Redis"));
+    await user.click(approve());
+    await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["5"]));
+  } finally {
+    third.resolve();
+    savedFifth.resolve();
+    view.unmount();
+    queryClient.clear();
+    review.mockRestore();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("the Version menu lists the named versions, and the rest on a press of All versions or for a search", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
+    spyOn(api, read).mockResolvedValue({
+      ...fourVersions,
+      approval: { carries_version: null, latest_version: 4, state: "stale", version: 2 },
+    });
+  }
+  const { queryClient, runtime, view } = renderDocumentPage();
+  const numbers = (list: HTMLElement) =>
+    rows(list).map((row) => row.match(/Current|Version \d|All versions \(\d\)/u)?.[0]);
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const list = await openList(user, "Version");
+    expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
+    expect(
+      within(list).getByRole("option", { name: /^Version 2 — First draft, Approved · .+ ago$/u })
+    ).toBeVisible();
+    await user.keyboard("3");
+    expect(numbers(list)).toEqual(["Version 3"]);
+    await user.keyboard("{Backspace}");
+    expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
+    const search = screen.getByRole("combobox", { name: "Search versions" });
+    await user.keyboard("{ArrowUp}{Enter>2/}");
+    expect(search).toHaveFocus();
+    expect(numbers(list)).toEqual(["Current", "Version 2", "Version 4", "Version 3", "Version 1"]);
+    await user.click(within(list).getByRole("option", { name: /^Version 1,/u }));
+    await waitFor(() =>
+      expect(screen.getByTestId("artifact-header").textContent).toContain("Version 1 saved ")
+    );
+    expect(screen.queryByRole("button", { name: "Diff vs current" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("on a phone the header's menu holds the acts, and Correct title gives the focus back to it", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(390);
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage(
+    <Link to="/projects/CORE/documents/other-notes">other notes</Link>
+  );
+  const more = () => inHeader().getByRole("button", { name: "More" });
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(more());
+    const acts = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(acts).toEqual(["Download", "Compare", "Correct title", "Name version"]);
+
+    await user.click(screen.getByRole("menuitem", { name: "Correct title" }));
+    const title = screen.getByRole("textbox", { name: "Title" });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title).toHaveValue("Design notes");
+    await user.type(title, " two");
+    await user.click(more());
+    expect(screen.queryByRole("menuitem", { name: "Correct title" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(title).toHaveValue("Design notes two");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(more()).toHaveFocus());
+
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("menuitem", { name: "Correct title" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    queryClient.setQueryData(["artifact-ref", "CORE/other-notes"], {
+      ...fourVersions,
+      id: "artifact-2",
+      name: "Other notes",
+      slug: "other-notes",
+    });
+    await user.click(screen.getByRole("link", { name: "other notes" }));
+    await screen.findByRole("heading", { name: "Other notes" });
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+    restoreViewport();
   }
 });

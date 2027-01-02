@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package legion
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,8 +24,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,8 +54,9 @@ import (
 type intakeRig struct {
 	t         *testing.T
 	database  *store.Store
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    delivery.DurableLeases
+	reading   context.Context
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
 	// handled it; a wake sent on the channel itself is one quiet cannot see.
@@ -99,7 +104,7 @@ type intakeRig struct {
 	intake  *Intake
 	stop    func()
 	subject string
-	client  *bus.Client
+	client  *envoybustest.Client
 	current *intakeRun
 }
 
@@ -414,7 +419,7 @@ func (w *withheldHandBack) release() {
 	}
 }
 
-// newIntakeRig opens the test's database and NATS account, and sends the lines of every intake it
+// newIntakeRig opens the test's database and NATS server, and sends the lines of every intake it
 // starts to a buffer the test reads, signalling the rig's changes at each line (signalledLog). It
 // starts no intake (start).
 func newIntakeRig(t *testing.T) *intakeRig {
@@ -424,12 +429,8 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
 	urls := []string{testnats.URL(t)}
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher := envoybustest.HeldClient(t, urls[0], envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -439,7 +440,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 		t.Fatalf("reserve the intake's callers of the lease pool: %v", err)
 	}
 	return &intakeRig{
-		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
+		t: t, database: database, publisher: publisher, leases: leases, reading: testwait.ReadingContext(t), wake: make(chan struct{}, 1),
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
 		backs: map[*parkedHandBack]struct{}{},
 	}
@@ -513,6 +514,8 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 	}
 }
 
+type stopBudgetSetter interface{ SetStopBudget(time.Duration) }
+
 // begin runs an intake on a NATS client of its own, with source as its clock (Intake.clock), until
 // the test ends or stop is called, and returns once its take-over has bound the durable on a deliver
 // subject of its own (runIntake). The intake tells the rig of each wake it handles (handledWake),
@@ -522,7 +525,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.Connect([]string{testnats.URL(r.t)})
+	client, err := envoybustest.Connect([]string{testnats.URL(r.t)})
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
@@ -537,7 +540,11 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		intake.durable.SetStopBudget(r.stopBudget)
+		durable, tagged := any(intake.durable).(stopBudgetSetter)
+		if !tagged {
+			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
+		}
+		durable.SetStopBudget(r.stopBudget)
 	}
 	if set != nil {
 		set(intake)
@@ -555,7 +562,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 // set, which the run before recorded, since the intake holds that run's own. stop marks the run as
 // stopping (stopping) before it cancels the intake's context, the moment from which delivery's own
 // hand-back refuses, so the rig refuses the run's hand-backs from then on and drops those it parked.
-func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
+func (r *intakeRig) runIntake(intake *Intake, client *envoybustest.Client) {
 	r.t.Helper()
 	run := &intakeRun{tookOver: make(chan struct{}), handBackAfter: intake.handBackAfter, takeOverHook: intake.takeOverHook}
 	if intake == r.intake {
@@ -593,11 +600,13 @@ func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
 	r.t.Cleanup(stop)
 	previous := r.subject
 	var info *natsgo.ConsumerInfo
-	var err error
-	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
-		return err == nil && info.PushBound && info.Config.DeliverSubject != previous
-	}, func() string { return fmt.Sprintf("the intake never bound its durable: %+v, %v", info, err) })
+	testwait.Until(r.t, "the intake to bind its durable to a deliver subject of its own", func() (string, bool) {
+		var err error
+		if info, err = r.consumerInfoOn(r.reading); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), info.PushBound && info.Config.DeliverSubject != previous
+	})
 	r.intake, r.stop, r.subject, r.client, r.current = intake, stop, info.Config.DeliverSubject, client, run
 }
 
@@ -684,54 +693,41 @@ func (r *intakeRig) wakeLanded(project string) {
 // each project with a Legion setting (ListSettings), and waits for the last of them to run: a
 // settings read queued on settingsKey before it (SettingsChanged) has queued each project's
 // starting point before those barriers, and everything queued on a project's runner before its
-// barrier has run by then. It waits for the barriers until end, or until the binary's deadline
-// where end is the zero time (receivedBy), and reports whether every barrier has run by then.
-func (r *intakeRig) drainedAll(end time.Time) bool {
+// barrier has run by then.
+func (r *intakeRig) drainedAll() error {
 	r.t.Helper()
 	type queued struct {
-		ran []<-chan struct{}
-		err error
+		ran     []<-chan struct{}
+		readErr error
+		refused error
 	}
 	in := r.intake
 	listed := make(chan queued, 1)
 	r.queue(settingsKey, func(ctx context.Context) {
-		settings, err := ListSettings(ctx, in.pool)
+		settings, readErr := ListSettings(ctx, in.pool)
 		var barriers []<-chan struct{}
+		var refused error
 		for _, setting := range settings {
 			ran := make(chan struct{})
 			if !in.durable.Queue(setting.Project, func(context.Context) { close(ran) }) {
-				err = fmt.Errorf("the intake took no work on the runner of %s", setting.Project)
+				refused = fmt.Errorf("the intake took no work on the runner of %s", setting.Project)
 				break
 			}
 			barriers = append(barriers, ran)
 		}
-		listed <- queued{ran: barriers, err: err}
+		listed <- queued{ran: barriers, readErr: readErr, refused: refused}
 	})
-	barriers, ran := receivedBy(r.t, "the barrier on the settings read's runner to run", listed, end)
-	if !ran {
-		return false
+	barriers := testwait.Receive(r.t, "the barrier on the settings read's runner to run", listed)
+	if barriers.readErr != nil {
+		return fmt.Errorf("list the projects with a Legion setting: %w", barriers.readErr)
 	}
-	if barriers.err != nil {
-		r.t.Fatalf("queue a barrier on each configured project's runner: %v", barriers.err)
+	if barriers.refused != nil {
+		r.t.Fatalf("queue a barrier on each configured project's runner: %v", barriers.refused)
 	}
 	for _, barrier := range barriers.ran {
-		if _, ran := receivedBy(r.t, "the barrier on a configured project's runner to run", barrier, end); !ran {
-			return false
-		}
+		testwait.Receive(r.t, "the barrier on a configured project's runner to run", barrier)
 	}
-	return true
-}
-
-// receivedBy waits for one receive from ch until end, the wall-clock deadline of a wait its caller
-// keeps (runUntil), and reports whether one came by then (testwait.Within, for the time left until
-// end). Where end is the zero time it waits until the binary's deadline (testwait.Receive), and
-// fails the test with what there.
-func receivedBy[T any](t *testing.T, what string, ch <-chan T, end time.Time) (T, bool) {
-	t.Helper()
-	if end.IsZero() {
-		return testwait.Receive(t, what, ch), true
-	}
-	return testwait.Within(ch, time.Until(end))
+	return nil
 }
 
 // holdRunner queues work on key's runner that holds the runner until the release it answers is
@@ -802,7 +798,19 @@ func (s rigState) received() bool {
 // wait for.
 func (r *intakeRig) state() rigState {
 	r.t.Helper()
-	info := r.consumerInfo()
+	s, err := r.readState()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func (r *intakeRig) readState() (rigState, error) {
+	r.t.Helper()
+	info, err := r.durableInfoOn(r.reading)
+	if err != nil {
+		return rigState{}, err
+	}
 	s := rigState{pending: info.NumPending, ackPending: info.NumAckPending, delivered: info.Delivered.Consumer,
 		acknowledged: info.AckFloor.Consumer, deliveredStream: info.Delivered.Stream, acknowledgedStream: info.AckFloor.Stream,
 		armed: len(r.clock.Armed()), logged: r.logs.Len()}
@@ -822,7 +830,7 @@ func (r *intakeRig) state() rigState {
 		r.t.Fatalf("the rig's intakes handled %d wakes, more than the %d wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for; send it with wakeUp",
 			s.wakesHandled, s.wakesSent)
 	}
-	return s
+	return s, nil
 }
 
 // quiet reports whether the rig is quiet: every message of the stream delivered, the durable
@@ -833,32 +841,39 @@ func (r *intakeRig) state() rigState {
 // work queued on a runner that has not run yet. The work a settings read, a take-over, a deferred
 // call or callRead queues shows in none of those counts until it starts, so where the counts say
 // quiet, quiet queues a barrier on settingsKey that queues one on each configured project's runner
-// (drainedAll), waits for the last of them to run, until the binary's deadline, and answers true
+// (drainedAll), waits for the last of them to run, and answers true
 // only where the counts are still those it read before the barriers. It answers the state it read
 // last too, for a wait's failure to print.
 func (r *intakeRig) quiet() (rigState, bool) {
 	r.t.Helper()
-	return r.quietBy(time.Time{})
+	state, quiet, err := r.readQuiet()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return state, quiet
 }
 
-// quietBy is quiet with its barriers waited for until end, the wall-clock deadline of runUntil's
-// wait, or until the binary's deadline where end is the zero time (drainedAll): a barrier that has
-// not run by end answers that the rig is not quiet.
-func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
+func (r *intakeRig) readQuiet() (rigState, bool, error) {
 	r.t.Helper()
-	before := r.state()
+	before, err := r.readState()
+	if err != nil {
+		return rigState{}, false, err
+	}
 	if !before.idle() {
-		return before, false
+		return before, false, nil
 	}
-	if !r.drainedAll(end) {
-		return before, false
+	if err := r.drainedAll(); err != nil {
+		return before, false, err
 	}
-	after := r.state()
-	return after, after == before
+	after, err := r.readState()
+	if err != nil {
+		return before, false, err
+	}
+	return after, after == before, nil
 }
 
-// runUntil runs the rig until cond holds, and answers true then. Each time the shared wait asks
-// (testwait), it answers whether cond holds, and where it does not and the rig is quiet (quietBy),
+// runUntil runs the rig until cond holds, and answers true then. Each time it asks (until), it
+// answers whether cond holds, and where it does not and the rig is quiet (readQuiet),
 // it asks cond once more, since what cond waits for may have landed while quiet read the rig, and
 // where cond still does not hold it moves the rig's clock forward to its earliest armed deadline
 // (nextDue), a parked hand-back or a deferred call, as long as the moves it makes itself add up to
@@ -870,55 +885,63 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // (intakeClock.jumps), so a move that ends at its own target whatever the clock reads by then
 // (clocktest.Fake.SetWhen, as Set) would take those readings back, and a hand-back the
 // redelivery arms would then fall a minute past the clock. It answers false where the rig is quiet
-// with no deadline armed within what is left of jumps. deadline is the wall-clock deadline of the
-// wait, clamped to the binary's deadline (testwait.Bounded), which it hands to the shared wait's
-// bounded form for a source that signals its changes (testwait.HoldsOnChange) and to quiet's wait
-// for its barriers (quietBy), which answers that the rig is not quiet once that deadline has
-// passed: so runUntil answers false once that deadline passes, a barrier still waiting to run then
-// included. The shared wait asks again at each change the rig signals (rigChanges), and at its
-// pace (testwait.Poll) where none comes.
-func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
+// with no deadline armed within what is left of jumps, and fails the test where the rig comes to
+// neither.
+func (r *intakeRig) runUntil(cond func() bool, jumps time.Duration) bool {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, deadline, testwait.Margin())
-	end := time.Now().Add(bound)
 	var jumped time.Duration
 	held := false
-	step := func() bool {
-		if cond() {
-			held = true
-			return true
+	r.until(fmt.Sprintf("the test's condition to hold, or the rig to be quiet with nothing due within %s of its clock", jumps), func() (any, bool) {
+		if held = cond(); held {
+			return nil, true
 		}
-		if _, quiet := r.quietBy(end); !quiet {
-			return false
+		state, quiet, err := r.readQuiet()
+		if err != nil {
+			return err, false
 		}
-		if cond() {
-			held = true
-			return true
+		if !quiet {
+			return state, false
+		}
+		if held = cond(); held {
+			return nil, true
 		}
 		due, armed := r.clock.nextDue()
 		if !armed {
-			return true
+			return nil, true
 		}
 		by := max(due.Sub(r.clock.peek()), 0)
 		if jumped+by > jumps {
-			return true
+			return nil, true
 		}
 		r.clock.Fake.Advance(by)
 		jumped += by
-		return false
-	}
-	testwait.HoldsOnChange(bound, testwait.Poll, step, r.changes.next)
+		return state, false
+	})
 	return held
 }
 
-// waitFor asks done through testwait.HoldsOnChange until it holds, again at each change the rig
-// signals (rigChanges) and every 25 ms where none comes, and fails the test with failure's message
-// when within passes.
-func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func() string) {
+// waitFor asks done until it holds (until), and fails the test with failure's message.
+func (r *intakeRig) waitFor(done func() bool, failure func() string) {
 	r.t.Helper()
-	if !testwait.HoldsOnChange(within, 25*time.Millisecond, done, r.changes.next) {
-		r.t.Fatal(failure())
-	}
+	r.until("the state the test waits for", func() (any, bool) { return failureText(failure), done() })
+}
+
+type failureText func() string
+
+func (f failureText) String() string { return f() }
+
+// until asks read again at each change the rig signals (rigChanges), and testwait.Poll after the
+// last question where none comes.
+func (r *intakeRig) until(what string, read func() (any, bool)) {
+	r.t.Helper()
+	pace := time.AfterFunc(testwait.Poll, r.changes.signal)
+	defer pace.Stop()
+	testwait.UntilChanged(r.t, what, func() (any, bool, <-chan struct{}) {
+		changed := r.changes.next()
+		reading, holds := read()
+		pace.Reset(testwait.Poll)
+		return reading, holds, changed
+	})
 }
 
 // rigChanges is the rig's broadcast of each change of its own state that its waits read: the log
@@ -926,7 +949,7 @@ func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func
 // (intakeClock.AfterFunc), the hand-backs it parks, hands back, lets go or drops (park, handBack,
 // release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
 // sequence it records for a publish (publishEnvelope). next answers the channel the next change
-// closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
+// closes, and until takes it before each question, so a change
 // that lands while a condition reads the rig, or after, wakes the wait at once rather than at its
 // pace. Each change is signalled once it is in place, after the rig's lock is let go where the
 // change takes it, so the question it wakes reads it; a signal that finds nothing changed costs
@@ -977,17 +1000,13 @@ func (l signalledLog) Write(p []byte) (int, error) {
 // acknowledges a message once its batch has committed, or once it was skipped or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		r.t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
-	var info *natsgo.ConsumerInfo
-	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
-		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
-	}, func() string {
-		return fmt.Sprintf("the intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
+	last := r.lastStreamSeq()
+	testwait.Until(r.t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d", last), func() (string, bool) {
+		info, err := r.consumerInfoOn(r.reading)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
 	})
 }
 
@@ -997,14 +1016,14 @@ func (r *intakeRig) settled() {
 // messages waiting for an ack, and each has logged that it went back.
 func (r *intakeRig) settledHolding(held int) {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
 	last := stream.State.LastSeq
 	var info *natsgo.ConsumerInfo
-	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+	r.waitFor(func() bool {
+		info, err = r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == held &&
 			len(r.logRecords(heldLine)) >= held
 	}, func() string {
@@ -1063,7 +1082,7 @@ func (r *intakeRig) storedSeq() uint64 {
 // lastStreamSeq is the stream sequence of the message published last.
 func (r *intakeRig) lastStreamSeq() uint64 {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
@@ -1073,33 +1092,54 @@ func (r *intakeRig) lastStreamSeq() uint64 {
 // consumerInfo is the state of the intake's durable.
 func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+	info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 	if err != nil {
 		r.t.Fatalf("read the durable: %v", err)
 	}
 	return info
 }
 
-// awaitDeferredCalls waits up to 5 s for the intake's clock to have deferred at least want calls,
+func (r *intakeRig) consumerInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+	info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable, natsgo.Context(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read the durable: %w", err)
+	}
+	return info, nil
+}
+
+func (r *intakeRig) durableInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+	r.t.Helper()
+	info, err := r.consumerInfoOn(ctx)
+	if errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
+		r.t.Fatal(err)
+	}
+	return info, err
+}
+
+// awaitDeferredCalls waits for the intake's clock to have deferred at least want calls,
 // and fails the test with why, the step that should have deferred one, if it has not.
 func (r *intakeRig) awaitDeferredCalls(want int, why string) {
 	r.t.Helper()
-	r.waitFor(5*time.Second, func() bool { return r.clock.deferredCalls() >= want }, func() string {
-		return fmt.Sprintf("%s deferred %d calls within 5 s, want at least %d", why, r.clock.deferredCalls(), want)
+	r.waitFor(func() bool { return r.clock.deferredCalls() >= want }, func() string {
+		return fmt.Sprintf("%s deferred %d calls, want at least %d", why, r.clock.deferredCalls(), want)
 	})
 }
 
 // awaitWholeReads waits for want whole reads of any project to be recorded.
 func (r *intakeRig) awaitWholeReads(want int) {
 	r.t.Helper()
-	got := 0
-	r.waitFor(20*time.Second, func() bool {
-		if err := r.database.Pool.QueryRow(context.Background(),
+	type reading struct {
+		Count int
+		Err   error
+	}
+	testwait.Until(r.t, fmt.Sprintf("%d whole reads to be recorded (the count last read)", want), func() (reading, bool) {
+		var got int
+		if err := r.database.Pool.QueryRow(r.reading,
 			`select count(*) from legion_reads where kind = 'read'`).Scan(&got); err != nil {
-			r.t.Fatalf("count the whole reads: %v", err)
+			return reading{Err: fmt.Errorf("count the whole reads: %w", err)}, false
 		}
-		return got >= want
-	}, func() string { return fmt.Sprintf("%d whole reads recorded, want %d", got, want) })
+		return reading{Count: got}, got >= want
+	})
 }
 
 // The store ids of the rig's messages and states (the state route's daemon.stateId, which every
@@ -1108,7 +1148,6 @@ func (r *intakeRig) awaitWholeReads(want int) {
 // test names another store for (publishIn). rigRun is the rig's own run (intakeRig.run), the
 // daemon.stateRun every state daemonState builds serves.
 const (
-	rigStateID   = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"
 	otherStateID = "c2a94f17-5e3b-4d08-9b6a-7e1f0d8c5b32"
 	rigRun       = "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
 )
@@ -1180,7 +1219,7 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 }
 
 // publishEnvelope publishes envelope on its topic as the listener's publish route does, through
-// the call bus.Client.Publish makes (PublishAckWithin, bounded by the client's publish bound), and
+// the call envoybustest.Client.Publish makes (PublishAckWithin), and
 // records the stream sequence the stream acknowledged it at (stored), so quiet waits for the
 // durable to take it (rigState.received), and signals the rig's changes once it has. An
 // acknowledgement with no sequence, a publish over core NATS, is an error: quiet could not wait for
@@ -1295,6 +1334,8 @@ type readRecord struct {
 	error  *string
 	bytes  int
 	readAt time.Time
+
+	projects []string
 }
 
 func (r readRecord) String() string {
@@ -1305,31 +1346,39 @@ func (r readRecord) String() string {
 	if r.error != nil {
 		failure = *r.error
 	}
-	return fmt.Sprintf("{%s reason=%q ok=%v error=%q bytes=%d at=%s}", r.kind, reason, r.ok, failure, r.bytes, r.readAt.Format(time.RFC3339Nano))
+	return fmt.Sprintf("{%s reason=%q ok=%v error=%q bytes=%d at=%s projects=%q}", r.kind, reason, r.ok, failure, r.bytes, r.readAt.Format(time.RFC3339Nano), r.projects)
 }
 
 // readRecords is project's legion_reads, oldest first.
 func readRecords(t *testing.T, database *store.Store, project string) []readRecord {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select kind, reason, ok, error, bytes, read_at from legion_reads where project = $1 order by id
+	listed, err := readRecordsOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listed
+}
+
+func readRecordsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select kind, reason, ok, error, bytes, read_at, projects from legion_reads where project = $1 order by id
 	`, project)
 	if err != nil {
-		t.Fatalf("read legion_reads: %v", err)
+		return nil, fmt.Errorf("read legion_reads: %w", err)
 	}
 	defer rows.Close()
 	var listed []readRecord
 	for rows.Next() {
 		var row readRecord
-		if err := rows.Scan(&row.kind, &row.reason, &row.ok, &row.error, &row.bytes, &row.readAt); err != nil {
-			t.Fatalf("scan legion_reads: %v", err)
+		if err := rows.Scan(&row.kind, &row.reason, &row.ok, &row.error, &row.bytes, &row.readAt, &row.projects); err != nil {
+			return nil, fmt.Errorf("scan legion_reads: %w", err)
 		}
 		listed = append(listed, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read legion_reads: %v", err)
+		return nil, fmt.Errorf("read legion_reads: %w", err)
 	}
-	return listed
+	return listed, nil
 }
 
 // requireWholeRead fails unless row is a whole read made for reason, good or failed as ok says.
@@ -1364,16 +1413,24 @@ func (r cursorRow) String() string {
 
 func cursorOf(t *testing.T, database *store.Store, project string) cursorRow {
 	t.Helper()
+	row, err := cursorOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func cursorOn(ctx context.Context, database *store.Store, project string) (cursorRow, error) {
 	var row cursorRow
-	if err := database.Pool.QueryRow(context.Background(),
+	if err := database.Pool.QueryRow(ctx,
 		`select state_url, last_seq, read_owed, run, state_id, read_reasons, read_holder, read_holds, previous_state_id,
 			previous_state_url, foreign_state_ids, released_holders
 		from legion_event_cursors where project = $1`, project).Scan(
 		&row.stateURL, &row.lastSeq, &row.readOwed, &row.run, &row.stateID, &row.readReasons, &row.readHolder, &row.readHolds,
 		&row.previousStateID, &row.previousStateURL, &row.foreignStateIDs, &row.releasedHolders); err != nil {
-		t.Fatalf("read the cursor of %s: %v", project, err)
+		return cursorRow{}, fmt.Errorf("read the cursor of %s: %w", project, err)
 	}
-	return row
+	return row, nil
 }
 
 func requireLastSeq(t *testing.T, database *store.Store, project string, want int64) {
@@ -1483,8 +1540,17 @@ func TestAnEventLeavesEveryFieldItDoesNotNameAsItWas(t *testing.T) {
 	want["INFRA-1/phase"] = `"implementing"`
 	want["INFRA-1/claim.planner"] = `null`
 	want["INFRA-1/claim.implementer"] = `"launching"`
-	want["/admission"] = `{"cap": 3, "active": ["INFRA-1"]}`
-	if after := currentValues(t, rig.database, "INFRA"); !maps.Equal(after, want) {
+	delete(want, "/admission")
+	after := currentValues(t, rig.database, "INFRA")
+	admission := AdmissionOf([]byte(after["/admission"]))
+	if admission == nil || admission.Cap == nil || *admission.Cap != 3 ||
+		!slices.Equal(admission.Active, []string{"INFRA-1"}) ||
+		len(admission.Waiting) != 0 || len(admission.Held) != 0 ||
+		len(admission.Trees) != 0 || len(admission.Blocked) != 0 {
+		t.Errorf("admission after its event = %+v, want cap 3, active INFRA-1 and empty waiting, held, trees and blockers", admission)
+	}
+	delete(after, "/admission")
+	if !maps.Equal(after, want) {
 		t.Errorf("legion_current = %v, want %v: each event moves the fields it names and leaves the tree, the slot, the architect's claim and the settings as the read left them", after, want)
 	}
 	if written := len(observations(t, rig.database, "INFRA")) - rows; written != 4 {
@@ -1535,9 +1601,45 @@ func TestEachAppliedBatchRecordsAReadAtItsNewestEvent(t *testing.T) {
 	requireLastSeq(t, rig.database, "INFRA", 13)
 }
 
+// TestEachAppliedBatchRecordsTheProjectsThatItNames applies a change of one issue, a tree below another project's root, an
+// admission block that a third project's issue blocks, and the block without that issue. The last batch is still about the third
+// project, whose issue left the block with it. A whole read is about no project in particular.
+func TestEachAppliedBatchRecordsTheProjectsThatItNames(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	block := func(blockers ...string) map[string]any {
+		blocked := []map[string]any{}
+		if len(blockers) != 0 {
+			blocked = append(blocked, map[string]any{"issue": "INFRA-1", "blockedBy": blockers})
+		}
+		return map[string]any{"cap": 2, "active": []string{"INFRA-1"}, "waiting": []string{}, "blocked": blocked}
+	}
+	for _, event := range []map[string]any{
+		change(11, "INFRA-1", moved("phase", "implementing")),
+		change(12, "INFRA-1", moved("tree", "LINUX-4")),
+		admissionMoved(13, block("VAULT-9")),
+		admissionMoved(14, block()),
+	} {
+		rig.publish("INFRA", event)
+		rig.settled()
+	}
+	var got [][]string
+	for _, read := range readRecords(t, rig.database, "INFRA") {
+		got = append(got, read.projects)
+	}
+	want := [][]string{nil, {"INFRA"}, {"INFRA", "LINUX"}, {"INFRA", "VAULT"}, {"INFRA", "VAULT"}}
+	if !slices.EqualFunc(got, want, func(one, other []string) bool { return (one == nil) == (other == nil) && slices.Equal(one, other) }) {
+		t.Errorf("the reads are about %q, want %q", got, want)
+	}
+}
+
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
-// StateChannel with its project, which is what wakes an open Legion board (api/delivery_live_hub.go),
-// as a whole read is.
+// StateChannel with the number of its new row, which is what wakes an open Legion board
+// (api/core/delivery_live_hub_intake.go), as a whole read is.
 func TestEachAppliedBatchWakesTheProjectsBoard(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1635,9 +1737,8 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 // state all the same, so each row it writes, a `null` for a field it no longer carries included,
 // lands after the field's newest row, and legion_current (what ReadCurrent answers) holds the
 // read's values rather than the older events'. Every row the read writes is at one moment, 1 µs
-// after the project's newest row, though some of its fields have older newest rows than others:
-// that one moment is how the metrics tell an issue a read dropped from a slot released (metrics'
-// slotSpans). The read's own legion_reads row keeps the read's time.
+// after the project's newest row, though some of its fields have older newest rows than others.
+// The read's own legion_reads row keeps the read's time.
 func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1765,10 +1866,7 @@ func TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt(t *testin
 // after the project's newest row, an hour ahead, and they carry the read's own time as the moment
 // Dispatch saw them. INFRA-2's phase took its value, as far as Dispatch saw, at the read's time:
 // that is legion_current's changed_at for its first row and the moment ReadCurrent answers the
-// phase began, not the hour-ahead moment its order took. Control: leave a field's first row out of
-// the trigger's changed rows (20261222194300's legion_observations_current, its `moved` rows back
-// to `before is not null and before is distinct from value`), and INFRA-2's phase falls back to
-// that ordering moment.
+// phase began.
 func TestAWholeReadsFirstSightOfAnIssueAfterAnEventAheadOfDispatchsClockChangesAtTheReadsTime(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1958,7 +2056,7 @@ func TestANewBootRechecksGenerationWithAnUnchangedSchema(t *testing.T) {
 	daemon.serves(strings.Replace(daemonState(project, 11, `"INFRA-1":{"phase":"verifying"}`), rigRun, oldRun, 1))
 	rig.publishIn(project, oldRun, rigStateID, rig.clock.Now(), false, booted(11, stateSchema, 2))
 	finished := rig.finishedThrough(rig.lastStreamSeq())
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() == 2 || finished() },
+	rig.waitFor(func() bool { return daemon.served() == 2 || finished() },
 		func() string { return "the earlier daemon's new boot neither requested a whole read nor finished" })
 	if daemon.served() != 2 {
 		t.Errorf("the earlier daemon's new boot did not request a whole read")
@@ -2349,7 +2447,7 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 		return counts
 	}
 	var counts map[string]int
-	rig.waitFor(5*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		counts = logged()
 		return counts["LINUX"] > 0 && counts["GHOST"] > 0
 	}, func() string { return fmt.Sprintf("drops logged %v, want LINUX and GHOST", counts) })
@@ -2360,7 +2458,7 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 	rig.clock.advance(dropLogEvery)
 	rig.publish("LINUX", change(4, "LINUX-1", moved("phase", "reviewing")))
 	rig.settled()
-	rig.waitFor(5*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		counts = logged()
 		return counts["LINUX"] >= 2
 	}, func() string {
@@ -2384,7 +2482,7 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 }
 
 // TestTheIntakePrunesTheReadsAtMostOnceAnHour: the intake prunes legion_reads (PruneReads) after a
-// batch it applied, and then not again until pruneEvery has passed on its own clock. A read past
+// batch it applied, and then not again until pruneEvery has passed on its own clock. A batch past
 // ReadRetention written after a prune stays through the batches inside pruneEvery, and goes at the
 // first batch after it.
 func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
@@ -2398,9 +2496,10 @@ func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			insert into legion_reads (project, read_at, ok, bytes) values ('INFRA', $1, true, 1) returning id
+			insert into legion_reads (project, read_at, ok, bytes, kind, projects)
+			values ('INFRA', $1, true, 1, 'events', '{INFRA}') returning id
 		`, time.Now().Add(-ReadRetention-time.Hour)).Scan(&id); err != nil {
-			t.Fatalf("write a read past the retention: %v", err)
+			t.Fatalf("write a batch past the retention: %v", err)
 		}
 		return id
 	}
@@ -2415,7 +2514,7 @@ func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
 	}
 	prunedBy := func(id int64, what string) {
 		t.Helper()
-		rig.waitFor(10*time.Second, func() bool { return !held(id) }, func() string {
+		rig.waitFor(func() bool { return !held(id) }, func() string {
 			return fmt.Sprintf("the read past the retention is still held after %s, want it pruned", what)
 		})
 	}
@@ -2476,7 +2575,7 @@ func TestAnApplyThatFailsIsRetriedBeforeAnyLaterMessage(t *testing.T) {
 		}
 		return count
 	}
-	rig.waitFor(20*time.Second, func() bool { return retried() >= 3 }, func() string {
+	rig.waitFor(func() bool { return retried() >= 3 }, func() string {
 		return fmt.Sprintf("the refused batch was tried %d times, want it tried again in place", retried())
 	})
 	if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"planning"` {
@@ -2644,14 +2743,6 @@ func currentDifference(events, reads map[string]string) []string {
 		}
 	}
 	return differing
-}
-
-// orNone is *value's text, or "none" for nil.
-func orNone[T any](value *T) string {
-	if value == nil {
-		return "none"
-	}
-	return fmt.Sprint(*value)
 }
 
 // TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites: the rows the daemon's state events write
@@ -2952,67 +3043,6 @@ func TestAMessagePastTheSequenceOfTheReadItCalledForWritesNothing(t *testing.T) 
 	}
 }
 
-// TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet: R3 takes a project's first starting
-// point only once no Dispatch process of an earlier build is in the fleet, since such a build's
-// sampler reads every daemon whole each minute and its rows could land after the starting point. A
-// server_processes row of the build before this one (legion_state_intake at its default, 0) keeps
-// the take-over's starting point from being taken and the next message's too: the message writes
-// nothing, makes no cursor and is finished, and the line is logged once. Once that process has
-// deregistered, the next message takes the starting point and is applied on it.
-func TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	// A process of the build before this one: it writes the owner lock protocol and no Legion
-	// state intake.
-	var earlier string
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
-		returning instance::text`, []string{"k0"}).Scan(&earlier); err != nil {
-		t.Fatalf("register a process of the build before this one: %v", err)
-	}
-
-	rig.start()
-	rig.awaitLogRecords(earlierBuildLine, 1)
-	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.settled()
-	if served := daemon.served(); served != 0 {
-		t.Errorf("the daemon served %d reads while an earlier build is in the fleet, want none", served)
-	}
-	if reads := readRecords(t, rig.database, "INFRA"); len(reads) != 0 {
-		t.Errorf("legion_reads = %v, want none", reads)
-	}
-	if rows := observations(t, rig.database, "INFRA"); len(rows) != 0 {
-		t.Errorf("observations = %v, want none", rows)
-	}
-	var cursors int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from legion_event_cursors`).Scan(&cursors); err != nil {
-		t.Fatalf("count the cursors: %v", err)
-	}
-	if cursors != 0 {
-		t.Errorf("%d cursors, want none: no starting point is taken", cursors)
-	}
-	if lines := rig.logRecords(earlierBuildLine); len(lines) != 1 || lines[0]["project"] != "INFRA" {
-		t.Errorf("logged %v, want one line for INFRA per dropLogEvery", lines)
-	}
-
-	if _, err := rig.database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, earlier); err != nil {
-		t.Fatalf("deregister the process of the earlier build: %v", err)
-	}
-	daemon.serves(daemonState("INFRA", 11, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
-	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	rig.settled()
-	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart}) {
-		t.Errorf("whole reads %v, want the starting point the first message after the fleet cleared took", reasons)
-	}
-	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"implementing"`, `"testing"`}) {
-		t.Errorf("the phase's history is %v, want the starting read's implementing, then the message's testing", got)
-	}
-	requireLastSeq(t, rig.database, "INFRA", 12)
-}
-
 // TestASplitTransactionIsAppliedOnlyWhole: R3 applies a transaction the daemon split over several
 // messages only once every part has arrived. The parts with `more` write no observation, no
 // legion_reads row and no move of the cursor, and a part delivered again is held once. The last
@@ -3148,10 +3178,12 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 // the bytes the message carried, and Postgres's jsonb refuses it as no JSON (SQLSTATE 22P02, class
 // 22, a data exception). The refusal is logged with the project, the sequences and the SQLSTATE,
 // the message is finished, and one whole read of the project (ReadReasonRefused) puts its rows at
-// the daemon's state. INFRA's next message is applied after it, and LINUX's message, published
-// behind the refused one, is applied meanwhile.
+// the daemon's state, so the message's acknowledgement writes an ack line. INFRA's next message is
+// applied after it, and LINUX's message, published behind the refused one, is applied meanwhile.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	rig := newIntakeRig(t)
 	infra := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	linux := newFakeDaemon(t, daemonState("LINUX", 20, planning("LINUX")))
@@ -3167,10 +3199,12 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 		"waitingOn":{"kind":"ask","detail":"which name"}}`))
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
+	refused := rig.lastStreamSeq()
 	rig.publish("LINUX", change(21, "LINUX-1", moved("phase", "implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
 
+	awaitStateAckLines(t, lines, refused, []string{"legion ack 1"})
 	refusal := rig.awaitLogRecords(refusedLine, 1)
 	var sqlstate string
 	if len(refusal) == 1 {
@@ -3539,7 +3573,7 @@ func TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute(t *testing.T) {
 	// is then made for, so the read would clear it, and the boot would come first in the reasons
 	// the read leaves owed.
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	rig.waitFor(20*time.Second, func() bool { return infra.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return infra.served() >= 2 }, func() string {
 		return fmt.Sprintf("INFRA's daemon was asked for %d reads, want the burst's after the starting one", infra.served())
 	})
 	for i := 1; i < burst; i++ {
@@ -3557,7 +3591,7 @@ func TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute(t *testing.T) {
 	// INFRA's one read is in flight, held by its daemon: LINUX's messages in the window are applied
 	// meanwhile, and INFRA's daemon is asked for no other read.
 	var linuxLast int64
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(last_seq, 0) from legion_event_cursors where project = 'LINUX'`).Scan(&linuxLast)
 		return err == nil && linuxLast >= int64(linuxSeq)
 	}, func() string {
@@ -3683,9 +3717,9 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 		rig.publish("LINUX", change(seq, "LINUX-1", moved("phase", phase)))
 		var info *natsgo.ConsumerInfo
 		var applied int64
-		rig.waitFor(5*time.Second, func() bool {
+		rig.waitFor(func() bool {
 			var err error
-			if info, err = rig.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable); err != nil {
+			if info, err = rig.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable); err != nil {
 				return false
 			}
 			err = rig.database.Pool.QueryRow(t.Context(), `select coalesce(last_seq, 0) from legion_event_cursors where project = 'LINUX'`).Scan(&applied)
@@ -3708,7 +3742,7 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 		t.Fatalf("INFRA's daemon served %d reads while the second gap's message waited out its hand-back, want the starting read and the first gap's: the owed read was made before the minute ended", served)
 	}
 	within := left + 10*time.Second
-	if !rig.runUntil(func() bool { return infra.served() >= 3 }, left, time.Until(owed.Add(within))) {
+	if !rig.runUntil(func() bool { return infra.served() >= 3 }, left) || time.Since(owed) > within {
 		t.Fatalf("INFRA's daemon served %d reads in the %s after the owed gap, want its owed read made with no further message, within the %s left of the minute and one redelivery",
 			infra.served(), time.Since(owed).Round(time.Second), left)
 	}
@@ -3745,7 +3779,7 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 		[]string{`"planning"`, `"implementing"`, `"testing"`, `"reviewing"`}) {
 		t.Errorf("LINUX-1's phase history is %v, want the read's and each of its messages'", got)
 	}
-	info, err := rig.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+	info, err := rig.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
@@ -3758,13 +3792,30 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 // wholeReadsOf is project's legion_reads rows of kind `read`, oldest first.
 func wholeReadsOf(t *testing.T, database *store.Store, project string) []readRecord {
 	t.Helper()
+	reads, err := wholeReadsOn(context.Background(), database, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reads
+}
+
+func wholeReadsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
+	rows, err := readRecordsOn(ctx, database, project)
+	if err != nil {
+		return nil, err
+	}
 	var reads []readRecord
-	for _, row := range readRecords(t, database, project) {
+	for _, row := range rows {
 		if row.kind == readKindRead {
 			reads = append(reads, row)
 		}
 	}
-	return reads
+	return reads, nil
+}
+
+type wholeReadsReading struct {
+	Reads []readRecord
+	Err   error
 }
 
 // requireReadsServed fails the test unless daemons served, together, as many reads as the intake
@@ -3848,7 +3899,7 @@ func TestAHeldReadThatKeepsFailingLetsItsMessageGoAfterTenHandBacks(t *testing.T
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
-	}, stateMaxHolds*holdAtLeast, time.Minute) {
+	}, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message that holds INFRA's read is not acknowledged after %d reads and %d hand-backs: %+v",
 			daemon.served()-1, len(rig.logRecords(heldLine)), info)
 	}
@@ -3946,7 +3997,7 @@ func TestAHeldReadThatFailsTwiceIsMadeByItsThirdRedelivery(t *testing.T) {
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	// runUntil moves the clock to the end of each hand-back once the rig is quiet: left for the
 	// first, and holdAtLeast at the most for each of the two after the refused reads.
-	if !rig.runUntil(rig.finishedThrough(holder), left+2*holdAtLeast, 20*time.Second) {
+	if !rig.runUntil(rig.finishedThrough(holder), left+2*holdAtLeast) {
 		t.Fatalf("the intake has not acknowledged through stream sequence %d: %+v", holder, rig.consumerInfo())
 	}
 
@@ -4020,7 +4071,7 @@ func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) 
 	rig.stop()
 	rig.start()
 	var info *natsgo.ConsumerInfo
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		info = rig.consumerInfo()
 		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 1 && len(rig.logRecords(heldLine)) >= 2
 	}, func() string {
@@ -4086,7 +4137,7 @@ func TestAHoldsHandBacksAreCountedAcrossATakeOver(t *testing.T) {
 	rig.withhold(before)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= before }, stateMaxHolds*holdAtLeast, 30*time.Second) {
+	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= before }, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message went back %d times, want %d before the take-over", len(rig.logRecords(heldLine)), before)
 	}
 	rig.stop()
@@ -4100,7 +4151,7 @@ func TestAHoldsHandBacksAreCountedAcrossATakeOver(t *testing.T) {
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
-	}, stateMaxHolds*holdAtLeast, time.Minute) {
+	}, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message that holds INFRA's read is not acknowledged after %d hand-backs, %d of them before the take-over: %+v",
 			len(rig.logRecords(heldLine)), first, info)
 	}
@@ -4233,7 +4284,7 @@ func TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes(t *testing.T) {
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
-	}, stateMaxHolds*holdAtLeast, time.Minute) {
+	}, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message that holds INFRA's read is not acknowledged after %d reads and %d hand-backs: %+v",
 			daemon.served()-1, len(rig.logRecords(heldLine)), info)
 	}

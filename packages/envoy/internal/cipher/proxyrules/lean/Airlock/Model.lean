@@ -2,7 +2,9 @@ namespace Airlock
 
 structure Allow where
   method : String
-  pathPrefix : String
+  pathPrefix : Option String := none
+  pathExact : Option String := none
+  queryExact : Option String := none
   host : Option String := none
   deriving Repr, BEq
 
@@ -165,9 +167,20 @@ def prefixOK (pre path : String) : Bool :=
   let s := path.toList
   p.isPrefixOf s && (s.length == p.length || p.getLast? == some '/' || (s.drop p.length).head? == some '/')
 
+def routeValid (a : Allow) : Bool :=
+  let pathPrefix := a.pathPrefix.getD ""
+  let exact := a.pathExact.getD ""
+  pathPrefix.isEmpty != exact.isEmpty && (!exact.isEmpty || a.queryExact.isNone)
+
+def routesValid (rows : Option (List Allow)) : Bool :=
+  (rows.getD []).all routeValid
+
 def rowOK (a : Allow) (r : Request) : Bool :=
   let h := a.host.getD ""
-  a.method == r.method && (h.isEmpty || lowerAscii h == r.connectHost) && prefixOK a.pathPrefix r.path
+  let exact := a.pathExact.getD ""
+  a.method == r.method && (h.isEmpty || lowerAscii h == r.connectHost) && routeValid a &&
+    (if exact.isEmpty then prefixOK (a.pathPrefix.getD "") r.path
+     else exact == r.path && (a.queryExact.isNone || a.queryExact == some r.query))
 
 def allowOK : Option (List Allow) → Request → Bool
   | none, _ => true
@@ -260,12 +273,13 @@ def hostsOK (hosts : List String) : Bool := !hosts.isEmpty && hosts.all hostShap
 def validate (rules : Rules) : Bool :=
   let declared := rules.kinds.map (·.name)
   namesUnique declared &&
-  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hosts) &&
+  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hosts && routesValid k.allow) &&
   namesUnique (rules.names.map (·.name)) &&
   rules.names.all fun b =>
-    match b.inline with
-    | some k => b.kind.isEmpty && hostsOK k.hosts
-    | none => declared.contains b.kind
+    routesValid b.allow &&
+      (match b.inline with
+       | some k => b.kind.isEmpty && hostsOK k.hosts && routesValid k.allow
+       | none => declared.contains b.kind)
 
 def listed (k : Kind) (b : Binding) : Bool := k.allow.isSome || b.allow.isSome
 

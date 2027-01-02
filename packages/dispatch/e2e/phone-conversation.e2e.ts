@@ -2,6 +2,8 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import { PHONE_VIEWPORT_QUERY } from "../web/src/hooks/useDialog";
+import { listedSession, setLiveSessions } from "./agents";
 import {
   createComment,
   createIssue,
@@ -13,9 +15,9 @@ import {
   patchIssue,
   resolveComment,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { PHONE_WIDTH } from "./reading-pane";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -77,7 +79,7 @@ async function resizeAcrossPhoneWidth(
   page: Page,
   size: { readonly height: number; readonly width: number }
 ): Promise<void> {
-  const query = `(max-width: ${PHONE_WIDTH - 1}px)`;
+  const query = PHONE_VIEWPORT_QUERY;
   const change = await page.evaluateHandle((query) => {
     const list = window.matchMedia(query);
     const seen = Promise.withResolvers<void>();
@@ -227,12 +229,11 @@ test("on a phone, a thread reply keeps its composer through Back, and reopening 
   }
 });
 
-test("on a phone, a thread reply leaves the docked composer's own reply and draft where they were @phone", async ({
+test("on a phone, a thread reply leaves the docked composer's own draft where it was @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Phone thread and docked replies" });
-  await createMessage(issue.key, { body: "Agent status" }, session);
   const earlier = await createComment(issue.key, { body: "Earlier comment" });
   const alice = await asUser(browser, "alice");
 
@@ -242,12 +243,6 @@ test("on a phone, a thread reply leaves the docked composer's own reply and draf
     await page.goto(`/issues/${issue.key}/conversation`);
     const docked = page.getByRole("form", { name: "Comment composer" });
     const dockedField = docked.getByLabel("Comment");
-    await page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li", { hasText: "Agent status" })
-      .getByRole("button", { exact: true, name: "Reply" })
-      .click();
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
     await dockedField.fill("Docked draft");
 
     await commentTurn(page, earlier.id).getByRole("button", { exact: true, name: "Reply" }).click();
@@ -260,14 +255,14 @@ test("on a phone, a thread reply leaves the docked composer's own reply and draf
     await expect(threadForm.getByLabel("Comment")).toBeDisabled();
 
     await leaveThread(page);
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
+    await expect(docked.getByText(/^Replying to /)).toHaveCount(0);
     await expect(dockedField).toHaveValue("Docked draft");
 
     send.release();
     await openThread(page, earlier.id);
     await expect(thread.getByRole("list", { name: "Replies" })).toContainText("Thread reply");
     await leaveThread(page);
-    await expect(docked.getByText(/^Replying to .+ — Agent status$/)).toBeVisible();
+    await expect(docked.getByText(/^Replying to /)).toHaveCount(0);
     await expect(dockedField).toHaveValue("Docked draft");
   } finally {
     await alice.close();
@@ -1303,6 +1298,47 @@ test("on a phone, a thread reply Dispatch refused keeps its typed text through C
     await expect.poll(() => fieldsHolding(page, typed).then((found) => found.length)).toBe(1);
   } finally {
     await alice.close();
+  }
+});
+
+// SLOW(>=2s): Opens a conversation at two font sizes.
+test("Reply keeps its place beside Copy when the reader changes the font size @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "FONT", name: "Font sizes" });
+  const issue = await createIssue({ project: "FONT", title: "A reply in a thread" });
+  await setLiveSessions([listedSession(session.actor.id, "Planner")]);
+  const message = await createComment(issue.key, {
+    body: "The build is green.",
+    delivery: "btw",
+    mentions: [{ target: `session:${session.actor.id}` }],
+  });
+  await createComment(issue.key, { body: "Thank you.", reply_to: message.id }, session);
+  for (const { font, width } of [
+    { font: 14, width: 390 },
+    { font: 32, width: 280 },
+  ]) {
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      isMobile: true,
+      viewport: { height: 800, width },
+    });
+    try {
+      const page = await context.newPage();
+      await setDefaultFont(page, font);
+      await page.goto(`/issues/${issue.key}/comments/${message.id}`);
+      const turn = threadView(page).locator("li[data-reply]");
+      const reply = turn.getByRole("button", { exact: true, name: "Reply" });
+      await expect(reply).toBeVisible();
+      const copy = await turn.getByRole("button", { name: /^Copy reference/ }).boundingBox();
+      const box = await reply.boundingBox();
+      if (copy === null || box === null) throw new Error("The reply has no buttons");
+      expect.soft(box, `${font} px font`).toMatchObject({ height: 44, width: 44 });
+      expect.soft(box.x + box.width, `${font} px font`).toBeLessThanOrEqual(width);
+      expect.soft(Math.abs(copy.y - box.y), `${font} px font`).toBeGreaterThanOrEqual(44);
+    } finally {
+      await context.close();
+    }
   }
 });
 

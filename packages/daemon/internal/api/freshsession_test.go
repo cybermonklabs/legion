@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,6 +144,15 @@ func ended(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
+func holdingItsSlot(start func(t *testing.T, h *harness) claim.Token) func(t *testing.T, h *harness) claim.Token {
+	return func(t *testing.T, h *harness) claim.Token {
+		t.Helper()
+		token := start(t, h)
+		slotOf(t, h, "LEGION-209")
+		return token
+	}
+}
+
 type freshSessionCase struct {
 	name     string
 	issue    string
@@ -163,21 +170,21 @@ func freshSessionCases() []freshSessionCase {
 		},
 		{
 			name: "a phase worker whose session the daemon ended", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: endedImplementer,
+			start: holdingItsSlot(endedImplementer),
 		},
 		{
 			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: func(t *testing.T, h *harness) claim.Token {
+			start: holdingItsSlot(func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				token := readyImplementer(t, h)
 				if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 					t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 				}
 				return token
-			},
+			}),
 		},
 		{
-			name: "a failed phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
+			name: "an exhausted phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
 			start: func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				token := readyImplementer(t, h)
@@ -193,8 +200,8 @@ func freshSessionCases() []freshSessionCase {
 				}); err == nil {
 					t.Fatal("the relaunches the runtime refused answered no error")
 				}
-				if got := m.Claim().State; got != supervise.StateFailed {
-					t.Fatalf("the worker is %s, want failed", got)
+				if got := m.Claim().State; got != supervise.StateExhausted {
+					t.Fatalf("the worker is %s, want exhausted: its relaunches ran out", got)
 				}
 				return token
 			},
@@ -352,6 +359,7 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			t.Parallel()
 			h, records := freshSessionWorkflow(t)
 			token := stoppedWaitingImplementer(t, h)
+			spawns := len(h.runtime.CallsOf("Spawn"))
 			line, facts := freshSessionLine(t, h, records)
 			if owed, owes := facts.Owed["LEGION-209"]; owes {
 				t.Fatalf("LEGION-209 already owes its worker the start %+v, so what this case asks of the route is already there", owed)
@@ -365,18 +373,22 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 			}
-			want := string(token) + " is back in a new session, and the task of its phase " +
+			want := string(token) + " stays queued with its recorded session ses_implementer left behind, and the start of its phase " +
 				"implementing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 			if note := freshSessionNote(t, recorder); note != want {
-				t.Fatalf("the answer says %q, want %q: the agent runs again, the phase was restarted, and its task waits for the slot", note, want)
+				t.Fatalf("the answer says %q, want %q: the phase was restarted, and its start waits for the slot", note, want)
 			}
-			if after := h.stored(token); after.Session != "" || after.SessionFile != "" {
-				t.Errorf("the fresh session left session %q (%q) on the claim, want both forgotten", after.Session, after.SessionFile)
+			startEnded(h, token)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it queued with both forgotten", after.State, after.Session, after.SessionFile)
+			}
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns {
+				t.Errorf("the fresh session made %d spawns, want the %d before it: the issue holds no slot", got, spawns)
 			}
 			line, facts = freshSessionLine(t, h, records)
 			owed, owes := facts.Owed["LEGION-209"]
 			if !owes {
-				t.Fatal("LEGION-209 owes its worker no start after the fresh session: that row is the whole of what puts an issue standing in a worker phase in the waiting line, so admission would never offer it a slot and the worker would come back to an issue that never runs")
+				t.Fatal("LEGION-209 owes its worker no start after the fresh session: that row is the whole of what puts an issue standing in a worker phase in the waiting line, so admission would never offer it a slot and the worker would never start")
 			}
 			if owed.Role != claim.RoleImplementer || owed.Phase != phase.Implementing || owed.Generation != 1 {
 				t.Errorf("the start LEGION-209 owes is %+v, want the implementer's own, stamped implementing at generation 1", owed)
@@ -419,7 +431,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 			name  string
 			start func(t *testing.T, h *harness) claim.Token
 		}{
-			{"a claim whose session the daemon ended", endedImplementer},
+			{"a claim whose session the daemon ended", holdingItsSlot(endedImplementer)},
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
@@ -592,6 +604,50 @@ func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T
 				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
 			}
 		})
+	}
+}
+
+func TestAFreshSessionOfAWorkerHoldingOnlyTheWordOfItsWaitRestartsItsPhase(t *testing.T) {
+	t.Parallel()
+	for _, stopped := range []bool{false, true} {
+		for _, door := range freshSessionDoors() {
+			t.Run(fmt.Sprintf("%s, stopped %t", door.name, stopped), func(t *testing.T) {
+				t.Parallel()
+				facts := &phaseRestarter{}
+				h := freshSessionHarness(t, facts)
+				token := readyImplementer(t, h)
+				slotOf(t, h, "LEGION-209")
+				m, _ := h.supervisor.Machine(token)
+				if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The issue you waited for is done.",
+					Phase: phase.Implementing, Generation: h.stored(token).Generation, WaitID: "wait-1"}); err != nil {
+					t.Fatalf("queue the word of the wait: %v", err)
+				}
+				if stopped {
+					if err := m.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
+						t.Fatalf("stop the worker: %v", err)
+					}
+				}
+				if held := h.stored(token).Pending; held == nil || held.WaitID != "wait-1" {
+					t.Fatalf("the worker holds %+v, want the word of its wait alone", held)
+				}
+
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+
+				if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+					t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
+				}
+				if note := freshSessionNote(t, recorder); note != "" {
+					t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
+				}
+				applied := facts.recorded()
+				if len(applied) != 1 {
+					t.Fatalf("the fresh session applied %#v, want the phase's restart alone: the word of a wait that the old session declared is no task of the new one", applied)
+				}
+				if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
+					t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
+				}
+			})
+		}
 	}
 }
 
@@ -830,138 +886,26 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore(t *testing.T) {
+func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerStatingTheFloorWithTheStoppedClaim(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
-		for _, contract := range []int{103, shapedAnswersContract} {
-			t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
-				t.Parallel()
-				var logged bytes.Buffer
-				h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
-				token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
-				h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
-					http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
-
-				servedDown := servedTheStopAsAFailureLines(t, &logged)
-				refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
-				if contract < processReadContract {
-					if recorder.Code != http.StatusInternalServerError {
-						t.Fatalf("the fresh session asked at %d = %d, want the 500 a refused start answered before 104; body %s",
-							contract, recorder.Code, recorder.Body)
-					}
-					var body map[string]string
-					decodeInto(t, recorder, &body)
-					if want := "fresh session " + string(token) + ": " + refusal; len(body) != 1 || body["error"] != want {
-						t.Errorf("the fresh session asked at %d answered %v, want the one member error %q", contract, body, want)
-					}
-					if len(servedDown) != 1 {
-						t.Fatalf("the log carries %d lines %q for the caller at %d, want one; log:\n%s",
-							len(servedDown), servedTheStopAsAFailure, contract, logged.String())
-					}
-					want := map[string]any{
-						"level": "INFO", "caller": "192.0.2.1:1234", "pod": "",
-						"pluginContract": float64(restoreContract(contract)), "daemonApiVersion": float64(DaemonAPIVersion()),
-						"follows": followsRestore, "claim": string(token), "request": "fresh session", "served": servedTheRefusedStep,
-					}
-					for key, value := range want {
-						if servedDown[0][key] != value {
-							t.Errorf("the line %v has %s %v, want %v", servedDown[0], key, servedDown[0][key], value)
-						}
-					}
-				} else {
-					if recorder.Code != http.StatusOK {
-						t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
-							contract, recorder.Code, recorder.Body)
-					}
-					if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
-						t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)
-					}
-					if len(servedDown) != 0 {
-						t.Errorf("the log says %q for the caller at %d, which was served the 200: %v",
-							servedTheStopAsAFailure, contract, servedDown)
-					}
-				}
-				if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
-					t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",
-						after.State, after.Session)
-				}
-			})
-		}
-	}
-}
-
-func servedTheStopAsAFailureLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for _, written := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if written == "" {
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal([]byte(written), &line); err != nil {
-			t.Fatalf("the daemon logged %q, which is not one JSON record: %v", written, err)
-		}
-		if line["msg"] == servedTheStopAsAFailure {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-type podSupervisor struct {
-	*testSupervisor
-	claims []supervise.Claim
-}
-
-func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
-	s.noteRead("IssueClaims(%s)", issue)
-	return s.claims, nil
-}
-
-func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
-	t.Helper()
-	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
-		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
-			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
-		},
-	}).Handler
-	return h
-}
-
-func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
-	t.Parallel()
-	pod := []supervise.Claim{
-		claimInPod("legion-legion-legion-208-planner", statePodUID, 103),
-		claimInPod("legion-legion-legion-208-implementer", statePodUID, processReadContract),
-		claimInPod("legion-legion-legion-208-tester", statePodUID, shapedAnswersContract),
-	}
-	if lowest, highest, _ := podContracts(pod, statePodUID); lowest != 103 || highest != processReadContract {
-		t.Fatalf("the pod reads as lowest %d and highest %d, want 103 and %d", lowest, highest, processReadContract)
-	}
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
+		contract := shapedAnswersContract
+		t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
 			t.Parallel()
-			h := podPlacedHarness(t, pod)
+			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
+				http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
 
-			if recorder.Code != http.StatusInternalServerError {
-				t.Fatalf("the fresh session asked from a pod at 103 and 104 = %d, want the 500 a refused start answered before 104; body %s",
-					recorder.Code, recorder.Body)
+			refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
+					contract, recorder.Code, recorder.Body)
 			}
-			var body map[string]string
-			decodeInto(t, recorder, &body)
-			want := fmt.Sprintf("fresh session %s: check the launch of %s: the store did not answer", token, token)
-			if len(body) != 1 || body["error"] != want {
-				t.Errorf("the fresh session asked from the pod answered %v, want the one member error %q", body, want)
+			if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
+				t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)
 			}
 			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
 				t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch rejects a route at startup if its body declares session-addressing checks that cannot run before the authority gate, rather than failing when a request reaches that route.
+time: 2026-12-29T08:52:00Z
+custom:
+  Issue: INFRA-7486

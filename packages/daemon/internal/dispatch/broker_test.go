@@ -75,7 +75,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	server := newRecordingDispatch(t)
 	const key, notice = "EXAMPLE-7", "Pull request checks are blocked."
-	target := server.URL + "/api/v1/issues/" + key + "/comments"
+	target := server.URL + "/api/v2/issues/" + key + "/comments"
 	wantBody := `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:EXAMPLE"}}`
 
 	tokenFile := filepath.Join(t.TempDir(), "token")

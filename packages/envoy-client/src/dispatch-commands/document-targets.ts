@@ -1,29 +1,31 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
-import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
-import { ToolInputError } from "../tool-input-errors";
-import { orLeftOut, type Reading } from "./as-of";
-import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
-  type DispatchCallCheckInput,
+  type AsOfRead,
+  type DispatchClient,
+  type DocumentArtifact,
+  type DocumentRead,
+  type IssuePart,
+  ProjectDocumentsMovedError,
+} from "../dispatch-http";
+import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { orLeftOut, type Reading } from "./as-of";
+import {
   type OwnerResolution,
   optionalNumber,
   optionalString,
   type ResolvedArtifact,
-  stringArg,
-  type ToolArguments,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
-import { newestVersion } from "./uploaded-file";
+import { newestVersion, versionsOf } from "./uploaded-file";
 
 function artifactByReference(
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   artifactReference: string,
   owner: Owner,
   canonical: boolean
-): Artifact {
+): DocumentArtifact {
   const bySlug = artifacts.find((candidate) => candidate.slug === artifactReference);
   if (canonical && bySlug !== undefined) return bySlug;
   const byId = artifacts.find((candidate) => candidate.id === artifactReference);
@@ -42,23 +44,23 @@ function artifactByReference(
 
 async function liveOrDeletedByReference(
   client: DispatchClient,
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   reference: string,
   owner: Owner,
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
-  withDeleted: () => Promise<readonly Artifact[]>
-): Promise<Artifact> {
+  withDeleted: () => Promise<readonly DocumentArtifact[]>
+): Promise<DocumentArtifact> {
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {
     if (!(error instanceof DocumentNotFoundError)) throw error;
-    let listed: readonly Artifact[];
+    let listed: readonly DocumentArtifact[];
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted ? failed : error;
+      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
     }
-    let found: Artifact;
+    let found: DocumentArtifact;
     try {
       found = artifactByReference(listed, reference, owner, canonical);
     } catch (unfound) {
@@ -71,20 +73,23 @@ async function liveOrDeletedByReference(
 export function listWithDeleted(
   client: DispatchClient,
   owner: Owner,
-  read: AsOfRead = {}
-): Promise<readonly Artifact[]> {
+  read: AsOfRead = {},
+  reference?: string
+): Promise<readonly DocumentArtifact[]> {
   const withDeleted = { includeDeleted: true };
   return owner.kind === "project"
-    ? client.listProjectArtifacts(owner.project, true, read, withDeleted)
+    ? read.asOf === undefined
+      ? client.listProjectDocuments(owner.project, { ...withDeleted, reference })
+      : client.listProjectArtifacts(owner.project, true, read, withDeleted)
     : client.listIssueArtifacts(owner.issue, read, withDeleted);
 }
 
 interface FoundDocument {
-  readonly artifact: Artifact;
+  readonly artifact: DocumentArtifact;
   readonly retired: boolean;
 }
 
-function listedDocument(artifact: Artifact): FoundDocument {
+function listedDocument(artifact: DocumentArtifact): FoundDocument {
   return { artifact, retired: false };
 }
 
@@ -123,7 +128,7 @@ async function documentByWholeId(
   client: DispatchClient,
   reference: string,
   read: AsOfRead,
-  owns: (artifact: Artifact) => boolean
+  owns: (artifact: Pick<Artifact, "issue_key" | "project">) => boolean
 ): Promise<FoundDocument | undefined> {
   if (normalizeUUID(reference) !== reference) return undefined;
   const found = await readOneDocument(
@@ -136,7 +141,7 @@ async function documentByWholeId(
 async function issueDocumentToRead(
   client: DispatchClient,
   issueKey: string,
-  listed: readonly Artifact[],
+  listed: readonly DocumentArtifact[],
   reference: string,
   canonical: boolean,
   read: AsOfRead
@@ -175,11 +180,11 @@ async function issueDocumentToRead(
   }
 }
 
-function resolvedDocument(
+function resolvedDocument<Part extends IssuePart>(
   owner: Owner,
   found: FoundDocument,
-  issue?: ResolvedArtifact["issue"]
-): ResolvedArtifact {
+  issue?: ResolvedArtifact<Part>["issue"]
+): ResolvedArtifact<Part> {
   return {
     owner,
     ...(issue === undefined ? {} : { issue }),
@@ -188,13 +193,16 @@ function resolvedDocument(
   };
 }
 
-function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+function routeSettlesBareReference(
+  routed: Pick<Artifact, "id" | "slug">,
+  reference: string
+): boolean {
   return (
     routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
   );
 }
 
-export async function resolveArtifact(
+export async function resolveArtifact<Part extends IssuePart = never>(
   client: DispatchClient,
   owner: Owner,
   artifactReference: string | undefined,
@@ -203,13 +211,15 @@ export async function resolveArtifact(
     read = {},
     deleted = false,
     retired = false,
+    parts = [],
   }: {
     readonly canonical?: boolean;
     readonly read?: AsOfRead;
     readonly deleted?: boolean;
     readonly retired?: boolean;
+    readonly parts?: readonly Part[];
   } = {}
-): Promise<ResolvedArtifact> {
+): Promise<ResolvedArtifact<Part>> {
   if (owner.kind === "project") {
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
@@ -227,7 +237,10 @@ export async function resolveArtifact(
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked = await client.listProjectArtifacts(owner.project, true, read);
+    const unlinked =
+      read.asOf === undefined
+        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
+        : await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
         ? unlinked
@@ -245,23 +258,39 @@ export async function resolveArtifact(
         )
       : undefined;
     const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
-    const artifact =
-      checkedWholeId && !deleted
-        ? artifactByReference(candidates, artifactReference, owner, canonical)
-        : await liveOrDeletedByReference(
-            client,
-            candidates,
-            artifactReference,
-            owner,
-            { canonical, deleted, read },
-            () => listWithDeleted(client, owner, read)
-          );
+    let artifact: DocumentArtifact;
+    try {
+      artifact =
+        checkedWholeId && !deleted
+          ? artifactByReference(candidates, artifactReference, owner, canonical)
+          : await liveOrDeletedByReference(
+              client,
+              candidates,
+              artifactReference,
+              owner,
+              { canonical, deleted, read },
+              () => listWithDeleted(client, owner, read, artifactReference)
+            );
+    } catch (error) {
+      if (read.asOf !== undefined || !(error instanceof DocumentNotFoundError)) throw error;
+      const ordinary = await client.listProjectDocuments(owner.project);
+      const documents =
+        routed === undefined
+          ? ordinary
+          : [
+              routed.artifact,
+              ...ordinary.filter((candidate) => candidate.id !== routed.artifact.id),
+            ];
+      throw new DocumentNotFoundError(
+        documentReferenceProblem(artifactReference, documents, owner)
+      );
+    }
     const found =
       [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
       listedDocument(artifact);
     return resolvedDocument(owner, found);
   }
-  const issue = await client.getIssue(owner.issue, read);
+  const issue = await client.getIssue(owner.issue, ["artifacts", ...parts], read);
   const issueArtifacts = issue.artifacts ?? [];
   if (artifactReference === undefined || artifactReference === "spec") {
     const artifact = issueArtifacts.find(
@@ -312,7 +341,11 @@ export async function resolveArtifact(
 export interface DocumentTargets {
   readonly owner: Owner | null;
   documentOwner(): Owner;
-  resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  resolveDocument<Part extends IssuePart = never>(
+    owner: Owner,
+    reference: string | undefined,
+    parts?: readonly Part[]
+  ): Promise<ResolvedArtifact<Part>>;
 }
 
 export async function documentTargets(
@@ -333,11 +366,12 @@ export async function documentTargets(
       if (owner === null) throw new Error("issue or project is required");
       return owner;
     },
-    resolveDocument: (documentOwner, reference) =>
+    resolveDocument: (documentOwner, reference, parts = []) =>
       resolveArtifact(client, documentOwner, reference, {
         canonical: reference !== undefined && reference === refDocument,
         read,
         retired: reading !== undefined,
+        parts,
       }),
   };
 }
@@ -464,7 +498,7 @@ function boundedEditDistance(a: readonly string[], b: readonly string[], limit: 
   return Math.min(previous[b.length] as number, limit + 1);
 }
 export function anchor(
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id">,
   args: Record<string, unknown>
 ): { artifact: string; quote: string; occurrence?: number } | undefined {
   const quote = optionalString(args, "quote");
@@ -482,6 +516,53 @@ export function documentPlaysPlan(
       artifact.slug === "plan-md")
   );
 }
+
+function reviewContent(hash: string | null | undefined, source: string | null | undefined): string {
+  if (hash == null) return "";
+  return `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`;
+}
+
+function approverName(by: string, kind: string | undefined): string {
+  if (kind === "plan_review") return `plan review (${by})`;
+  if (kind === "parent_owner") return `parent architect (${by})`;
+  return by;
+}
+
+export interface VersionApprovalReview {
+  readonly state: string;
+  readonly actor?: { readonly id?: string | undefined } | undefined;
+  readonly kind?: string | undefined;
+  readonly created_at: string;
+  readonly carries_version?: number | null | undefined;
+  readonly reason?: string | null | undefined;
+  readonly content_sha256?: string | null | undefined;
+  readonly content_sha256_source?: string | null | undefined;
+}
+
+export function versionApprovalLine(
+  version: number,
+  review: VersionApprovalReview | undefined,
+  retired: boolean
+): string {
+  if (review?.state !== "approved" && review?.state !== "changes_requested") {
+    return `Approval: v${version} was not approved`;
+  }
+  const by = review.actor?.id ?? "unknown";
+  const content = reviewContent(review.content_sha256, review.content_sha256_source);
+  if (review.state === "changes_requested") {
+    return `Approval: changes requested on v${version} by ${by} at ${review.created_at}: ${review.reason ?? ""}${content}`;
+  }
+  const approver = approverName(by, review.kind);
+  const retirement = retired ? ", superseded by the document's retirement" : "";
+  const origin = review.carries_version;
+  const approval = `Approval: approved v${version} by ${approver}`;
+  if (origin === undefined) {
+    return `${approval}, carry origin unknown (recorded at ${review.created_at})${retirement}${content}`;
+  }
+  const carry = origin === null ? "" : `, carried from v${origin}`;
+  return `${approval}${carry} at ${review.created_at}${retirement}${content}`;
+}
+
 export function approvalLine(
   artifact: Pick<Artifact, "approval" | "role" | "slug" | "issue_key">,
   issueClosed: boolean,
@@ -489,17 +570,9 @@ export function approvalLine(
 ): string | undefined {
   const approval = artifact.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
-  const content =
-    approval.content_sha256 === undefined
-      ? ""
-      : `, content sha256:${approval.content_sha256}${approval.content_sha256_source === "backfill" ? " (hashed after approval)" : ""}`;
+  const content = reviewContent(approval.content_sha256, approval.content_sha256_source);
   const by = approval.by?.id ?? "unknown";
-  const approver =
-    approval.kind === "plan_review"
-      ? `plan review (${by})`
-      : approval.kind === "parent_owner"
-        ? `parent architect (${by})`
-        : by;
+  const approver = approverName(by, approval.kind);
   switch (approval.state) {
     case "awaiting": {
       const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
@@ -536,7 +609,7 @@ export function approvalLine(
 
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
+  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
   const saved =
     latest === 0
       ? ""
@@ -554,7 +627,7 @@ export interface LiveBlocks {
 
 export async function liveBlocks(
   client: DispatchClient,
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id" | "name">,
   read: AsOfRead = {}
 ): Promise<LiveBlocks> {
   const text = await client.docReadWithBlocks(artifact.id, read);
@@ -571,66 +644,7 @@ export async function liveBlocks(
     blocks: text.blocks,
   };
 }
-export interface DocumentTarget {
-  readonly issue?: string;
-  readonly project?: string;
-  readonly artifact?: string;
-  readonly ref?: string;
-}
 
-export type DocumentTargetContext = Pick<
-  DispatchCallCheckInput,
-  "cwd" | "env" | "exec" | "serverUrls"
->;
-
-export interface DocumentBlock {
-  readonly id: string | undefined;
-  readonly text: string;
-}
-
-export interface DocumentBlocks {
-  readonly name: string;
-  readonly slug: string;
-  readonly blocks: DocumentBlock[];
-}
-
-export async function readDocumentBlocks(
-  client: DispatchClient,
-  target: DocumentTarget,
-  context: DocumentTargetContext
-): Promise<DocumentBlocks | "not-found"> {
-  const tool = "dispatch_doc_edit";
-  const args: ToolArguments = { ...target };
-  const problems: string[] = [];
-  const resolution = await resolveOwnerArguments(
-    tool,
-    args,
-    { ...context, whoami: () => client.whoami() },
-    problems
-  );
-  problems.push(
-    ...ownerConflictProblems(tool, args, resolution.ref, optionalString(resolution.args, "ref"))
-  );
-  if (problems.length > 0) throw new ToolInputError(tool, problems);
-  const { documentOwner, resolveDocument } = await documentTargets(client, resolution);
-  let resolved: ResolvedArtifact;
-  try {
-    resolved = await resolveDocument(documentOwner(), stringArg(resolution.args, "artifact"));
-  } catch (error) {
-    if (error instanceof DocumentNotFoundError) return "not-found";
-    throw error;
-  }
-  const live = await liveBlocks(client, resolved.artifact);
-  const decoder = new TextDecoder();
-  return {
-    name: resolved.artifact.name,
-    slug: resolved.artifact.slug,
-    blocks: live.blocks.map((block) => ({
-      id: block.id,
-      text: decoder.decode(live.bytes.subarray(block.from, block.to)),
-    })),
-  };
-}
 async function resolveExistingIssue(
   client: DispatchClient,
   issueReference: string,
@@ -655,5 +669,6 @@ export function readRefOwner(
   readDocument: () => Promise<unknown>,
   read: AsOfRead = {}
 ): () => Promise<unknown> {
-  return async () => (owner.kind === "issue" ? client.getIssue(owner.issue, read) : readDocument());
+  return async () =>
+    owner.kind === "issue" ? client.getIssue(owner.issue, [], read) : readDocument();
 }

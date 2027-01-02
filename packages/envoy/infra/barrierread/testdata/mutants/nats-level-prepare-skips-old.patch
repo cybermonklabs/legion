@@ -1,0 +1,14 @@
+# nats-level-prepare-skips-old: prepare lifts the old-client rule before held.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -173,7 +173,7 @@
+ 		if err := checkHubLevel(object, authConf, needed); err != nil {
+ 			return Result{}, err
+ 		}
+-		if reading.Hold == nil || reading.Hold.Phase != heldPhase {
++		if reading.Hold == nil {
+ 			if old := j.oldClients(reading, needed); len(old) > 0 {
+ 				return Result{}, oldClientsLeft(old, needed)
+ 			}

@@ -9,10 +9,15 @@ import (
 	"strings"
 )
 
+type repositoryVariables struct {
+	Name  string `json:"name"`
+	Owner string `json:"owner"`
+}
+
 func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, repo string) (Repository, error) {
 	body, status, _, _, err := c.graphQLAs(ctx, as,
 		"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }",
-		map[string]any{"owner": owner, "name": repo}, responseLimit, GraphQLTargeted)
+		repositoryVariables{Name: repo, Owner: owner}, responseLimit, GraphQLTargeted)
 	if err != nil {
 		return Repository{}, err
 	}
@@ -44,6 +49,9 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 	if len(answer.Errors) != 0 {
 		return Repository{}, fmt.Errorf("GitHub could not answer repository authority")
 	}
+	if answer.Data.Repository.ID <= 0 {
+		return Repository{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
+	}
 	return Repository{ID: answer.Data.Repository.ID, Visibility: answer.Data.Repository.Visibility}, nil
 }
 
@@ -68,6 +76,9 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
+	}
+	if answer.ID <= 0 {
+		return Repository{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
 	}
 	return Repository{ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility)}, nil
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +28,7 @@ func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Con
 }
 
 func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
-	ctx = context.WithValue(ctx, unconditionalKey{}, nil)
+	ctx = context.WithValue(ctx, unconditionalKey{}, false)
 	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
@@ -53,6 +52,7 @@ type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	consecutive       bool
+	complete          bool
 	items             *int
 }
 
@@ -73,6 +73,8 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	}
 	page := 1
 	q.Set("page", "1")
+	var lastPage int
+	var linked bool
 	for count := 1; ; count++ {
 		target.RawQuery = q.Encode()
 		response, stop, err := read(target.String(), count)
@@ -82,9 +84,33 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		if stop && response == nil {
 			return nil
 		}
-		hasNext, err := c.checkPageRelation(response.Header, "next")
-		if err != nil {
-			return err
+		next := response.NextPage
+		var hasNext bool
+		if walk.complete {
+			var last int
+			next, last, err = c.annotationPageLinks(response.Header)
+			if err != nil {
+				return err
+			}
+			hasNext = next != 0
+			if last != 0 {
+				if last < count || lastPage != 0 && last != lastPage {
+					return fmt.Errorf("inconsistent last page %d on annotation page %d", last, count)
+				}
+				lastPage = last
+			}
+			if lastPage != 0 && hasNext != (count < lastPage) {
+				return fmt.Errorf("next link on annotation page %d disagrees with last page %d", count, lastPage)
+			}
+			if *walk.items == 0 && (linked || hasNext) {
+				return fmt.Errorf("linked annotation page %d is empty", count)
+			}
+			linked = hasNext
+		} else {
+			hasNext, err = c.checkPageRelation(response.Header, "next")
+			if err != nil {
+				return err
+			}
 		}
 		if stop {
 			return nil
@@ -92,17 +118,17 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		switch {
 		case hasNext:
 			if walk.consecutive {
-				if response.NextPage < 2 {
+				if next < 2 {
 					return fmt.Errorf("the next page link names no page after the first")
 				}
-				if response.NextPage != count+1 {
-					return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
+				if next != count+1 {
+					return fmt.Errorf("the Link after page %d names page %d", count, next)
 				}
 			}
-			if response.NextPage == 0 {
+			if next == 0 {
 				return errors.New("the next page link names no page number")
 			}
-			page = response.NextPage
+			page = next
 		case walk.items != nil && *walk.items >= walk.perPage && replayedPage(response):
 			page++
 		default:
@@ -123,7 +149,13 @@ func replayedPage(response *github.Response) bool {
 	return call != nil && call.replayed
 }
 
-const numberedPerPage = 100
+type beforePageKey struct{}
+
+// WithBeforePage has ListSuiteCheckRuns run before ahead of each page that it asks for with ctx, and end
+// the listing with its error.
+func WithBeforePage(ctx context.Context, before func() error) context.Context {
+	return context.WithValue(ctx, beforePageKey{}, before)
+}
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
@@ -167,6 +199,47 @@ func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage,
 }
 
 const nextLinkMaxBytes = 2048
+
+func (c *Client) annotationPageLinks(header http.Header) (next, last int, err error) {
+	for _, field := range header.Values("Link") {
+		for part := range strings.SplitSeq(field, ",") {
+			href, params, _ := strings.Cut(part, ";")
+			target, open := strings.CutPrefix(strings.TrimSpace(href), "<")
+			target, closed := strings.CutSuffix(target, ">")
+			if !open || !closed || len(target) > nextLinkMaxBytes {
+				return 0, 0, errors.New("invalid annotation page link")
+			}
+			u, err := url.Parse(target)
+			if err != nil || !c.isAPIOrigin(u) || u.User != nil || u.Fragment != "" {
+				return 0, 0, errors.New("invalid annotation page URL")
+			}
+			query, err := url.ParseQuery(u.RawQuery)
+			if err != nil || len(query["page"]) != 1 {
+				return 0, 0, errors.New("annotation link must name one page")
+			}
+			page, err := strconv.Atoi(query.Get("page"))
+			if err != nil || page < 1 {
+				return 0, 0, errors.New("invalid annotation page number")
+			}
+			switch strings.TrimSpace(params) {
+			case `rel="next"`, "rel=next":
+				if next != 0 {
+					return 0, 0, errors.New("multiple next links on an annotation page")
+				}
+				next = page
+			case `rel="last"`, "rel=last":
+				if last != 0 {
+					return 0, 0, errors.New("multiple last links on an annotation page")
+				}
+				last = page
+			case `rel="first"`, "rel=first", `rel="prev"`, "rel=prev":
+			default:
+				return 0, 0, errors.New("invalid annotation page relation")
+			}
+		}
+	}
+	return next, last, nil
+}
 
 func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
 	rel := `rel="` + relation + `"`
@@ -237,20 +310,33 @@ func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow 
 	return answer.Path, nil
 }
 
-const workflowRunsPageSize = 10
+// WorkflowRunsPageSize is the page size of a listing of workflow runs whose caller names no other.
+const WorkflowRunsPageSize = 10
+
+// MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
+// about 13 KB on average and more with a long commit message, so a listing of pages larger than
+// WorkflowRunsPageSize reads each page within PollResponseLimit rather than the 1 MiB bound.
+const MaxWorkflowRunsPage = 50
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
-// empty and of every event where it is. When splitAt is nonnegative and the first page reports
-// more runs, it stops after that page so the caller can narrow the window without paying to fetch
-// the remaining pages. before, where it is not nil, runs before each page's token is minted, and
-// an error it answers ends the listing as a failed page does, with no mint for that page.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
+// is not positive, and at most MaxWorkflowRunsPage). When splitAt is nonnegative and the first page
+// reports more runs, it stops after that page so the caller can narrow the window without paying
+// to fetch the remaining pages.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	if event != "" {
 		path += "&event=" + url.QueryEscape(event)
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, before, retry, decode)
+	if perPage <= 0 {
+		perPage = WorkflowRunsPageSize
+	}
+	var limit int64
+	if perPage > WorkflowRunsPageSize {
+		limit = PollResponseLimit
+	}
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, retry, decode)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
@@ -258,7 +344,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, workflowRunsPageSize, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -266,7 +352,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, false, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, retry, decode)
 	return err
 }
 
@@ -274,7 +360,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -287,7 +373,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -297,23 +383,18 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
 	var listed, total, lastPage int
 	err := c.walkPages(path, pageWalk{perPage: perPage}, func(target string, page int) (*github.Response, bool, error) {
 		lastPage = page
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, false, fmt.Errorf("list %s (page %d): %w", what, page, err)
-			}
-		}
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit}, retry)
 		if err == nil && status != http.StatusOK {
 			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
 		}
@@ -556,63 +637,63 @@ type ReviewRule struct {
 	RequiredReviewers                              bool
 }
 
-// BranchRuleResult is a branch's required checks; by required status check, the integration_id
-// of each App a rule takes it from alone (CheckApps, ascending, a check no rule pins to an App
-// absent); whether a merge_queue rule applies (MergeQueue); what its pull_request rules require of
-// reviews; and its validator, if a single short page supplied one. NotModified tells the caller to
-// keep its cached result.
+// BranchRuleResult is what the rules GitHub applies to a branch require (BranchRulesOf): its
+// required checks; by required status check, the integration_id of each App a rule takes it from
+// alone (CheckApps, ascending, a check no rule pins to an App absent); whether a merge_queue rule
+// applies (MergeQueue); what its pull_request rules require of reviews; the merge methods they all
+// allow (MergeMethods, nil where none names any); a version of those requirements that does not
+// depend on the token (Version); and the answer's validator, if a single short page supplied one.
+// NotModified tells the caller to keep its cached result, which then carries no other field.
 type BranchRuleResult struct {
-	Reviews     ReviewRule
-	Required    []string
-	CheckApps   map[string][]int64
-	MergeQueue  bool
-	ETag        string
-	NotModified bool
-	ByRuleset   map[int64][]BranchRuleEvidence
+	Reviews      ReviewRule
+	Required     []string
+	CheckApps    map[string][]int64
+	MergeQueue   bool
+	MergeMethods []string
+	Version      string
+	ETag         string
+	NotModified  bool
 }
 
-// BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.
+// BranchRuleEvidence is one rule as GitHub returned it, before BranchRulesOf derives the aggregate.
 type BranchRuleEvidence struct {
 	Type       string          `json:"type"`
 	Parameters json.RawMessage `json:"parameters,omitempty"`
 }
 
-// BranchRulesetSnapshot is the version and conditions of a single repository-visible ruleset.
-type BranchRulesetSnapshot struct {
-	ID          int64     `json:"id"`
-	Target      string    `json:"target"`
-	Enforcement string    `json:"enforcement"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	Conditions  struct {
-		RefName *struct {
-			Include []string `json:"include"`
-			Exclude []string `json:"exclude"`
-		} `json:"ref_name"`
-	} `json:"conditions"`
-	Rules []BranchRuleEvidence `json:"rules"`
-}
-
-// BranchRuleset reads the ruleset through the repository, including inherited rulesets GitHub
-// makes visible there. It does not ask for the source organization's administration history.
-func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, id int64) (BranchRulesetSnapshot, error) {
-	var result BranchRulesetSnapshot
-	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/rulesets/"+strconv.FormatInt(id, 10), owner+"/"+repo)
+// ClassicBranchProtection reports whether classic branch protection applies to branch: the
+// protection.enabled of GET /repos/{owner}/{repo}/branches/{branch}, which contents read answers.
+// The rules of a branch (BranchRuleChecks) hold rulesets alone, and reading what a classic rule
+// requires of reviews needs administration read, so a caller that needs those settings must take
+// true as unknown.
+func (c *Client) ClassicBranchProtection(ctx context.Context, token, owner, repo, branch string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/branches/"+url.PathEscape(branch), owner+"/"+repo)
 	if err != nil {
-		return result, err
+		return false, err
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
+	var answer struct {
+		Name       string `json:"name"`
+		Protection *struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"protection"`
 	}
-	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
-		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return false, fmt.Errorf("branch %s: %w", branch, ShownErr(err))
 	}
-	return result, nil
+	if answer.Name != branch || answer.Protection == nil || answer.Protection.Enabled == nil {
+		return false, fmt.Errorf("branch %s did not answer whether classic branch protection applies", branch)
+	}
+	return *answer.Protection.Enabled, nil
 }
 
-// BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
-// is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
-// (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and
-// read the first page again unconditionally before following the new listing's links.
+// BranchRuleChecks reads the rules GitHub applies to branch (GET
+// /repos/{owner}/{repo}/rules/branches/{branch}, which needs Metadata read alone) and returns what
+// they require (BranchRulesOf). With etag it asks conditionally, and a 304 answers NotModified. If a
+// conditional first page returns 304 with a Link, discard its validator and read the first page
+// again unconditionally before following the new listing's links.
 func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, retry PageRetry, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
@@ -620,9 +701,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 	ctx = Unconditional(ctx)
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
-	names := make(map[string]struct{})
-	apps := make(map[string][]int64)
-	var result BranchRuleResult
+	var rules []BranchRuleEvidence
+	var notModified bool
+	var validator string
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
 		options := restOptions{scope: c.TokenScope(token)}
@@ -638,7 +719,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				return nil, false, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
 			}
 			if header.Get("Link") == "" {
-				result.NotModified = true
+				notModified = true
 				return nil, true, nil
 			}
 			if discardValidator != nil {
@@ -653,89 +734,29 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if err := checkStatus(status, body); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
-		var rules []struct {
-			BranchRuleEvidence
-			RulesetID int64 `json:"ruleset_id"`
-		}
-		if err := json.Unmarshal(body, &rules); err != nil {
+		var pageRules []BranchRuleEvidence
+		if err := json.Unmarshal(body, &pageRules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
 		}
-		if rules == nil {
+		if pageRules == nil {
 			return nil, false, fmt.Errorf("branch rules of %s: expected a rules array", branch)
 		}
-		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
-			result.ETag = header.Get("ETag")
+		if page == 1 && len(pageRules) < pageSize && header.Get("Link") == "" {
+			validator = header.Get("ETag")
 		}
-		for _, rule := range rules {
-			if rule.RulesetID > 0 {
-				if result.ByRuleset == nil {
-					result.ByRuleset = make(map[int64][]BranchRuleEvidence)
-				}
-				result.ByRuleset[rule.RulesetID] = append(result.ByRuleset[rule.RulesetID], rule.BranchRuleEvidence)
-			}
-			var parameters struct {
-				Approvals        int  `json:"required_approving_review_count"`
-				CodeOwners       bool `json:"require_code_owner_review"`
-				LastPushApproval bool `json:"require_last_push_approval"`
-				ThreadResolution bool `json:"required_review_thread_resolution"`
-				Reviewers        []struct {
-					MinimumApprovals int `json:"minimum_approvals"`
-				} `json:"required_reviewers"`
-				Checks []struct {
-					Context       string `json:"context"`
-					IntegrationID int64  `json:"integration_id"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			}
-			if len(rule.Parameters) != 0 {
-				if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
-					return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
-				}
-			}
-			switch rule.Type {
-			case "pull_request":
-				p, reviews := parameters, &result.Reviews
-				reviews.Approvals = max(reviews.Approvals, p.Approvals)
-				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
-				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
-				reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
-				for _, reviewer := range p.Reviewers {
-					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
-				}
-			case "required_status_checks":
-				for _, check := range parameters.Checks {
-					names[check.Context] = struct{}{}
-					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
-						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
-					}
-				}
-			case "code_scanning":
-				for _, tool := range parameters.Tools {
-					names[tool.Tool] = struct{}{}
-				}
-			case "merge_queue":
-				result.MergeQueue = true
-			}
-		}
+		rules = append(rules, pageRules...)
 		return response, false, nil
 	})
 	if err != nil {
 		return BranchRuleResult{}, err
 	}
-	if result.NotModified {
-		return result, nil
+	if notModified {
+		return BranchRuleResult{NotModified: true}, nil
 	}
-	delete(names, "")
-	result.Required = make([]string, 0, len(names))
-	for name := range names {
-		result.Required = append(result.Required, name)
+	result, err := BranchRulesOf(rules)
+	if err != nil {
+		return BranchRuleResult{}, fmt.Errorf("branch rules of %s: %w", branch, err)
 	}
-	slices.Sort(result.Required)
-	for _, ids := range apps {
-		slices.Sort(ids)
-	}
-	result.CheckApps = apps
+	result.ETag = validator
 	return result, nil
 }

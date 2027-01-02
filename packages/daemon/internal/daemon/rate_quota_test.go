@@ -77,6 +77,12 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		}
 		return heldListen(network, address)
 	}
+	var quota net.Listener
+	o.quotaListen = func(network, address string) (net.Listener, error) {
+		listener, err := net.Listen(network, address)
+		quota = listener
+		return listener, err
+	}
 	var logs testlog.Buffer
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
 
@@ -169,13 +175,14 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 
 	d.stop()
-	conn, err := net.DialTimeout("tcp", address, time.Second)
-	if err == nil {
-		conn.Close()
-		t.Fatal("the quota listener still accepts connections after its daemon stopped")
+	if taken, err := net.Listen("tcp", address); err == nil {
+		t.Cleanup(func() { taken.Close() })
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("dial after caller stop = %v, want connection refused", err)
+	if quota == nil || quota.Addr().String() != address {
+		t.Fatalf("the daemon did not take the quota listener it logged at %s", address)
+	}
+	if err := quota.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("the quota listener still accepts connections after its daemon stopped: closing it again = %v, want %v", err, net.ErrClosed)
 	}
 }
 
@@ -211,16 +218,15 @@ func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
 
 //nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
-	holding, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := holding.Addr().String()
-	if err := holding.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(holdPortOn(t, "127.0.0.1")))
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github, gitHubQuotaListenAddrVariable+"="+address)
+	var quota net.Listener
+	o.quotaListen = func(network, address string) (net.Listener, error) {
+		held, err := heldListen(network, address)
+		quota = held
+		return held, err
+	}
 	var apiBindAttempted bool
 	o.listen = func(network, _ string) (net.Listener, error) {
 		apiBindAttempted = true
@@ -229,11 +235,12 @@ func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
 	if err := quotaBootUntilServing(t, cfg, o); !apiBindAttempted || !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("API bind attempted=%t, err=%v; want the already-bound quota port to refuse it", apiBindAttempted, err)
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("quota port not released after the API bind failed: %v", err)
+	if quota == nil || quota.Addr().String() != address {
+		t.Fatalf("the daemon did not take the held quota port %s", address)
 	}
-	listener.Close()
+	if err := quota.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("quota port not released after the API bind failed: closing its listener again = %v, want %v", err, net.ErrClosed)
+	}
 }
 
 func TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport(t *testing.T) {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The secrets broker can publish a session's wake to the hub itself, on `notifications.envoy.brokerwake.<session>`, in place of a send through the listener: set `BROKER_ENVOY_WAKE_LANE=brokerwake` with `BROKER_ENVOY_WAKE_TOKEN_FILE`, once the hub's notification stream stores that lane and the hub lets the broker's account publish there. With the setting empty, wakes go through `BROKER_ENVOY_URL` as before, and each writes one line with its event id and session. On either path the broker now records a wake in the transaction that ends the request, and sends one that failed again under the same ids, on the path it was first sent, for up to 72 hours (migration 0076).
+time: 2026-12-29T08:45:00Z
+custom:
+  Issue: INFRA-9529

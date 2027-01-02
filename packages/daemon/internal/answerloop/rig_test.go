@@ -98,7 +98,7 @@ func newStandIn(t *testing.T, answer func(w http.ResponseWriter, r request)) *st
 	s := &standIn{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		req := request{Method: r.Method, Path: r.URL.Path}
+		req := request{Method: r.Method, Path: r.URL.RequestURI()}
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &req.Body); err != nil {
 				t.Errorf("%s %s body: %v", r.Method, r.URL.Path, err)
@@ -321,8 +321,8 @@ func newRig(t *testing.T) *rig {
 	r.answer = func(req answer.Request) (answer.Reply, error) {
 		return answered(req, "Plum, from "+req.Question.Text), nil
 	}
-	r.ask = map[string]any{"ask": map[string]any{"id": askID, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_tester"}}, "replies": []any{}}
-	r.thread = map[string]any{"comment": map[string]any{"id": threadRoot, "author": map[string]any{"kind": "session", "id": "ses_tester"}, "body": "Tested: plum."},
+	r.ask = map[string]any{"id": askID, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_tester"}, "thread": map[string]any{"replies": []any{}}}
+	r.thread = map[string]any{"id": threadRoot, "author": map[string]any{"kind": "session", "id": "ses_tester"}, "body": "Tested: plum.",
 		"replies": []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "user", "id": person.ID}, "body": "Why B?"}}}
 	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
 		var read map[string]any
@@ -334,22 +334,18 @@ func newRig(t *testing.T) *rig {
 				r.noRoute[req.Path]--
 			}
 			r.mu.Unlock()
-			code := "NOT_FOUND"
-			if strings.HasPrefix(req.Path, "/api/v2/") {
-				code = "NO_ROUTE"
-			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":"` + code + `","error":"no route for POST ` + req.Path + `"}`))
+			_, _ = w.Write([]byte(`{"code":"NO_ROUTE","error":"no route for POST ` + req.Path + `"}`))
 			return
 		case req.Method == http.MethodGet && r.unreadable[req.Path]:
 			r.mu.Unlock()
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"unavailable"}`))
 			return
-		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v1/asks/"):
+		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v2/asks/") && strings.HasSuffix(req.Path, "?include=thread"):
 			read = r.ask
-		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v1/comments/"):
+		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v2/comments/"):
 			read = r.thread
 		}
 		if read != nil {

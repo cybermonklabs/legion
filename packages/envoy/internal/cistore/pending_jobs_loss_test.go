@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -101,7 +103,7 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 	recorded := make(chan error, 1)
 	go func() {
 		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
+			HeadListing{Runs: []contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")}})
 		recorded <- err
 		steps <- writeStep{returned: true}
 	}()
@@ -144,11 +146,11 @@ func TestAReRunHeadWhoseRecordLostItsPendingJobsWithTheConnectionIsReadyAfterIts
 	if err := workflowRuns(restarted); err != nil {
 		t.Fatalf("the next read's workflow runs: %v", err)
 	}
-	if _, err := restarted.RecordHeadRuns(locked, ciHead, []contracts.CIObservation{actionsRun(h, "build", job, suite, "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")}); err != nil {
-		t.Fatalf("the next read's check runs: %v", err)
-	}
-	if _, err := restarted.RecordSuite(locked, completedSuite(h, suite, 1, "2026-11-19T16:06:00Z")); err != nil {
-		t.Fatalf("the next read's check suite: %v", err)
+	if _, err := restarted.RecordHeadRuns(locked, ciHead, HeadListing{
+		Runs:   []contracts.CIObservation{actionsRun(h, "build", job, suite, "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")},
+		Suites: []contracts.CIObservation{completedSuite(h, suite, 1, "2026-11-19T16:06:00Z")},
+	}); err != nil {
+		t.Fatalf("the next read's check runs and suite: %v", err)
 	}
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.JobAttempts[job] != 2 || !SettlementReady(st) {
 		t.Fatalf("after the next read of the head its record places the jobs %v and is ready to settle: %t; want job %d in attempt 2 and a head that can be announced", st.JobAttempts, SettlementReady(st), job)
