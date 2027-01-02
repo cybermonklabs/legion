@@ -120,6 +120,26 @@ go_library(
     ],
 )
 
+# keep
+_CORE_PARTS = {
+    "core_each_step_test": [
+        "TestAPrivateHubsStepRenderKeepsBothTags",
+        "TestAStepChangeRollsThePods",
+        "TestEachRenderStateRollsThroughItsOwnAnnotation",
+        "TestRenderedHubKeepsTenThousandClosedClients",
+        "TestStepAnnotationDoesNotChangeANoneRender",
+    ],
+    "core_login_level_test": [
+        "TestLoginJudgeRender",
+        "TestLoginLevelAnnotation",
+        "TestLoginLevelOf",
+        "TestLoginLevelOfACalloutInAnotherAccount",
+        "TestLoginLevelOfAFileWhoseLevelIsAVariable",
+        "TestLoginLevelRefusals",
+        "TestLoginLevelRender",
+    ],
+}
+
 go_test(
     name = "core_test",
     size = "small",  # keep
@@ -184,6 +204,10 @@ go_test(
         "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _CORE_PARTS.values() for test in tests]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":core",  # keep
     ],
@@ -191,6 +215,7 @@ go_test(
     embed = [":core"],
     race = "on",  # keep
     shards = 1,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
@@ -232,6 +257,20 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "core_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        shared = True,
+    )
+    for name, tests in _CORE_PARTS.items()
+]
 
 # keep
 go_tagged_test(
