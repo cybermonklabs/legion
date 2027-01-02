@@ -10,5 +10,9 @@ func registerServingCheckTrees(reader *texttrees.Reader, checks []displaymodel.I
 	for index := range checks {
 		item := &checks[index]
 		reader.TextIn(texttrees.ModeOfKind(graphstore.KindCheck), &item.TextTree, item.Text)
+		for at := range item.Statements {
+			statement := &item.Statements[at]
+			reader.TextIn(texttrees.ModeOfKind(graphstore.KindRequirement), &statement.TextTree, statement.Text)
+		}
 	}
 }

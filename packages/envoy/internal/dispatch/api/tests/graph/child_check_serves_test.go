@@ -64,6 +64,14 @@ func servingAddresses(node displaymodel.IssueTreeNode) []string {
 	return addresses
 }
 
+func statementWords(check displaymodel.IssueTreeServingCheck) []string {
+	words := make([]string, len(check.Statements))
+	for index, statement := range check.Statements {
+		words[index] = statement.Address + " " + statement.Text
+	}
+	return words
+}
+
 func conversationBody(t *testing.T, handler http.Handler, issue, login string) string {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/tree?view=conversation", nil, login)
@@ -75,23 +83,27 @@ func conversationBody(t *testing.T, handler http.Handler, issue, login string) s
 
 // A check of an issue below serves a requirement of an issue above it, and the tree of the issue
 // above draws that check under each of its requirements the check serves, in the order the checks
-// were made, with the address of each requirement it serves and of the node it stands under in its
-// own issue. A check of the issue itself is no such row: it is a node of the tree. The issue below
-// keeps its own place for the check, under a source of its own.
+// were made, with the address and words of each requirement it serves, whether of the issue above
+// or of its own issue, and the address of the node it stands under in its own issue. A check of
+// the issue itself is no such row: it is a node of the tree. The issue below keeps its own place
+// for the check, under a source of its own.
 // If this test fails because it is brittle, delete it.
 func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	source := rig.source()
-	first, second := rig.requirement("alice", source), rig.requirement("alice", source)
+	first := rig.requirement("alice", source)
+	second := rig.create("the second requirement", "alice", map[string]any{
+		"kind": "requirement", "text": "Reads see the **newest** write.", "under": source})
 	own := rig.check("alice", first.Address)
 	child := rig.newIssue("an issue under it", map[string]string{
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
 	under := rig.newIssue("an issue two below", map[string]string{
 		"project": "TREE", "title": "A tree two below", "spec": "Its spec.\n", "parent": child})
 	childSource := rig.sourceIn(child)
-	below := rig.checkMade("a check of the issue below serving both requirements above", child, "alice",
-		"The page draws **both** statements.", childSource, first.Address, second.Address)
+	statement := rig.requirementIn(child, "The child's **own** statement.")
+	below := rig.checkMade("a check of the issue below serving both requirements above and one of its own", child, "alice",
+		"The page draws **both** statements.", childSource, first.Address, second.Address, statement)
 	deeper := rig.checkMade("a check two issues below serving the first requirement", under, "alice",
 		"The page draws the first statement.", rig.sourceIn(under), first.Address)
 
@@ -109,8 +121,15 @@ func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testin
 		item.Revision == "" || item.MadeAt == nil || len(item.Author) != 1 || item.Attributes["when"] != "after_merge" {
 		t.Errorf("the check of the issue below reads %+v, want the check of %s with its words, state, revision, author and fields", item, child)
 	}
-	if got, want := item.Serves, []string{first.Address, second.Address}; !slices.Equal(got, want) {
+	if got, want := item.Serves, []string{first.Address, second.Address, statement}; !slices.Equal(got, want) {
 		t.Errorf("the check of the issue below serves %v, want %v", got, want)
+	}
+	if got, want := statementWords(item), []string{
+		first.Address + " Writes keep their order.",
+		second.Address + " Reads see the **newest** write.",
+		statement + " The child's **own** statement.",
+	}; !slices.Equal(got, want) {
+		t.Errorf("the check of the issue below names the statements %v, want %v", got, want)
 	}
 	if want := strings.Replace(childSource, "/message/", "/comment/", 1); item.Parent != want {
 		t.Errorf("the check of the issue below stands under %q, want the message of its own issue, %q", item.Parent, want)
@@ -121,7 +140,7 @@ func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testin
 		}
 	}
 	if node := conversationNodeOf(t, conversationOf(t, rig.handler, child, "alice"), below.Address); !slices.Equal(
-		node.Serves, []string{first.Address, second.Address}) {
+		node.Serves, []string{first.Address, second.Address, statement}) {
 		t.Errorf("the check stands in %s's own tree serving %v, want both requirements above", child, node.Serves)
 	}
 }
@@ -239,12 +258,25 @@ func TestTheTreeDrawsNoCheckBelowTheReaderMayNotSee(t *testing.T) {
 		"The check under a place only alice reads.", place, place, statement.Address)
 	apitest.SeedExec(t, rig.database, "keep the requirement of the issue below for alice",
 		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, addressedNode(place).ID)
-	for _, reader := range []struct{ login, parent string }{{"alice", place}, {"bob", "dispatch://" + child}} {
+	for _, reader := range []struct {
+		login, parent string
+		statements    []string
+	}{
+		{"alice", place, []string{place + " Only **alice** reads the place of this check.", statement.Address + " Writes keep their order."}},
+		{"bob", "dispatch://" + child, []string{statement.Address + " Writes keep their order."}},
+	} {
 		node := conversationNodeOf(t, conversationOf(t, rig.handler, rig.issue, reader.login), statement.Address)
 		index := slices.Index(servingAddresses(node), placed.Address)
 		if index < 0 || node.DescendantChecks[index].Parent != reader.parent {
-			t.Errorf("%s's read of the statement draws %+v, want the check %s standing under %s",
+			t.Fatalf("%s's read of the statement draws %+v, want the check %s standing under %s",
 				reader.login, node.DescendantChecks, placed.Address, reader.parent)
 		}
+		if got := statementWords(node.DescendantChecks[index]); !slices.Equal(got, reader.statements) {
+			t.Errorf("%s's read of the check names the statements %v, want %v", reader.login, got, reader.statements)
+		}
+	}
+	if body := conversationBody(t, rig.handler, rig.issue, "bob"); strings.Contains(body, "Only **alice** reads the place") ||
+		strings.Contains(body, addressedNode(place).ID) {
+		t.Errorf("bob's read of the issue above holds the requirement only alice reads: %s", apitest.CutBody(body))
 	}
 }

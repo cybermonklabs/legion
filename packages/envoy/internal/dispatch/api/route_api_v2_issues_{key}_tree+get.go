@@ -62,6 +62,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each such check in the order they were made, with its address, its issue, the address of the node it stands under " +
 			"in its issue's conversation (its issue's address where the reader may not see that node), its words, its author, " +
 			"made_at, state, revision, the requirements it serves that the reader sees, and its check fields. " +
+			"serves_statements gives, for each entry of serves in its order, that requirement's address and its current words " +
+			"(text, and text_tree under Dispatch-Trees: 1), whether the requirement is of this issue or of the check's own. " +
 			"A check that is gone, one the reader may not see and one of an issue the reader may not see are left out, " +
 			"and so is every issue below one the reader may not see. " +
 			"A supersession of a branch is no node: supersession on the branch's head carries it, with of answer where the head is the " +

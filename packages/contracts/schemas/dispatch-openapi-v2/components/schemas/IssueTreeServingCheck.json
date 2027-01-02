@@ -38,6 +38,12 @@
       },
       "type": "array"
     },
+    "serves_statements": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeServedStatement"
+      },
+      "type": "array"
+    },
     "state": {
       "enum": [
         "proposed",
@@ -72,6 +78,7 @@
     "state",
     "revision",
     "serves",
+    "serves_statements",
     "attributes"
   ],
   "type": "object"
