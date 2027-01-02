@@ -1296,7 +1296,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	if requiredType == "" && ok && recordedType != "" && priorType != nil && !claim.IsBuiltin(role) {
 		requiredType = string(resolved.def.Type)
 	}
-	if requiredType != "" && recordedType != requiredType && !(claim.IsBuiltin(role) && recordedType == "") {
+	if recordedType != requiredType && !(claim.IsBuiltin(role) && recordedType == "") {
 		return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", requiredType, recordedType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
