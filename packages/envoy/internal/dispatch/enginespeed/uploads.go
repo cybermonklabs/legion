@@ -18,6 +18,7 @@ type reader interface {
 	readAll(texts []string, c *clock) []readPart
 	pieces(given []blockGiven, c *clock) []writtenBlock
 	inside(block *pmdoc.Node, text string, notes []string) []span
+	rules() ruleSigns
 	name() string
 }
 
@@ -302,7 +303,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		for ; at < len(s.tops); at++ {
 			out.blocks, out.texts = append(out.blocks, s.tree.Children[at]), append(out.texts, s.text(at))
 		}
-		spellRules(out.blocks, out.texts, s.within)
+		r.rules().spell(out.blocks, out.texts, s.within)
 		out.markdown = strings.Join(out.texts, "\n\n") + "\n"
 	})
 	if _, copied := r.(goReader); copied && !s.within && len(out.blocks) > 0 && out.blocks[0].Type == "hr" && (len(s.tree.Children) == 0 || out.blocks[0] != s.tree.Children[0]) {
@@ -311,22 +312,6 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		return whole
 	}
 	return out
-}
-
-// spellRules writes a rule as the engine does at its place: with stars as the first block of a document, where
-// dashes can open front matter, and with dashes after another block and in a typed block. A block that no
-// change reaches keeps its stored text, and a change can put it first or put another block before it. A typed
-// block's first block is read as the first of a document, and is not the first of one.
-func spellRules(blocks []*pmdoc.Node, texts []string, within bool) {
-	for index, block := range blocks {
-		switch {
-		case block.Type != "hr":
-		case index == 0 && !within:
-			texts[index] = "***"
-		default:
-			texts[index] = "---"
-		}
-	}
 }
 
 var mintedID = regexp.MustCompile(`\{#e-\d+ `)

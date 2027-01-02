@@ -259,6 +259,13 @@ func readHistories(from io.Reader, every bool) ([]*history, map[string]spelling)
 	}
 }
 
+// tellSize prints how many lines a text has, and how many elements Dispatch counts in it.
+func tellSize(v version) {
+	size := pmdoc.MeasureDocument(v.Text)
+	lines := strings.Count(v.Text, "\n")
+	tell("SIZE", field{"doc", v.Doc}, field{"bytes", size.Bytes}, field{"lines", lines}, field{"elements", size.Elements}, field{"both", lines + size.Elements}, field{"counted", size.Counted})
+}
+
 func versionsOf(from io.Reader) func() (version, bool) {
 	in := bufio.NewReaderSize(from, 1<<20)
 	return func() (version, bool) {

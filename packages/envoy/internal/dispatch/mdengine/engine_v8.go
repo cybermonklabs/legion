@@ -324,11 +324,18 @@ func (inst *instance) setClock(wanted bool) error {
 		return nil
 	}
 	started := time.Now()
-	clock := v8.NewFunctionTemplate(inst.iso, func(*v8.FunctionCallbackInfo) *v8.Value {
+	var last *v8.Value
+	clock := v8.NewFunctionTemplate(inst.iso, func(info *v8.FunctionCallbackInfo) *v8.Value {
+		info.Release()
+		if last != nil {
+			last.Release()
+		}
 		now, err := v8.NewValue(inst.iso, float64(time.Since(started).Nanoseconds())/1e6)
 		if err != nil {
+			last = nil
 			return nil
 		}
+		last = now
 		return now
 	})
 	return inst.ctx.Global().Set("engineClock", clock.GetFunction(inst.ctx))
