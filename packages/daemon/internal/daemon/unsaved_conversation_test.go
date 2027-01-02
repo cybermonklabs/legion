@@ -49,6 +49,19 @@ func unsavedAtOnce(t *testing.T, st *store.Store) *unsavedConversations {
 	return unsaved
 }
 
+func gatedUnsavedStore(t *testing.T, plain *store.Store) *store.Store {
+	t.Helper()
+	gated, err := store.OpenGated(t.Context(), plain.Pool().Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return gated
+}
+
 func (r *unsavedRig) decide() {
 	unsaved := unsavedAtOnce(r.t, r.st)
 	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
@@ -500,14 +513,7 @@ func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
 	t.Parallel()
 	plain := taskCustodyTestStore(t)
-	gated, err := store.OpenGated(t.Context(), plain.Pool().Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(gated.Close)
-	if _, err := gated.PG().TakeEpoch(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	gated := gatedUnsavedStore(t, plain)
 	decide := func(rig *unsavedRig) {
 		notices := unsavedAtOnce(t, gated)
 		rig.runs.tellsUnsaved(notices.tell, notices.recovered)
@@ -721,7 +727,7 @@ func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) 
 func TestTheDaemonRaisesTheAlertOfTheControllersUnsavedConversation(t *testing.T) {
 	t.Parallel()
 	raised := make(chan alertline.Alert, 2)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(taskCustodyTestStore(t))
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(gatedUnsavedStore(t, taskCustodyTestStore(t)))
 	notices.alert = func(_ context.Context, alert alertline.Alert) error {
 		raised <- alert
 		return nil

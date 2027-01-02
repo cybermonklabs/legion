@@ -155,12 +155,15 @@ func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversa
 }
 
 func (u *unsavedConversations) resume(ctx context.Context) error {
-	rows, err := u.pool.Query(ctx, `select event_id from processed_events where source = $1 order by processed_at, event_id`, unsavedOpenSource)
-	if err != nil {
-		return fmt.Errorf("read the unsaved conversations that wait for a decision: %w", err)
-	}
-	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var open []string
+	if err := store.TransactWith(ctx, u.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 order by processed_at, event_id`, unsavedOpenSource)
+		if err != nil {
+			return err
+		}
+		open, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the unsaved conversations that wait for a decision: %w", err)
 	}
 	for _, row := range open {
@@ -232,9 +235,11 @@ func (u *unsavedConversations) raise(ctx context.Context, token claim.Token, eve
 	u.raising.Lock()
 	defer u.raising.Unlock()
 	var told bool
-	if err := u.pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2),
-		exists (select 1 from processed_events where source = $1 and starts_with(event_id, $3) and processed_at > now() - $4::interval)`,
-		unsavedNoticeSource, event, string(token)+"/", unsavedNoticesApart).Scan(&told, &held); err != nil {
+	if err := store.TransactWith(ctx, u.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2),
+			exists (select 1 from processed_events where source = $1 and starts_with(event_id, $3) and processed_at > now() - $4::interval)`,
+			unsavedNoticeSource, event, string(token)+"/", unsavedNoticesApart).Scan(&told, &held)
+	}); err != nil {
 		return false, fmt.Errorf("read the alerts of the unsaved conversation of %s: %w", token, err)
 	}
 	if told || held {
