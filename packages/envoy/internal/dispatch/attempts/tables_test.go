@@ -30,6 +30,8 @@ var (
 		"internal/dispatch/outbox/intents_claims.go",
 		"internal/dispatch/outbox/role_expiry_notices.go",
 		"internal/dispatch/store/kept_delivery_expiries.go",
+		// The copy before a server serves fills the attempts that stood before their columns send_*.
+		"internal/dispatch/store/attempt_sends_copy.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
 	}
@@ -70,6 +72,8 @@ var (
 		"internal/dispatch/sessionanswers/changes.go",
 		"internal/dispatch/store/kept_delivery_expiries.go",
 		"internal/dispatch/workflowstore/people_notices.go",
+		// The copy before a server serves reads the rows that it brings to their attempts.
+		"internal/dispatch/store/attempt_sends_copy.go",
 		// Row security keeps the rules of a table for as long as the table exists, and its generated lists follow them.
 		"internal/dispatch/store/row_security_classes.go",
 		"internal/dispatch/store/row_security_content.go",
