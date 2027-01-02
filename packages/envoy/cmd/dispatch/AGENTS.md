@@ -17,3 +17,12 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.
 
 - A top-level two-build test whose first statement is not `t.Parallel()` goes in a dedicated shard group of both two-build suites, by the rule of `dispatch_build_test` in `packages/envoy/scripts/defs.bzl`; each shard of a suite runs no test while one such test is in no group, and the small `dispatch_twobuild_previous_groups_test` and `dispatch_twobuild_same_groups_test` fail the pull request, as they do when a group names a test that no two-build test file declares.
+
+- Each published `legion-envoy` release N is tested beside the releases that production can run before it.
+  Its publish job starts `.github/workflows/dispatch-release-pairs.yaml`, and nothing of the release waits for that run; `gh workflow run dispatch-release-pairs.yaml -f release=<tag>` runs it again, or for a release published before the workflow.
+  The run takes its list from `.github/scripts/release-pairs.sh window`: each published release from D, the one that `day-old-release.sh` takes for N's commit, up to the release before N; the `PREVIOUS_RELEASE_COMMIT` of N's pins where that is older than D; and N's `ROLLBACK_FLOOR_COMMIT`.
+  One job for each of them runs, at N's commit on the build service, the two-build tests with `TWO_BUILDS_PREVIOUS` set to that release's commit (`release-pairs.sh test`).
+  D and the release before N get the full set: `dispatch_twobuild_previous_test`, `dispatch_twobuild_previous_documents_test`, `dispatch_previous_schema_test`, `dispatch_issue_rls_previous_test` and the end-to-end `e2e_cross_build_previous*` and `e2e_multiprocess_two_builds_*` tests of `packages/dispatch`.
+  The others get the transition set: each top-level test of `twobuild_step_test.go`, `twobuild_forward_repair_test.go` and `twobuild_migrations_test.go`, each alone and unsharded in `dispatch_twobuild_previous_test`, and `dispatch_previous_schema_test`; the rollback floor gets the `rollback-floor` subtests of `twobuild_step_test.go`.
+  So a top-level test of those three files passes alone within its target's deadline, and its declaration is one line, `func TestName(t *testing.T) {`, which is how the script finds it.
+  The run attaches `dispatch-two-builds.json` to N, one entry for each release with its set, its job's conclusion and its job's address, and fails when a pair failed.

@@ -758,6 +758,23 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_pairs_test",
+    size = "small",
+    src = ".github/scripts/release-pairs.test.sh",
+    data = [
+        ".github/actions/setup-bazel/day-old-release.sh",
+        ".github/scripts/release-pairs.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_build_legion_test",
     size = "medium",
     src = ".github/scripts/release-build-legion.test.sh",

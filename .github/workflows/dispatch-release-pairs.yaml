@@ -1,0 +1,172 @@
+name: Dispatch release pairs
+run-name: Dispatch release pairs · ${{ github.event.client_payload.release || inputs.release }}
+
+on:
+  repository_dispatch:
+    types: [dispatch-release-pairs]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The legion-envoy-vX.Y.Z release to test beside the releases before it
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: dispatch-release-pairs-${{ github.event.client_payload.release || inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      RELEASE: ${{ github.event.client_payload.release || inputs.release }}
+    outputs:
+      release: ${{ steps.window.outputs.release }}
+      commit: ${{ steps.window.outputs.commit }}
+      window: ${{ steps.window.outputs.window }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: List the releases to test beside
+        id: window
+        run: |
+          set -euo pipefail
+          if [[ ! $RELEASE =~ ^legion-envoy-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Give a release tag, legion-envoy-v<major>.<minor>.<patch>, not '$RELEASE'."
+            exit 1
+          fi
+          git fetch -q --depth=1 --no-tags origin "+refs/tags/$RELEASE:refs/tags/$RELEASE"
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE^{commit}")
+          window=$(bash .github/scripts/release-pairs.sh window "$RELEASE")
+          jq . <<< "$window"
+          {
+            echo "release=$RELEASE"
+            echo "commit=$commit"
+            echo "window=$window"
+          } >> "$GITHUB_OUTPUT"
+
+  pair:
+    needs: window
+    name: pair ${{ matrix.pair.set }} ${{ matrix.pair.commit }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ${{ fromJSON(needs.window.outputs.window) }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 120
+    environment:
+      name: build-service
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+      TESTED_SHA: ${{ needs.window.outputs.commit }}
+    steps:
+      - name: Check out the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.window.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the pair script of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-pairs
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Take the pair script out of the release's tree
+        run: mv release-pairs/.github/scripts/release-pairs.sh "$RUNNER_TEMP/release-pairs.sh" && rm -rf release-pairs
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          tested-build-service: ${{ secrets.BUILD_SERVICE != '' }}
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+      - name: Test the release beside ${{ matrix.pair.tag || matrix.pair.commit }}
+        timeout-minutes: 100
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          PAIR_SET: ${{ matrix.pair.set }}
+          PAIR_COMMIT: ${{ matrix.pair.commit }}
+        run: |
+          set -euo pipefail
+          remote=$(bash .github/scripts/build-service.sh sign-in)
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
+          if [[ -z $remote ]]; then
+            echo '::error::The build service gave this job no sign-in, so the pair cannot run there.'
+            exit 1
+          fi
+          mapfile -t options <<< "$remote"
+          RELEASE_PAIRS_BAZEL='bazel --host_jvm_args=-Xmx8g' bash "$RUNNER_TEMP/release-pairs.sh" test "$PAIR_SET" "$PAIR_COMMIT" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" "--repository_cache=$BAZEL_REPOSITORY_CACHE" "${options[@]}"
+      - name: Stop Bazel
+        if: always()
+        run: timeout --kill-after=5s 30s bazel --host_jvm_args=-Xmx8g shutdown || true
+
+  evidence:
+    needs: [window, pair]
+    if: always() && needs.window.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.window.outputs.release }}
+      COMMIT: ${{ needs.window.outputs.commit }}
+      WINDOW: ${{ needs.window.outputs.window }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Attach dispatch-two-builds.json to the release
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$WINDOW" > "$RUNNER_TEMP/window.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[]' > "$RUNNER_TEMP/jobs.json"
+          status=0
+          bash .github/scripts/release-pairs.sh evidence "$RELEASE" "$COMMIT" "$RUNNER_TEMP/window.json" "$RUNNER_TEMP/jobs.json" \
+            > dispatch-two-builds.json || status=$?
+          if [[ ! -s dispatch-two-builds.json ]]; then
+            echo '::error::No dispatch-two-builds.json was written, so the release gets none.'
+            exit 1
+          fi
+          jq . dispatch-two-builds.json
+          gh release upload "$RELEASE" dispatch-two-builds.json --clobber -R "$GITHUB_REPOSITORY"
+          exit "$status"

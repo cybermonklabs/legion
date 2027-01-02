@@ -243,6 +243,14 @@ jobs:
           mkdir -p notes
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
+      - name: Start Dispatch's release pairs
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jq -n --arg release "legion-envoy-v$VERSION" '{event_type: "dispatch-release-pairs", client_payload: {release: $release}}' |
+            gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" --input - ||
+            echo "::warning::Dispatch's release pairs of legion-envoy-v$VERSION did not start. Start them with: gh workflow run dispatch-release-pairs.yaml -f release=legion-envoy-v$VERSION"
       - name: Advance the latest Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
