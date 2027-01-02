@@ -31,6 +31,8 @@ const (
 	rowNumber = `[0-9]+`
 	randomID  = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 	anything  = `(?s).*`
+	// moment is a timestamptz as row_to_json writes it.
+	moment = `[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?[+-][0-9]{2}(?::[0-9]{2})?`
 )
 
 var entries = map[string]entry{
@@ -70,6 +72,12 @@ var entries = map[string]entry{
 	"dispatch_check_states_owed": {
 		sends: []string{"'review_checks'"}, form: `(?:review_checks)?`,
 		why: "one fixed word, or nothing",
+	},
+	"dispatch_ci_receipt_coverage": {
+		sends: []string{"row_to_json(recorded)::text"},
+		form: `\{"stream_epoch":[0-9]+,"consumer_created":[0-9]+,"covered_through_seq":[0-9]+,"covered_at":(?:null|"` + moment + `"),` +
+			`"last_receipt_fetch_at":"` + moment + `"\}`,
+		why: "the numbers of the CI receipt stream's position and two times, one row for all repositories: they name no repository, head, issue or person",
 	},
 	"dispatch_delivery_settled": {
 		sends: []string{"{intent.ID}"}, form: randomID,
