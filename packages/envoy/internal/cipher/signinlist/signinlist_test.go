@@ -416,7 +416,7 @@ func TestADoubtOutlivesEachGoodReplyAndANewHistory(t *testing.T) {
 	require.Contains(t, doubt, "in doubt: the list has gone back from entry 3 to entry 1")
 	for _, token := range []string{"token-4", "token-5", "token-6"} {
 		service.End("token", token)
-		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a list that is whole and consistent again")
+		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a list that is longer again, with other entries")
 	}
 	service.End(signinendstest.UnknownKind, "room-5")
 	require.Error(t, read(t, s, service))
@@ -425,7 +425,7 @@ func TestADoubtOutlivesEachGoodReplyAndANewHistory(t *testing.T) {
 	require.Equal(t, []any{true, true, time.Time{}}, []any{start.Doubted, start.Broken, confirmed})
 	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}))
 	require.Equal(t, doubt, stop(t, s), "the stop after a gap and an unknown kind")
-	require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "token", ID: "token-6"}), "an end that came during the doubt")
+	require.Equal(t, signinlist.Standing{}, standing(t, s, signinlist.Record{Kind: "token", ID: "token-6"}), "an end of a list that contradicts the applied position")
 
 	unaware := start
 	unaware.Doubted = false
@@ -444,6 +444,7 @@ func TestADoubtOutlivesEachGoodReplyAndANewHistory(t *testing.T) {
 	require.NoError(t, err)
 	following(t, s, service)
 	require.Equal(t, service.Position().History, value[string](t, s, `select history from signin_list_positions`))
+	require.True(t, standing(t, s, signinlist.Record{Kind: "token", ID: "token-6"}).Ended, "the same end after the command")
 }
 
 func TestASignedPositionIsStoredUntilTheListHasPassedIt(t *testing.T) {

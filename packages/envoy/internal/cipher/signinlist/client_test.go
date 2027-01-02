@@ -139,6 +139,20 @@ func (l *signedList) requireEnded(t *testing.T, want map[int]bool) {
 	}
 }
 
+// requireCut says whether the end of a token is stored and its connections are to be cut.
+func (l *signedList) requireCut(t *testing.T, number int, want bool) {
+	t.Helper()
+	l.requireEnded(t, map[int]bool{number: want})
+	var cut bool
+	if err := l.store.Pool.QueryRow(t.Context(), `select exists (select from `+l.store.table("nats_cuts")+` where kind = 'token' and record = $1)`, fmt.Sprintf("token-%d", number)).
+		Scan(&cut); err != nil {
+		t.Fatal(err)
+	}
+	if cut != want {
+		t.Errorf("the connections of token-%d are to be cut: %v, want %v", number, cut, want)
+	}
+}
+
 func (l *signedList) start(t *testing.T) signinends.Start {
 	t.Helper()
 	start, _, err := l.store.Start(t.Context())
@@ -367,7 +381,15 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 					t.Errorf("%v is not stored any more", at)
 				}
 			}
+			for range 2 {
+				l.requireCut(t, 3, false)
+				l.requireCut(t, 13, false)
+				l.restart(t)
+				l.requireRound(t, signinends.ErrBroken)
+			}
 			l.requireStopLasts(t)
+			l.requireCut(t, 3, true)
+			l.requireCut(t, 13, true)
 		})
 	}
 	t.Run("another-entry-at-the-applied-number-stops-the-list", func(t *testing.T) {
@@ -443,7 +465,9 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.service.Return(taken)
 		l.restart(t)
 		l.requireRound(t, signinends.ErrBroken)
+		l.requireCut(t, 1, false)
 		l.requireStopLasts(t)
+		l.requireCut(t, 1, true)
 	})
 	t.Run("the-operators-command-takes-a-restored-list-and-keeps-each-end", func(t *testing.T) {
 		l := signed(t, 9)

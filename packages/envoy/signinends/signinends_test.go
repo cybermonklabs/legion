@@ -228,21 +228,12 @@ func TestADoubtEndsOnlyWhereTheCallerForgetsItsPosition(t *testing.T) {
 	for name, row := range map[string]struct {
 		does func(*signinendstest.Service)
 		why  string
-		then []string
 	}{
-		"fewer entries": {
-			func(s *signinendstest.Service) { s.Rewind(1) }, "the list has gone back from entry 3 to entry 1",
-			[]string{"", "", "whole [1 2 3 4] at 0"},
-		},
-		"a new history": {
-			func(s *signinendstest.Service) { s.Restore("h2") }, "the service has begun another history", []string{"", "", ""},
-		},
-		"a new and shorter history": {
-			func(s *signinendstest.Service) { s.Restore("h2"); s.Rewind(1) }, "the service has begun another history", []string{"", "", ""},
-		},
+		"fewer entries":             {func(s *signinendstest.Service) { s.Rewind(1) }, "the list has gone back from entry 3 to entry 1"},
+		"a new history":             {func(s *signinendstest.Service) { s.Restore("h2") }, "the service has begun another history"},
+		"a new and shorter history": {func(s *signinendstest.Service) { s.Restore("h2"); s.Rewind(1) }, "the service has begun another history"},
 		"another entry at the applied place": {
 			func(s *signinendstest.Service) { s.Rewind(2); s.End("token", "another one") }, "entry 3 has another ID than before",
-			[]string{"whole [1 2 3 4] at 0", "whole [1 2 3 4 5] at 0", "whole [1 2 3 4 5 6] at 0"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -255,11 +246,11 @@ func TestADoubtEndsOnlyWhereTheCallerForgetsItsPosition(t *testing.T) {
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, []string{"doubted [] at 0"}, steps)
 			require.Equal(t, row.why, c.replies[0].Why)
-			for _, want := range row.then {
+			for range 3 {
 				service.End("token", "another one")
 				steps, err = c.read(t, service)
-				require.ErrorIs(t, err, signinends.ErrBroken, "good replies after a doubt")
-				require.Equal(t, want, strings.Join(steps, ", "))
+				require.ErrorIs(t, err, signinends.ErrBroken, "later replies of a list that contradicts the applied position")
+				require.Empty(t, steps)
 				require.Equal(t, applied, c.stored.Position)
 			}
 			c.forget()
@@ -311,12 +302,12 @@ func TestAListThatIsBehindAPositionThatItHadSignedIsInDoubt(t *testing.T) {
 			s.End("token", "another one")
 			s.End("token", "token-10")
 		},
-			"entry 9 has another ID than before", []string{"doubted [] at 0", "whole [3 4 5 6 7 8 9 10] at 0", "whole [1 2 3 4 5 6 7 8 9 10] at 0"}},
+			"entry 9 has another ID than before", []string{"doubted [] at 0"}},
 		"another one before a kind that is not known": {func(s *signinendstest.Service) {
 			s.Rewind(8)
 			s.End("token", "another one")
 			s.End(signinendstest.UnknownKind, "room-10")
-		}, "entry 9 has another ID than before", []string{"doubted [] at 0", "unknown [3 4 5 6 7 8 9] at 0"}},
+		}, "entry 9 has another ID than before", []string{"doubted [] at 0"}},
 		"more entries": {func(s *signinendstest.Service) { s.End("token", "token-10") }, "", []string{"whole [1 2 3 4 5 6 7 8 9 10] at 0", "caught_up [] at 10"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -367,7 +358,7 @@ func TestAnEntryThatTheServiceReplacedIsFoundAfterARestartBetweenThePages(t *tes
 		replaced bool
 		want     []string
 	}{
-		"another entry": {true, []string{"doubted [] at 0", "whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0"}},
+		"another entry": {true, []string{"doubted [] at 0"}},
 		"the same":      {false, []string{"whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0", "caught_up [] at 12"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -391,7 +382,7 @@ func TestAnEntryThatTheServiceReplacedIsFoundAfterARestartBetweenThePages(t *tes
 			require.Equal(t, row.want, steps)
 			require.Equal(t, row.replaced, errors.Is(err, signinends.ErrBroken))
 			if row.replaced {
-				require.Equal(t, []string{"seen [] at 9", row.want[0], row.want[1]}, c.order, "the other entry is stored too, before the ends")
+				require.Equal(t, []string{"seen [] at 9", row.want[0]}, c.order, "the other entry is stored too, and no end")
 				require.Equal(t, service.Position().History, c.stored.Seen[2].History)
 				require.NotEqual(t, nine, c.stored.Seen[2])
 			}
@@ -425,7 +416,7 @@ func TestAListWithAnotherEntryAtAnAppliedPlaceStaysStopped(t *testing.T) {
 	service.End("token", "token-4")
 	steps, err := c.read(t, anotherEntry{service, 3})
 	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0", "whole [1 2 3 4] at 0"}, steps)
+	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0"}, steps)
 }
 
 func TestAnEndOfAnUnknownKindStopsTheListUntilItIsReadWhole(t *testing.T) {
@@ -820,6 +811,19 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 			}
 		})
 	}
+}
+
+func TestAContradictionGivesNoEndAlsoWhereNobodyCanStoreTheOtherID(t *testing.T) {
+	t.Parallel()
+	after := entries(3, 4, 5)
+	after[1].ID = strings.Repeat("e", signinends.MaxPlaceID+1)
+	c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked, Seen: []signinends.Position{at(4)}}}
+	steps, err := c.read(t, &scripted{
+		changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{{Position: at(5), Entries: slices.Concat(entries(1, 2), after), Last: true}},
+	})
+	require.ErrorIs(t, err, signinends.ErrBroken)
+	require.Equal(t, []string{"doubted [] at 0"}, steps)
+	require.Equal(t, []signinends.Position{at(4), at(5)}, c.stored.Seen)
 }
 
 func TestAWholeListWithoutAHistoryIsRefused(t *testing.T) {
