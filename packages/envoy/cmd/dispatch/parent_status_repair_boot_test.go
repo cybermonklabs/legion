@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -80,7 +79,7 @@ func TestAStopDuringTheParentStatusRepairOnceReadyExitsCleanly(t *testing.T) {
 func awaitRepairBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
 	t.Helper()
 	testwait.Eventually(t, "the parent status repair to wait for the held owner lock", func() bool {
-		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
+		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, storetest.ConnOf(holder).Config().RuntimeParams["application_name"], store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}

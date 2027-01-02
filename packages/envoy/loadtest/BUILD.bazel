@@ -450,9 +450,9 @@ TENTH_CORPUS = [
 
 ASK_COMPARISON = [
     "TestAskComparisonAllowsAFewLateQuestionsAndMissingRows",
-    "TestAskComparisonCountsAReadThatTheServerNeverAnswers",
     "TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate",
     "TestAskComparisonFailsOnAFailedRequest",
+    "TestAskComparisonGoesOnWithoutATryThatTheServerNeverAnswers",
     "TestAskComparisonMeasuresABlockOfEachSide",
     "TestAskComparisonModelGivesEachVerdictAfterItsOwnTime",
     "TestAskComparisonModelRefusesAWrongKeyAndABadFile",
@@ -1150,7 +1150,6 @@ tool_harness_test(
         "job/ask-comparison-run.sh",
     ],
     deadline = 60,
-    parts = "--parts",
     tools = [
         "git",
         "jq",
