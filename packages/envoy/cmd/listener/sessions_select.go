@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -17,6 +18,10 @@ func writeSessionsQueryRefusal(w http.ResponseWriter, refusal *listenerwire.Sess
 		answer.Expected = []string{refusal.Key}
 	}
 	writeJSON(w, http.StatusBadRequest, answer)
+}
+
+func sessionNamed(q listenerwire.SessionsQuery, entry session.ListEntry) bool {
+	return strings.Contains(entry.Dir, q.Dir) && strings.Contains(entry.Title, q.Title)
 }
 
 func sessionSelected(q listenerwire.SessionsQuery, entry session.ListEntry) bool {

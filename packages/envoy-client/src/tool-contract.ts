@@ -47,7 +47,7 @@ const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries acros
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
-  "`recipients_connected` counts recipients with live registrations, not checked connections. Missing counts mean unknown, not zero.";
+  "`recipients_connected` counts recipients that reported lately that they run, not checked connections. Missing counts mean unknown, not zero.";
 
 const storedDelivery = (stored: string, kinds: readonly string[]): string =>
   `${stored} (${kinds.join(", ")}). A session subscribed when a message is published can receive it ` +

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The description of `envoy_publish` says that `recipients_connected` counts the recipients that reported
+  lately that they run. It named live registrations, which an agent on the new message path does not have.
+time: 2027-01-02T10:55:00Z
+custom:
+  Issue: INFRA-8593

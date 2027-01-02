@@ -261,11 +261,13 @@ func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string) (
 	if err != nil {
 		return heardPresence{}, err
 	}
-	held, _, err := bus.BoundedOnConnection(ctx, n.client, func() (held heardPresence, err error) {
-		held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
-		held.SessionPresence, err = presence.ReadSession(ctx, js, sessionID)
-		return held, err
-	})
+	held, _, err := bus.BoundedOnConnection(ctx, n.client, func() (heardPresence, error) { return hearSession(ctx, js, sessionID) })
+	return held, err
+}
+
+func hearSession(ctx context.Context, js jetstream.JetStream, sessionID string) (held heardPresence, err error) {
+	held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
+	held.SessionPresence, err = presence.ReadSession(ctx, js, sessionID)
 	return held, err
 }
 
