@@ -1699,12 +1699,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   A person's own daemon under `runtime: tmux` on a Compute Engine box needs three things before
   the broker registers its panes:
 
-  - The box runs as a fleet service account that writes for that person: `BROKER_VM_SERVICES`
-    lists it, with a Dispatch project and the person.
-  - The account's exchange entry names them, `<account>=<PROJECT>=<person>` in
-    `BROKER_VM_EXCHANGE_ACCOUNTS`, and `BROKER_PANE_REGISTRARS` lists the same account. The broker
-    answers `403 MACHINE_REFUSED` to a registrar whose entry names no person, since a pane's token
-    acts for that person.
+  - The box runs as a fleet service account that `BROKER_VM_SERVICES` lists.
+  - The account's exchange entry, `<account>=<PROJECT>=<person>` in `BROKER_VM_EXCHANGE_ACCOUNTS`,
+    names the Dispatch project and the person it writes for, and `BROKER_PANE_REGISTRARS` lists
+    the same account. The broker answers `403 MACHINE_REFUSED` to a registrar whose entry names
+    no person, since a pane's token acts for that person.
   - The daemon's environment sets `AGENT_SECRETS_MACHINE_IDENTITY=metadata`, with
     `AGENT_SECRETS_MACHINE_AUDIENCE` set to the broker's `BROKER_GOOGLE_OIDC_AUDIENCE`, so the
     daemon presents the box's own Google identity token as the registrar. Without it the daemon
