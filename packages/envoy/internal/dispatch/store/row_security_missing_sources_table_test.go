@@ -279,10 +279,8 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
 	} {
 		add("embeddings", "the item of a "+window.kind, columnValues{"kind": window.kind, "id": window.owner + "#b1"}, window.source)
-		add("embedding_window_states", "the item of a "+window.kind, columnValues{"kind": window.kind, "owner_key": window.owner}, window.source)
 	}
 	add("embeddings", "its issue", columnValues{"kind": "issue", "id": unstoredIssue}, "issues")
-	add("embedding_window_states", "its issue", columnValues{"kind": "issue", "owner_key": unstoredIssue}, "issues")
 	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
 		for _, project := range []any{nil, "KXA"} {
 			add("search_text_versions", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"kind": post.kind, "id": unstoredID, "project_key": project, "event_seq": 1, "body": "words"}, post.source)

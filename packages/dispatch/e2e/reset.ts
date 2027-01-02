@@ -138,7 +138,6 @@ const tables = [
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",

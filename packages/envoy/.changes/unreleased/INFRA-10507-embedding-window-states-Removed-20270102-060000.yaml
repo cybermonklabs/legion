@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The table `embedding_window_states` is gone, with the function that gave its rows their keys. It held the state of its blocks at which an item's text was last cut into pieces for the meaning search, and nothing reads it. A build before cybermonklabs/legion#20148 still writes it, so deploy a release with that change to every serving Dispatch process before you deploy this version. One migration waits at each try a second at most for the table.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10507

@@ -59,7 +59,7 @@ var judgedEdges = []judgedEdge{
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
 	},
 	{
-		children: []string{"embedding_window_states", "embeddings"},
+		children: []string{"embeddings"},
 		parents:  []string{"issues"},
 		why:      "the server makes an issue's copy from the stored issue",
 	},
@@ -75,9 +75,9 @@ var judgedEdges = []judgedEdge{
 		why:     "a check, an index, a count and an excerpt are made from a document that the server has stored, in the same transaction or before",
 	},
 	{
-		children: []string{"embedding_window_states", "embeddings"},
+		children: []string{"embeddings"},
 		parents:  []string{"artifacts", "comments", "messages"},
-		why:      "a block's vector and its state are made from the blocks of an item that the server has stored",
+		why:      "a block's vector is made from the blocks of an item that the server has stored",
 	},
 	{
 		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",

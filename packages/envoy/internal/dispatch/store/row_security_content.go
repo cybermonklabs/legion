@@ -66,7 +66,7 @@ var contentRelations = []string{
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
-	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
+	"document_indexed_versions", "document_search", "embedding_issue_sources",
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",

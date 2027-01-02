@@ -20,43 +20,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const documentsOwedWindowsFromState = `
+const documentsWithNoWindow = `
 	select v.artifact_id::text from document_block_versions v
 	where v.artifact_id > $1::uuid
 	  and exists (select 1 from document_blocks b where b.artifact_id = v.artifact_id)
-	  and (not exists (
-		select 1 from embedding_window_states w
-		where w.kind = '` + DocumentWindowKind + `' and w.owner_key = v.artifact_id::text
-		  and w.block_state = coalesce(v.version::text, '')
-	  ) or not exists (
+	  and not exists (
 		select 1 from embeddings e
 		where e.kind = '` + DocumentWindowKind + `' and split_part(e.id, '#', 1) = v.artifact_id::text
-	  ))
+	  )
 	order by v.artifact_id limit $2`
 
 type documentWindowState struct {
-	name       string
-	block      bool
-	version    *int
-	stamp      *string
-	window     bool
-	marker     bool
-	retired    bool
-	owed       bool
-	markerOnly bool
+	name    string
+	block   bool
+	version *int
+	window  bool
+	marker  bool
+	retired bool
+	owed    bool
 }
 
 var documentWindowStates = []documentWindowState{{
 	name:    "windowed, and the marker cleared",
 	block:   true,
 	version: new(2),
-	stamp:   new("2"),
 	window:  true,
 }, {
 	name:    "windowed at an older version, and marked",
 	block:   true,
 	version: new(2),
-	stamp:   new("1"),
 	window:  true,
 	marker:  true,
 	owed:    true,
@@ -64,14 +56,6 @@ var documentWindowStates = []documentWindowState{{
 	name:    "indexed and never windowed",
 	block:   true,
 	version: new(1),
-	window:  false,
-	marker:  true,
-	owed:    true,
-}, {
-	name:    "stamped at its version with its window row gone",
-	block:   true,
-	version: new(1),
-	stamp:   new("1"),
 	window:  false,
 	marker:  true,
 	owed:    true,
@@ -84,34 +68,21 @@ var documentWindowStates = []documentWindowState{{
 	name:    "owed a block index, holding the blocks of an older version",
 	block:   true,
 	version: nil,
-	stamp:   new(""),
 	window:  true,
 }, {
-	name:       "indexed at a version holding no block, and marked",
-	block:      false,
-	version:    new(1),
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
+	name:    "indexed at a version holding no block, and marked",
+	block:   false,
+	version: new(1),
+	marker:  true,
+	owed:    true,
 }, {
-	name:       "retired, holding no block and no indexed version, and marked",
-	block:      false,
-	version:    nil,
-	marker:     true,
-	retired:    true,
-	owed:       true,
-	markerOnly: true,
+	name:    "retired, holding no block and no indexed version, and marked",
+	block:   false,
+	version: nil,
+	marker:  true,
+	retired: true,
+	owed:    true,
 }}
-
-func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
-	var states []documentWindowState
-	for _, state := range documentWindowStates {
-		if !state.markerOnly {
-			states = append(states, state)
-		}
-	}
-	return states
-}
 
 const documentWindowFillers = 40
 
@@ -207,12 +178,6 @@ func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documen
 		 select id, $2::integer, `+marker+` from unnest($1::uuid[]) id
 		 on conflict (artifact_id) do update set version = excluded.version, windows_owed_at = excluded.windows_owed_at`,
 		ids, state.version)
-	if state.stamp != nil {
-		execFixture(t, tx, "stamp the windows of "+what,
-			`insert into embedding_window_states (kind, owner_key, block_state)
-			 select $1::text, id, $3::text from unnest($2::text[]) id`,
-			DocumentWindowKind, ids, *state.stamp)
-	}
 	if state.window {
 		execFixture(t, tx, "write the window of "+what,
 			`insert into embeddings (kind, id, text_snapshot, content_hash)
@@ -258,31 +223,22 @@ func TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand(t *testing.
 	}
 }
 
-func TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered(t *testing.T) {
+func TestDocumentsOwedWindowsPagesTheOwedDocumentsByID(t *testing.T) {
 	t.Parallel()
-	fixture := newOwedDocumentFixture(t, documentWindowStatesTheShapeBeforeAnswers())
-	ctx := context.Background()
+	fixture := newOwedDocumentFixture(t, documentWindowStates)
 	cursors := []string{""}
 	for _, document := range fixture.documents {
 		cursors = append(cursors, document.id)
 	}
 	for _, after := range cursors {
 		for _, limit := range []int{1, 2, 1000} {
-			listed, err := DocumentsOwedWindows(ctx, fixture.database.Pool, after, limit)
+			listed, err := DocumentsOwedWindows(t.Context(), fixture.database.Pool, after, limit)
 			if err != nil {
 				t.Fatalf("list the documents owed windows after %q: %v", after, err)
 			}
-			rows, err := fixture.database.Pool.Query(ctx, documentsOwedWindowsFromState, uuidAfter(after), limit)
-			if err != nil {
-				t.Fatalf("read the shape before the marker after %q: %v", after, err)
-			}
-			want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read the shape before the marker after %q: %v", after, err)
-			}
-			if !slices.Equal(listed, want) {
-				t.Errorf("the documents owed windows after %q, %d at a time, are %v, where the shape this replaced answers %v:\n%s",
-					after, limit, listed, want, fixture.describe(listed))
+			want := slices.DeleteFunc(fixture.owedIDs(), func(id string) bool { return id <= after })
+			if want = want[:min(limit, len(want))]; !slices.Equal(listed, want) {
+				t.Errorf("the documents owed windows after %q, %d at a time, are %v, want %v:\n%s", after, limit, listed, want, fixture.describe(listed))
 			}
 		}
 	}
@@ -410,7 +366,7 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	plan := requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
 		subject:      "the documents owed windows",
 		statement:    documentsOwedWindowsQuery,
-		control:      documentsOwedWindowsFromState,
+		control:      documentsWithNoWindow,
 		driving:      "document_block_versions",
 		probed:       []string{"document_blocks", "artifact_retirements"},
 		owedIndex:    "document_block_versions_windows_owed",

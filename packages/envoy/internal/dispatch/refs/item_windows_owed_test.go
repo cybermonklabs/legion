@@ -18,17 +18,13 @@ import (
 )
 
 // itemsOwedWindowsAntiJoins is the plan test's negative control: a query that
-// decides which items owe windows from their state must walk the state table.
+// decides which items owe windows from the windows themselves must walk the state table.
 func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 	ownerKey := `'` + string(kind) + `/' || s.` + tables.item + `::text`
 	return `
 		with owed as materialized (
 			select s.` + tables.item + ` as id
 			from ` + tables.state + ` s
-			left join embedding_window_states w
-			       on w.kind = '` + kind.WindowKind() + `'
-			      and w.owner_key = ` + ownerKey + `
-			      and w.block_state = coalesce(s.body_sha256, '')
 			left join (
 				select split_part(e.id, '#', 1) as owner_key from embeddings e
 				where e.kind = '` + kind.WindowKind() + `' and e.kind in ` + WindowKinds + `
@@ -39,16 +35,15 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 				select 1 from ` + tables.blocks + ` b
 				where b.` + tables.item + ` = s.` + tables.item + ` and b.position is not null
 			  )
-			  and (w.owner_key is null or e.owner_key is null)
+			  and e.owner_key is null
 		)
 		select id::text from owed order by id limit $2
 	`
 }
 
 // windowState is one state an item's windows can be in, as the fixture writes it: whether the
-// item holds a current block, what its state row's body_sha256 says, what the stamp of the state
-// its windows were written from says (none: no row at all), whether it holds a window row, and
-// whether its state row carries the window arm's marker (windows_owed_at).
+// item holds a current block, what its state row's body_sha256 says, whether it holds a window
+// row, and whether its state row carries the window arm's marker (windows_owed_at).
 // owed is whether ItemsOwedWindows must list it.
 //
 // The fixture sets the marker as the trigger would when blocks change and
@@ -57,7 +52,6 @@ type windowState struct {
 	name    string
 	block   blockRow
 	sum     *string
-	stamp   *string
 	window  bool
 	marker  bool
 	owed    bool
@@ -83,13 +77,11 @@ const (
 )
 
 // windowStates is every state the window arm has to tell apart, each one written by the fixture
-// for every kind ItemsOwedWindows serves: the states the marker itself can be in, then the
-// states the readings before it told apart, which the marker must answer for the same way.
+// for every kind ItemsOwedWindows serves.
 var windowStates = []windowState{{
 	name:    "windowed, and the marker cleared",
 	block:   currentBlock,
 	sum:     new(indexedSum),
-	stamp:   new(indexedSum),
 	window:  true,
 	marker:  false,
 	owed:    false,
@@ -98,7 +90,6 @@ var windowStates = []windowState{{
 	name:    "marked, and not yet windowed",
 	block:   currentBlock,
 	sum:     new(indexedSum),
-	stamp:   nil,
 	window:  false,
 	marker:  true,
 	owed:    true,
@@ -107,25 +98,14 @@ var windowStates = []windowState{{
 	name:    "marked by a change of the item's blocks",
 	block:   currentBlock,
 	sum:     new(otherSum),
-	stamp:   new(indexedSum),
 	window:  true,
 	marker:  true,
 	owed:    true,
 	comment: "the blocks moved on from the state the windows standing now were written from",
 }, {
-	name:    "marked, and its window row removed",
-	block:   currentBlock,
-	sum:     new(indexedSum),
-	stamp:   new(indexedSum),
-	window:  false,
-	marker:  true,
-	owed:    true,
-	comment: "whoever removes a window row marks its owner, since the stamp still stands",
-}, {
 	name:    "marked, and the index holds no block yet",
 	block:   noBlock,
 	sum:     nil,
-	stamp:   nil,
 	window:  false,
 	marker:  true,
 	owed:    false,
@@ -134,7 +114,6 @@ var windowStates = []windowState{{
 	name:    "marked, and its only block was removed",
 	block:   removedBlock,
 	sum:     new(indexedSum),
-	stamp:   nil,
 	window:  false,
 	marker:  true,
 	owed:    true,
@@ -143,52 +122,30 @@ var windowStates = []windowState{{
 	name:    "marked, and indexed to no block at all",
 	block:   noBlock,
 	sum:     new(indexedSum),
-	stamp:   nil,
 	window:  false,
 	marker:  true,
 	owed:    true,
 	comment: "a comment whose body is empty holds none; the sum says the index has reached it",
 }, {
-	name:    "no stamp",
-	block:   currentBlock,
-	sum:     new(indexedSum),
-	stamp:   nil,
-	window:  true,
-	marker:  true,
-	owed:    true,
-	comment: "windows written before the stamps existed say nothing about the blocks they cover",
-}, {
-	name:    "the stamp stands at another state",
-	block:   currentBlock,
-	sum:     new(indexedSum),
-	stamp:   new(otherSum),
-	window:  true,
-	marker:  true,
-	owed:    true,
-	comment: "a build without windows re-indexed the item, so its windows are of the old text",
-}, {
-	name:    "no sum, and the stamp reads the empty sum",
+	name:    "no sum, windowed, and the marker cleared",
 	block:   currentBlock,
 	sum:     nil,
-	stamp:   new(""),
 	window:  true,
 	marker:  false,
 	owed:    false,
-	comment: "a state row with no sum stamps and compares as ''",
+	comment: "the marker alone decides, also where the state row has no sum",
 }, {
-	name:    "no sum, and the stamp reads a sum",
+	name:    "no sum, windowed, and marked",
 	block:   currentBlock,
 	sum:     nil,
-	stamp:   new(indexedSum),
 	window:  true,
 	marker:  true,
 	owed:    true,
-	comment: "the same coalesce the other way: '' is not the sum the windows were written from",
+	comment: "the same item once its marker stands",
 }, {
 	name:    "the only block was removed",
 	block:   removedBlock,
 	sum:     new(indexedSum),
-	stamp:   nil,
 	window:  false,
 	marker:  false,
 	owed:    false,
@@ -197,7 +154,6 @@ var windowStates = []windowState{{
 	name:    "no block at all",
 	block:   noBlock,
 	sum:     new(indexedSum),
-	stamp:   nil,
 	window:  false,
 	marker:  false,
 	owed:    false,
@@ -216,9 +172,8 @@ const windowFixtureFillers = 200
 // row of each item in $1 at the position $2, null for a block a revision removed. Each is one
 // statement however many items it writes, so the plan test's fillers cost a round trip a table
 // rather than one an item. Each is written as SQL rather than through this package's own indexer
-// because the fixture has to write states no indexer leaves behind - a stamp of another sum, a
-// window row deleted under a standing stamp - which is exactly what the window arm exists to
-// find.
+// because the fixture has to write states no indexer leaves behind, such as a marked item that
+// holds no window row.
 type itemWriter struct {
 	insertItems  string
 	insertBlocks string
@@ -326,8 +281,7 @@ func (f owedWindowFixture) writeFillers(t *testing.T, kind ItemKind, state windo
 // writeWindowItems writes count items of kind in state and answers their ids: the items, a
 // block row of each, the state rows their kind's trigger made (settled to state.sum and to the
 // marker the state carries, as an index that cleared owed_at and a write of the windows that
-// cleared windows_owed_at leave them), the stamp of the state their windows were written from,
-// and one window row each. Each table is written by one statement however many items there
+// cleared windows_owed_at leave them), and one window row each. Each table is written by one statement however many items there
 // are: every row trigger fires for each row as it would for an item written alone, and the
 // statement triggers on embeddings, which record search coverage, fire once for the statement,
 // so the coverage delta of count window rows is one row counting them all.
@@ -364,12 +318,6 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 	for index, id := range ids {
 		ownerKeys[index] = kind.WindowOwnerKey(id)
 	}
-	if state.stamp != nil {
-		execFixture(t, tx, "stamp the windows of the "+string(kind),
-			`insert into embedding_window_states (kind, owner_key, block_state)
-			 select $1::text, owner_key, $3::text from unnest($2::text[]) owner_key`,
-			kind.WindowKind(), ownerKeys, *state.stamp)
-	}
 	if state.window {
 		execFixture(t, tx, "write the window of the "+string(kind),
 			`insert into embeddings (kind, id, text_snapshot, content_hash)
@@ -392,11 +340,9 @@ func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	return owed
 }
 
-// Every item whose windows do not stand for its blocks is listed, and every item whose windows
-// do stand for them is not: the stamp missing, the stamp standing at another state, the window
-// row gone, the only block removed and the item indexed to no block at all are each owed, and
-// one the block index has not reached and one whose null sum the stamp reads as the empty
-// string are each not.
+// Every item whose windows do not stand for its blocks is listed: one whose blocks changed, one
+// with no window row, one whose only block was removed and one indexed to no block at all. An item
+// whose windows stand is not, and neither is one that the block index has not reached.
 func TestItemsOwedWindowsListsTheItemsWhoseWindowsDoNotStandForTheirBlocks(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
@@ -480,8 +426,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 			fixture.writeFillers(t, kind, windowStates[0])
 			// The plan this fixture is read for is the one the planner makes over row counts it
 			// knows, and a table just written has none: the relations the listing and its
-			// control read are analyzed, the kind's state rows and blocks, the stamps and the
-			// window rows.
+			// control read are analyzed, the kind's state rows and blocks and the window rows.
 			analyzeRelations(t, fixture.database, append([]string{tables.state, tables.blocks}, windowStateRelations...)...)
 
 			ctx := context.Background()
@@ -525,21 +470,20 @@ type owedWindowsRead struct {
 	probed, otherIndexes        []string
 }
 
-// windowStateRelations is what the shape before the marker reads for every row of the driving
-// relation and the marker read answers without: the stamp of the state each owner's windows
-// were written from, and the window rows themselves.
-var windowStateRelations = []string{"embedding_window_states", "embeddings"}
+// windowStateRelations is what a read without the marker reads for every row of the driving
+// relation, and the marker read answers without: the window rows themselves.
+var windowStateRelations = []string{"embeddings"}
 
 // requireOwedWindowsReadsThePartialIndex holds one owed-windows listing to the marker's partial
 // index, and answers the listing's analyzed plan for a caller's own checks of it. The listing
 // reads the owed rows through that index and touches nothing else of the deployment's size: one
 // scan of the driving relation, through that index, running once, and no scan at all of the
-// stamps or of the window rows, which is what the marker bought. Each probed relation is probed
+// window rows, which is what the marker bought. Each probed relation is probed
 // at most once for each row that index answered, not for every row of the driving relation.
 //
-// The control is the shape before the marker, read the same way over the same rows: it decides
-// owedness from state, so its plan reads the driving relation through some other index and
-// reads both the stamps and the window rows. A test whose control did not do that would be
+// The control is a read without the marker, read the same way over the same rows: it decides
+// owedness from the windows, so its plan reads the driving relation through some other index and
+// reads the window rows. A test whose control did not do that would be
 // proving nothing about the index this one is for.
 func requireOwedWindowsReadsThePartialIndex(
 	t *testing.T, connection *pgxpool.Conn, keys *explaintest.IndexKeys, read owedWindowsRead,

@@ -20,8 +20,6 @@ type itemCopy struct {
 }
 
 var itemCopies = map[string]itemCopy{
-	"embedding_window_states": {standing: "message_block", item: "owner_key",
-		insert: `insert into embedding_window_states (kind, owner_key, block_state) values ($1, $2, 'a state')`},
 	"embeddings": {standing: "message_block", item: "split_part(id, '#', 1)",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2::text || '#w1', 'a word', 'hash')`},
 	"search_text_versions": {standing: "message", item: "id",

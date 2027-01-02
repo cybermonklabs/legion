@@ -174,7 +174,6 @@ embedding_issue_sources view | for each issue, the title and the version of its 
 embedding_queue duty | the texts that wait for their meaning numbers
 embedding_window_membership_owed duty | the items whose pieces of text name old blocks, with the reason where that cannot be mended | until the repair of those pieces is done in every database, then INFRA-7301 deletes it
 embedding_window_membership_repair duty | how far the search for items whose pieces of text name old blocks is | until that search is done in every database, then INFRA-7301 deletes it
-embedding_window_states duty | the state of its blocks at which an item's text was last cut into pieces for the meaning search | until no running build writes it, then INFRA-10507 deletes it
 embeddings observation | the numbers by which the model compares the meaning of a text, with the state of asking for them
 embeddings_rate_limit duty | how much more may be asked at this moment of the model that makes the meaning numbers
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement

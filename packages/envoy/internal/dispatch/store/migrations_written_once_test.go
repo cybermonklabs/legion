@@ -15,7 +15,7 @@ import (
 )
 
 var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
+	"doc_updates", "document_block_versions", "embeddings", "events", "search_items", "write_suggestions",
 }
 
 // TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
@@ -125,6 +125,7 @@ var writtenAgainBy = map[string]string{
 	"20270101032000_search_term_queue_off.up.sql":           "the first forms queue the words of a saved item for a count that nothing reads any more, and the later ones queue nothing",
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	windowStatesMigration + ".up.sql":                       "the first forms also pass keys on to embedding_window_states, which the next file drops",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",

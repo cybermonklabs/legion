@@ -267,7 +267,6 @@ func belowDirectPost(id string) []belowPost {
 		{"delivery_intents", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
 			values ('comment', $1::uuid, 'session:direct-unplaced', 1, 'direct-unplaced', 'direct-' || $1, 'direct', 'btw')`, "post_id = $1::uuid"},
 		{"embeddings", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/' || $1 || '#b1', 'words', 'x')`, "id = '" + block + "' and $1::text is not null"},
-		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'x')`, "owner_key = 'comment/' || $1::text"},
 		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}

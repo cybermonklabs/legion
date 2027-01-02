@@ -367,7 +367,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"document_search_row_security_stamp":            {},
 	"embedding_issue_sources_row_security_stamp":    {},
 	"embedding_window_membership_guard":             {},
-	"embedding_window_states_row_security_stamp":    {},
 	"embeddings_row_security_stamp":                 {},
 	"event_delivery_lock":                           {},
 	"event_write_ids_row_security_stamp":            {},
