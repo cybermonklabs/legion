@@ -163,9 +163,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
-	startup.startTableCopy(jobTextLinksCopy, func() {
-		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
-	})
 	startup.startTableCopy(jobTextEditionsCopy, func() {
 		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
 	})

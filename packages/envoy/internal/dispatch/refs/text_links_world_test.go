@@ -4,56 +4,40 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math/rand/v2"
 	"slices"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var oldLinkTables = []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs"}
+type linkedText struct{ Kind, ID string }
 
 type linkWorld struct {
 	database *store.Store
-	links    *TextLinks
-	steps    *tablecopytest.Steps
 	texts    []linkedText
-	refKeys  map[string]string
 	events   []int64
-	// likeServers has the writer of the build before give each save an event of its own and each link the node of its own
-	// block, as a server does.
-	likeServers bool
 }
 
 var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"}}
 
-func linkWorldOn(t *testing.T, database *store.Store) *linkWorld {
-	t.Helper()
-	w := &linkWorld{database: database, links: NewTextLinks(slog.New(slog.DiscardHandler)), refKeys: map[string]string{}}
-	w.steps = tablecopytest.Of(t, database.Pool, TextLinksCopy, func() tablecopytest.Job { return w.newJob() })
-	return w
-}
-
 func newLinkWorld(t *testing.T) *linkWorld {
 	t.Helper()
-	w := linkWorldOn(t, storetest.Open(t))
+	w := &linkWorld{database: storetest.Open(t)}
 	tx := w.begin(t)
 	createReferenceProject(t, tx, "LNK")
 	createReferenceIssue(t, tx, "LNK-1", "LNK")
 	ofIssue, issueRef := createReferenceArtifact(t, tx, "LNK-1", "LNK", "spec-md")
 	alone, aloneRef := createReferenceArtifact(t, tx, "", "LNK", "alone-md")
-	w.refKeys[ofIssue], w.refKeys[alone] = issueRef, aloneRef
 	w.texts = []linkedText{{"artifact", ofIssue}, {"artifact", alone}}
 	for _, insert := range []struct{ kind, statement string }{
 		{"ask", `insert into asks (issue_key, author, question) values ('LNK-1', $1, 'cites') returning id::text`},
@@ -69,7 +53,7 @@ func newLinkWorld(t *testing.T) *linkWorld {
 		}
 		w.texts = append(w.texts, linkedText{insert.kind, id})
 	}
-	for id, refKey := range w.refKeys {
+	for id, refKey := range map[string]string{ofIssue: issueRef, alone: aloneRef} {
 		for _, block := range []string{"b1", "b2", "b3"} {
 			w.exec(t, tx, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 				values ($1, $2, $3, 'paragraph', '', '', 1, now())`, id, block, refKey+"#"+block)
@@ -123,39 +107,6 @@ func (w *linkWorld) save(t *testing.T, statement string, args ...any) {
 	w.exec(t, w.database.Pool, statement, args...)
 }
 
-const writesAsACopy = `select set_config('dispatch.copy_mirrors', 'on', true)`
-
-func (w *linkWorld) spoil(t *testing.T, statement string, args ...any) {
-	t.Helper()
-	tx := w.begin(t)
-	w.exec(t, tx, writesAsACopy)
-	w.exec(t, tx, statement, args...)
-	w.commit(t, tx)
-}
-
-func requireBothAlike(t *testing.T, tx pgx.Tx, when, kind, id string) {
-	t.Helper()
-	differs, err := differencesOf(t.Context(), tx, store.OpenTableCopyItem{Kind: kind, ID: id})
-	if err != nil {
-		t.Fatalf("%s, compare the %s %s: %v", when, kind, id, err)
-	}
-	if len(differs) > 0 {
-		t.Errorf("%s, text_links and the old tables hold different links of the %s: %+v", when, kind, differs)
-	}
-}
-
-func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
-	t.Helper()
-	for _, mode := range []string{"disable", "enable always"} {
-		for _, table := range oldLinkTables {
-			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow_insert, `+mode+` trigger text_links_follow_update, `+mode+` trigger text_links_follow_delete`)
-		}
-		if mode == "disable" {
-			write()
-		}
-	}
-}
-
 type raceOfWrites struct{ writes, deadlocks atomic.Int64 }
 
 func (r *raceOfWrites) goesOn(err error) error {
@@ -202,175 +153,10 @@ func (w *linkWorld) hold(ctx context.Context, tx pgx.Tx, text linkedText) error 
 	return err
 }
 
-func (w *linkWorld) writeRandomly(ctx context.Context, random *rand.Rand) error {
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.Background())
-	text := w.texts[random.IntN(len(w.texts))]
-	if err := w.hold(ctx, tx, text); err != nil {
-		return err
-	}
-	source, err := textLinkSourceOf(text.Kind)
-	if err != nil {
-		return err
-	}
-	for range 1 + random.IntN(4) {
-		if err := w.writeLink(ctx, tx, random, text, source); err != nil {
-			return err
-		}
-	}
-	if random.IntN(4) == 0 {
-		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-			return err
-		}
-		if random.IntN(2) == 0 {
-			if _, err := tx.Exec(ctx, `set constraints all deferred`); err != nil {
-				return err
-			}
-			if err := w.writeLink(ctx, tx, random, text, source); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit(ctx)
-}
-
-func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand, text linkedText, source textLinkSource) error {
-	target := linkTargets[random.IntN(len(linkTargets))]
-	block := fmt.Sprintf("b%d", 1+random.IntN(4))
-	kind := []string{"mentions", "mentions", "needs", "decided_by"}[random.IntN(4)]
-	event := w.events[random.IntN(len(w.events))]
-	if w.likeServers {
-		var err error
-		if event, err = newEvent(ctx, tx, "comment.created"); err != nil {
-			return err
-		}
-	}
-	at := fmt.Sprintf("2026-11-%02dT10:00:00.%06dZ", 1+random.IntN(28), random.IntN(1_000_000))
-	document := text.Kind == "artifact"
-	node := w.refKeys[text.ID] + "#" + []string{"b1", "b2", "b3"}[random.IntN(3)]
-	one := ` where ` + source.item + ` = $1 and (block_id, kind, to_kind, to_id) in (select block_id, kind, to_kind, to_id from ` + source.links + ` where ` + source.item + ` = $1 order by md5(block_id || kind || to_id || $2::text) limit 1)`
-	pick := strconv.Itoa(random.IntN(1 << 30))
-	state := func(legacy any, cause int64, asserted bool) error {
-		_, err := tx.Exec(ctx, `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-			select r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id, $2, '{"kind":"user","id":"alice"}', $3, $4, $5
-			from block_refs r where r.artifact_id = $1 and r.node_kind is not null on conflict do nothing`, text.ID, at, cause, legacy, asserted)
-		return err
-	}
-	switch random.IntN(9) {
-	case 0, 1:
-		if !document {
-			_, err := tx.Exec(ctx, `insert into `+source.links+` (`+source.item+`, block_id, from_node, kind, to_kind, to_id, created_at) values ($1, $2, '', $3, $4, $5, $6) on conflict do nothing`,
-				text.ID, block, kind, target[0], target[1], at)
-			return err
-		}
-		var nodeKind, nodeAddress any
-		if w.likeServers {
-			node = w.refKeys[text.ID] + "#" + block
-		}
-		if (block != "b4" || !w.likeServers) && random.IntN(3) > 0 {
-			nodeKind, nodeAddress = "block", node
-		}
-		inserted, err := tx.Exec(ctx, `insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_at, created_version, node_kind, node_address) values ($1, $2, '', $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
-			text.ID, block, kind, target[0], target[1], at, 1+random.IntN(5), nodeKind, nodeAddress)
-		if err != nil || inserted.RowsAffected() == 0 {
-			return err
-		}
-		return state(nil, []int64{0, event}[random.IntN(2)], true)
-	case 2, 3:
-		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ($1, $2, $3, $4, $5) on conflict do nothing`, text.Kind, text.ID, target[0], target[1], at)
-		return err
-	case 4:
-		_, err := tx.Exec(ctx, `delete from `+source.links+one, text.ID, pick)
-		return err
-	case 5:
-		_, err := tx.Exec(ctx, `delete from refs where from_kind = $1 and from_id = $2 and to_id = $3`, text.Kind, text.ID, target[1])
-		return err
-	case 6:
-		if _, err := tx.Exec(ctx, `update refs set source_seq = $3 where from_kind = $1 and from_id = $2 and source_seq is null`, text.Kind, text.ID, event); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update `+source.links+` set source_seq = $2 where `+source.item+` = $1 and source_seq is null`, text.ID, event)
-		return err
-	case 7:
-		if !document {
-			_, err := tx.Exec(ctx, `update `+source.links+` set created_at = $3`+one, text.ID, pick, at)
-			return err
-		}
-		if w.likeServers {
-			one += ` and block_id <> 'b4'`
-		}
-		if _, err := tx.Exec(ctx, `update block_refs set node_kind = 'block', node_address = case when $4 then $5 || '#' || block_id else $3 end`+one,
-			text.ID, pick, node, w.likeServers, w.refKeys[text.ID]); err != nil {
-			return err
-		}
-		if err := state(event, event, random.IntN(3) > 0); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update block_refs set node_address = node_address where artifact_id = $1`, text.ID)
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from `+source.links+` where `+source.item+` = $1`, text.ID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `delete from refs where from_kind = $1 and from_id = $2`, text.Kind, text.ID)
-	return err
-}
-
 func newEvent(ctx context.Context, tx pgx.Tx, kind string) (event int64, err error) {
 	err = tx.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
 		select 'LNK-1', max(seq) + 1, $1, '{"kind":"user","id":"alice"}', '{}', false from events where issue_key = 'LNK-1' returning id`, kind).Scan(&event)
 	return event, err
-}
-
-func (w *linkWorld) newJob() *store.TableCopyJob {
-	return w.database.NewTableCopyJob(TextLinksCopy, w.links, slog.New(slog.DiscardHandler), clock.Real(), 0)
-}
-
-func (w *linkWorld) mustRun(t *testing.T) {
-	t.Helper()
-	if err := w.steps.Run(t.Context()); err != nil {
-		t.Fatalf("run the job of text_links: %v", err)
-	}
-}
-
-func (w *linkWorld) beginFill(t *testing.T) {
-	t.Helper()
-	w.save(t, `update table_copies set copied_at = null, place = '{}' where copy = $1`, TextLinksCopy)
-}
-
-func (w *linkWorld) compare(t *testing.T) (equal bool, counts map[string]int64) {
-	t.Helper()
-	w.save(t, `update table_copies set copied_at = coalesce(copied_at, now()), place = place - 'compare_ended_at' where copy = $1`, TextLinksCopy)
-	w.mustRun(t)
-	if err := w.database.Pool.QueryRow(t.Context(), `select compared_at is not null, counts from table_copies where copy = $1`, TextLinksCopy).Scan(&equal, &counts); err != nil {
-		t.Fatalf("read the comparison of text_links: %v", err)
-	}
-	return equal, counts
-}
-
-func (w *linkWorld) requireEqual(t *testing.T, when string) map[string]int64 {
-	t.Helper()
-	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1 and why <> 'differs' and detail <> 'commit'`, TextLinksCopy); len(waiting) > 0 {
-		t.Errorf("%s, the job still has to copy %q", when, waiting)
-	}
-	equal, counts := w.compare(t)
-	if open := w.open(t); !equal || len(open) > 0 {
-		t.Errorf("%s, the comparison found equal: %t, and table_copy_open holds:\n%s", when, equal, strings.Join(open, "\n"))
-	}
-	return counts
-}
-
-func (w *linkWorld) requireDiffers(t *testing.T, when string, want ...string) {
-	t.Helper()
-	equal, _ := w.compare(t)
-	slices.Sort(want)
-	if open := w.open(t); equal || !slices.Equal(open, want) {
-		t.Errorf("%s, the comparison found equal: %t, and table_copy_open holds %q, want %q", when, equal, open, want)
-	}
 }
 
 func (w *linkWorld) lines(t *testing.T, query string, args ...any) []string {
@@ -386,11 +172,6 @@ func (w *linkWorld) lines(t *testing.T, query string, args ...any) []string {
 	return lines
 }
 
-func (w *linkWorld) open(t *testing.T) []string {
-	t.Helper()
-	return w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1 order by kind, id`, TextLinksCopy)
-}
-
 func linesIn(t *testing.T, q store.Queryer, query string, args ...any) []string {
 	t.Helper()
 	rows, err := q.Query(t.Context(), query, args...)
@@ -403,3 +184,98 @@ func linesIn(t *testing.T, q store.Queryer, query string, args ...any) []string 
 	}
 	return lines
 }
+
+func (w *linkWorld) waitBlockedOr(t *testing.T, what string, count int, ended chan error) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		if len(ended) > 0 {
+			return true
+		}
+		var blocked int
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select count(*) from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
+			t.Fatalf("read who waits: %v", err)
+		}
+		return blocked >= count
+	})
+}
+
+func (w *linkWorld) saveRandomly(ctx context.Context, random *rand.Rand) error {
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	text := w.texts[random.IntN(len(w.texts))]
+	if err := w.hold(ctx, tx, text); err != nil {
+		return err
+	}
+	for range 1 + random.IntN(3) {
+		if err := w.saveLinks(ctx, tx, random, text); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand, text linkedText) error {
+	rows, err := tx.Query(ctx, `select block_id, kind, to_kind, to_id from text_links_held($1, $2) where block_id <> '' order by md5(block_id || kind || to_id || $3::text)`,
+		text.Kind, text.ID, fmt.Sprint(random.Int()))
+	if err != nil {
+		return err
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pair blockPair, err error) {
+		var kind string
+		if err = row.Scan(&pair.blockID, &kind, &pair.target.Kind, &pair.target.ID); err == nil {
+			var declared bool
+			if pair.kind, declared = graphstore.DeclaredLink(kind); !declared {
+				err = fmt.Errorf("text_links holds a link of the kind %q", kind)
+			}
+		}
+		return pair, err
+	})
+	if err != nil {
+		return err
+	}
+	at := time.Date(2026, 12, 1, 0, 0, random.IntN(1_000_000), 0, time.UTC)
+	targets := slices.Clone(linkTargets)
+	random.Shuffle(len(targets), func(a, b int) { targets[a], targets[b] = targets[b], targets[a] })
+	targets = targets[:random.IntN(len(targets))]
+	switch random.IntN(5) {
+	case 0, 1:
+		links := make([]indexedLink, 0, len(targets))
+		for _, target := range targets {
+			pair := blockPair{blockID: fmt.Sprintf("b%d", 1+random.IntN(4)), kind: []graphstore.LinkKind{graphstore.LinkMentions, graphstore.LinkNeeds}[random.IntN(2)], target: Target{Kind: target[0], ID: target[1]}}
+			if !slices.Contains(held, pair) {
+				links = append(links, indexedLink{blockPair: pair, createdAt: at})
+			}
+		}
+		var version *int
+		if text.Kind == graphstore.KindArtifact {
+			version = new(int)
+			*version = 1 + random.IntN(5)
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queueTextLinks(b, text.Kind, text.ID, version, links, random.IntN(2) == 0)
+			return nil
+		})
+	case 2:
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queueDroppedTextLinks(b, text.Kind, text.ID, held[:min(len(held), 1+random.IntN(3))])
+			return nil
+		})
+	case 3:
+		kinds, ids := make([]string, len(targets)), make([]string, len(targets))
+		for index, target := range targets {
+			kinds[index], ids[index] = target[0], target[1]
+		}
+		_, err := tx.Exec(ctx, settleWholeTextLinksStatement, text.Kind, text.ID, kinds, ids, at)
+		return err
+	}
+	event, err := newEvent(ctx, tx, []string{"comment.created", "references.published"}[random.IntN(2)])
+	if err != nil {
+		return err
+	}
+	return Stamp(ctx, tx, text.Kind, text.ID, event)
+}
+

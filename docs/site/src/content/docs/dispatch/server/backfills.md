@@ -301,13 +301,11 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 Where a new table takes the place of old ones, a release first makes both stand side by side.
 Triggers on the old tables copy each new write at its commit.
 They leave a text that could take long to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
-A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 The copy of the priorities and the work records has a job of its own, which the next part describes.
 
 | Copy | Triggers on | Job |
 | --- | --- | --- |
-| `text_links`, each link of a text once | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `message_block_refs` | `text links copy` |
 | `text_editions`, each wording of a comment or a question once | `comment_block_state`, `ask_block_state`, `post_body_history`, `comment_block_texts` | `text editions copy` |
 
 Each process with the `worker` role runs the jobs.
@@ -318,12 +316,12 @@ The triggers go on then, but each text that they leave to the job waits until a 
 The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one step, and no step holds that lock for 3 seconds.
 Then it compares both places, and once a day again.
 At the end of each comparison it reads every text that stands as `differs` once more, under that same lock, and takes the mark away if both places are equal by now.
-To read where a copy stands, here `text_links`:
+To read where a copy stands, here `text_editions`:
 
-- `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
   `compared_at` is empty from the moment at which a comparison finds a difference or leaves a text out.
 
-- `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
+- `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the new table does not have right yet.
 
 `why` says what happens next:
 
@@ -331,9 +329,9 @@ To read where a copy stands, here `text_links`:
   The job copies the text again each 30 seconds.
 
 - `to_build`: the job still has to copy the text, and `detail` says why.
-  For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
+  `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
   `commit` is a text of any size whose commit had used the half second for other texts.
-  The next two parts name the reasons that only one table has.
+  The next part names the other reasons.
   The job tries it again each 30 seconds, but a text that ran into the time limit only after ten minutes and then once an hour.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
@@ -352,12 +350,6 @@ These lines report a failure, with the code of a database error and never its me
   It stays `to_build`, and the job goes on with the next text.
 
 - `dispatch: a table copy could not compare a text again`: `text` names a text that stands as `differs` and keeps its mark.
-
-#### What stands open in `text_links`, and its counts
-
-A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 5,000 rows.
-
-The counts also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
 
 #### What stands open in `text_editions`, and its counts
 

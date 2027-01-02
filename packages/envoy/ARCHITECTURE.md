@@ -1199,20 +1199,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The one link of a text that only a fact states is `decided_by`, which the view holds.
   No passage is stored: a read cuts the passage of a link from the text of the block that holds it, and only for a reader who sees that block.
 
-- The five tables `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and `message_block_refs` hold the same links for the build before, which reads them and the view `graph_edges`.
-  `block_refs` could not take the links of the other texts, because that build would list each link of a comment twice.
-  Triggers on the five tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
-  One save can change hundreds of thousands of links of one text, so a trigger queues one call for each text and not one for each row, and its `WHEN` condition decides that while the row is written.
-  No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
-  A writer of the five tables holds the lock of the text's owner, or the text's own row, before its first write.
-  Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because a row-security stamp on a table of links locks the same row when a link is added.
-  A fault in that function refuses no save: it marks the text in `table_copy_open`, and the copy's job (`store.TableCopyJob`) does the text again.
-  A save copies no large text (`text_links_large`), because its commit would wait for every link: it marks the text, and the job copies a part of it in each step.
-  One commit can change many texts, such as each question of a document, so their copies share half a second, and the save marks each further text.
-  A commit can take longer by the text that it was copying when the time ran out.
-  The triggers of every copy count the time in one setting of the transaction (`dispatch.table_copies_spent`), so two new tables share the same half second.
-  A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
-  The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
+- A writer of `text_links` holds the lock of the text's owner, or the text's own row, before its first write.
+  Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because the row-security stamp of `text_links` locks the same row when a link is added.
+
+- The tables `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs`, and the facts of `graph_tuples` that repeat a link (`repeats_text_link`), hold links of texts that nothing reads.
+  Each place refuses a new link (the triggers `old_links_closed` and `link_facts_closed`), so a writer that names one of them fails at its first test.
+  Only the delete of a text takes rows away there.
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
