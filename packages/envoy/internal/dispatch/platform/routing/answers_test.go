@@ -109,6 +109,51 @@ func TestAnAnswerDecodesIntoTheFormThatItsStatusStates(t *testing.T) {
 	}
 }
 
+type withdrawnJSON struct {
+	Reason string `json:"reason"`
+}
+
+func TestTwoFormsAtOneStatus(t *testing.T) {
+	both := Operation[versionInput, versionOrComparison]{
+		Huma:    huma.Operation{Method: http.MethodGet, Path: "/versions/{number}"},
+		Answers: AnswerForm{Also: []StatusBody{{Status: http.StatusOK, Body: comparisonJSON{}}}},
+	}
+	stated := both
+	stated.Huma.DefaultStatus = http.StatusOK
+	others := both
+	others.Huma.DefaultStatus = http.StatusCreated
+	others.Answers.Also = []StatusBody{{Status: http.StatusOK, Body: comparisonJSON{}}, {Status: http.StatusOK, Body: withdrawnJSON{}}}
+	header := http.Header{"Content-Type": {"application/json"}}
+	for _, test := range []struct {
+		name   string
+		op     Operation[versionInput, versionOrComparison]
+		answer string
+		want   any
+	}{
+		{"its own form at 200", stated, `{"number":3,"text":"v3"}`, versionJSON{Number: 3, Text: "v3"}},
+		{"the other form at 200", stated, `{"outcome":"passed"}`, comparisonJSON{Outcome: "passed"}},
+		{"its own form at the 200 that it leaves out", both, `{"number":3,"text":"v3"}`, versionJSON{Number: 3, Text: "v3"}},
+		{"the first of two others", others, `{"outcome":"passed"}`, comparisonJSON{Outcome: "passed"}},
+		{"the second of two others", others, `{"reason":"late"}`, withdrawnJSON{Reason: "late"}},
+	} {
+		for _, strict := range []bool{true, false} {
+			answer, err := test.op.decode(http.StatusOK, header, []byte(test.answer), strict)
+			if err != nil || answer.Output.Body != test.want {
+				t.Errorf("%s, strict %t: %s gave %+v, %v, want %+v", test.name, strict, test.answer, answer.Output, err, test.want)
+			}
+		}
+	}
+
+	const unstated = `{"number":3,"added":1}`
+	if _, err := stated.Decode(http.StatusOK, header, []byte(unstated)); err == nil {
+		t.Errorf("the strict decode took %s, which neither form at 200 states", unstated)
+	}
+	answer, err := stated.decode(http.StatusOK, header, []byte(unstated), false)
+	if err != nil || answer.Output.Body != (versionJSON{Number: 3}) {
+		t.Errorf("a shipped client's read of %s gave %+v, %v, want the operation's own form", unstated, answer.Output, err)
+	}
+}
+
 func TestAStreamDecodesIntoItsFrames(t *testing.T) {
 	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
 	frames := []string{"id: 1\ndata: one\n\n", "id: 2\ndata: two & more\n\n", "data: last"}
