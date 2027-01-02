@@ -182,9 +182,7 @@ export async function buildPacket(
   }
 
   for (const id of facts.asks) {
-    skipped.push(
-      `ask ${id}: not read, since Dispatch cannot read an ask's state and answer as of the cut`
-    );
+    skipped.push(`ask ${id}: the backtest reads ask evidence through project open-ask lists`);
   }
 
   const projects = new Set([
@@ -228,7 +226,12 @@ export async function buildPacket(
   let readOfNoTime = false;
   try {
     for (const project of projects) {
-      const { items, asOf: readAt } = await readOpenAsks(deps.dispatchGet, project, asOf);
+      const { items, asOf: readAt } = await readOpenAsks(deps.dispatchGet, project, asOf, [
+        "waiting_on_person",
+        "ref",
+        "question",
+        "created_at",
+      ]);
       if (readAt === null) readOfNoTime = true;
       else readTimes.push(readAt);
       for (const row of items) {

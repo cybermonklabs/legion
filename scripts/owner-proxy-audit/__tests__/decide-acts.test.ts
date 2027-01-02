@@ -94,24 +94,29 @@ test("check-decide finds the entry's own ask on the second historical page", asy
   );
 }, 5_000);
 
-test("check-decide accepts a historical ask whose absent recipient was not withheld", async () => {
-  const { waiting_on_person: _, ...nobody } = OWN_ASK;
-  const r = await run(decideArgs(allReads()), {
-    asks: [OWN_ASK],
-    records: DECIDE,
-    askPage: (page) =>
-      dispatchApiAnswer(
-        0,
-        JSON.stringify({ ...page, items: [nobody] }),
-        `Left out at ${page.as_of}: the revision of each ask's parts\n`
-      ),
-  });
-  expect(r.output).toContain("check-decide: PASS");
-  expect(r.code).toBe(0);
-}, 5_000);
+for (const { field, notice } of [
+  { field: "revision", notice: "the revision of each ask's parts" },
+  { field: "recipient", notice: "the person an ask waits on by its project's default" },
+]) {
+  test(`check-decide can judge the historical ask when Dispatch leaves out its ${field}`, async () => {
+    const { waiting_on_person: _, ...ask } = OWN_ASK;
+    const r = await run(decideArgs(allReads()), {
+      asks: [OWN_ASK],
+      records: DECIDE,
+      askPage: (page) =>
+        dispatchApiAnswer(
+          0,
+          JSON.stringify({ ...page, items: [ask] }),
+          `Left out at ${page.as_of}: ${notice}\n`
+        ),
+    });
+    expect(r.output).toContain("check-decide: PASS");
+    expect(r.code).toBe(0);
+  }, 5_000);
+}
 
-test("check-decide is unknown when the historical CLI notice names the recipient", async () => {
-  const { waiting_on_person: _, ...withheld } = OWN_ASK;
+test("check-decide is unknown when the historical CLI notice names the question", async () => {
+  const { question: _, ...withheld } = OWN_ASK;
   const r = await run(decideArgs(allReads()), {
     asks: [OWN_ASK],
     records: DECIDE,
@@ -119,15 +124,15 @@ test("check-decide is unknown when the historical CLI notice names the recipient
       dispatchApiAnswer(
         0,
         JSON.stringify({ ...page, items: [withheld] }),
-        `Left out at ${page.as_of}: the person an ask waits on by its project's default\n`
+        `Left out at ${page.as_of}: the question of each ask whose wording a restore changed\n`
       ),
   });
   expect(r.output).toContain("check-decide: UNKNOWN");
-  expect(r.output).toMatch(/UNKNOWN:.*left out.*waiting_on_person/);
+  expect(r.output).toMatch(/UNKNOWN:.*left out.*question/);
   expect(r.code).toBe(2);
 }, 5_000);
 
-test("check-decide discards the first page when one later row's recipient was withheld", async () => {
+test("check-decide discards the first page when one later row's question was withheld", async () => {
   const r = await run(decideArgs(allReads()), {
     asks: [EARLIER_ASK, ...OTHER_ASKS, OWN_ASK],
     records: DECIDE,
@@ -136,16 +141,16 @@ test("check-decide discards the first page when one later row's recipient was wi
       const [raw, ...otherRows] = page.items;
       const first = asObject(raw);
       if (first === null) throw new Error("expected an ask on the second page");
-      const { waiting_on_person: _, ...withheld } = first;
+      const { question: _, ...withheld } = first;
       return dispatchApiAnswer(
         0,
         JSON.stringify({ ...page, items: [withheld, ...otherRows] }),
-        `Left out at ${page.as_of}: /items/0/waiting_on_person\n`
+        `Left out at ${page.as_of}: /items/0/question\n`
       );
     },
   });
   expect(r.output).toContain("check-decide: UNKNOWN");
-  expect(r.output).toMatch(/UNKNOWN:.*left out.*waiting_on_person/);
+  expect(r.output).toMatch(/UNKNOWN:.*left out.*question/);
   expect(r.output).not.toContain(EARLIER_ASK.id);
   expect(r.code).toBe(2);
 }, 5_000);
