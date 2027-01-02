@@ -169,6 +169,8 @@ go_test(
     embedsrcs = ["testdata/unsafe-on-main-signatures.txt"],
     race = "on",  # keep
     services = ["postgres"],
+    # Run alone, the test used 3.5 CPUs (build service run 20270102T054235Z-853d5a5fc120-d202).
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asks",

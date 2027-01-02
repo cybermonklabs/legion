@@ -29,6 +29,17 @@ _ALONE = [
     "exclusive-if-local",
 ]
 
+# What each shard of a package's go_test reserves: the package's BUILD.bazel gives its go_test these
+# tags. A shard runs 8 tests at once (apitest.ApiTestParallelism) under the race detector, beside its
+# own PostgreSQL server. Run one at a time on 32 CPUs, the shards of asks, issues, routes and workflow
+# used 3.6 to 5.8 CPUs each (build service run 20270102T054231Z-853d5a5fc120-4814). With one CPU
+# each, Bazel gave a machine more work than its CPUs could run, and the time-bound tests beside the
+# shards passed their limits.
+SHARD_TAGS = [
+    "cpu:4",
+    "resources:memory:9600",
+]
+
 # What a test of these packages may read beside its own package's files.
 API_DATA = [
     "//packages/contracts:files_schemas_dispatch_openapiany_all",

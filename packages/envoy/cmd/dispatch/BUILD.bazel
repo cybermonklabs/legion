@@ -2601,8 +2601,10 @@ dispatch_build_test(
     services = ["postgres"],
     shard_count = 19,
     tag = "twobuild",
+    # Run alone, a shard used 2.3 CPUs on average and one used 4.7 (build service run
+    # 20270102T052652Z-853d5a5fc120-c5c3). Two let 19 shards start at once on 32 CPUs.
     tags = [
-        "cpu:2",
+        "cpu:3",
         "resources:memory:3700",
         "x86_64",
     ],
