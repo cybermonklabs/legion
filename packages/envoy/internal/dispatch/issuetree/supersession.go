@@ -30,8 +30,8 @@ func conversationResponders(kind, id string) string {
 }
 
 func conversationMadeAt(kind, id string) string {
-	return `coalesce((select c.created_at from comments c where c.id = ` + conversationPost(kind, id, "comment") + `),
-		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = ` + conversationPost(kind, id, "ask") + `),
+	return `coalesce((select c.created_at from ` + store.RowByKey(`comments`, `c`, `id`, conversationPost(kind, id, "comment")) + `),
+		(select a.created_at from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.CreatedAt), `a`, `id`, conversationPost(kind, id, "ask")) + `),
 		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `))`
 }
 

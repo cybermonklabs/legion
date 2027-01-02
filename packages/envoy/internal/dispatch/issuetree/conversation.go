@@ -134,13 +134,13 @@ func ConversationParentSQL(kind, id string) string {
 
 func conversationChildren(kind, id string) string {
 	return `select 'comment'::text as kind, r.id::text as id, false as placed
-		from comments r where r.answers = ` + conversationPost(kind, id, "comment") + `
+		from ` + store.RowByKey(`comments`, `r`, `answers`, conversationPost(kind, id, "comment")) + `
 		union all
 		select 'comment', r.id::text, false
-		from comments r where r.reply_to = ` + conversationPost(kind, id, "comment") + ` and r.answers is null
+		from ` + store.RowByKey(`comments`, `r`, `reply_to`, conversationPost(kind, id, "comment")) + ` where r.answers is null
 		union all
 		select 'comment', r.id::text, false
-		from comments r where r.ask_id = ` + conversationPost(kind, id, "ask") + ` and r.answers is null and r.reply_to is null
+		from ` + store.RowByKey(`comments`, `r`, `ask_id`, conversationPost(kind, id, "ask")) + ` where r.answers is null and r.reply_to is null
 		union all
 		select placed.from_kind, placed.from_id, true from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
@@ -182,8 +182,8 @@ var conversationWalk = `with recursive owned as materialized (
 ), walk(kind, id, parent_kind, parent_id, placed) as (
 	select r.kind, r.id, '` + graphstore.KindIssue + `'::text, $1::text, r.placed from roots r
 	where case r.kind
-		when 'comment' then exists (select from comments c where c.id = r.id::uuid and c.issue_key = $1)
-		when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = r.id::uuid and a.issue_key = $1)
+		when 'comment' then exists (select from ` + store.RowByKey(`comments`, `c`, `id`, `r.id::uuid`) + ` where c.issue_key = $1)
+		when 'ask' then exists (select from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey), `a`, `id`, `r.id::uuid`) + ` where a.issue_key = $1)
 		else true
 	end and not ` + conversationMoved("r.kind", "r.id") + `
 	union
@@ -196,12 +196,11 @@ var conversationWalk = `with recursive owned as materialized (
 	cross join lateral (
 		select c.created_at as made_at, c.deleted_at is null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + ` as shown,
 			c.deleted_at is not null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + ` as removed
-		from comments c where c.id = ` + conversationPost("w.kind", "w.id", "comment") + `
+		from ` + store.RowByKey(`comments`, `c`, `id`, conversationPost("w.kind", "w.id", "comment")) + `
 		union all
 		select a.created_at, gate.seen and not gate.retracted, gate.seen and gate.retracted
-		from ` + askrows.Judged(askrows.ID, askrows.CreatedAt, askrows.Resolution) + ` a
+		from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.CreatedAt, askrows.Resolution), `a`, `id`, conversationPost("w.kind", "w.id", "ask")) + `
 		cross join lateral (select ` + refs.VisibleKind("ask", "a.id::text", "$2") + ` as seen, ` + conversationRetracted("a.resolution") + ` as retracted) gate
-		where a.id = ` + conversationPost("w.kind", "w.id", "ask") + `
 		union all
 		select n.made_at, ` + conversationNodeShown("n") + `, ` + conversationNodeWithdrawn("n") + `
 		from graph_nodes n
@@ -247,11 +246,12 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	c.deleted_at, c.deleted_by,
 	responds.to_kind, responds.to_id
-	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
+	from (select listed.*, ` + conversationPost("listed.kind", "listed.id", "comment") + ` as comment_id, ` + conversationPost("listed.kind", "listed.id", "ask") + ` as ask_id
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality listed(kind, id, above_kind, above_id, position) offset 0) k
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
-	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
+	left join comments c on c.id = k.comment_id
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt, askrows.Kind,
-	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
+	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = k.ask_id
 	left join lateral (
 		select ` + store.TupleWriterSQL("s") + ` as who, s.at from graph_tuples s
 		where n.state = '` + graphstore.StateGone + `' and s.from_kind = n.kind and s.from_id = n.id
@@ -267,7 +267,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + ` as seen,
 			` + refs.DocumentRetired("d.id") + ` or exists (select from artifact_deletions gone
 				where gone.artifact_id = d.id and gone.deleted_at is not null) as gone
-		from artifacts d where c.anchor is not null and d.id = ` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `
+		from ` + store.RowByKey(`artifacts`, `d`, `id`, store.CastableUUID(`c.anchor->>'artifact_id'`)) + ` where c.anchor is not null
 	) document on true
 	left join lateral (
 		select jsonb_object_agg(v.kind, v.to_id) as stated from (
@@ -298,9 +298,9 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			cross join lateral public.item_moved_to(named.to_kind, named.to_id) moved
 			group by 1, 2
 		) s where case s.to_kind
-			when 'ask' then exists (select from ` + askrows.Judged(askrows.ID) + ` ia where ia.id = s.to_id::uuid)
+			when 'ask' then exists (select from ` + store.RowByKey(askrows.Judged(askrows.ID), `ia`, `id`, `s.to_id::uuid`) + `)
 				and ` + refs.VisibleKind("ask", "s.to_id", "$5") + `
-			when 'comment' then exists (select from comments ic where ic.id = s.to_id::uuid and ic.deleted_at is null)
+			when 'comment' then exists (select from ` + store.RowByKey(`comments`, `ic`, `id`, `s.to_id::uuid`) + ` where ic.deleted_at is null)
 				and ` + refs.VisibleKind("comment", "s.to_id", "$5") + `
 			when '` + graphstore.KindConstraint + `' then ` + refs.VisibleKind(graphstore.KindConstraint, "s.to_id", "$5") + `
 			when '` + graphstore.KindRequirement + `' then ` + conversationLinkedNode("s", ` and ln.state <> '`+graphstore.StateGone+`'`) + `
@@ -311,8 +311,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join lateral (
 		select case k.above_kind
 			when '` + graphstore.KindIssue + `' then (select i.title from issues i where i.key = k.above_id)
-			when 'comment' then (select pc.body from comments pc where pc.id = k.above_id::uuid)
-			when 'ask' then (select pa.question from ` + askrows.Judged(askrows.ID, askrows.Question) + ` pa where pa.id = k.above_id::uuid)
+			when 'comment' then (select pc.body from ` + store.RowByKey(`comments`, `pc`, `id`, `k.above_id::uuid`) + `)
+			when 'ask' then (select pa.question from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.Question), `pa`, `id`, `k.above_id::uuid`) + `)
 			when '` + graphstore.KindConstraint + `' then (select ` + refs.StandingTextSQL("pn", "$5") + `
 				from graph_nodes pn where pn.kind = k.above_kind and pn.id = k.above_id)
 			else (select case when pv.asserted then pv.to_id end from graph_tuples pv
@@ -321,7 +321,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 				order by pv.seq desc limit 1)
 		end as words,
 		case k.above_kind
-			when 'comment' then (select pc.author from comments pc where pc.id = k.above_id::uuid)
+			when 'comment' then (select pc.author from ` + store.RowByKey(`comments`, `pc`, `id`, `k.above_id::uuid`) + `)
 		end as author
 	) above on true
 	left join lateral (

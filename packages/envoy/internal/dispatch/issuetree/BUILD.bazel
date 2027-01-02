@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 _CONVERSATION_TREE_SCALE = ["TestConversationReadsATreeOf500NodesInAnIssueOf5000ItemsInTime"]
 
 _CONVERSATION_CHAIN_SCALE = ["TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"]
@@ -44,6 +46,7 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_indexes_test.go",
         "conversation_scale_test.go",
         "conversation_test.go",
         "encode_test.go",
