@@ -27,7 +27,7 @@ func TestTheArgumentsChooseWhatGoTestChooses(t *testing.T) {
 		{"a slash among signs", []string{"-test.run", "^Test[/A]$"}, []string{"TestA"}},
 		{"without one", []string{"-test.skip", "^TestA$"}, []string{"TestAB", "TestB", "ExampleC"}},
 		{"without what is below one", []string{"-test.skip", "^TestA$/one"}, all},
-		{"some without one of them", []string{"-test.run=Test", "-test.skip=B$", "-test.v", "-test.timeout=5s"}, []string{"TestA"}},
+		{"some without one of them", []string{"-test.run=Test", "-test.skip=B$", "-test.v", "-test.paniconexit0", "-test.timeout=5s"}, []string{"TestA"}},
 		{"a shard counts as the whole", []string{"--shard", "2", "5", "-test.run", "B"}, []string{"TestAB", "TestB"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

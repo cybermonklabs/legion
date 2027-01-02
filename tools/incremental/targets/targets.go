@@ -60,8 +60,9 @@ func programs(answers map[string]*steps.Answer) map[string][]string {
 	return out
 }
 
-// harmless are the flags of a test program that change for no test what it does, only how long it may take and what it prints.
-var harmless = []string{"-test.timeout", "-test.v", "-test.run", "-test.skip"}
+// harmless are the flags of a test program that change for no test what it does, only how long it may take and what it prints. The recorded run has
+// -test.paniconexit0 as well, as go test gives it.
+var harmless = []string{"-test.timeout", "-test.v", "-test.paniconexit0", "-test.run", "-test.skip"}
 
 // targetOf says what one target runs. Tests holds the tests of each program by its name.
 func targetOf(a *steps.Answer, environment string, settings []string, tests map[string][]string) target {
@@ -124,7 +125,7 @@ func chosen(args []string) (only, without patterns, err error) {
 		if !slices.Contains(harmless, name) {
 			return nil, nil, fmt.Errorf("it starts with %s, and the recorded run did not", name)
 		}
-		if name == "-test.v" {
+		if name == "-test.v" || name == "-test.paniconexit0" {
 			continue
 		}
 		if !joined {
