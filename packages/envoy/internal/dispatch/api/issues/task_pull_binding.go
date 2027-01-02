@@ -68,7 +68,7 @@ type originalTaskPull struct {
 func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
 	pull, held := pulls[ref]
 	if !held {
-		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
+		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.StoreOf(ctx).Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
 		pulls[ref] = pull
 	}
 	return pull.head, pull.err
