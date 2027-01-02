@@ -149,19 +149,26 @@ func TestRetryDeadline(t *testing.T) {
 func TestRetryWithoutDeadlineStopsBeforeLongWait(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		delays []string
-		pauses []time.Duration
+		name     string
+		delays   []string
+		pauses   []time.Duration
+		deadline time.Duration
 	}{
-		{"seconds", []string{"3600"}, nil},
-		{"http date", []string{"date"}, nil},
-		{"remaining budget", []string{"20", "15"}, []time.Duration{20 * time.Second}},
+		{name: "seconds", delays: []string{"3600"}},
+		{name: "http date", delays: []string{"date"}},
+		{name: "remaining budget", delays: []string{"20", "15"}, pauses: []time.Duration{20 * time.Second}},
+		{name: "overflowing seconds", delays: []string{"184467440737095516160"}},
+		{name: "http date exceeds caller deadline", delays: []string{"date"}, deadline: 5 * time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			clock := &retryClock{now: time.Now().Truncate(time.Second)}
 			delays := slices.Clone(test.delays)
 			if delays[0] == "date" {
-				delays[0] = clock.now.Add(time.Hour).UTC().Format(http.TimeFormat)
+				wait := time.Hour
+				if test.deadline != 0 {
+					wait = 11 * time.Second
+				}
+				delays[0] = clock.now.Add(wait).UTC().Format(http.TimeFormat)
 			}
 			var attempts atomic.Int32
 			const problem = `{"code":"RATE_LIMITED","detail":"Wait before retrying."}`
@@ -181,7 +188,13 @@ func TestRetryWithoutDeadlineStopsBeforeLongWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			status, body := retryAnswer(t, context.WithoutCancel(t.Context()), server.Client(), clock, req)
+			ctx := context.WithoutCancel(t.Context())
+			if test.deadline != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(t.Context(), clock.now.Add(test.deadline))
+				defer cancel()
+			}
+			status, body := retryAnswer(t, ctx, server.Client(), clock, req)
 			if status != http.StatusTooManyRequests || body != problem || int(attempts.Load()) != len(delays) || !slices.Equal(clock.pauses, test.pauses) {
 				t.Errorf("response %d %q, exchanges %d, waits %v", status, body, attempts.Load(), clock.pauses)
 			}

@@ -90,7 +90,7 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 	if err != nil {
 		return Answer{}, err
 	}
-	body, members, err := encodeBody(input.Body)
+	body, err := encodeBody(input.Body)
 	if err != nil {
 		return Answer{}, err
 	}
@@ -98,26 +98,26 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 		path += "?" + query
 	}
 	method := strings.ToUpper(input.Route.Method)
-	req, err := c.opts.request(ctx, method, path, body)
+	req, err := c.opts.request(ctx, method, path, body.data)
 	if err != nil {
 		return Answer{}, err
 	}
 	if input.Route.Document != tools.Unlisted {
-		if err := c.opts.Index.Check(ctx, input.Route, queryKeys(input.Query), members); err != nil {
+		if err := c.opts.Index.Check(ctx, input.Route, queryKeys(input.Query), body.members); err != nil {
 			return Answer{}, err
 		}
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if body.contentType != "" {
+		req.Header.Set("Content-Type", body.contentType)
 	}
-	if !isRead(method) && input.Key != "" {
+	if !input.Keyless && !isRead(method) && input.Key != "" {
 		key := input.Key
 		if len(key) < 2 || key[0] != '"' || key[len(key)-1] != '"' {
 			key = strconv.Quote(key)
 		}
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	if input.Invocation != nil {
+	if !input.Keyless && input.Invocation != nil {
 		req.Header.Set(contracts.DispatchInvocationIDHeader, input.Invocation.ID)
 		req.Header.Set(contracts.DispatchInvocationDigestHeader, input.Invocation.Digest)
 	}
@@ -287,7 +287,7 @@ func problemOf(answer Answer, method string) *Error {
 	if problem.Error == "" {
 		problem.Error = problem.Detail
 	}
-	return &Error{Problem: problem, Outcome: problemOutcome(problem, answer.Status, method), Sent: true}
+	return &Error{Problem: problem, Body: answer.Body, Outcome: problemOutcome(problem, answer.Status, method), Sent: true}
 }
 
 func problemOutcome(p dispatchwire.Problem, status int, method string) Outcome {
@@ -337,22 +337,38 @@ func expandPath(template string, values map[string]string) (string, error) {
 	return path, nil
 }
 
-func encodeBody(value any) ([]byte, []string, error) {
-	if value == nil {
-		return nil, nil, nil
+type encodedBody struct {
+	data        []byte
+	contentType string
+	members     []string
+}
+
+func encodeBody(value any) (encodedBody, error) {
+	switch value := value.(type) {
+	case nil:
+		return encodedBody{}, nil
+	case Multipart:
+		return encodeMultipart(value)
+	case *Multipart:
+		if value == nil {
+			return encodedBody{}, nil
+		}
+		return encodeMultipart(*value)
 	}
-	body, err := json.Marshal(value)
+	data, err := json.Marshal(value)
 	if err != nil {
-		return nil, nil, localError("INVALID_REQUEST", http.StatusBadRequest, NotApplied, false, fmt.Sprintf("encode Dispatch request: %v", err))
+		return encodedBody{}, localError("INVALID_REQUEST", http.StatusBadRequest, NotApplied, false, fmt.Sprintf("encode Dispatch request: %v", err))
 	}
-	if len(body) == 0 || body[0] != '{' {
-		return body, nil, nil
+	body := encodedBody{data: data, contentType: "application/json"}
+	if len(data) == 0 || data[0] != '{' {
+		return body, nil
 	}
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(body, &object); err != nil {
-		return nil, nil, localError("INVALID_REQUEST", http.StatusBadRequest, NotApplied, false, fmt.Sprintf("read encoded request members: %v", err))
+	if err := json.Unmarshal(data, &object); err != nil {
+		return encodedBody{}, localError("INVALID_REQUEST", http.StatusBadRequest, NotApplied, false, fmt.Sprintf("read encoded request members: %v", err))
 	}
-	return body, slices.Sorted(maps.Keys(object)), nil
+	body.members = slices.Sorted(maps.Keys(object))
+	return body, nil
 }
 
 func queryKeys(query url.Values) []string {

@@ -210,22 +210,36 @@ func TestExecutorMultipart(t *testing.T) {
 		{Name: "upload", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/upload", Document: tools.Public}},
 		{Name: "finish", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/finish", Document: tools.Public}},
 	}}
-	run := func(body any) error {
+	run := func(field, payload string, pointer bool) error {
 		cmd := &cobra.Command{Use: "sample"}
 		cmd.Flags().String("invocation-id", "0183e845-86cc-7faa-83b9-e504d7fc995c", "")
 		opts := dispatchclient.Options{BaseURL: server.URL, Doer: server.Client()}
 		opts.Index = dispatchclient.NewIndex(opts)
-		x := &commandExec{cmd: cmd, client: dispatchclient.New(opts), index: opts.Index, declaration: decl}
-		_, err := x.Step(t.Context(), "upload", StepInput{Body: body}, nil)
+		x := &commandExec{
+			cmd: cmd, client: dispatchclient.New(opts), index: opts.Index, declaration: decl,
+			stdio: Stdio{Stdin: strings.NewReader(payload)},
+		}
+		content, err := x.ReadFile("upload-file", "-", 100)
+		if err != nil {
+			return err
+		}
+		form := Multipart{
+			Fields: []FormField{{Name: "label", Value: "one"}, {Name: "caption", Value: "two"}},
+			Files:  []FormFile{{Field: field, Name: "test.txt", ContentType: "text/plain", Body: content}},
+		}
+		var body any = form
+		if pointer {
+			body = &form
+		}
+		_, err = x.Step(t.Context(), "upload", StepInput{Body: body}, nil)
 		return err
 	}
-	form := Multipart{
-		Fields: []FormField{{Name: "label", Value: "one"}, {Name: "caption", Value: "two"}},
-		Files:  []FormFile{{Field: "upload", Name: "test.txt", ContentType: "text/plain", Body: []byte("payload\r\n")}},
-	}
 	var observations []exchange
-	for _, input := range []any{form, &form, Multipart{Fields: form.Fields, Files: []FormFile{{Field: "upload", Name: "test.txt", ContentType: "text/plain", Body: []byte("changed")}}}} {
-		if err := run(input); err != nil {
+	for _, input := range []struct {
+		payload string
+		pointer bool
+	}{{"payload\r\n", false}, {"payload\r\n", true}, {"changed", false}} {
+		if err := run("upload", input.payload, input.pointer); err != nil {
 			t.Fatalf("Send declared multipart: %v", err)
 		}
 		observations = append(observations, <-received)
@@ -256,7 +270,7 @@ func TestExecutorMultipart(t *testing.T) {
 	if _, err := reader.NextPart(); err != io.EOF {
 		t.Fatalf("Trailing multipart part: %v", err)
 	}
-	err = run(Multipart{Files: []FormFile{{Field: "unknown", Name: "test.txt", Body: []byte("payload")}}})
+	err = run("unknown", "payload", false)
 	var refusal *dispatchclient.Error
 	if !errors.As(err, &refusal) || refusal.Problem.Code != "SERVER_REFUSED_FLAG" || !strings.Contains(refusal.Problem.Detail, `"unknown"`) || len(received) != 0 {
 		t.Fatalf("Undeclared multipart body member: error %v, operations %d", err, len(received))
@@ -291,6 +305,9 @@ func TestExecutorKeylessWriteSendsOnce(t *testing.T) {
 			reply, err := x.Step(t.Context(), "write", StepInput{Body: executorInput{Given: "payload"}}, nil)
 			if err == nil || reply.Status != http.StatusServiceUnavailable || attempts.Load() != 1 {
 				t.Fatalf("Keyless write status %d, attempts %d, error %v", reply.Status, attempts.Load(), err)
+			}
+			if x.key != "" || len(x.writes) != 1 || x.writes[0].Applied != clikit.AppliedUnknown || x.writes[0].Key != "" {
+				t.Errorf("Keyless write allocated a key or lost its outcome: key %q, writes %+v", x.key, x.writes)
 			}
 		})
 	}

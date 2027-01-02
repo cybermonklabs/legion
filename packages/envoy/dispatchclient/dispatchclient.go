@@ -48,15 +48,16 @@ type Invocation struct {
 }
 
 // Request is one request of a declared step. Route comes from the step's declaration. Path fills
-// the route's {name} parameters, Query holds the query keys, and Body is a value of a dispatchwire
-// type, or nil, sent as JSON. Key is the Idempotency-Key of a write, and Invocation adds the
-// invocation headers when the mode is Invocations.
+// the route's {name} parameters and Query holds the query keys. Body takes Multipart, *Multipart,
+// a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
+// Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
 type Request struct {
 	Route      tools.Route
 	Path       map[string]string
 	Query      url.Values
 	Body       any
 	Key        string
+	Keyless    bool
 	Invocation *Invocation
 }
 
@@ -87,9 +88,11 @@ const (
 
 // Error is a failed request. Problem is the server's RFC 9457 problem, or one that the client
 // made, such as SERVER_LACKS_OPERATION after a fresh read of the document. Outcome says what a
-// write did. Sent is false when no byte of the request went out.
+// write did. Sent is false when no byte of the request went out. Body holds the server's refusal
+// bytes as sent, including any fields specific to the operation.
 type Error struct {
 	Problem dispatchwire.Problem
+	Body    []byte
 	Outcome Outcome
 	Sent    bool
 }

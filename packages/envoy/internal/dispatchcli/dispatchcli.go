@@ -83,8 +83,8 @@ type Identity struct {
 }
 
 // StepInput fills the request of one declared step: the route's {name} parameters, the query keys
-// and the body, a value of a dispatchwire type, a *Multipart or nil. Step sends a *Multipart as
-// multipart/form-data and every other body as JSON.
+// and the body. A Multipart value or pointer sends multipart/form-data. A dispatchwire value
+// sends JSON. Use nil for a request without a body.
 type StepInput struct {
 	Path  map[string]string
 	Query url.Values
@@ -93,25 +93,14 @@ type StepInput struct {
 
 // Multipart is a body sent as multipart/form-data, fields first and then files, each in the order
 // given. A file's bytes come from Exec.ReadFile, so the bounds of spec R21 apply to them.
-type Multipart struct {
-	Fields []FormField
-	Files  []FormFile
-}
+type Multipart = dispatchclient.Multipart
 
 // FormField is one text part of a Multipart body.
-type FormField struct {
-	Name  string
-	Value string
-}
+type FormField = dispatchclient.FormField
 
 // FormFile is one file part of a Multipart body: the form field, the file name and the media type
 // of the part.
-type FormFile struct {
-	Field       string
-	Name        string
-	ContentType string
-	Body        []byte
-}
+type FormFile = dispatchclient.FormFile
 
 // Exec is what a leaf's Run uses for one call. Session reads the identity once; a launcher identity
 // that differs from the terminal's is refused after that one read and before any operation request,

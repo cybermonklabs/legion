@@ -83,8 +83,8 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 			return dispatchclient.Answer{}, err
 		}
 	}
-	request := dispatchclient.Request{Route: step.Route, Path: in.Path, Query: in.Query, Body: in.Body}
-	if step.Writes {
+	request := dispatchclient.Request{Route: step.Route, Path: in.Path, Query: in.Query, Body: in.Body, Keyless: step.Keyless}
+	if step.Writes && !step.Keyless {
 		if err := x.prepareWrite(ctx, step, &request); err != nil {
 			return dispatchclient.Answer{}, err
 		}
@@ -118,8 +118,16 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 }
 
 func requestMembers(body any) ([]string, error) {
-	if body == nil {
+	switch form := body.(type) {
+	case nil:
 		return nil, nil
+	case Multipart:
+		return form.Members(), nil
+	case *Multipart:
+		if form == nil {
+			return nil, nil
+		}
+		return form.Members(), nil
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
