@@ -41,7 +41,8 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 			retireSource(cmd, table)
 		}
 	}
-	role.DisableFlagParsing = true
+	role.Flags().Bool("json", false, "")
+	_ = role.Flags().MarkHidden("json")
 	program.Retired = retiredCommand(table)
 	program.GroupError = groupRefusal(root, table)
 	program.Prepare()

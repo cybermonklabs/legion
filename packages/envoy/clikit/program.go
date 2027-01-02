@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -406,13 +407,16 @@ func builtin(cmd *cobra.Command) bool {
 
 // Run executes the tree and writes a single refusal to stderr on failure. NAME --version --json
 // prints the version object as one JSON line; --version with any other word, and --json at the root
-// without --version, are usage errors that name the right form.
+// without --version, are usage errors that name the right form. A completion request writes no
+// file: Run removes BASH_COMP_DEBUG_FILE from the process environment first, so Cobra's debug and
+// error lines go to no file.
 func (p *Program) Run(ctx context.Context, args []string) int {
 	p.Prepare()
 	if exit, handled := p.versionCall(args); handled {
 		return exit
 	}
 	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		_ = os.Unsetenv("BASH_COMP_DEBUG_FILE")
 		defer hide(p.completionLeftOut(args[1:]))()
 	}
 	var retired *cobra.Command

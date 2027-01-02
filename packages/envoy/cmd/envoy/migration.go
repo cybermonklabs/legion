@@ -223,11 +223,7 @@ func broadcastRows(call *oldCall, words []string) error {
 	return nil
 }
 
-func roleRows(call *oldCall, args []string) {
-	asJSON := len(args) > 0 && args[0] == "--json"
-	if asJSON {
-		args = args[1:]
-	}
+func roleRows(call *oldCall, asJSON bool, args []string) {
 	switch {
 	case len(args) != 1:
 	case asJSON:
@@ -245,7 +241,8 @@ func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.
 			return nil
 		}
 		call := newOldCall(table)
-		roleRows(&call, args)
+		asJSON, _ := cmd.Flags().GetBool("json")
+		roleRows(&call, asJSON, args)
 		if len(call.rows) == 0 {
 			return nil
 		}
