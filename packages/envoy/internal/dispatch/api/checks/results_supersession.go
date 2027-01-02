@@ -149,11 +149,15 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, core.Errorf(apicode.ResultSupersessionConflict,
 			"the measurement's subject changed while Dispatch checked the branch; retry the annotation")
 	}
-	if err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by, legacy_branches_attested)
-		values ($1, $2, $3, $4, $5, $6, $7) returning created_at`,
+		values ($1, $2, $3, $4, $5, $6, $7) on conflict (later_result_id) do nothing returning created_at`,
 		id, annotation.Supersedes, annotation.Reason, annotation.EarlierContext, annotation.LaterContext,
-		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
+		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return displaymodel.CheckResultSupersession{}, explainedAlready()
+	}
+	if err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultSuperseded.New(core.IssueOwner(current.CheckIssueKey).Event(annotation.Actor), annotation.Actor, model.CheckResultSupersededEventPayload{
@@ -219,7 +223,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 			apiform.IdentityOf(present.Actor) == apiform.IdentityOf(annotation.Actor) {
 			return later, nil
 		}
-		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+		return displaymodel.CheckResult{}, explainedAlready()
 	}
 	var retracted bool
 	err = q.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
@@ -230,6 +234,10 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
 	return later, nil
+}
+
+func explainedAlready() error {
+	return core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
 }
 
 func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, result displaymodel.CheckResult) (string, error) {

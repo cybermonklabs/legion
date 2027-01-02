@@ -479,6 +479,7 @@ type issueWriteColumns struct {
 	args       []any
 	rankPlaced boardrank.Placed
 	linksMoved bool
+	rankMoved  bool
 }
 
 type issueWritePrepared struct {
@@ -487,7 +488,7 @@ type issueWritePrepared struct {
 	above          reopenAbove
 	advice         *displaymodel.WriteAdvice
 	comment        *conversationkit.PreparedIssueComment
-	rankOrders     rankOrders
+	movedOrders    []string
 }
 
 type issueWriteRows struct {

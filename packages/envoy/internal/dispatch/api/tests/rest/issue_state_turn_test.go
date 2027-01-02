@@ -29,7 +29,7 @@ func turnsOnState(t *testing.T, process *turnProcess) turnScene {
 	}
 }
 
-func TestAStateWriteLocksTheProjectsOfThoseThatWaitForItsBlocker(t *testing.T) {
+func TestAStateWriteOfAnIssueWhoseBlockerHasAnotherWaiterIsTaken(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 	turnProject(t, process.handler, "TEST")

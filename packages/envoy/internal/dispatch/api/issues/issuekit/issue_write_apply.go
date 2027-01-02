@@ -471,7 +471,7 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 		}
 		w.changing.appended = append(w.changing.appended, event)
 	}
-	if err := w.server.QueueRankOrderChanges(ctx, tx, ledger, actor, w.prepared.rankOrders, &w.changing.appended); err != nil {
+	if err := w.server.QueueRankOrderChanges(ledger, w.prepared.movedOrders); err != nil {
 		return nil, err
 	}
 	if w.decided.parentChanged {

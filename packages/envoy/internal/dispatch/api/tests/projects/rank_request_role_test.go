@@ -70,6 +70,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "three issues to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b, hidden})
 	rig.MakePrivate(t)
 	apitest.RequireTaken(t, "move the last issue to todo", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+c, map[string]any{"status": "todo"}), http.StatusOK)
+	testserver.PublishRankOrders(t, rig.Database)
 	published := apitest.RankOrderPublications(t, rig.Database, apitest.BrokerTestProject)
 	if len(published) == 0 {
 		t.Fatal("the move published no order")
@@ -116,6 +117,38 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatalf("read the order with the reader's own rights: %v", err)
+	}
+}
+
+func TestAnIssueWriteFindsTheOrderOfAProjectThatItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newRankRig(t)
+	blocker := rig.Issue(t, apitest.BrokerTestProject, "Blocks an issue of the private project", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Waits for the blocker", map[string]any{"blocked_by": []string{blocker}})
+	apitest.SeedExec(t, rig.Database, "two issues to do", `update issues set status = 'todo' where key = any($1)`, []string{blocker, hidden})
+	rig.MakePrivate(t)
+	requests, outsider := rankOutsiderOn(t, rig)
+	ctx := store.WithViewer(t.Context(), outsider)
+	if err := pgx.BeginFunc(ctx, requests, func(tx pgx.Tx) error {
+		found, err := deliveryrank.AffectedProjects(ctx, tx, []deliveryrank.Seed{{Issue: blocker, Gate: true, Moves: true}})
+		if err != nil {
+			return err
+		}
+		want := []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
+		slices.Sort(want)
+		if !slices.Equal(found.Moved, want) {
+			t.Errorf("a close of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found.Moved, want, hidden)
+		}
+		var seen int
+		if err := tx.QueryRow(ctx, `select count(*) from issues where key = $1`, hidden).Scan(&seen); err != nil {
+			return err
+		}
+		if seen != 0 {
+			t.Errorf("the writer sees %s, so this test cannot tell whose rights found its project", hidden)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("find the orders that a close of %s moves: %v", blocker, err)
 	}
 }
 
@@ -326,12 +359,8 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 			}
 			deps := rig.Served.Deps
 			deps.Store = storetest.Request(t, rig.Database)
-			publisher := testserver.DirectServer(deps)
-			for more := true; more; {
-				var err error
-				if more, err = api.ServerPublishPendingRankOrderForTest(publisher, t.Context()); err != nil {
-					t.Fatalf("publish the staged orders: %v", err)
-				}
+			if err := api.ServerPublishRankOrdersForTest(testserver.DirectServer(deps), t.Context()); err != nil {
+				t.Fatalf("publish the staged orders: %v", err)
 			}
 
 			published := apitest.RankOrderPublications(t, rig.Database, apitest.PrivateTestProject)[before:]
@@ -366,7 +395,7 @@ func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	before, ownBefore := published(apitest.PrivateTestProject), published(apitest.BrokerTestProject)
 
 	requests, outsider := rankOutsiderOn(t, rig)
-	ctx, actor := store.WithViewer(t.Context(), outsider), model.Actor{Kind: "user", ID: rankOutsider}
+	ctx := store.WithViewer(t.Context(), outsider)
 	tx, err := requests.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -375,30 +404,32 @@ func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	_, ledger := rig.Served.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	writer := issuekit.Of(rig.Served.Server)
-	joined := issuekit.IssueWriteTransaction{RankSeeds: []string{waiting}}
-	if joined.RankProjects, err = writer.LockRankProjects(ctx, tx, joined.RankSeeds); err != nil {
+	seeds := []deliveryrank.Seed{{Issue: waiting, Gate: true, Moves: true}}
+	locked, err := writer.LockRankProjects(ctx, tx, seeds)
+	if err != nil {
 		t.Fatalf("lock the projects whose order the write moves: %v", err)
 	}
-	orders, err := joined.ReadRankOrders(ctx, tx)
+	joined := issuekit.IssueWriteTransaction{RankSeeds: seeds, RankProjects: locked.All}
+	moved, err := joined.MovedRankOrders(ctx, tx)
 	if err != nil {
-		t.Fatalf("read the orders before the write: %v", err)
+		t.Fatalf("find the orders that the write moves: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, waiting); err != nil {
 		t.Fatalf("end the issue as the request: %v", err)
 	}
-	var appended []*model.Event
-	if err := writer.QueueRankOrderChanges(ctx, tx, ledger, actor, orders, &appended); err != nil {
+	if err := writer.QueueRankOrderChanges(ledger, moved); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the write with its orders: %v", err)
+		t.Fatalf("commit the write with the projects that it stages: %v", err)
 	}
+	testserver.PublishRankOrders(t, rig.Database)
 	hidden := apitest.RankOrderPublications(t, rig.Database, apitest.PrivateTestProject)[before:]
 	if want := []string{second, first}; len(hidden) != 1 || !slices.Equal(hidden[0].Payload.RankOrder.Keys, want) {
 		t.Errorf("the write published %+v for the private project, want one order %v", hidden, want)
 	}
-	if own := published(apitest.BrokerTestProject) - ownBefore; own != 1 || len(appended) != 2 {
-		t.Errorf("the write published %d orders of its own project and appended %d events, want 1 and 2", own, len(appended))
+	if own := published(apitest.BrokerTestProject) - ownBefore; own != 1 {
+		t.Errorf("the write published %d orders of its own project, want 1", own)
 	}
 }
 

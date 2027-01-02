@@ -411,6 +411,15 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/dispatch-events/project-rank-order-late.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
@@ -596,6 +605,7 @@ exports_files(
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/session-read.json",
+        "fixtures/envoy-native/session-send.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",

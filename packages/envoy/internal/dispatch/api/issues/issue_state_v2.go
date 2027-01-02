@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -319,14 +320,11 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		}
 	}
 	if !change.DryRun && !preparation.reading {
-		seeds, err := withIssueBlockers(ctx, tx, locks.rankSeeds)
+		projects, err := issuekit.Of(run.server).LockRankProjects(ctx, tx, locks.rankSeeds)
 		if err != nil {
 			return opening, err
 		}
-		if opening.rankProjects, err = issuekit.Of(run.server).LockRankProjects(ctx, tx, seeds); err != nil {
-			return opening, err
-		}
-		locks.feed.Projects = opening.rankProjects
+		opening.rankProjects = projects.All
 		if len(locks.changesAsks) > 0 || run.reason != nil || change.IncludeChildren || change.UnlinkChildren {
 			opening.feed = locks.feed
 		} else if err := locks.feed.LockProjects(ctx, tx); err != nil {
@@ -334,20 +332,6 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		}
 	}
 	return opening, nil
-}
-
-func withIssueBlockers(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	var seeds []string
-	if err := tx.QueryRow(ctx, `
-		select array(
-			select unnest($1::text[])
-			union
-			select target_key from issue_links where kind = 'blocked_by' and issue_key = any($1::text[])
-		)
-	`, keys).Scan(&seeds); err != nil {
-		return nil, fmt.Errorf("read what the issues of a status change wait for: %w", err)
-	}
-	return seeds, nil
 }
 
 func (run *issueStateRun) plan(
@@ -502,14 +486,43 @@ func (run *issueStateRun) lockDependencies(
 }
 
 type issueStateLocks struct {
-	owners, rankSeeds []string
-	changesAsks       []string
-	chains            map[string][]string
-	feed              core.ControllerFeed
+	owners, changesAsks []string
+	rankSeeds           []deliveryrank.Seed
+	chains              map[string][]string
+	feed                core.ControllerFeed
+}
+
+func stepsThatReopen(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) (map[string]bool, error) {
+	reopens := make(map[string]bool, len(steps))
+	var open []string
+	for _, step := range steps {
+		switch {
+		case step.StatusAfter == nil || step.Closes():
+		case step.StatusBefore == "done":
+			reopens[step.Key] = true
+		default:
+			open = append(open, step.Key)
+		}
+	}
+	if len(open) == 0 {
+		return reopens, nil
+	}
+	var closed []string
+	if err := tx.QueryRow(ctx, `select array(select key from issues where key = any($1::text[]) and closed_at is not null)`, open).Scan(&closed); err != nil {
+		return nil, fmt.Errorf("read which issues of a status change have a closing time: %w", err)
+	}
+	for _, key := range closed {
+		reopens[key] = true
+	}
+	return reopens, nil
 }
 
 func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) (issueStateLocks, error) {
 	locks := issueStateLocks{owners: IssueWriteLocks(steps), chains: make(map[string][]string, len(steps))}
+	reopens, err := stepsThatReopen(ctx, tx, steps)
+	if err != nil {
+		return issueStateLocks{}, err
+	}
 	for _, step := range steps {
 		chain, err := refs.IssueAncestors(ctx, tx, step.Key)
 		if err != nil {
@@ -517,10 +530,10 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 		}
 		locks.chains[step.Key] = chain
 		locks.owners = append(locks.owners, chain...)
-		if !step.Reparent && !step.ChangesStatus() {
+		if !step.Reparent && !step.ChangesStatus() && !reopens[step.Key] {
 			continue
 		}
-		locks.rankSeeds = append(locks.rankSeeds, step.Key)
+		locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: step.Key, Gate: true})
 		if step.Reparent {
 			locks.feed.Changed = append(locks.feed.Changed, step.Key)
 			below, err := refs.IssueInheritingDescendantRows(ctx, tx, step.Key)
@@ -529,7 +542,7 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 			}
 			for _, descendant := range below {
 				locks.owners = append(locks.owners, descendant.Key)
-				locks.rankSeeds = append(locks.rankSeeds, descendant.Key)
+				locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: descendant.Key})
 			}
 		}
 		if step.StatusAfter == nil {
@@ -542,11 +555,13 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 			}
 			locks.owners = append(locks.owners, stopped...)
 		}
-		if step.StatusBefore == "done" {
+		if reopens[step.Key] {
 			locks.changesAsks = append(locks.changesAsks, step.Key)
 			locks.changesAsks = append(locks.changesAsks, chain...)
-			locks.rankSeeds = append(locks.rankSeeds, chain...)
-		} else if *step.StatusAfter == "done" {
+			for _, above := range chain {
+				locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: above, Gate: true})
+			}
+		} else if step.Closes() {
 			locks.feed.Closed = append(locks.feed.Closed, step.Key)
 			locks.changesAsks = append(locks.changesAsks, step.Key)
 		}
@@ -595,7 +610,7 @@ func (run *issueStateRun) apply(
 			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
-	ranks, err := planned.joined.ReadRankOrders(ctx, tx)
+	movedOrders, err := planned.joined.MovedRankOrders(ctx, tx)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -659,7 +674,7 @@ func (run *issueStateRun) apply(
 			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if err := issuekit.Of(s).QueueRankOrderChanges(ctx, tx, ledger, run.writer.Actor, ranks, &planned.appended); err != nil {
+	if err := issuekit.Of(s).QueueRankOrderChanges(ledger, movedOrders); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
 	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}

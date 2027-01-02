@@ -76,6 +76,7 @@ func (h *commitHold) release() { h.free.Do(func() { close(h.let) }) }
 type turnObserver struct {
 	mu    sync.Mutex
 	byPID map[uint32]*turnCall
+	steps uint64
 }
 
 func turnCallOf(ctx context.Context) *turnCall {
@@ -87,6 +88,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
+		o.steps++
 		o.mu.Unlock()
 	}
 	return ctx
@@ -100,6 +102,7 @@ func (o *turnObserver) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, dat
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	call.acquiring--
+	o.steps++
 	if data.Err == nil && data.Conn != nil {
 		pid := data.Conn.PgConn().PID()
 		call.conns[pid] = &turnTransaction{}
@@ -115,6 +118,7 @@ func (o *turnObserver) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 	if call == nil {
 		return
 	}
+	o.steps++
 	switch transaction := call.conns[pid]; {
 	case transaction.rolledBack && !transaction.reads:
 		call.gaveBack = true
@@ -154,6 +158,7 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 	var hold *commitHold
 	o.mu.Lock()
 	if call := o.byPID[conn.PgConn().PID()]; call != nil {
+		o.steps++
 		transaction := call.conns[conn.PgConn().PID()]
 		transaction.asked = transaction.asked || strings.Contains(statement, "owner_lock('") || strings.Contains(statement, "advisory_xact_lock")
 		switch {
@@ -180,9 +185,20 @@ func (o *turnObserver) ended(conn *pgx.Conn, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	pid := conn.PgConn().PID()
-	if call := o.byPID[pid]; call != nil && call.conns[pid].locks {
+	call := o.byPID[pid]
+	if call == nil {
+		return
+	}
+	o.steps++
+	if call.conns[pid].locks {
 		call.conns[pid].locks, call.conns[pid].locked = false, err == nil
 	}
+}
+
+func (o *turnObserver) stepsSoFar() uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.steps
 }
 
 func (o *turnObserver) forgetWait(call *turnCall) {
@@ -379,9 +395,11 @@ func (n turnCount) String() string {
 
 func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
+	before := p.observer.stepsSoFar()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
-		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
+		select pid::bigint from pg_locks
+		where locktype = 'advisory' and not granted
+			and database = (select oid from pg_database where datname = current_database())`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}
@@ -391,6 +409,9 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	}
 	p.observer.mu.Lock()
 	defer p.observer.mu.Unlock()
+	if p.observer.steps != before {
+		waiting = nil
+	}
 	var count turnCount
 	pool := p.store.Pool.Stat()
 	exhausted := pool.AcquiredConns() == pool.MaxConns()
