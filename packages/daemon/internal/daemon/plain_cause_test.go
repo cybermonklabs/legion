@@ -141,7 +141,7 @@ func TestInfrastructureFailureStreakReachesTheLiveController(t *testing.T) {
 	for _, key := range []string{issueA, issueB} {
 		putOutboxIssue(t, pool, records, record.Issue{Key: key, Project: "LEGION", Tree: key,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Title: "Infrastructure refusal", Phase: phase.Implementing, Status: "in_progress", Rank: "U"})
+			Title: "Infrastructure refusal", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	st := outboxTreeStore(t, pool, issueA, issueB)

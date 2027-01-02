@@ -1098,7 +1098,7 @@ func TestProjectInfrastructureNoticeFollowsTheSixthConsecutiveFailure(t *testing
 		t.Helper()
 		var got int
 		err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-			"LEGION", record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&got)
+			a.Issue, record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&got)
 		if err != nil || got != want {
 			t.Fatalf("project controller notices: got %d, %v; want %d", got, err, want)
 		}
@@ -1150,7 +1150,7 @@ func TestProjectInfrastructureNoticeFollowsTheSixthConsecutiveFailure(t *testing
 	}
 	var reason string
 	err := st.Pool().QueryRow(ctx, `select payload->>'reason' from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id limit 1`,
-		"LEGION", record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&reason)
+		a.Issue, record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&reason)
 	if err != nil || !strings.Contains(reason, "kubernetes, transient, ServiceUnavailable, launch_refused") {
 		t.Fatalf("the controller's first notice = %q, %v; want the recorded Kubernetes failure", reason, err)
 	}

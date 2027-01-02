@@ -34,6 +34,8 @@ const (
 // TaskLaunchExecution is the durable outgoing observation for one Dispatch launch.
 const TaskLaunchExecutionKind = "task_launch_execution"
 
+const InfrastructureFailureRunNotice = "infrastructure-failure-run"
+
 type TaskLaunchExecution struct {
 	SourceIssue string                 `json:"sourceIssue"`
 	Attempt     string                 `json:"attempt"`
