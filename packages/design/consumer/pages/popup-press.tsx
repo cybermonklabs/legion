@@ -6,7 +6,6 @@ import {
   DialogTitle,
   DialogTrigger,
   Field,
-  Icon,
   Input,
   Menu,
   MenuItem,
@@ -55,7 +54,6 @@ export function Page() {
       <Select<string> defaultValue="Normal">
         <SelectTrigger aria-label="Priority" sizing="content">
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup aria-label="Priorities" align="start">
           {PRIORITIES.map((priority) => (

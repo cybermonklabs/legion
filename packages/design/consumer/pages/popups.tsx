@@ -9,7 +9,6 @@ import {
   DialogPopup,
   DialogTitle,
   DialogTrigger,
-  Icon,
   innermostModal,
   Listbox,
   ListboxAction,
@@ -22,6 +21,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
@@ -44,6 +44,7 @@ export const title = "Popups";
 
 const PRIORITIES = ["Low", "Normal", "Urgent"] as const;
 const LABELS = ["Red", "Green", "Lime"];
+const PLAN = "Version 2 - the plan after the second review";
 
 const itself = (label: string) => label;
 const fold = (words: string) => words.trim().toLowerCase();
@@ -195,7 +196,6 @@ export function Page() {
       <Select<string> defaultValue="Normal">
         <SelectTrigger aria-label="Priority" sizing="content">
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup aria-label="Priorities" align="start">
           {PRIORITIES.map((priority) => (
@@ -234,6 +234,23 @@ export function Page() {
         </TabPanel>
       </Tabs>
       <ChangingRows />
+      <div className="w-48">
+        <Popover>
+          <PopoverTrigger
+            render={
+              <PickerTrigger aria-label={`Plan: ${PLAN}`} wordsTitle={PLAN}>
+                {PLAN}
+              </PickerTrigger>
+            }
+          />
+          <PopoverPopup aria-label="Plans" align="start">
+            <PopoverClose>Close plans</PopoverClose>
+          </PopoverPopup>
+        </Popover>
+      </div>
+      <div>
+        <PickerTrigger look="head">Snooze</PickerTrigger>
+      </div>
     </div>
   );
 }
