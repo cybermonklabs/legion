@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A pull request that opens or reopens after its CI began now gets a result that also holds the runs from before.
+  Until now that result came 10 minutes late or never, or left the earlier runs out, so a failure among them stayed hidden.
+  Dispatch writes the earlier runs from its own CI record into the webhook listener's. It needs no new listener.
+  Where all CI had ended before the opening, the result comes about 2 minutes after it.
+  Dispatch asks GitHub only where its own record is not complete or the commit can be older than the start of the CI lane.
+  Those reads take at most one of the CI repair's 17 passes every 15 minutes, for about 25 commits, and the rest wait.
+  The log line `ci verify answered an opened pull request from Dispatch's own record` names each commit that needed no request.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: opened-pull-request-ci

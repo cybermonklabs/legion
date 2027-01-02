@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,7 +14,12 @@ import (
 type listedWorkflow struct {
 	run, suite int64
 	path       string
+	event      string
 	attempt    rerunAttempt
+}
+
+func (w listedWorkflow) startedBy() string {
+	return cmp.Or(w.event, "pull_request")
 }
 
 func jobAt(id int64, name, conclusion, started, ended string, copied bool) rerunJob {
@@ -43,7 +49,7 @@ func (h *harness) workflowsListed(workflows ...listedWorkflow) {
 func startOfWorkflow(w listedWorkflow) contracts.SuiteEventObservation {
 	return contracts.SuiteEventObservation{
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite),
-		Event: "pull_request", Path: w.path, RunID: fmt.Sprint(w.run), Attempt: w.attempt.number, RunStartedAt: w.attempt.started,
+		Event: w.startedBy(), Path: w.path, RunID: fmt.Sprint(w.run), Attempt: w.attempt.number, RunStartedAt: w.attempt.started,
 	}
 }
 

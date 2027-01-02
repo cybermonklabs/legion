@@ -2,7 +2,8 @@ kind: Removed
 body: |-
   Dispatch no longer runs the CI reconcile, the loop that read the CI of open heads from GitHub on a
   timer, whether or not the CI lane serves. The CI verify loop stays: it reads only the commits that the
-  webhook listener asks for, so leave `ENVOY_CI_VERIFY` as it is. The listener's own record of a commit
+  webhook listener asks for and, where Dispatch's own record is not complete, those that a pull request
+  opens with, so leave `ENVOY_CI_VERIFY` as it is. The listener's own record of a commit
   ends 7 days after its last write, and then only a new CI run there brings it back, not a CI backfill. A
   result whose event was lost can also stay wrong in that record until a later event, a listener's
   request or a CI backfill has its commit read. `/healthz` no longer lists `github.ci_reconcile`, and the
@@ -13,7 +14,7 @@ body: |-
   loop's record writer carry the name `ci-verify`, no longer `ci-reconcile`. The test-only settings
   `DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL` and
   `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are gone. Where another entry of this release describes the
-  CI reconcile's pass or one of these settings, it holds only for builds before this change. This release
+  CI reconcile's pass or one of these settings, it holds only for builds before this change. This change
   adds no migration.
 time: 2027-01-01T07:45:00Z
 custom:

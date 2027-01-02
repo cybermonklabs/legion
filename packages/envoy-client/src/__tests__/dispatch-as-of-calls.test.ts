@@ -331,6 +331,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: [
       "read: an issue's comment by an id prefix",
       "read: an issue's comments",
+      "read: --history of a message by an id prefix",
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
       "doc-read: --version",
