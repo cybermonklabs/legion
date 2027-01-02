@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon sends its notices on an issue and the verdicts of its tasks to Dispatch under `/api/internal`.
+  It needs a Dispatch that has #21580.
+  At an older Dispatch it keeps each notice and each verdict and sends it again until Dispatch serves the call.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10463

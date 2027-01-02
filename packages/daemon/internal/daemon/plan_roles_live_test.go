@@ -150,7 +150,7 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 		t.Fatalf("register the documented plan %s version 1 = %d %s", id, status, body)
 	}
 	var snapshot dispatch.WorkflowSnapshot
-	if err := live.personRead("/api/v2/issues/"+live.key+"/workflow", &snapshot); err != nil {
+	if err := live.personRead("/api/internal/issues/"+live.key+"/workflow", &snapshot); err != nil {
 		t.Fatalf("read the selected documented plan: %v", err)
 	}
 	selected := snapshot.Plan

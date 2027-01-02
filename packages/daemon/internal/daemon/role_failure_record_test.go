@@ -73,7 +73,7 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/issues/LEGION-2/role-failures"}
+	noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/internal/issues/LEGION-2/role-failures"}
 	client := &roleFailureDispatch{outboxDispatch: &outboxDispatch{}, answer: func(n int) error {
 		if n < 2 {
 			return noRoute
