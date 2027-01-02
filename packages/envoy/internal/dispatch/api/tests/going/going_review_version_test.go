@@ -266,7 +266,6 @@ func TestAReviewAfterAnEditOfItsDocumentInTheSamePlanWaitsWithTheEditsVersion(t 
 			review := apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/reviews", map[string]any{"state": "approved"})
 			path, client := w.Propose(t, "Edit the spec and approve it", edit(t, f), review)
 			plan := w.ReadPlan(t, path)
-			requireShowsReviewVersion(t, "the plan", plan.Rows[1], 1)
 			ticks := []apitest.CommandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
 			apitest.RequireCommandStatus(t, "approve the edit and the review", w.Review(t, path, plan, ticks...), http.StatusOK)
 			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
@@ -288,6 +287,7 @@ func TestAReviewAfterAnEditOfItsDocumentInTheSamePlanWaitsWithTheEditsVersion(t 
 			if latest != 2 {
 				t.Fatalf("right after the edit answered the document's latest version is %d, want the edit's version 2 at once", latest)
 			}
+			requireShowsReviewVersion(t, "the plan", plan.Rows[1], 1)
 			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 			if len(got) != 0 {
 				t.Fatalf("the review carried out after the edit recorded %+v, want nothing before the person approves the edit's version", got)
