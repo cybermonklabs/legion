@@ -9,6 +9,11 @@ import type { Scenarios } from "./host-records-scenarios";
 const ROUNDS = 3;
 const COPY_WAIT_MS = 45_000;
 
+/**
+ * The released plugin behind this build's bridge, as a pod runs them until its plugin changes too.
+ * A Stop comes while Claude Code has a person's message and has not confirmed it: a hook of the person's own still checks the prompt.
+ * The message must not come back by itself.
+ */
 export async function releasedPluginStop(scenarios: Scenarios, terminal: Host): Promise<void> {
   const { model, relay, rig } = scenarios;
   const host = scenarios.host(join(terminal.dir, "bridge"), false);
@@ -74,7 +79,7 @@ export async function releasedPluginStop(scenarios: Scenarios, terminal: Host): 
       const copies = relay.deliveries
         .slice(floor)
         .filter((row) => row.session === host.id && row.data.includes(words));
-      const { deliveries } = (await relay.messageThread(sent.id)).comment;
+      const { deliveries } = (await relay.messageThread(sent.id)).message;
       const result = {
         round,
         id: sent.id,
