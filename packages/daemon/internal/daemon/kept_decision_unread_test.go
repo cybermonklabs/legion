@@ -105,22 +105,37 @@ func keptUnreadElsewhere(stands keptStanding, settled bool) string {
 	return fmt.Sprintf("ends of a decision that is %s in another tree, the catch-up settled=%t", stands, settled)
 }
 
-func (c keptCounts) unreached() []string {
-	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
-		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
+type keptRunKind int
+
+const (
+	keptSeeded keptRunKind = iota
+	keptDirected
+)
+
+func (c keptCounts) unreached(by keptRunKind) []string {
+	reached := map[string]int{}
+	want := func(kind keptRunKind, what string, count int) {
+		if kind == by {
+			reached[what] = count
+		}
+	}
+	want(keptSeeded, "sends answered stored", c.publishes[keptStores])
+	want(keptSeeded, "sends answered ended", c.publishes[keptEnds])
+	want(keptSeeded, "sends whose answer was lost", c.publishes[keptLosesAnswer])
 	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft, keptReadAgainThere) {
-		reached["further reads "+cause] = c.reads[cause]
+		want(keptDirected, "further reads "+cause, c.reads[cause])
 	}
 	for _, what := range []string{keptReplacedRead, keptReplacedEnded} {
-		reached[what] = c.unread[what]
+		want(keptDirected, what, c.unread[what])
 	}
 	for _, reason := range keptUnreadReasons {
-		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap, keptToldAgainFirst, keptRowWaits, keptCopyWaits}
+		want(keptSeeded, keptUnreadBy(reason, keptCopyWaits), c.unread[keptUnreadBy(reason, keptCopyWaits)])
+		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap, keptToldAgainFirst, keptRowWaits}
 		for _, stands := range keptStandingsElsewhere {
 			wanted = append(wanted, keptUnreadElsewhere(stands, true), keptUnreadElsewhere(stands, false))
 		}
 		for _, what := range wanted {
-			reached[keptUnreadBy(reason, what)] = c.unread[keptUnreadBy(reason, what)]
+			want(keptDirected, keptUnreadBy(reason, what), c.unread[keptUnreadBy(reason, what)])
 		}
 	}
 	return neverCounted(reached)

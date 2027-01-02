@@ -606,7 +606,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
 	var mu sync.Mutex
-	var all, handedOver, readAgain, reached keptCounts
+	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	t.Run("seeds", func(t *testing.T) {
@@ -634,33 +634,42 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			})
 		}
 	})
-	t.Run("hand-overs", func(t *testing.T) {
-		driveKeptUnreadHandOvers(t, func(counts keptCounts) {
-			mu.Lock()
-			defer mu.Unlock()
-			handedOver.add(counts)
-		})
-	})
-	t.Run("further reads", func(t *testing.T) {
-		driveKeptFurtherReads(t, func(counts keptCounts) {
-			mu.Lock()
-			defer mu.Unlock()
-			readAgain.add(counts)
-		})
-	})
 	t.Logf("%d seeds of %d steps: %s", seeds, steps, all)
-	t.Logf("the hand-overs before an unread end: %s; further reads of a decision: %s", handedOver.unread, handedOver.reads)
-	t.Logf("the runs that lead to a further read: %s; further reads of a decision: %s", readAgain.unread, readAgain.reads)
-	reached.add(all)
-	reached.add(handedOver)
-	reached.add(readAgain)
-	if none := append(reached.unreached(), all.movesNotMade()...); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
-		t.Errorf("the %d seeds and the directed runs reached none of %q, so they say nothing about it", seeds, none)
+	if none := append(all.unreached(keptSeeded), all.movesNotMade()...); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
+		t.Errorf("the %d seeds reached none of %q, so they say nothing about it", seeds, none)
 	}
 	t.Logf("%d of %d seeds reached a failed architect claim; seeds whose catch-ups met each listener mode: "+
 		"%d delivered, %d no-holder, %d refused, %d timed out by an earlier release, %d denied, %d delivery-failed",
 		failedSeeds, seeds, modeSeeds[keptDelivers], modeSeeds[keptNoHolder], modeSeeds[keptRefuses],
 		modeSeeds[keptEarlierTimeout], modeSeeds[keptDenied], modeSeeds[keptDeliveryFailed])
+}
+
+func TestKeptDecisionsReachTheCurrentArchitectOnceInTheDirectedRuns(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var handedOver, readAgain, reached keptCounts
+	var overs, reads, finished int
+	counter := func(into *keptCounts) func(keptCounts) {
+		return func(counts keptCounts) {
+			mu.Lock()
+			defer mu.Unlock()
+			into.add(counts)
+			finished++
+		}
+	}
+	t.Run("hand-overs", func(t *testing.T) {
+		overs = driveKeptUnreadHandOvers(t, counter(&handedOver))
+	})
+	t.Run("further reads", func(t *testing.T) {
+		reads = driveKeptFurtherReads(t, counter(&readAgain))
+	})
+	t.Logf("the hand-overs before an unread end: %s; further reads of a decision: %s", handedOver.unread, handedOver.reads)
+	t.Logf("the runs that lead to a further read: %s; further reads of a decision: %s", readAgain.unread, readAgain.reads)
+	reached.add(handedOver)
+	reached.add(readAgain)
+	if none := reached.unreached(keptDirected); len(none) > 0 && overs > 0 && reads > 0 && finished == overs+reads && !t.Failed() {
+		t.Errorf("the %d directed runs reached none of %q, so they say nothing about it", finished, none)
+	}
 }
 
 func keptPropertySeeds(t *testing.T) []int64 {

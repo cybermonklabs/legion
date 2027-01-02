@@ -30,6 +30,10 @@ _KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
+_KEPT_DIRECTED = [
+    "TestKeptDecisionsReachTheCurrentArchitectOnceInTheDirectedRuns",
+]
+
 _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
@@ -177,6 +181,7 @@ _STOPPED_WAITS = {
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
+    + _KEPT_DIRECTED
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
     + _PROJECT_RELEASE_RESTART
@@ -295,6 +300,29 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 120,
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:768",
+            "x86_64",
+        ],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_kept_directed_runs_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_KEPT_DIRECTED),
+            "-test.parallel=12",
+        ],
+        deadline = 120,
         services = [
             "nats_jetstream",
             "postgres",

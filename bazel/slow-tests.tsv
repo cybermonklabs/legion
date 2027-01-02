@@ -19,6 +19,7 @@
 # label	case	seconds	note
 //packages/daemon/internal/daemon:daemon_blocked_scratch_dispatch_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_delivered_end_timeout_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_112
+//packages/daemon/internal/daemon:daemon_kept_directed_runs_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_mark_launch_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_111
 //packages/daemon/internal/daemon:daemon_project_release_restart_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	300	no repair named yet

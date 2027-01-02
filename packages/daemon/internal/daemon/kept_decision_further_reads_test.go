@@ -82,9 +82,11 @@ var keptFurtherReadRuns = map[string]func(*keptRun, record.OutboxRow){
 	},
 }
 
-func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) {
+func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) int {
+	declared := 0
 	drive := func(name string, further func(*keptRun)) {
 		for seed := int64(1); seed <= keptFurtherReadSeeds; seed++ {
+			declared++
 			t.Run(fmt.Sprintf("%s/seed-%d", name, seed), func(t *testing.T) {
 				t.Parallel()
 				run := newKeptRun(t, seed, 0)
@@ -109,6 +111,7 @@ func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) {
 		r.act(r.handOverChild)
 		r.act(func() { r.deathInTheTasksTurn(r.root) })
 	})
+	return declared
 }
 
 func (r *keptRun) sendsAnswered(row record.OutboxRow, mode keptPublishMode, want keptFateState) *keptFate {

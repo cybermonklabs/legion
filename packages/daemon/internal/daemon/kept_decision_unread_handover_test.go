@@ -89,7 +89,8 @@ func handOverAfterASettledCatchUp(t *testing.T, reason string) {
 	run.held()
 }
 
-func driveKeptUnreadHandOvers(t *testing.T, count func(keptCounts)) {
+func driveKeptUnreadHandOvers(t *testing.T, count func(keptCounts)) int {
+	declared := 0
 	for _, reason := range keptUnreadReasons {
 		for _, stands := range keptStandingsElsewhere {
 			for _, settled := range []bool{true, false} {
@@ -98,6 +99,7 @@ func driveKeptUnreadHandOvers(t *testing.T, count func(keptCounts)) {
 					if seed == keptUnreadHandOverSeeds {
 						over.handedOver = keptAfterARestart
 					}
+					declared++
 					t.Run(fmt.Sprintf("%s/seed-%d", over, seed), func(t *testing.T) {
 						t.Parallel()
 						run := newKeptRun(t, seed, keptUnreadHandOverSteps)
@@ -110,6 +112,7 @@ func driveKeptUnreadHandOvers(t *testing.T, count func(keptCounts)) {
 			}
 		}
 	}
+	return declared
 }
 
 func (r *keptRun) hearTheUnreadEndOnce(over keptUnreadHandOver) {
