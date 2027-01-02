@@ -1,12 +1,11 @@
+import type { Actor } from "@legion/contracts";
 import { MenuGroup, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-
 import { issueCheckInQuery } from "../../../api/check-ins";
 import type { IssueCheckIn } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
-import type { Actor } from "../../../api/types";
 import { QueryError } from "../../../components/QueryError";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";

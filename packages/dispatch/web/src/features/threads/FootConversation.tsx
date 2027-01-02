@@ -1,3 +1,4 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -10,9 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Actor, DisplayTree } from "../../api/types";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { unreadDotBg } from "../../theme/classes";
