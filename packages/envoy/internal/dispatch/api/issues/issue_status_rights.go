@@ -1,5 +1,9 @@
 package issues
 
+import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+var rootStoppedRefusal = apicode.Refusal{Condition: apicode.ControllerTodoOnStoppedRoot, Code: apicode.RootStopped}
+
 const ChildStatusRightsText = "In projects the parent-status rule lists, a status change on a Legion child needs " +
 	"a person, its proven project controller, or its proven managing architect for a permitted move. " +
 	"In every project, the only agent session that can move a Legion child to testing or needs_review is the child's own proven architect; " +
@@ -11,6 +15,7 @@ const ChildStatusRightsText = "In projects the parent-status rule lists, a statu
 	"Only a person or the project's controller can resume a child they stopped or a child without a verified parent park. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight. " +
 	"A move of a Legion root to backlog in a listed project also needs a person or its proven controller. " +
+	"A project controller's move of a stopped root to todo returns 409 ROOT_STOPPED. Only a person can move it to todo. " +
 	"With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, " +
 	"needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. " +
 	"The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. " +

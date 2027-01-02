@@ -112,8 +112,9 @@ it. An architect also files the children of its own issue.
 
 The controller can set `todo`, `backlog` and `icebox` in Dispatch.
 It can pause verification but cannot close an issue.
-Its `todo` resumes a stopped child that is not a tree root.
-Only a person setting the root to `todo` in Dispatch resumes it.
+The controller can move a stopped child within the same project to `todo`.
+Dispatch refuses the controller's `todo` on a stopped project root with `409 ROOT_STOPPED`.
+A person sets the same root to `todo` in Dispatch to resume it.
 The former daemon status route returns `410 ROUTE_REMOVED`.
 The controller reads pull requests as the review App.
 

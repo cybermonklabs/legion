@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch refuses a project controller's move of a stopped root to Todo. A person can move the root to Todo directly to resume it.
+time: 2027-01-02T13:51:44Z
+custom:
+  Issue: INFRA-3570

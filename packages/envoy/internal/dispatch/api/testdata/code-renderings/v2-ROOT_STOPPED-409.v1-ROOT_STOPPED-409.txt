@@ -1,0 +1,3 @@
+v1 v2 ROOT_STOPPED 409, v1 ROOT_STOPPED 409	409	application/json	{}	{"code":"ROOT_STOPPED","error":"m"}
+v2 problem v2 ROOT_STOPPED 409, v1 ROOT_STOPPED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#root_stopped","title":"Conflict","status":409,"detail":"m","code":"ROOT_STOPPED","error":"m"}
+v2 v2 ROOT_STOPPED 409, v1 ROOT_STOPPED 409	409	application/json	{}	{"code":"ROOT_STOPPED","error":"m"}
