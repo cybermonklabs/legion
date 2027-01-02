@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 // TestTheServedV1RoutesAreTheListedOnes holds the /api/v1 routes a deployment serves to the files

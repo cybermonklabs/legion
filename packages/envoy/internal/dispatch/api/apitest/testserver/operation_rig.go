@@ -184,11 +184,8 @@ func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
 		}), Paints, hooks),
 		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = requests, routing.ProjectPathArtifact
-			operation.Policy.IDs = &routing.IDRoute{Reason: "a document id"}
+			operation.Policy.IDs, operation.Policy.Versions = &routing.IDRoute{Reason: "a document id"}, routing.OnlyV2
 		}), Paints, hooks),
 	}
-	for _, path := range []string{carries, requests} {
-		rows = append(rows, "POST /api/v1"+path, "POST /api/v2"+path)
-	}
-	return bindings, rows
+	return bindings, []string{"POST /api/v1" + carries, "POST /api/v2" + carries, "POST /api/v2" + requests}
 }
