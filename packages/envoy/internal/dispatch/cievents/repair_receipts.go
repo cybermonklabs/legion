@@ -77,9 +77,11 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after,
-			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id)
+			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id, delivery_settled_at)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, coalesce(answer.through, 0), $12, $13, held.claimed_at,
-			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id
+			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id,
+			case when `+deliverySettledElsewhere("$1", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$14::timestamptz", "$15::bigint")+`
+				then clock_timestamp() end
 		from (
 			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
 				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
@@ -100,7 +102,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			order by answered_through desc, answered_status_created_at desc nulls last, answered_status_id desc nulls last
 			limit 1
 		) answer on true
-		where `+receiptStoreGuards+` and not `+deliverySettledElsewhere("$1", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$14::timestamptz", "$15::bigint")+`
+		where `+receiptStoreGuards+`
 		on conflict do nothing
 		returning claimed_through`,
 		object.Repo, int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID), r.Context, attempt, r.DeliveryGUID, r.RawEpoch,
@@ -174,8 +176,9 @@ func receiptTakesAnswer(p, at, id string) string {
 var receiptInheritsAnswer = receiptTakesAnswer("", "$14::timestamptz", "$15::bigint")
 
 // receiptStoreGuards refuse a receipt whose delivery the intake already applied, as main's do.
-// applyReceipt also refuses a receipt whose delivery a row in another copy stream incarnation
-// settles (deliverySettledElsewhere), where main stores the redelivery's receipt in the new stream
+// applyReceipt stores a receipt whose delivery a row in another copy stream incarnation settles
+// (deliverySettledElsewhere) as main stores it, with the delivery's settlement (delivery_settled_at),
+// so it holds no context unread and the repair reads the object no more, where main's row is owed
 // and the repair reads the object again.
 const receiptStoreGuards = `not exists (
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4

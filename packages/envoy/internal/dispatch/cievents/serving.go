@@ -44,16 +44,34 @@ var ErrServingRefused = errors.New("CI serving mode refused")
 
 // SetServing selects event evidence after a full backfill, or returns to legacy without stopping
 // the CI intake. A concurrent activation cannot inherit a previous generation's selection.
-//
-// Event evidence needs, besides the current activation's completed full backfill, proof that a lane
-// gap under it can clear: the activation was published more than 5 minutes after the receipt-first
+// Event evidence needs a reader of the receipt stream, so SetServing returns to legacy only, and
+// ReadingReceipts(receipts).SetServing selects either.
+func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+	return setServing(ctx, pool, nil, generation, event, wakes)
+}
+
+// ReceiptServing is SetServing with the reader of the receipt stream that event evidence needs.
+type ReceiptServing struct{ receipts ReceiptStreams }
+
+// ReadingReceipts gives SetServing the reader of the receipt stream that event evidence needs.
+func ReadingReceipts(receipts ReceiptStreams) ReceiptServing {
+	return ReceiptServing{receipts: receipts}
+}
+
+// SetServing is the package's SetServing, reading the receipt stream through r. Event evidence
+// needs, besides the current activation's completed full backfill, proof that a lane gap under it
+// can clear: the activation was published more than 5 minutes after the receipt-first
 // migration (20270101091000 in schema_migrations), no receipt without the receipt_first mark was
 // stored from 5 minutes before the activation on (copy_first_at of the receipt intake's position),
 // and the receipt ledger can prove a loss range's receipt coverage: the receipt durable that
 // receipts reads is the one the topology declares, and the receipt intake's position on that stream
 // incarnation and durable has no unproved floor and a ledger that starts before the stream's first
 // retained receipt. Legacy evidence reads none of it, and receipts may be nil.
-func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, generation int64, event bool, wakes ...string) error {
+func (r ReceiptServing) SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+	return setServing(ctx, pool, r.receipts, generation, event, wakes)
+}
+
+func setServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, generation int64, event bool, wakes []string) error {
 	if event && receipts == nil {
 		return errors.New("cievents: event serving needs a reader of the receipt stream")
 	}

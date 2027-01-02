@@ -133,7 +133,7 @@ func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
 	probe := &servingLockProbe{pool: pool, ledgerStreams: ledgerStreams{
 		stream: envoybustest.NotificationStreamState{Epoch: testEpoch},
 	}}
-	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "UNKNOWN:") {
+	if err := ReadingReceipts(probe).SetServing(ctx, pool, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "UNKNOWN:") {
 		t.Errorf("serve with an empty receipt stream returned %v, want a coverage refusal that reports UNKNOWN", err)
 	}
 	probe.reads = 0
@@ -148,7 +148,7 @@ func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
 	}
 	bounded, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if err := SetServing(bounded, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "lane control is busy") {
+	if err := ReadingReceipts(probe).SetServing(bounded, pool, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "lane control is busy") {
 		t.Errorf("serve against the held lane lock returned %v, want a busy refusal before the deadline", err)
 	}
 	if probe.reads != 0 {
@@ -197,11 +197,11 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 	}}
 	legacy := func() {
 		t.Helper()
-		if err := SetServing(ctx, pool, nil, 1, false); err != nil {
+		if err := SetServing(ctx, pool, 1, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := SetServing(ctx, pool, probe, 1, true); err != nil {
+	if err := ReadingReceipts(probe).SetServing(ctx, pool, 1, true); err != nil {
 		t.Fatalf("serve with a clean receipt ledger: %v", err)
 	}
 	legacy()
@@ -215,7 +215,7 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, time.Second)
-	if err := SetServing(bounded, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) {
+	if err := ReadingReceipts(probe).SetServing(bounded, pool, 1, true); !errors.Is(err, ErrServingRefused) {
 		t.Errorf("serve with a copy-first marker write in progress returned %v, want a refusal before the deadline", err)
 	}
 	cancel()
@@ -253,14 +253,14 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 			return waiting, err == nil && waiting
 		})
 	}
-	if err := SetServing(ctx, pool, probe, 1, true); err != nil {
+	if err := ReadingReceipts(probe).SetServing(ctx, pool, 1, true); err != nil {
 		t.Fatalf("serve while a copy-first receipt waits for the receipt intake's position returned %v, want it served from the position it locked", err)
 	}
 	if err := testwait.Receive(t, "the copy-first receipt's apply after serve commits", applied); err != nil {
 		t.Fatal(err)
 	}
 	legacy()
-	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "stores copies before their receipts") {
+	if err := ReadingReceipts(probe).SetServing(ctx, pool, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "stores copies before their receipts") {
 		t.Errorf("serve after the copy-first receipt committed returned %v, want a copy-first refusal", err)
 	}
 	if serving, err := Serving(ctx, pool); err != nil || serving {

@@ -195,7 +195,7 @@ func (s *bootReadsServer) proveReceiptCoverage() {
 	if _, err := s.database.Pool.Exec(ctx, `update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20270101091000`); err != nil {
 		s.t.Fatalf("move the receipt-first migration an hour back: %v", err)
 	}
-	bootReadsAwait(s.t, "the receipt intake to start its ledger", func() (string, bool) {
+	testwait.Until(s.t, "the receipt intake to start its ledger", func() (string, bool) {
 		var started bool
 		err := s.database.Pool.QueryRow(ctx, `select exists (select from ci_event_positions where durable = $1 and worker = 0 and ledger_from is not null)`,
 			cievidence.ReceiptsDurable).Scan(&started)
@@ -226,7 +226,7 @@ func (s *bootReadsServer) proveReceiptCoverage() {
 	if err != nil || ack.Stream != cievidence.ReceiptsStream {
 		s.t.Fatalf("publish a receipt on %s: ack=%+v, err=%v", cievidence.ReceiptsStream, ack, err)
 	}
-	bootReadsAwait(s.t, "the receipt intake to commit the receipt", func() (string, bool) {
+	testwait.Until(s.t, "the receipt intake to commit the receipt", func() (string, bool) {
 		info, err := l.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 		if err != nil {
 			return err.Error(), false

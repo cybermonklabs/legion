@@ -997,7 +997,7 @@ func TestTheStatusesOnlyBackfillSkipsAHeadHeldOnlyByAReceipt(t *testing.T) {
 	rig.github.head(checkOnly, &fakeHead{statuses: []map[string]any{fakeStatus(522, "ci/other", "success", 30, "legion-bot[bot]", 77)}})
 	rig.github.head(empty, &fakeHead{statuses: []map[string]any{fakeStatus(532, "ci/other", "success", 30, "legion-bot[bot]", 77)}})
 	before := len(rig.github.seen())
-	code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+	code, out := rig.run("--statuses-only")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -1019,14 +1019,14 @@ func TestTheStatusesOnlyBackfillSkipsAHeadHeldOnlyByAReceipt(t *testing.T) {
 		{checkOnly, backfillNotWhole, "a head whose only evidence is a check run's receipt is not read as one GitHub holds no CI for"},
 		{empty, backfillNoCI, "control: a head with no evidence at all, read whole with nothing, holds no CI"},
 	} {
-		got, err := judgeBackfilled(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: judged.sha}, 0, false)
+		got, _, err := judgeBackfilled(t.Context(), rig.db.Pool, backfillRead{head: backfillHead{repo: backfillRepo, sha: judged.sha}})
 		if err != nil || got != judged.want {
 			t.Errorf("%s was judged %d, %v; want %d: %s", judged.sha, got, err, judged.want, judged.why)
 		}
 	}
 	rig.clock.Advance(time.Hour)
 	before = len(rig.github.seen())
-	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+	if code, out := rig.run(); code != 0 {
 		t.Fatalf("the full backfill exited %d:\n%s", code, out)
 	}
 	requests = rig.github.seen()[before:]

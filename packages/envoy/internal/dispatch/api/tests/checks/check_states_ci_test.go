@@ -1768,7 +1768,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 			ledger_from = excluded.ledger_from, ack_unproved_at = null, ledger_checked_epoch = excluded.ledger_checked_epoch,
 			ledger_checked_consumer_created = excluded.ledger_checked_consumer_created, ledger_checked_seq = excluded.ledger_checked_seq`,
 		cievidence.ReceiptsDurable, receipts.epoch, receipts.created)
-	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	if err := cievents.ReadingReceipts(receipts).SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch without a full backfill: %v, want refusal", err)
 	}
 	rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
@@ -1777,7 +1777,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	if err := cievents.RecordFullBackfill(ctx, pool, generation, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
 	}
-	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	if err := cievents.ReadingReceipts(receipts).SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("a matching legacy cursor cannot prove the dedicated notification intake's progress: %v", err)
 	}
 	switchTo := func(next int64) {
@@ -1789,7 +1789,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		if err := cievents.RecordFullBackfill(ctx, pool, next, cievidence.NotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
-		if err := cievents.SetServing(ctx, pool, receipts, next, true); err != nil {
+		if err := cievents.ReadingReceipts(receipts).SetServing(ctx, pool, next, true); err != nil {
 			t.Fatalf("switch to event evidence for generation %d: %v", next, err)
 		}
 	}
@@ -1798,7 +1798,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	wantPublished(t, "after the switch", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "no", reason: "fail", ciCase: apidelivery.CiCaseFailureForTest})
 	wantPublished(t, "after the switch", rig, "k4", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 
-	if err := cievents.SetServing(ctx, pool, nil, generation, false); err != nil {
+	if err := cievents.SetServing(ctx, pool, generation, false); err != nil {
 		t.Fatalf("roll back to legacy evidence: %v", err)
 	}
 	testserver.SettleOwed(t, rig)
@@ -1808,7 +1808,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}',
 			(select applied_at from schema_migrations where version = 20270101091000) + interval '1 hour')`,
 		apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour))
-	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	if err := cievents.ReadingReceipts(receipts).SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch using the old generation: %v, want refusal", err)
 	}
 	switchTo(2)

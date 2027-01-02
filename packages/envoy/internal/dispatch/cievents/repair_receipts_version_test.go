@@ -1726,29 +1726,36 @@ func TestAnAcceptedCopyHoldsItsContextExactlyWhereMainsReceiptDoes(t *testing.T)
 }
 
 // A row of a delivery in a replaced copy stream refuses no receipt of that delivery in the new stream, also
-// where a need-11 answer reached the row's copy: main stores the redelivery's receipt in the new stream, so
-// the new copy is owed there, and need 12 leaves the context out while it is, as main's rule has it. The new
-// row takes no answer of the old stream.
+// where a need-11 answer reached the row's copy: the redelivery's receipt is stored in the new stream as main
+// stores it. The new row takes no answer of the old stream, but the old row's answer proves the status version
+// the receipt names, so it settles the delivery (delivery_settled_at) and the new copy is not owed, where main
+// owes it and reads the object again. A row that named no status version, answered with a status older than
+// the one the redelivery names, settles nothing, and that redelivery is owed as main's is.
 // Mutants: a guard on a row answered through its copy (the redelivery of copied adds no row; fails); a guard
-// on any answered row (neither redelivery adds a row; fails).
+// on any answered row (neither redelivery adds a row; fails); no settlement of the new row (both are owed;
+// fails); a settlement whatever the answer's status version (older-answer reads settled; fails).
 func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
+	versioned := stamp(10)
 	for _, row := range []struct {
 		delivery string
 		copySeq  int64
-	}{{"never-copied", 0}, {"copied", 4}} {
+		version  *time.Time
+		answered time.Time
+	}{{"never-copied", 0, &versioned, stamp(30)}, {"copied", 4, &versioned, stamp(30)}, {"older-answer", 4, nil, stamp(5)}} {
 		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
 				delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id,
 				claimed_through, answered_through, answered_status_created_at)
-			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, $2, 700, 4, now(), 1, $3, $4, $5, 101, 10, 10, $6)`,
-			readerSHA, row.delivery, cievidence.CopiesStream, row.copySeq, stamp(10), stamp(30)); err != nil {
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, $2, 700, 4, now(), 1, $3, $4, $5::timestamptz,
+				case when $5::timestamptz is not null then 101 end, 10, 10, $6)`,
+			readerSHA, row.delivery, cievidence.CopiesStream, row.copySeq, row.version, row.answered); err != nil {
 			t.Fatal(err)
 		}
 	}
 	seq := uint64(0)
-	for _, delivery := range []string{"never-copied", "copied"} {
+	for _, delivery := range []string{"never-copied", "copied", "older-answer"} {
 		for _, accepted := range []bool{false, true} {
 			seq++
 			raw := statusReceiptRaw(t, delivery, 701, 2, seq, stamp(10), 101, accepted)
@@ -1757,7 +1764,7 @@ func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 			}
 		}
 	}
-	for _, delivery := range []string{"never-copied", "copied"} {
+	for delivery, wantOwed := range map[string]bool{"never-copied": false, "copied": false, "older-answer": true} {
 		var rows int
 		var owed bool
 		if err := pool.QueryRow(ctx, `select count(*), coalesce(bool_or(exists (select from ci_receipt_uncovered u
@@ -1765,8 +1772,8 @@ func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 			from ci_receipt_debts d where d.delivery_guid = $1 and d.stream_epoch = 701`, delivery).Scan(&rows, &owed); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || !owed {
-			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, owed %t; want one owed row", delivery, rows, owed)
+		if rows != 1 || owed != wantOwed {
+			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, owed %t; want one row, owed %t", delivery, rows, owed, wantOwed)
 		}
 	}
 }

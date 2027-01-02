@@ -285,7 +285,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 		t.Fatalf("record the completed full backfill fixture: %v", err)
 	}
 	record(t)
-	if err := cievents.SetServing(ctx, s.database.Pool, receipts, 1, true); err != nil {
+	if err := cievents.ReadingReceipts(receipts).SetServing(ctx, s.database.Pool, 1, true); err != nil {
 		t.Fatalf("enable event serving: %v", err)
 	}
 	t.Run("event serving", func(t *testing.T) {
@@ -297,7 +297,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	})
 
 	record(t)
-	if err := cievents.SetServing(ctx, s.database.Pool, nil, 0, false); err != nil {
+	if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
 		t.Fatalf("roll back to legacy serving: %v", err)
 	}
 	t.Run("after rollback", func(t *testing.T) {

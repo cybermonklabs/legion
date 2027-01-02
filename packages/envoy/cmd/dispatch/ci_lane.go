@@ -114,7 +114,7 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		defer natsClient.Close()
 		receipts = natsClient
 	}
-	err := cievents.SetServing(ctx, database.Pool, receipts, generation, event, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	err := cievents.ReadingReceipts(receipts).SetServing(ctx, database.Pool, generation, event, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		if errors.Is(err, cievents.ErrServingRefused) {
