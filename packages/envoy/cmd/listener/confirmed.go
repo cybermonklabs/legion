@@ -405,12 +405,6 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	if registered, _ := d.sessions.Lookup(id); registered.SessionID == "" && (scope != nil || hold.mayHide()) {
-		if listed := d.recipientOf(ctx, id, registered, nats.ErrKeyNotFound).entry; listed.SessionID != "" {
-			hidden, err := hold.hidesHolder(d.sessions, d.known, id, listed)
-			return err == nil && !hidden && scope.shows(listed), err
-		}
-	}
 	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
 	if err != nil || !named {
 		return false, err
