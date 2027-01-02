@@ -1134,7 +1134,11 @@ func TestARefusalOfAMintedTokensCallNamesItsInstallationAndApp(t *testing.T) {
 	fake := startLimitGitHub(t)
 	counter := githubrate.NewCounter()
 	quota := counter.EnableQuotaObservation()
-	client := fake.newClient(t, WithRateCounter(counter))
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.limits", PEM: pemText}, fake.server.URL, WithRateCounter(counter))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 	token, err := client.Token(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
@@ -1142,8 +1146,8 @@ func TestARefusalOfAMintedTokensCallNamesItsInstallationAndApp(t *testing.T) {
 	fake.limit("/repos/acme/web/pulls/1")
 	readLimited(t, client, token, http.StatusForbidden)
 	refusals := quota.Snapshot().Refusals
-	if len(refusals) != 1 || refusals[0].Installation != "7" || refusals[0].App != "Iv1.limits" || refusals[0].Class != "primary" {
-		t.Fatalf("the observer holds the refusals %+v; want one primary under installation 7 and App Iv1.limits", refusals)
+	if len(refusals) != 1 || refusals[0].Installation != "7" || refusals[0].App != "4242" || refusals[0].Class != "primary" {
+		t.Fatalf("the observer holds the refusals %+v; want one primary under installation 7 and App 4242", refusals)
 	}
 }
 

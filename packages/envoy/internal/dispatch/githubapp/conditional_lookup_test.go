@@ -2,12 +2,8 @@ package githubapp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -33,34 +29,6 @@ func revalidatedSince(fake *appGitHub, n int) []revalidatedRequest {
 		}
 	}
 	return got
-}
-
-func startRevalidatingGitHub(t *testing.T) *appGitHub {
-	t.Helper()
-	fake := startAppGitHub(t)
-	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		answer := httptest.NewRecorder()
-		maps.Copy(answer.Header(), w.Header())
-		fake.serve(answer, r)
-		status, validator := answer.Code, r.Header.Get("If-None-Match")
-		if r.Method == http.MethodGet && status == http.StatusOK {
-			digest := sha256.Sum256(answer.Body.Bytes())
-			etag := `"` + hex.EncodeToString(digest[:8]) + `"`
-			answer.Header().Set("ETag", etag)
-			if validator == etag {
-				status = http.StatusNotModified
-			}
-		}
-		fake.change(func(f *appGitHub) {
-			f.requests[len(f.requests)-1].status = status
-		})
-		maps.Copy(w.Header(), answer.Header())
-		w.WriteHeader(status)
-		if status != http.StatusNotModified {
-			_, _ = w.Write(answer.Body.Bytes())
-		}
-	}})
-	return fake
 }
 
 func primaryAppClient(t *testing.T, fake *appGitHub) *Client {

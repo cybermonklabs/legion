@@ -114,18 +114,9 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return scopedToken{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, permission, access, intended)
-	if err != nil {
-		return scopedToken{}, err
-	}
-	minted.repositoryID = intended.ID
-	return minted, nil
+	return c.mintScoped(ctx, id, jwt, owner+"/"+repo, permission, access, intended)
 }
 
-// mintScoped hands out a token only once GitHub's answer proves that it holds permission at access,
-// on intended alone. GitHub grants metadata: read beside every permission, so that one is no excess.
-// repository is the "owner/repo" that installation id was resolved for: a refused mint can mean that
-// the installation or its grant changed, so it forgets both and the next mint reads them again.
 func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository, permission, access string, intended scopedRepository) (scopedToken, error) {
 	encoded, err := json.Marshal(scopedMintBody{Permissions: map[string]string{permission: access}, RepositoryIDs: []int64{intended.ID}})
 	if err != nil {
@@ -165,8 +156,6 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository, perm
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
-	// An installation that no list of the process names is in its github_rate set only once the
-	// counter sees it here.
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
@@ -195,7 +184,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository, perm
 	if answer.Repositories != nil {
 		remember()
 	}
-	return scopedToken{token: answer.Token, expires: answer.Expires}, nil
+	return scopedToken{token: answer.Token, expires: answer.Expires, repositoryID: intended.ID}, nil
 }
 
 // scopedTokenRepositories is the repositories token, a scoped token of installation id whose mint

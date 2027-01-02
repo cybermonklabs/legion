@@ -116,9 +116,6 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		switch {
 		case hasNext:
 			if walk.complete {
-				if next < 2 {
-					return fmt.Errorf("the next page link names no page after the first")
-				}
 				if next != count+1 {
 					return fmt.Errorf("the Link after page %d names page %d", count, next)
 				}

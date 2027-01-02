@@ -1,10 +1,9 @@
 package githubapp
 
 import (
-	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,25 +30,6 @@ type appRequest struct {
 	status                  int
 }
 
-type appStatusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *appStatusWriter) WriteHeader(status int) {
-	if w.status == 0 {
-		w.status = status
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *appStatusWriter) Write(body []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(body)
-}
-
 type appGitHub struct {
 	t      *testing.T
 	server *httptest.Server
@@ -66,7 +46,7 @@ type appGitHub struct {
 	requests      []appRequest
 }
 
-func startAppGitHub(t *testing.T) *appGitHub {
+func startRevalidatingGitHub(t *testing.T) *appGitHub {
 	t.Helper()
 	key, _ := githubtest.Key(t)
 	fake := &appGitHub{
@@ -76,7 +56,28 @@ func startAppGitHub(t *testing.T) *appGitHub {
 		listAnswer:    `{"total_count":1,"repositories":[{"id":11,"full_name":"acme/web"}]}`,
 		answer:        map[string]http.HandlerFunc{},
 	}
-	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
+	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		maps.Copy(answer.Header(), w.Header())
+		fake.serve(answer, r)
+		status, validator := answer.Code, r.Header.Get("If-None-Match")
+		if r.Method == http.MethodGet && status == http.StatusOK {
+			digest := sha256.Sum256(answer.Body.Bytes())
+			etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+			answer.Header().Set("ETag", etag)
+			if validator == etag {
+				status = http.StatusNotModified
+			}
+		}
+		fake.change(func(f *appGitHub) {
+			f.requests[len(f.requests)-1].status = status
+		})
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(status)
+		if status != http.StatusNotModified {
+			_, _ = w.Write(answer.Body.Bytes())
+		}
+	}})
 	return fake
 }
 
@@ -102,22 +103,12 @@ func (f *appGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		line += "?" + r.URL.RawQuery
 	}
 	f.mu.Lock()
-	request := len(f.requests)
 	f.requests = append(f.requests, appRequest{
 		line: line + " " + signer, ifNoneMatch: r.Header.Get("If-None-Match"), body: string(body),
 	})
 	override := f.answer[route]
 	installation, grant, list := f.installations[issuer], f.grants[issuer], f.listAnswer
 	f.mu.Unlock()
-	recorded := &appStatusWriter{ResponseWriter: w}
-	w = recorded
-	defer func() {
-		status := recorded.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		f.change(func(f *appGitHub) { f.requests[request].status = status })
-	}()
 	app := "/app/installations/" + strconv.FormatInt(installation, 10)
 	switch {
 	case override != nil:
@@ -168,24 +159,11 @@ func (f *appGitHub) mint(w http.ResponseWriter, installation int64, body []byte)
 }
 
 func (f *appGitHub) issuer(token string) string {
-	parts := strings.Split(token, ".")
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err != nil || rsa.VerifyPKCS1v15(f.public, crypto.SHA256, digest[:], signature) != nil {
-		f.t.Errorf("a JWT-shaped bearer does not verify against the App key")
-		return ""
+	issuer, ok := githubtest.JWTIssuer(token, f.public)
+	if !ok || issuer == "" {
+		f.t.Errorf("a JWT-shaped bearer does not verify against the App key, or names no issuer")
 	}
-	var claims struct {
-		Iss string `json:"iss"`
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err == nil {
-		err = json.Unmarshal(decoded, &claims)
-	}
-	if err != nil || claims.Iss == "" {
-		f.t.Errorf("a JWT names no issuer: %v", err)
-	}
-	return claims.Iss
+	return issuer
 }
 
 func (f *appGitHub) sent() []string {

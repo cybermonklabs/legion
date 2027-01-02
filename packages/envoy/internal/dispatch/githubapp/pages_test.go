@@ -340,7 +340,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 func TestCheckRunAnnotationsRefusesALinkThatSkipsOrRepeatsAPage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, page, refusal string }{
-		{"a repeated page", "1", "the next page link names no page after the first"},
+		{"a repeated page", "1", "the Link after page 1 names page 1"},
 		{"a skipped page", "3", "the Link after page 1 names page 3"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

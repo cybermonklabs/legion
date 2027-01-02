@@ -98,7 +98,7 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, append(options, WithHTTPClient(server.Client()))...)
+	client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.testclient", PEM: pem}, server.URL, append(options, WithHTTPClient(server.Client()))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestAScopedMintShowsTheCounterItsInstallation(t *testing.T) {
 	if _, _, err := client.RepositoryPullRequestsToken(t.Context(), "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"Iv1.testclient/7/acme"}; !slices.Equal(seen, want) {
+	if want := []string{"4242/7/acme"}; !slices.Equal(seen, want) {
 		t.Fatalf("the counter was told of %q, want the scoped token's installation %q", seen, want)
 	}
 }
