@@ -9,6 +9,7 @@ import {
   spawnDispatch,
   tempDir,
 } from "./launcher-test-support";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 afterEach(() => cleanupAll());
 
@@ -114,8 +115,7 @@ describe("managed command routing", () => {
             interests.push(path);
             return Response.json({ session_id: native, machine_id: "m", dir: "/", topics: [] });
           }
-          if (path === "/api/v1/whoami")
-            return Response.json({ kind: "agent", session: null, sign_in_required: false });
+          if (path === "/api/v2/me") return Response.json({ ...WHOAMI_NO_CUT, session: null });
           return new Response("unexpected request", { status: 404 });
         },
       });
