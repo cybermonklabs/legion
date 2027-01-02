@@ -49,7 +49,7 @@ func playStores(t *testing.T) *playedStores {
 	}
 	return &playedStores{t: t, values: map[string]string{
 		placeOf("ses_a"):                          `{"log_id":"log-a","log_seq":"10","log_at":"12","mailbox_id":"mail-a","mailbox_seq":"91","named_seq":"81","named_log_id":"log-a","named_at":"13","empty_at":"14"}`,
-		rowOf("ses_a"):                            `{"copy":"5","mailbox_id":"mail-a","log_id":"log-a"}`,
+		rowOf("ses_a"):                            `{"copy":"0","mailbox_id":"mail-a","log_id":"log-a","list":{"log_seq":"9","first_seq":"8","write_id":"11111111111111111111111111111111","stored_at":"11","log_id":"log-a","records_id":"records-a"}}`,
 		"$KV.envoy_session_records.list.ses_a":    `{"v":1,"records_id":"records-a","log_id":"log-a","last_count":7}`,
 		"$KV.envoy_session_records.session.ses_a": `{"v":1}`,
 		lossOfTheMailboxes:                        drawn("mail-a"),
@@ -188,7 +188,7 @@ func TestAStandingAsksForEachStateOnceAfterItsValuesAndWaitsForNobodyElse(t *tes
 				require.Equal(t, []string{placeOf("ses_a"), rowOf("ses_a"), "$KV.envoy_session_records.list.ses_a", "$KV.envoy_session_records.session.ses_a", lossOfTheMailboxes, lossOfTheLog}, p.asked[:6])
 				require.ElementsMatch(t, sharedQuestions[2:], p.asked[6:])
 				require.Equal(t, uint64(10), at.Place.LogSeq)
-				require.Equal(t, uint64(5), at.Row.Copy)
+				require.Equal(t, uint64(9), at.Row.List.LogSeq)
 				require.Equal(t, "records-a", at.CopyAt.StoreID)
 				require.Equal(t, uint64(7), at.Copy.LastCount)
 				require.Equal(t, "session.ses_a", at.RecordAt.Key)
