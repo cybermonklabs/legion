@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The transaction that stores the record of a search, a row of `search_records`, turns
+  `synchronous_commit` off for itself, so its commit no longer waits for the flush of the
+  write-ahead log while it holds a connection. After a crash of the database, the records of the
+  last moment before it can be missing. No other write commits this way.
+time: 2027-01-02T12:40:00Z
+custom:
+  Issue: INFRA-7302
