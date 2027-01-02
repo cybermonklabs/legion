@@ -602,6 +602,13 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			return err
 		}
 		planned = append(planned, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
+		// FAULT no-repost: a head that has a run of Dispatch verification is never posted again.
+		if !unchanged {
+			if err := lease.QueryRow(ctx, `select exists (select 1 from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3)`,
+				repo, post.Head, checknames.DispatchVerificationCheck).Scan(&unchanged); err != nil {
+				return err
+			}
+		}
 		if unchanged {
 			continue
 		}
