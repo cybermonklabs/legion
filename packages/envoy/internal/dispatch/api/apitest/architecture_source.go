@@ -231,7 +231,7 @@ func ArchFiles() map[string]string {
 	}
 }
 
-func infraFiles() map[string]string {
+func InfraFiles() map[string]string {
 	return map[string]string{"deploy.md": "---\ntitle: Deploy\n---\nShipping.\n"}
 }
 
@@ -240,7 +240,7 @@ func TwoSourceFake() *FakeGitHubApp {
 		Installations: map[string]string{"legion/arch": "read", "acme/infra": "read"},
 		Repos: map[string]*FakeArchitectureRepo{
 			"legion/arch": {Commit: ShaArch, Files: ArchFiles()},
-			"acme/infra":  {Commit: ShaInfra, Files: infraFiles()},
+			"acme/infra":  {Commit: ShaInfra, Files: InfraFiles()},
 		},
 	}
 }
@@ -304,8 +304,12 @@ func SourcePath(project, repo string) string {
 	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
 }
 
+func SourceV1Path(project, repo string) string {
+	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
+}
+
 func SourceSyncPath(project, repo string) string {
-	return "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"
+	return SourceV1Path(project, repo) + "/sync"
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {

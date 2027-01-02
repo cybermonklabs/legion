@@ -4,9 +4,13 @@
 //
 // routeWithinHold returns each part of an event that failed, and settle hands the event back to
 // NATS, keeps what the work needs in the database, or gives the part up (fateOf). A push's hand-off
-// to the architecture importer (PushImports) commits in the transaction that claims the push's
-// delivery, so a push whose hand-off committed is not handed over again when it comes back or the
-// reconcile replays it (eventApply.push).
+// to the architecture importer (ArchitectureImports) commits in the transaction that claims the
+// push's delivery, so a push whose hand-off committed is not handed over again when it comes back or
+// the reconcile replays it (eventApply.push).
+//
+// An access grant, as a push does, records the architecture sources it reaches with the claim of
+// its delivery. A failed grant mark retries within the delivery bound. An authority end that could
+// not commit keeps retrying because no later repair ends the authority it names.
 package delivery
 
 import (
@@ -47,7 +51,7 @@ type Intake struct {
 	windowRepos []string
 	windowCI    CIRecords
 	cancels     []cancel.Entry
-	pushes      PushImports
+	pushes      ArchitectureImports
 	attributor  *Attributor
 	records     heldRecordWatch
 	openHeads   openHeadMarks
@@ -130,24 +134,30 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 	}()
 }
 
-// PushImports is what the intake hands a push of a branch to: the architecture importer
-// (architecture.Importer.Pushed), which imports every enabled component source on that repository
-// and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
-// that it depends on no architecture package.
+// ArchitectureImports is what the intake marks the architecture sources an event reaches through:
+// the architecture importer. The delivery package declares it rather than importing the importer,
+// so that it depends on no architecture package. Each mark commits with the claim of its event's
+// delivery, so a delivery the intake receives again, after an acknowledgement NATS never got or on
+// another worker, marks nothing, and a mark that committed is read by some process's claim even if
+// this one stops.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the source hand-off's own deadline
-// (pushSourceTimeout). It marks each source for the importer's next pass and writes through nothing
-// but tx, the transaction that claims the hand-off. It answers start, which begins importing the
-// marked sources. A nil start begins nothing.
-// The intake runs start only once tx has committed, so no import starts for a hand-off that did not
-// commit, and a push the intake acknowledges is imported by the importer's pass even when the
-// process stops before start runs. The message holds one of the intake's in-flight slots
-// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
-// import. A failure Pushed answers rolls tx back and is one of the push's (eventApply.push,
+// Pushed (architecture.Importer.Pushed) marks every enabled component source on repo at branch.
+// repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
+// `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the source hand-off's own
+// deadline (pushSourceTimeout), and writes through nothing but tx, the transaction that claims the
+// hand-off (effectPushHandOff). It answers start, which begins the reads of the marked sources; a
+// nil start begins nothing. The intake runs start only once tx has committed, so no read starts for
+// a hand-off that did not commit. The message holds one of the intake's in-flight slots
+// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the reads.
+// A failure Pushed answers rolls tx back and is one of the push's (eventApply.push,
 // errPushNotHandedOver).
-type PushImports interface {
+//
+// MarkGranted records a grant in the transaction that claims its delivery, without scheduling
+// a read. An installation-wide grant passes nil repositories. A repository grant names only
+// its added repositories.
+type ArchitectureImports interface {
 	Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error)
+	MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")

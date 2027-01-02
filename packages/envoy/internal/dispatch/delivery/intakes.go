@@ -73,7 +73,7 @@ type IntakeDeps struct {
 	Leases      IntakeLeases
 	GitHub      *githubapp.Client
 	Broker      *events.Broker
-	Pushes      PushImports
+	Pushes      ArchitectureImports
 	Attributor  *Attributor
 	WindowRepos []string
 	WindowCI    CIRecords

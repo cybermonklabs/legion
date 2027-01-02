@@ -44,6 +44,11 @@ const (
 
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
+	case f.part == partAuthority && errors.Is(f.err, errGrantNotMarked):
+		if spent {
+			return giveUp
+		}
+		return handBack
 	case errors.Is(f.err, errMalformedPayload), store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation):
 		return giveUp
@@ -174,8 +179,11 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	for _, f := range givenUp {
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)
+		if f.part != partAuthority || !errors.Is(f.err, errGrantNotMarked) {
+			end = deliverGiveUp
+		}
 	}
-	return deliverGiveUp
+	return end
 }
 
 func failedParts(failures []partFailure, spent bool) (failed []partFailure, fates []fate) {
