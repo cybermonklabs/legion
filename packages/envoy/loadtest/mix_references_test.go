@@ -115,3 +115,17 @@ func TestWithNoItemsFileAReadOfReferencesNamesAnItemOfTheCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestAReadOfReferencesForThePageAsksWhatTheItemLeadsTo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ query, form, want string }{
+		{"from=ED-1", "view=node", "to=ED-1"},
+		{"to=ED-1" + mixReferencedIssueKinds, "view=node", "to=ED-1"},
+		{"from=ED-1", "limit=5", "from=ED-1"},
+		{"to=ED-1" + mixReferencedIssueKinds, "", "to=ED-1" + mixReferencedIssueKinds},
+	} {
+		if got := referencesInForm(tc.query, tc.form); got != tc.want {
+			t.Errorf("the read %q with the form %q asks %q, want %q", tc.query, tc.form, got, tc.want)
+		}
+	}
+}

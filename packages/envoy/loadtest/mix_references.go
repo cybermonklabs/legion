@@ -226,6 +226,9 @@ func (s *mixSetup) referenceQuery(r *rand.Rand) string {
 
 func referencesInForm(query, form string) string {
 	if strings.HasPrefix(form, "view=") {
+		if node, from := strings.CutPrefix(query, "from="); from {
+			return "to=" + node
+		}
 		return strings.TrimSuffix(query, mixReferencedIssueKinds)
 	}
 	return query

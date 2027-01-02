@@ -222,6 +222,12 @@ func openServedDatabase(t *testing.T) *store.Store {
 		seeded = batch.Done
 	}
 	endFirstCount(t, db)
+	if _, err := db.RetireIndexes(t.Context()); err != nil {
+		t.Fatalf("drop the indexes that the release retires, as a server's worker does: %v", err)
+	}
+	if _, err := db.RetireSearchUpkeep(t.Context()); err != nil {
+		t.Fatalf("drop what the older search upkeep left, as a server's worker does next: %v", err)
+	}
 	return db
 }
 
@@ -292,22 +298,33 @@ func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
 
 func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
-	endFirstCount(t, db)
-	blocker, err := db.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
-	if _, err := blocker.Exec(t.Context(), "lock table public.events in access exclusive mode"); err != nil {
-		t.Fatalf("hold the table that seed-finish counts: %v", err)
-	}
-	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
-	ended := make(chan error, 1)
-	go func() { ended <- runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "200ms"}) }()
-	err = testwait.Receive(t, "seed-finish to end its wait on the blocked count", ended)
-	if err == nil || !strings.Contains(err.Error(), sqlUnpublishedEvents) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("seed-finish ended with %v, want the blocked count named and its deadline", err)
+	for _, c := range []struct{ name, before, lock, count string }{
+		{"a build that queues its unpublished events", "select", "public.event_delivery_queue", sqlUnpublishedInState},
+		{"a build that marks each event published", "drop view public.event_delivery", "public.events", sqlUnpublishedEvents},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			endFirstCount(t, db)
+			if _, err := db.Pool.Exec(t.Context(), c.before); err != nil {
+				t.Fatalf("%s: %v", c.before, err)
+			}
+			blocker, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
+			if _, err := blocker.Exec(t.Context(), "lock table "+c.lock+" in access exclusive mode"); err != nil {
+				t.Fatalf("hold the table that seed-finish counts: %v", err)
+			}
+			pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+			ended := make(chan error, 1)
+			go func() { ended <- runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "200ms"}) }()
+			err = testwait.Receive(t, "seed-finish to end its wait on the blocked count", ended)
+			if err == nil || !strings.Contains(err.Error(), c.count) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("seed-finish ended with %v, want the blocked count named and its deadline", err)
+			}
+		})
 	}
 }
 

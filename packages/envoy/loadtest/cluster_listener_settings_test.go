@@ -427,6 +427,8 @@ var listenerReadsByHand = map[string]listenerHandRead{
 		"it reads the secret each enabled provider requires (webhook.providers' Required)"},
 	"loadGitHub internal/webhook/config.go": {[]string{"ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"},
 		"it reads the verdict App under the name envconf.Renamed answers, the current or the former one"},
+	"readIntakeSettings cmd/listener/intake.go": {[]string{"ENVOY_INTAKE_READ_CI", "ENVOY_INTAKE_READ_OTHER", "ENVOY_INTAKE_FAILED", "ENVOY_INTAKE_PUBSUB_REGION", "ENVOY_INTAKE_IN_HAND_CI", "ENVOY_INTAKE_IN_HAND_OTHER", "ENVOY_INTAKE_SET_ASIDE"},
+		"its getenv, a closure over the lookup it is given, reads these by the file's constants"},
 }
 
 const productionListenerFile = "testdata/production-listener-env.txt"
@@ -482,6 +484,7 @@ const (
 	whyNoIdentity    = "Dispatch calls dispatch-listener, which holds the identity settings (copyDispatchListenerSettings), and every other caller presents the listener's API token; production renders none of these"
 	whyCopyIdentity  = "the copy's Dispatch presents the namespace's default account's token, which the copy's own issuer signs (manifests/oidc-issuer.yaml), and dispatch-listener takes a send's role mark from that account alone, as production's does from Dispatch's own account"
 	whyLive          = "production's live listener has it; the agent-infra commit of " + productionListenerFile + " is older than its input"
+	whyNoIntake      = "the listener's reader of stored webhooks, which starts only with the addresses of its queues (cmd/listener/intake.go): production's listener is rendered with none (" + productionListenerFile + "), and the copy has no queue, so each webhook of the replay reaches the listener's own route"
 	whyRenderedNot   = "production's stack does not set the input the component renders it from, so production renders none"
 )
 
@@ -573,6 +576,18 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"NATS_NKEY_SEED":                        {"", whyDefault},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
 	"TEST_TIMEOUT":                          {"", whyTest + ": Bazel's whole-run budget, which testwait.OuterBudget reads when deadline.sh supplies no outer deadline"},
+	"ENVOY_INTAKE_READ_CI":                  {"", whyNoIntake},
+	"ENVOY_INTAKE_READ_OTHER":               {"", whyNoIntake},
+	"ENVOY_INTAKE_FAILED":                   {"", whyNoIntake},
+	"ENVOY_INTAKE_PUBSUB_REGION":            {"", whyNoIntake},
+	"ENVOY_INTAKE_IN_HAND_CI":               {"", whyNoIntake},
+	"ENVOY_INTAKE_IN_HAND_OTHER":            {"", whyNoIntake},
+	"ENVOY_INTAKE_SET_ASIDE":                {"", whyNoIntake},
+	"ENVOY_INTAKE_FAILURE_LIMIT":            {"", whyNoIntake},
+	"ENVOY_DISPATCH_ENDPOINTS":              {"", whyDefault + ": off, the listener answers none of Dispatch's request subjects, and Dispatch calls its /v1 routes"},
+	"ENVOY_MESSAGE_ID_KEY_FILE":             {"", whyDefault},
+	"LEGION_TEST_WAIT_LIST_CHILDREN":        {"", whyTest},
+	"PUBSUB_EMULATOR_HOST":                  {"", whyTest + ": the intake queue's Pub/Sub client calls an emulator in place of Google's service"},
 }
 
 var copyDispatchListenerSettings = map[string]listenerCopy{
