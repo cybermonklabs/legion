@@ -65,7 +65,8 @@ func writeOlderDirectPosts(t *testing.T, database *Store) {
 		{`insert into broadcasts (id, author, body, delivery) values ($1::uuid, $2, 'For all.', 'btw')`, []any{olderBroadcast, carolWrites}},
 		{`insert into comments (id, author, body, direct_session_id, broadcast_id, broadcast_position) values ($1::uuid, $2, 'For all.', $3, $4::uuid, 0)`, []any{olderPost, carolWrites, agentOfPrivate, olderBroadcast}},
 		{`insert into events (type, actor, payload, notify, seq) values
-			('comment.created', $1, jsonb_build_object('id', $2::text), false, 1), ('comment.edited', $1, jsonb_build_object('id', $2::text), false, 2)`, []any{carolWrites, olderPost}},
+			('comment.created', $1, jsonb_build_object('id', $2::text), false, 1), ('comment.edited', $1, jsonb_build_object('id', $2::text), false, 2),
+			('comment.accepted', $1, jsonb_build_object('comment_id', $2::text, 'attempt', 1, 'target', 'session:direct-private'), false, 3)`, []any{carolWrites, olderPost}},
 		{`insert into request_keys (login, idempotency_key, request_digest, method, path, recovery) values
 			('carol', 'broadcast', 'digest', 'POST', '/api/v2/broadcasts', jsonb_build_object('broadcast_id', $1::text)),
 			('carol', 'post', 'digest', 'POST', '/api/v2/comments', jsonb_build_object('comment_id', $2::text))`, []any{olderBroadcast, olderPost}},
@@ -86,6 +87,7 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"its broadcast", "broadcasts", "id = '" + olderBroadcast + "'"},
 	{"its event", "events", "type = 'comment.created' and payload ->> 'id' = '" + olderPost + "'"},
 	{"the event of its edit", "events", "type = 'comment.edited' and payload ->> 'id' = '" + olderPost + "'"},
+	{"the event of its taking", "events", "type = 'comment.accepted' and payload ->> 'comment_id' = '" + olderPost + "'"},
 	{"its attempt", "comment_deliveries", "comment_id = '" + olderPost + "'"},
 	{"its intent", "delivery_intents", "post_id = '" + olderPost + "'"},
 	{"its older words", "post_body_history", "comment_id = '" + olderPost + "'"},
@@ -108,9 +110,9 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 		lacks map[string][]string
 	}{
 		{"after the fill had ended", true, map[string][]string{
-			directPostBroadcastsStep:  {"its event", "the event of its edit"},
-			directPostRequestKeysStep: {"the answer kept for the broadcast", "its event", "the event of its edit"},
-			directPostsStep:           {"its event", "the event of its edit"},
+			directPostBroadcastsStep:  {"its event", "the event of its edit", "the event of its taking"},
+			directPostRequestKeysStep: {"the answer kept for the broadcast", "its event", "the event of its edit", "the event of its taking"},
+			directPostsStep:           {"its event", "the event of its edit", "the event of its taking"},
 		}},
 		{"before the fill had begun", false, map[string][]string{
 			directPostBroadcastsStep:  {"its broadcast", "the answer kept for the broadcast"},
@@ -124,7 +126,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)
