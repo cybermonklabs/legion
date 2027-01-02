@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -150,58 +149,14 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if err != nil {
 		return Anchored{}, err
 	}
-	return readWrittenAnchor(ledgerFrom(ctx).writtenRendering(artifactID).tree, mark)
-}
-
-type previewAskAnchorKey struct{}
-
-// PreviewAskAnchor checks the stored document and applies a new mark only to the private copy.
-func (s *Service) PreviewAskAnchor(ctx context.Context, artifactID string, input model.AnchorInput, actor model.Actor) error {
-	loaded, err := s.persistence.LoadDocument(context.WithValue(ctx, previewAskAnchorKey{}, true), artifactID)
-	if err != nil {
-		return err
-	}
-	doc := loaded.Doc
-	if doc == nil {
-		doc = newDocumentCopy()
-	}
-	before, err := s.readForkTree(doc)
-	if err != nil {
-		return err
-	}
-	if input.Quote == nil {
-		_, err := readAnchored(before.Node(), MarkAsk, *input.MarkID)
-		return err
-	}
-	if err := checkReviewedDocument(ctx, before.Node(), ""); err != nil {
-		return err
-	}
-	mark := MarkSpec{Kind: MarkAsk, ID: uuid.NewString(), By: actor}
-	fragment := doc.GetXmlFragment(fragmentName)
-	var markErr error
-	doc.Transact(func(txn *crdt.Transaction) {
-		_, markErr = markQuoteInTxn(txn, fragment, before.Node(), *input.Quote, input.Occurrence, mark)
-	})
-	if markErr != nil {
-		return markErr
-	}
-	after, err := s.readForkTree(doc)
-	if err != nil {
-		return err
-	}
-	if err := (anchorWatch{before: before.Node(), after: after.Node()}).refusal(); err != nil {
-		return err
-	}
-	_, err = readWrittenAnchor(after.Node(), mark)
-	return err
-}
-
-func readWrittenAnchor(tree *pmdoc.Node, mark MarkSpec) (Anchored, error) {
-	anchored, err := readAnchored(tree, mark.Kind, mark.ID)
+	anchored, err := readAnchored(ledgerFrom(ctx).writtenRendering(artifactID).tree, mark.Kind, mark.ID)
 	if errors.Is(err, ErrAnchorMissing) {
 		return Anchored{}, fmt.Errorf("%w: written mark %q is missing", ErrDocSchema, mark.ID)
 	}
-	return anchored, err
+	if err != nil {
+		return Anchored{}, err
+	}
+	return anchored, nil
 }
 
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
@@ -693,7 +648,7 @@ func collectRecordedMarks(recorded map[pmdoc.MarkRef]struct{}, table string, row
 	return nil
 }
 
-func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
+func (s *Service) sweepUnrecordedMarks(room string, settled uint64, tree *pmdoc.Node) {
 	recordedRefs, err := s.recordedMarkRefs(context.Background(), room)
 	if err != nil {
 		s.log().Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
@@ -746,6 +701,9 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		}
 	}
 	if next > 0 {
+		if state.roomGeneration != settled {
+			next = min(next, s.settlePauseLocked(room, state))
+		}
 		s.scheduleSettleAfterLocked(room, state, next)
 	}
 	s.unlockState(room, state)

@@ -342,6 +342,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
+	if pacer != nil {
+		w.admission.UseCapacityAdmission(pacer.BeginAdmission)
+	}
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()

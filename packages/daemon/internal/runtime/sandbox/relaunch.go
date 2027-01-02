@@ -734,9 +734,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
-	if err := r.bindRecordedStart(starting, &l, s, pod, session); err != nil {
-		return fail("bind its start to the session the recorder bound its pod to", err)
-	}
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)

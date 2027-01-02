@@ -28,13 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
-	wavesPeople     = 40
-	wavesTokenLasts = time.Hour
-	wavesWorkers    = 48
+	wavesPeople      = 40
+	wavesTokenLasts  = time.Hour
+	wavesWorkers     = 48
+	wavesRepeatLasts = 2 * time.Minute
 )
 
 // wavesFrom gives each session an address of its own, since the broker limits the requests of one address.
@@ -71,6 +73,8 @@ type wavesSide struct {
 	renew             func(workers int, path string)
 	renewed           time.Time
 }
+
+func wavesLegacy(side string) bool { return strings.HasPrefix(side, "legacy") }
 
 func wavesInt(t *testing.T, name string) int {
 	t.Helper()
@@ -126,7 +130,7 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		t.Fatal(err)
 	}
 	s := &wavesSide{
-		name: name, hub: strings.TrimPrefix(direct, "nats://"), path: "native", legacy: strings.HasPrefix(name, "legacy"),
+		name: name, hub: strings.TrimPrefix(direct, "nats://"), path: "native", legacy: wavesLegacy(name),
 		again: size.given && name == "main", sessions: make([]wavesSession, count),
 	}
 	s.mainURL = storetest.DatabaseURL(t)
@@ -257,6 +261,19 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 	return s
 }
 
+// wavesRepeat sends until send is done, for wavesRepeatLasts at most.
+func wavesRepeat(ctx context.Context, send func() (done bool, after time.Duration)) {
+	ctx, cancel := context.WithTimeout(ctx, wavesRepeatLasts)
+	defer cancel()
+	for tries := 1; ctx.Err() == nil; tries++ {
+		done, after := send()
+		if done {
+			return
+		}
+		testwait.Within(ctx.Done(), max(after, wavesRedials.one(tries)))
+	}
+}
+
 var wavesDials, wavesTokenDials = make(chan struct{}, 512), make(chan struct{}, 512)
 
 func wavesConnect(ctx context.Context, address string) (net.Conn, error) {
@@ -295,9 +312,13 @@ func wavesDial(ctx context.Context, address string) (net.Conn, *bufio.Reader, st
 	return conn, in, info, nil
 }
 
-// signIn speaks the hub's protocol itself: a client of the NATS library for each of 21,700 sessions would
-// measure the driver.
 func (s *wavesSide) signIn(ctx context.Context, session wavesSession) (connection net.Conn, err error) {
+	return s.signInWith(ctx, session.key, func() string { return session.token })
+}
+
+// signInWith speaks the hub's protocol itself: a client of the NATS library for each of 21,700 sessions would
+// measure the driver. As our client does, it takes the token only when the hub has greeted it.
+func (s *wavesSide) signInWith(ctx context.Context, key *ecdsa.PrivateKey, latest func() string) (connection net.Conn, err error) {
 	conn, in, line, err := wavesDial(ctx, s.hub)
 	if err != nil {
 		return nil, err
@@ -313,11 +334,12 @@ func (s *wavesSide) signIn(ctx context.Context, session wavesSession) (connectio
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(line), "INFO ")), &info); err != nil {
 		return nil, err
 	}
-	proof, err := cipherclient.ConnectionProof(session.key, session.token, info.Nonce)
+	token := latest()
+	proof, err := cipherclient.ConnectionProof(key, token, info.Nonce)
 	if err != nil {
 		return nil, err
 	}
-	hello, err := json.Marshal(map[string]any{"verbose": false, "pedantic": false, "jwt": "-", "sig": base64.RawURLEncoding.EncodeToString([]byte(proof)), "auth_token": session.token, "lang": "go", "version": "1.56.1", "protocol": 1, "headers": true})
+	hello, err := json.Marshal(map[string]any{"verbose": false, "pedantic": false, "jwt": "-", "sig": base64.RawURLEncoding.EncodeToString([]byte(proof)), "auth_token": token, "lang": "go", "version": "1.56.1", "protocol": 1, "headers": true})
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +371,9 @@ func wavesPong(conn net.Conn, in *bufio.Reader) error {
 }
 
 func TestSignInWaves(t *testing.T) {
+	if !t.Run("the shortest time of a write settles on each disk", wavesDiskSettles) {
+		t.FailNow()
+	}
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
@@ -371,23 +396,30 @@ func TestSignInWaves(t *testing.T) {
 		hangs = append(hangs, time.Duration(n)*time.Millisecond)
 	}
 	server, size, plan := newWavesServer(t), newWavesSize(t), os.Getenv("LEGION_WAVES_PLAN")
-	sides := []*wavesSide{newWavesSide(t, "legacy", filepath.Join(binaries, "main"), count, endedRows, size), newWavesSide(t, "main", filepath.Join(binaries, "main"), count, endedRows, size)}
+	names := []string{"legacy", "main"}
 	for more := range strings.FieldsSeq(os.Getenv("LEGION_WAVES_MORE")) {
 		name, _, _ := strings.Cut(more, "=")
-		sides = append(sides, newWavesSide(t, name, filepath.Join(binaries, name), count, endedRows, size))
+		names = append(names, name)
 	}
-	sides = append(sides, newWavesSide(t, "candidate", filepath.Join(binaries, "candidate"), count, endedRows, size))
-	names, again := []string{}, []string{}
-	for _, s := range sides {
-		names = append(names, s.name)
-		if s.again && plan == "stops" {
-			again = append(again, s.name)
+	names = append(names, "candidate")
+	size.requireRoom(t, server, names)
+	var sides []*wavesSide
+	again := []string{}
+	for _, name := range names {
+		binary := name
+		if name == "legacy" {
+			binary = "main"
+		}
+		s := newWavesSide(t, name, filepath.Join(binaries, binary), count, endedRows, size)
+		if sides = append(sides, s); s.again && plan == "stops" {
+			again = append(again, name)
 		}
 	}
 	wavesEmit(t, map[string]any{
 		"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows,
-		"processes": size.copies, "processors": size.processors, "pod_processors": wavesPodProcessors(), "again": again, "pool_connections": size.pool,
+		"processes": size.copies, "processors": size.processors, "pod_processors": server.podProcessors(), "again": again, "pool_connections": size.pool,
 		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
+		"commit_us": server.disk.productionUs(),
 	})
 	defer func() {
 		for _, s := range sides {

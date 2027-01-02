@@ -1270,6 +1270,42 @@ describe("a person's unsubscribe on the native path", () => {
         })()
     );
 
+    test.each([
+      { hours: 73, told: 1 },
+      { hours: 1, told: 0 },
+    ])(
+      "ends what Dispatch's list asks for after $hours hours, where the list comes before the follows are back, and tells the agent $told times",
+      async ({ hours, told }) =>
+        await inRow(async () => {
+          const { host } = await followingOnNative("old-request", {});
+          const askedAt = Date.now() + MINUTE;
+          const kept = await killed(host);
+          setSystemTime(new Date(Date.now() + hours * 60 * MINUTE));
+          const { dispatch, open, reports, lists } = requestingDispatch();
+          open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
+          const envoy = new StandInEnvoy();
+          let isOut = true;
+          kept.failReads(() => isOut && envoy.libraries.length > 0);
+          const starting = start("old-request-restarted", envoy, { dispatch }, kept);
+          await until(
+            "Dispatch's list and a read that fails",
+            rowProbe(() => lists.length > 0 && kept.refusals() > 0)
+          );
+          await settle();
+          isOut = false;
+          const { host: back } = await starting;
+          await until(
+            "the request to be settled",
+            rowProbe(() => reports.length + envoy.library.changes.length > 0)
+          );
+          await settle();
+          expect({
+            kept: keptIn(back),
+            told: back.shown("A person asked to end").length,
+          }).toEqual({ kept: [], told });
+        })()
+    );
+
     const followedTwice = async (label: string) => {
       const { host } = await followingOnNative(label, {});
       const between = Date.now() + MINUTE;

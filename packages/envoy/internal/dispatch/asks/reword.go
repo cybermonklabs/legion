@@ -2,8 +2,6 @@ package asks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -19,11 +17,10 @@ import (
 
 // Wording is the words of an ask as an edit leaves them.
 type Wording struct {
-	Attachments *model.AskAttachments
-	Question    string
-	Options     []model.AskOption
-	Multiple    bool
-	Urgency     string
+	Question string
+	Options  []model.AskOption
+	Multiple bool
+	Urgency  string
 
 	// Rewrite is the model's rewording that the edit takes over. Its event tells nobody.
 	Rewrite *model.AskRewriteEdit
@@ -50,15 +47,13 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	}
 	previous := current.ask.Previous()
 	next := current
-	next.ask.Attachments = wording.Attachments
 	next.ask.Question, next.ask.Options = wording.Question, wording.Options
 	next.ask.Multiple, next.ask.Urgency = wording.Multiple, wording.Urgency
 	next.ask.EditedAt = timestamp(&editedAt)
 	if err := u.queueOpen(ctx, "reword", id, `
-		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6,
-			attached_ref = $7, attached_ref_at = $8, attached_pictures = $9, attached_pictures_at = $10, attached_question_sha256 = $11
+		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 		where id = $1 and state = '`+rows.StateOpen+`'
-	`, append([]any{wording.Question, options, wording.Multiple, wording.Urgency, editedAt}, attachedColumns(wording.Question, wording.Attachments)...)...); err != nil {
+	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
 	inBlock := current.blockHeld
@@ -109,29 +104,6 @@ func wordsChanged(previous model.AskEditPrevious, ask Ask) bool {
 	return previous.Question != ask.Question || !slices.EqualFunc(previous.Options, ask.Options, func(was, now model.AskOption) bool {
 		return was.Label == now.Label && was.Description == now.Description
 	})
-}
-
-// attachedColumns are the values of the columns attached_ref, attached_ref_at, attached_pictures,
-// attached_pictures_at and attached_question_sha256 of asks that record attached for the stored
-// question: null in each where attached is nil, as for an ask written before the record, and an empty
-// reference or no picture line where the author attached none.
-func attachedColumns(question string, attached *model.AskAttachments) []any {
-	if attached == nil {
-		return []any{nil, nil, nil, nil, nil}
-	}
-	pictures := attached.Pictures
-	if pictures == nil {
-		pictures = []string{}
-	}
-	return []any{attached.Ref, attached.FooterAt, pictures, attached.PicturesAt, QuestionSHA256(question)}
-}
-
-// QuestionSHA256 is the SHA-256, in hex, of a question's UTF-8 bytes, as the column
-// attached_question_sha256 of asks holds it for the question that its record was written for. SQL gives
-// the same text as encode(sha256(convert_to(question, 'UTF8')), 'hex').
-func QuestionSHA256(question string) string {
-	sum := sha256.Sum256([]byte(question))
-	return hex.EncodeToString(sum[:])
 }
 
 func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...any) error {

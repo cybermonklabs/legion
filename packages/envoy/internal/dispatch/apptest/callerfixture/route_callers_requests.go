@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -489,19 +488,12 @@ func CallerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep
 			continue
 		}
 		for _, row := range table {
-			if row.Method+" "+row.Pattern == successor && callerSameBody(reflect.TypeOf(row.Body.Type), reflect.TypeOf(route.Shape.Request)) {
+			if row.Method+" "+row.Pattern == successor && reflect.TypeOf(row.Body.Type) == reflect.TypeOf(route.Shape.Request) {
 				steps[route.Method+" "+route.Pattern] = step
 			}
 		}
 	}
 	return steps
-}
-
-// callerSameBody reports whether a v1 write can send the tour step of its v2 successor: the v2 body is the v1 body,
-// or it is a v2 ask create's CreateAskV2Input, which is the v1 CreateAskInput and uploads. Only a dry run may name
-// uploads, and the tour's creates are not dry runs, so their bodies are v1 create bodies too.
-func callerSameBody(v2, v1 reflect.Type) bool {
-	return v2 == v1 || v2 == reflect.TypeOf(askroutes.CreateAskV2Input{}) && v1 == reflect.TypeOf(askroutes.CreateAskInput{})
 }
 
 func CallerTourWrite(step testserver.TourStep, mount string) CallerRequest {

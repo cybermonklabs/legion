@@ -755,6 +755,26 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
 
 const marksPrefix = "/api/v2/me/marks/";
 
+export function threadMuteRequest(threadId: string, version: number) {
+  return writeRequest(
+    "patch",
+    `${marksPrefix}{kind}/{id}`,
+    { id: threadId, kind: "thread" },
+    { muted: true, version }
+  );
+}
+
+export function isThreadMute(request: { readonly body?: unknown; readonly path: string }): boolean {
+  const { body } = request;
+  return (
+    request.path.startsWith(`${marksPrefix}thread/`) &&
+    typeof body === "object" &&
+    body !== null &&
+    "muted" in body &&
+    body.muted === true
+  );
+}
+
 export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
   return writeRequest(
     "patch",
@@ -2243,6 +2263,12 @@ export class DispatchApiClient {
     signal?: AbortSignal
   ) {
     return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
+  }
+
+  getThreadMark(threadId: string, signal: AbortSignal) {
+    return this.get(`${marksPrefix}{kind}/{id}`, { id: threadId, kind: "thread" }, undefined, {
+      signal,
+    });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

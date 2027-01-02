@@ -140,34 +140,6 @@ func (n New) RefuseUnread(ctx context.Context, q store.Queryer) error {
 	return RefuseUnread(ctx, q, Ask{IssueKey: n.IssueKey, ArtifactID: n.ArtifactID, AskedOf: n.AskedOf})
 }
 
-// RefuseUnreadOpening refuses the ask that opening would open as New.RefuseUnread refuses it, for a dry run, which
-// starts no ask: it reads EveryoneReadsSQL itself. The opening names the ask's owner, its author, whom it asks and
-// whether it is written under a node of its issue's conversation (Under).
-func RefuseUnreadOpening(ctx context.Context, q store.Queryer, opening New) error {
-	if openingTurn(opening) != nil {
-		return nil
-	}
-	return refuseUnreadUnlessEveryoneReads(ctx, q, Ask{IssueKey: opening.IssueKey, ArtifactID: opening.ArtifactID, AskedOf: opening.AskedOf})
-}
-
-// RefuseUnreadHandOn refuses handing the stored ask on to login as HandTo refuses it, for a dry run: it reads
-// EveryoneReadsSQL itself.
-func RefuseUnreadHandOn(ctx context.Context, q store.Queryer, ask Ask, login string) error {
-	ask.AskedOf = &login
-	return refuseUnreadUnlessEveryoneReads(ctx, q, ask)
-}
-
-func refuseUnreadUnlessEveryoneReads(ctx context.Context, q store.Queryer, ask Ask) error {
-	var everyoneReads bool
-	if err := q.QueryRow(ctx, `select `+EveryoneReadsSQL).Scan(&everyoneReads); err != nil {
-		return fmt.Errorf("read whether an ask may wait on a person who does not read its project: %w", err)
-	}
-	if everyoneReads {
-		return nil
-	}
-	return RefuseUnread(ctx, q, ask)
-}
-
 // StatesUnchecked are the states of the asks with the ids, as the graph holds them.
 func StatesUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
 	found, err := q.Query(ctx, `select a.id::text, a.state from `+rows.Judged(rows.ID, rows.State)+` a where a.id = any($1::uuid[])`, ids)

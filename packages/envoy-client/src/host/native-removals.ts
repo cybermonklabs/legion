@@ -1,5 +1,6 @@
 import { topicForms } from "@legion/contracts";
 import { noLongerFollowed } from "./followed-topics";
+import { bound } from "./record-delivery";
 import type { Binding, RecordView } from "./records";
 import type { TopicChange } from "./records-native";
 import {
@@ -14,7 +15,15 @@ import { savedFollows } from "./saved-follows";
 
 export type NativeRemovalHost = Pick<
   RemovalHost,
-  "dispatch" | "followed" | "inTurn" | "isFollowed" | "lastAskAt" | "log" | "takeOut" | "turns"
+  | "dispatch"
+  | "followed"
+  | "followsBack"
+  | "inTurn"
+  | "isFollowed"
+  | "lastAskAt"
+  | "log"
+  | "takeOut"
+  | "turns"
 >;
 
 export interface NativeRemovalRecords
@@ -48,6 +57,9 @@ export function createNativeRemovals(
   return createRemovals(
     {
       ...host,
+      get followsBack() {
+        return host.followsBack && bound(host.followsBack, signal);
+      },
       sessionID: binding.sessionId,
       now,
       pause,

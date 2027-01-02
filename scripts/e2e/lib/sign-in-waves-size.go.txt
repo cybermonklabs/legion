@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	neturl "net/url"
 	"os"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -49,6 +48,41 @@ func (size wavesSize) database(t *testing.T, url string) string {
 	query.Set("pool_max_conns", strconv.Itoa(size.pool))
 	at.RawQuery = query.Encode()
 	return at.String()
+}
+
+// wavesBesidePool are the connections that a process can hold beside its pool for a database: a listener and one that
+// no request takes. wavesSmallPools are two for the hold and three for the ended rights. wavesPathPool is the size of
+// the pool for the paths where nobody sets it. wavesOwnConnections are enough for the driver.
+const (
+	wavesBesidePool     = 2
+	wavesSmallPools     = 5
+	wavesPathPool       = 8
+	wavesOwnConnections = 20
+)
+
+// requireRoom ends the test before the first side where the processes of all sides can open more connections than
+// the server takes: one that it refuses in the middle of a wave would void the run. A legacy side has one database.
+func (size wavesSize) requireRoom(t *testing.T, server *wavesServer, sides []string) {
+	t.Helper()
+	pool, paths := size.pool, size.pool
+	if size.pool == 0 {
+		pool, paths = max(4, runtime.NumCPU()), wavesPathPool
+	}
+	var room int
+	if err := server.control.QueryRow(t.Context(), `select current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int`).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+	most := wavesOwnConnections
+	for _, side := range sides {
+		databases := 2
+		if wavesLegacy(side) {
+			databases = 1
+		}
+		most += size.copies * (databases*(pool+wavesBesidePool) + paths + wavesSmallPools)
+	}
+	if most > room {
+		t.Fatalf("%d sides of %d processes with pools of %d can open %d connections, and the server takes %d: name fewer with --pool-connections or --copies", len(sides), size.copies, pool, most, room)
+	}
 }
 
 // wavesQueueMost is how many connections may wait at a process until it takes them. The kernel drops those over the
@@ -105,79 +139,4 @@ func wavesQueued(address string) (queued int64, err error) {
 		}
 	}
 	return 0, lines.Err()
-}
-
-type wavesSecond struct {
-	At      int64   `json:"at_ms"`
-	In      int     `json:"in"`
-	Refused int     `json:"refused"`
-	Used    []int64 `json:"cpu_ms"`
-	Pod     *int64  `json:"pod_cpu_ms"`
-}
-
-func (s *wavesSide) watch(t *testing.T, began time.Time, in <-chan struct{}, counted func() (in, refused int)) (seconds []wavesSecond) {
-	t.Helper()
-	before, pod, refused := s.processorTimes(t), wavesPodTime(), 0
-	for ended := false; !ended; {
-		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(len(seconds)+1)*time.Second)))
-		second := wavesSecond{At: time.Since(began).Milliseconds()}
-		second.In, second.Refused = counted()
-		second.Refused, refused = second.Refused-refused, second.Refused
-		now, nowPod := s.processorTimes(t), wavesPodTime()
-		for i := range now {
-			second.Used = append(second.Used, now[i]-before[i])
-		}
-		if pod != nil && nowPod != nil {
-			used := *nowPod - *pod
-			second.Pod = &used
-		}
-		before, pod, seconds = now, nowPod, append(seconds, second)
-	}
-	return seconds
-}
-
-func (s *wavesSide) processorTimes(t *testing.T) []int64 {
-	t.Helper()
-	times := make([]int64, len(s.brokers))
-	for i, broker := range s.brokers {
-		text, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", broker.Cmd.Process.Pid))
-		if err != nil {
-			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
-			continue
-		}
-		fields := strings.Fields(string(text[strings.LastIndexByte(string(text), ')')+1:]))
-		for _, field := range fields[11:13] {
-			ticks, err := strconv.ParseInt(field, 10, 64)
-			if err != nil {
-				t.Errorf("%s: the use of process %d: %v", s.name, i, err)
-			}
-			times[i] += 10 * ticks
-		}
-	}
-	return times
-}
-
-var wavesPodUsage = regexp.MustCompile(`(?m)^usage_usec (\d+)$`)
-
-func wavesPodTime() *int64 {
-	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
-	found := wavesPodUsage.FindSubmatch(text)
-	if found == nil {
-		return nil
-	}
-	used, err := strconv.ParseInt(string(found[1]), 10, 64)
-	if err != nil {
-		return nil
-	}
-	used /= 1000
-	return &used
-}
-
-func wavesPodProcessors() float64 {
-	var quota, period float64
-	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
-	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
-		return quota / period
-	}
-	return float64(runtime.NumCPU())
 }

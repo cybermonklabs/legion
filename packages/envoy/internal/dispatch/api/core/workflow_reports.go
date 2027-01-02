@@ -49,21 +49,11 @@ var (
 	ErrReportSession = Errorf(apicode.RunReportForbidden, reportSessionRefusal)
 
 	ErrReportStale = Errorf(apicode.RunReportConflict, "the run or launch is not current")
-
-	ErrTakeCaller = Errorf(apicode.RunReportForbidden, "only a project's proven daemon, or the proven current architect of an issue for its own team, takes a task")
 )
 
 func (writer IssueWriter) provesReportSession() bool {
 	return writer.Credential != nil && !writer.Credential.Delegated && writer.Caller.Proven &&
 		CredentialProvesSession(writer.Caller) && writer.Credential.Session == writer.Caller.ID
-}
-
-// ProvenSession is the session that the writer's own credential proves, and empty where it proves none.
-func (writer IssueWriter) ProvenSession() string {
-	if !writer.provesReportSession() {
-		return ""
-	}
-	return writer.Caller.ID
 }
 
 type RunReportRead struct {

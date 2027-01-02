@@ -10,10 +10,6 @@
         }
       ]
     },
-    "authored_question": {
-      "description": "New authored wording when question carries the rendered text for older servers.",
-      "type": "string"
-    },
     "delete_count": {
       "description": "For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything.",
       "minimum": 0,
@@ -37,23 +33,11 @@
         "array"
       ]
     },
-    "pictures": {
-      "description": "Omit to keep the ask's pictures. Send images uploaded before the edit, each named by its artifact version reference, to make them the ask's pictures, in order, after its wording and its reference; an empty list removes them. A picture the wording already shows is not shown again. Without question, the wording is the current one without its pictures. For a block-backed ask, edit the document.",
-      "items": {
-        "$ref": "#/components/schemas/AskPictureInput"
-      },
-      "type": "array"
-    },
     "question": {
-      "description": "New wording. When authored_question is supplied, question carries the rendered text for older servers.",
       "type": [
         "null",
         "string"
       ]
-    },
-    "ref": {
-      "description": "Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document.",
-      "type": "string"
     },
     "urgency": {
       "type": [

@@ -98,7 +98,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
 			{name: "a message's urgency", takes: conversationkit.ValidMessageUrgencyForTest},
 			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
-				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false, false)
+				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
 				return err == nil
 			}},
 			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {

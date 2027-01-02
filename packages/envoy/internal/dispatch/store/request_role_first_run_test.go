@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ import (
 )
 
 const lastOfOpenRole = 20261229080524
+
+var createdTable = regexp.MustCompile(`(?i)create table (?:if not exists )?"?public"?\."?(\w+)`)
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy
@@ -57,7 +60,8 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
 // to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
-// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do.
+// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do. A
+// baseline makes no table of its own: the files it covers made them.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -70,16 +74,26 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
 		database := storeWithPool(t, isolatedDatabase(t, admin, template), calls.watch)
 		var others []int
+		var leftOut []string
 		for _, migration := range shippedMigrations(t) {
 			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.session_addressed_visible(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
+			}) || slices.ContainsFunc(leftOut, func(table string) bool {
+				return regexp.MustCompile(`"?public"?\."?` + table + `\b`).MatchString(migration.SQL)
 			})
-			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") {
+			switch {
+			case migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill"):
 				others = append(others, migration.Version)
+			case migration.Version >= openRoleMigration && migration.Baseline == nil:
+				for _, made := range createdTable.FindAllStringSubmatch(migration.SQL, -1) {
+					leftOut = append(leftOut, made[1])
+				}
 			}
 		}
 		agreements := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002}
 		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(agreements, version) })
+		claims := []int{20261229080705, 20261229080706}
+		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(claims, version) })
 		if _, err := database.MigrateVersions(t.Context(), nil, others); err != nil {
 			t.Fatal(err)
 		}
