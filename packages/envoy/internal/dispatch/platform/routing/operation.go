@@ -287,7 +287,7 @@ func servedPath(policy Policy, path string, version int) string {
 // not served at that version. An operation of Dispatch's own programs (OnlyInternal) has one address,
 // under InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
-	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) {
+	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) || version == 2 && facts.Policy.Versions == OnlyV1 {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma

@@ -250,8 +250,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
 	case facts.Huma.RequestBody != nil:
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
-	case facts.Body.Kind == BodyUpload:
-		return errors.New("its body is an upload, which Huma reads from a RawBody huma.MultipartFormFiles[T]: no operation takes that yet, so build it with the first that does")
 	}
 	for _, parameter := range slices.Concat(shape.path, shape.keys, shape.headers) {
 		typ := parameter.field.Type
