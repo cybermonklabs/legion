@@ -174,7 +174,9 @@ const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
 `;
 
 interface StandinHooks {
-  readonly register?: (body: Record<string, unknown>) => Response | Promise<Response>;
+  readonly register?: (
+    body: Record<string, unknown>
+  ) => Response | undefined | Promise<Response>;
   readonly onRoleClaim?: (sid: string) => void;
   readonly roleSetBusy?: () => boolean;
   readonly onNoticeInterest?: (sid: string) => void | Promise<void>;

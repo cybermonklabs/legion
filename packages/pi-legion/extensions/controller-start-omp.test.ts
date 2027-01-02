@@ -393,6 +393,40 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+test.skipIf(skip)(
+  "a person claims the controller with /legion-claim-controller after a refusal, and its legion tool reads the daemon's state",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    let refuse = true;
+    const session = await startController({
+      register: () =>
+        refuse
+          ? Response.json({ error: "invalid controller capability" }, { status: 403 })
+          : undefined,
+    });
+    await session.shows("the claim refusal's warning on screen", "the controller claim failed");
+    expect(session.turns).toHaveLength(0);
+
+    refuse = false;
+    const mentions = () => session.terminal.screen().split("/legion-claim-controller").length;
+    const before = mentions();
+    session.terminal.write("/legion-claim-controller");
+    await session.until("the claim command in the composer", () =>
+      mentions() > before ? true : undefined
+    );
+    session.terminal.write("\r");
+
+    const start = await session.nextTurn("the start turn's model request after the claim");
+    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
+    start.replyBlocks([{ type: "tool_use", name: "legion", input: { op: "read_state" } }]);
+    const next = await session.nextTurn("the model request after the legion call");
+    expect(conversation(next.request)).toMatch(/project \S+ boots \d+ started /);
+    next.reply("State read.");
+    await settledOn(session, "State read.");
+  },
+  COLD_PANE_GUARD_MS
+);
+
 async function firstBusyWait(session: ControllerSession): Promise<number> {
   const shown = await session.until(
     "a wait of the busy claim on screen",
