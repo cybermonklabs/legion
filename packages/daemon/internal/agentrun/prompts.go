@@ -251,6 +251,8 @@ const startPrompt = "A task of yours waits, and you have not started it. Run `di
 
 const openPrompt = "Your last turn ended and left a task of yours open. Then the program that runs you was started again."
 
+const callAsText = "Your last message holds a tool call written as text, so it did not run: make it a real tool call."
+
 func silentPrompt(task journal.Launch, jobs []journal.Held) string {
 	text := fmt.Sprintf("Your turn ended, and your task `%s` of %s is still open: there is no report of it, and no wait that you declared is open.\n\n"+
 		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch report`. "+
