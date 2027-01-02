@@ -529,18 +529,19 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 	for _, input := range []struct {
 		name    string
 		publish func(*testing.T, *envoybustest.Client)
+		counts  map[string]int64
 	}{
 		{"body that does not decode", func(t *testing.T, natsClient *envoybustest.Client) {
 			t.Helper()
 			body := windowReviewBody(7, 701, "alice", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z")
 			body["review"].(map[string]any)["id"] = "701"
 			publishWindowBody(t, natsClient, "pr.7.review", "pull_request_review", body)
-		}},
+		}, map[string]int64{"merge_window kept": 1, "review_notice gave_up": 1}},
 		{"review with no id", func(t *testing.T, natsClient *envoybustest.Client) {
 			t.Helper()
 			publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.review"),
 				`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`)
-		}},
+		}, map[string]int64{"merge_window kept": 1}},
 	} {
 		for _, row := range []struct {
 			name           string
@@ -570,7 +571,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 					t.Fatalf("%d gaps recorded after the malformed review, want one", gaps)
 				}
-				if got, want := intake.outcomes.counts(), map[string]int64{"merge_window kept": 1}; !maps.Equal(got, want) {
+				if got, want := intake.outcomes.counts(), input.counts; !maps.Equal(got, want) {
 					t.Errorf("the counts of what was not applied are %v, want %v", got, want)
 				}
 				if parks := messagesOf(logs(), windowParkedLine); len(parks) != 1 || parks[0]["level"] != "ERROR" || parks[0]["part"] != string(partMergeWindow) ||

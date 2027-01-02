@@ -230,7 +230,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			{name: "a merge group of the cancel's repository with the window off", subject: group.Topic, want: "merge_group acme/widgets"},
 			{name: "a merge group of the window's repository", subject: group.Topic, window: []string{"acme/widgets"}, want: "merge_group acme/widgets"},
 			{name: "a merge group of a repository neither list names", subject: contracts.GithubSubject("acme", "gadgets", "merge_group")},
-			{name: "a review of the cancel's repository", subject: contracts.GithubSubject("acme", "widgets", "pr.7.review")},
+			{name: "a review of the cancel's repository, which the review intake takes", subject: contracts.GithubSubject("acme", "widgets", "pr.7.review"), want: "pr acme/widgets#7"},
 		} {
 			cancels := cancelTestEntries
 			if row.window != nil {
