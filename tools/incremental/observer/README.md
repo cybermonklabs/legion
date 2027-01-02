@@ -167,7 +167,8 @@ one read it.
 
 A path that nobody lets the work get to is `not readable`. A file or a directory that is there and may not be read is another thing: a look
 at it says that it is there, and how large it is, and a program can rest on what it holds without reading it. Nobody here can say what that
-is, so the answer has its number, its size and the time of its last change, and where the tree is copied, the unit runs again. That it may
+is, so the answer has its number, its size and the time at which the kernel last noted a change of it, of its rights or of its owner
+(`ctime`, which no program can set back). Where the tree is copied, the unit runs again. That it may
 not be read is what the read came to, and not what its rights say, since a rule of the kernel beside them can refuse it too. A program
 that may be run and not read is a gap (`program`): nobody knows which interpreter or loader the kernel starts for it.
 
@@ -413,6 +414,15 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
   nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
   clock; and a file that has its old content again at the end, where the unit read it in between.
+- **Three answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
+  - `memory` is the smaller of the machine's memory and the limit of the group. The machine's memory changes and the group's limit, which
+    is smaller, stays the same: `sysinfo` and `/proc/meminfo` say something else then.
+  - `cpus` is how many processors the work may use. It may use others, and as many: `sched_getaffinity` says something else then.
+  - A device file is asked for by its kind, `character device` or `block device`. Another device of that kind comes in its place: a look at
+    it says another number then. Whoever reads from a device beside the known ones, such as `/dev/null`, has a gap.
+- **The rights and the owner of a file**, but whether its owner may run it. What the work may do there is a question of its own (`may`), and
+  that is the same while the kernel lets the work do the same. A look (`stat`) says more, and a program that rests on that is kept over a
+  `chmod` or a `chown`. Of a file or a directory that may not be read these two change the answer, since they change the time in it.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
 - **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where

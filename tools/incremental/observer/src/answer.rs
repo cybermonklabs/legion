@@ -1157,6 +1157,12 @@ pub(crate) mod tests {
         says("other bytes", &file);
         changes(&is_file, &|| write(&is_file, "bb").unwrap());
         says("more bytes", &file);
+        let looks = || stat(is_file.as_os_str().as_bytes(), true).unwrap();
+        let had = looks();
+        may(&is_file, 0o200);
+        let has = looks();
+        assert_eq!((had.st_size, had.st_mtime, had.st_mtime_nsec), (has.st_size, has.st_mtime, has.st_mtime_nsec));
+        says("other rights, and nobody may read it all the same", &file);
         write(&other, "bb").unwrap();
         may(&other, 0);
         rename(&other, &is_file).unwrap();
