@@ -141,7 +141,7 @@ function BarsUnderTabs({ contents }: { readonly contents: boolean }): ReactNode 
         </div>
       ) : null}
       <div className="min-w-0 flex-1 pt-3" data-testid="issue-loading-rows">
-        {contents ? <div className={`mb-2 h-7 ${CONTENTS_ABOVE}`} /> : null}
+        {contents ? <div className={CONTENTS_ABOVE} /> : null}
         {ROWS.map(([title, words]) => (
           <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
             <Skeleton className={title} />
