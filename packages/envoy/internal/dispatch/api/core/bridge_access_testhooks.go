@@ -66,6 +66,8 @@ var LiveRefusalForTest = LiveRefusal
 
 const LiveSocketCredentialExpiredReasonForTest = liveSocketCredentialExpiredReason
 
+const LiveSocketCheckUnansweredReasonForTest = liveSocketCheckUnansweredReason
+
 type LiveStreamFrameFieldsForTest struct {
 	Frame any
 	From  *LiveSubscriptionStream

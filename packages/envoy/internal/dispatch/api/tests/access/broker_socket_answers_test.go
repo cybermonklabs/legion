@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -166,7 +168,7 @@ func TestABrokerFreshUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 // its way closes for a reopen, as on any broker failure, and writes no frame: the check's answer
 // holds one second of an expiry two seconds after its send (the broker's valid_for), and the broker
 // holds it until the clock reaches that expiry, or a quarter second past it, still inside the
-// check's own deadline. The live socket closes 4001 and the document socket 4412, and the reopened
+// check's own deadline. The live socket closes 1013 and the document socket 4412, and the reopened
 // upgrade asks the broker afresh.
 //
 // Control: Verifier.live with no check of the answer's deadline keeps both sockets open on that
@@ -250,8 +252,8 @@ func TestABrokerEstablishedSocketReopensOnAnAnswerThatExpiredOnItsWay(t *testing
 						if code := peer.Connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
 							t.Fatalf("the document socket closed with %d, want %d for a reopen", code, contracts.DocumentAdmissionRevokedCloseCode)
 						}
-					} else if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
-						t.Fatalf("the live socket closed with %d after %d frames, want %d after 0 frames for a reopen", code, messages, contracts.LiveSocketMaxAgeClose)
+					} else if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
+						t.Fatalf("the live socket closed with %d after %d frames, want %d after 0 frames for a reopen", code, messages, gws.CloseTryAgainLater)
 					}
 					if got := spends.Load(); got != 1 {
 						t.Fatalf("the established socket spent its proof %d times, want only its upgrade's 1 spend", got)
@@ -353,8 +355,8 @@ func TestABrokerEstablishedSocketReconnectsOnAPrompt503(t *testing.T) {
 				if code := peer.Connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
 					t.Fatalf("the document socket closed with %d, want %d for a reconnect", code, contracts.DocumentAdmissionRevokedCloseCode)
 				}
-			} else if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
-				t.Fatalf("the live socket closed with %d after %d frames, want %d after 0 frames for a reconnect", code, messages, contracts.LiveSocketMaxAgeClose)
+			} else if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
+				t.Fatalf("the live socket closed with %d after %d frames, want %d after 0 frames for a reconnect", code, messages, gws.CloseTryAgainLater)
 			}
 			if got := spends.Load(); got != 1 {
 				t.Fatalf("the established socket spent its proof %d times, want only its upgrade's 1 spend", got)

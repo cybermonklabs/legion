@@ -101,7 +101,12 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 //
 // A broker-issued token's check that reaches its own deadline or cannot reach the broker closes
-// its socket for a reopen in the same way; the reopened upgrade asks the broker afresh.
+// its socket for a reopen too; the reopened upgrade asks the broker afresh.
+//
+// Where a check had no answer, the live socket closes with 1013 (core.ErrSocketCheckUnanswered) and not
+// with 4001: the page then waits a random time of up to two seconds, which grows while new sockets fail,
+// so a stall that leaves every check unanswered does not bring every page back at once. The document
+// socket closes as for an expired assertion.
 //
 // No check of a socket is armed before its upgrade has resolved its caller, a broker-issued
 // token's verification included: a check armed at the request's arrival would join the read the
@@ -153,10 +158,12 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			if ctx.Err() == nil {
 				end.Hold(err)
 			}
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, apiaccess.ErrCheckPastBound) ||
-				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			switch {
+			case errors.Is(err, identity.ErrCredentialExpired):
 				closeConnection(core.ErrCredentialExpired)
-			} else {
+			case errors.Is(err, apiaccess.ErrCheckPastBound), errors.Is(err, identity.ErrStaleAnswer), errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+				closeConnection(core.ErrSocketCheckUnanswered)
+			default:
 				closeConnection(nil)
 			}
 		}

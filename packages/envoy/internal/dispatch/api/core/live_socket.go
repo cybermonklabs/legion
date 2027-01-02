@@ -32,6 +32,7 @@ const (
 
 	liveSocketMaxAgeReason            = "max age"
 	liveSocketCredentialExpiredReason = "credential expired"
+	liveSocketCheckUnansweredReason   = "credential check unanswered"
 )
 
 type LiveSocket struct {
@@ -311,9 +312,12 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 }
 
 func (socket *LiveSocket) closeForCaller(ctx context.Context) {
-	if errors.Is(context.Cause(ctx), ErrCredentialExpired) {
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, ErrCredentialExpired):
 		socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-	} else {
+	case errors.Is(cause, ErrSocketCheckUnanswered):
+		socket.close(gws.CloseTryAgainLater, liveSocketCheckUnansweredReason)
+	default:
 		socket.close(gws.ClosePolicyViolation, "")
 	}
 }

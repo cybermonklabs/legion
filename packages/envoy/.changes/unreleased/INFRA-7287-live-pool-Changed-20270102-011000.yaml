@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An open page keeps its live data while requests hold every other database connection of a Dispatch server. What a live socket shows, the check of each open socket's credential, the relay of events and the passes behind the live views read on a pool of 8 connections of their own, where no request reads, in each process whose roles include `api` or `rooms`.
+  Those 8 come out of the shared pool, so a process opens no more connections than before: at the default `DISPATCH_POOL_SIZE_SHARED` of 48 the shared pool has 40 connections, 34 in a process of every role, and still 42 in one of `worker` alone.
+  Before you deploy, check two settings. The least `DISPATCH_POOL_SIZE_SHARED` is now 13 where the roles include `api` or `rooms`, 19 where they also include `worker`, and still 11 for `worker` alone. At the default pool size a process takes at most 7 meaning slots (`DISPATCH_MEANING_SLOTS`, `meaningSlots`), and 6 where its roles include `worker`. The server refuses to start past either limit, and `envoy-infra`'s `gcp:Dispatch` refuses a `poolSizes.shared` or `meaningSlots` past it. To keep the shared pool of requests at its present size, raise a set `DISPATCH_POOL_SIZE_SHARED` by 8 and count those 8 connections in the database's budget.
+  A live socket whose credential check gets no answer, from the database or from the broker, now closes with 1013 and the reason `credential check unanswered`, and no longer with 4001. The page then waits a random time of up to two seconds before it opens the next one, so a slow moment does not bring every page back at once.
+  On `/metrics` the new pool is `pool="live"`. The line `dispatch: event horizon lag behind the head` has `horizon=live` for what open pages wait for, and `horizon=events` for what requests wait for.
+time: 2027-01-02T01:10:00Z
+custom:
+  Issue: INFRA-7287

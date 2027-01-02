@@ -2344,6 +2344,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The renewal of a login is the exception, since an issuer may take a refresh token only once.
   The setting of the shared pool's size counts this pool, so it adds no connection to a process.
 
+- A socket whose check gets no answer closes with 1013, after which the page waits a random time before it opens the next one, and never with 4001, on which it opens the next one at once: a server that cannot answer a check could not answer every page's new socket either.
+
 - The safe horizon that requests read and the one that live pages read are two (`Horizon`, `LiveHorizon`), each on a pool of its own, because a reader waits for the observation that is under way, and that one waits for a connection of whoever began it.
   The live event readers and the relay share the live one, and both horizons share one set of observation marks, so the readers of each can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
