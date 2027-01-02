@@ -1758,10 +1758,34 @@ It names a kind and not a graph, because a graph's name holds its project's key 
 The log line `dispatch: recorded meaning vector graphs missed shared buffers since the last reading` names the graphs.
 The prewarm's read seconds are the time that its sessions waited for reads, so a read that ended before its session asked for it adds almost none.
 With the database's `track_io_timing` off, they stay at 0.
-Before PostgreSQL 18, which first reports the reads of one backend, a prewarm pass adds no read seconds and no `probe` bytes, although it reads the rows.
+Before PostgreSQL 18, which first reports the reads of one backend, a prewarm pass adds no read seconds.
 
-The prewarm reads a partition's rows in many short transactions, because a vacuum keeps every row version that an open snapshot may still read.
-It counts a column of each table it joins (`rowsCounted`), so that PostgreSQL drops no join as unused and leaves its rows unread.
+### The pages of a search by meaning stay in memory
+
+A search by meaning over all projects reads about 5,200 pages of `meaning_vectors`, about 2,700 of them full vectors.
+The prewarm above reads a graph once, until the database restarts or the graph's file changes, and it reads no full vector.
+On 2 January 2027 nobody searched in production after it, and 49 minutes later the pages had left memory: a search then took about 3.0 s.
+
+So one `worker` process reads all these pages again in every 15 minutes (`keepMeaningPages`): the keys of the tables that hold the items, then the graphs, rows and keys of `meaning_vectors`, then the full vectors, the small relations first.
+`DISPATCH_MEANING_PREWARM_SCOPE=graphs` leaves the full vectors out.
+It reads them with the mode `read` of `pg_prewarm`, into the memory of the machine, and not into shared buffers.
+
+It reads every page each time, because no statistic of PostgreSQL tells a page in the machine's memory from one on the disk: `pg_statio_all_indexes` counts both as read.
+A page that is in the machine's memory is not read from the disk again: a second read of 2.0 GB took 0.5 s and no byte from the disk, where the first took 17 s.
+A page that only shared buffers hold can cost a read from the disk, because this mode passes them by.
+The load reads at most 80 MB in a second (`meaningPagesWarmRate`), from memory too, so 46 GB take about 10 minutes.
+
+All pages of one load together stay within `DISPATCH_MEANING_PAGES_WARM_BYTES`, or within `effective_cache_size` where that is not set.
+The full vectors come last, so a limit that is too small for everything leaves the vectors of the largest projects out.
+Where the machine has less room than the limit, the pages push each other out, and each load reads them from the disk again: once in 15 minutes, and no more than the limit.
+Then set a smaller limit.
+
+The load writes no `meaning_vectors_residency`, so a graph stays recorded and searches walk it meanwhile.
+It begins only when every graph is recorded, so after a start of the database the graphs have the disk first, and searches by meaning stay slow until the load has ended, about 10 minutes later.
+It reads 16 MB in each statement and holds no lock between two of them, so a migration or the drop of an index waits for one statement at most.
+
+At its end it logs `dispatch: read the pages of meaning_vectors into the memory of the database's machine`, with `bytes`, `seconds`, `complete` and `left_out`, as the pass over the pages of a phrase does.
+`read_seconds` is how long it waited for the reads: some seconds for 46 GB say that the pages were in memory, and minutes say that they came from the disk.
 
 ### How a search reads the vectors
 

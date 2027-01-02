@@ -161,6 +161,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
+	{name: "meaning-pages-warm", otherTest: "TestALoadOfTheMeaningPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 }
@@ -517,7 +518,7 @@ var workerAloneWork = []workerAloneRow{
 	}},
 	{job: jobMeaningVectorPrewarm, unitTests: []string{
 		"TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff",
-		"TestAPrewarmReadsTheRowsAWalkReads",
+		"TestARecordedGraphIsReadIntoMemoryAgain",
 	}},
 	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (

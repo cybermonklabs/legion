@@ -267,13 +267,6 @@ func RecordMeaningVectorResidency(ctx context.Context, q Queryer, index MeaningV
 	return recorded, nil
 }
 
-// SetMeaningVectorPassApplicationName names the transaction tx as one of the prewarm pass's own
-// (MeaningVectorPassApplicationName, in the maintenance identity registry), until it ends.
-func SetMeaningVectorPassApplicationName(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, MeaningVectorPassApplicationName)
-	return err
-}
-
 // ErrMeaningVectorPrewarmUnavailable is a database where pg_prewarm is not installed and this
 // login may not install it, so no meaning vector graph can be prewarmed.
 var ErrMeaningVectorPrewarmUnavailable = errors.New("pg_prewarm is not installed and this login may not create it")
@@ -324,9 +317,8 @@ var meaningPrewarmOwnerTables = []string{
 
 // ReadMeaningVectorPrewarmSet answers, read on q, what a prewarm reads beside the graphs of the
 // partitions whose OIDs it names: the owner tables' primary keys and the artifacts' text key, and
-// each partition's heap and btrees, its primary key among them, with, where rerank, its TOAST
-// relation and that relation's index, which the rerank and the exact reads detoast.
-func ReadMeaningVectorPrewarmSet(ctx context.Context, q Queryer, partitions []uint32, rerank bool) (MeaningVectorPrewarmSet, error) {
+// each partition's heap and btrees, its primary key among them.
+func ReadMeaningVectorPrewarmSet(ctx context.Context, q Queryer, partitions []uint32) (MeaningVectorPrewarmSet, error) {
 	var set MeaningVectorPrewarmSet
 	scan := func(rows pgx.Rows, each func(partition int64, relation MeaningPrewarmRelation)) error {
 		var partition, oid, filenode, blocks int64
@@ -364,13 +356,9 @@ func ReadMeaningVectorPrewarmSet(ctx context.Context, q Queryer, partitions []ui
 		      join pg_class x on x.oid = i.indexrelid
 		      join pg_am am on am.oid = x.relam and am.amname = 'btree'
 		     where i.indrelid = c.oid
-		    union all
-		    select c.reltoastrelid, 3, '' where $2 and c.reltoastrelid <> 0
-		    union all
-		    select t.indexrelid, 4, '' from pg_index t where $2 and c.reltoastrelid <> 0 and t.indrelid = c.reltoastrelid
 		  ) r(oid, step, name)
 		 where c.oid::bigint = any($1::bigint[])
-		 order by sum(pg_relation_size(r.oid)) over (partition by c.oid), 1, r.step, r.name`, oids, rerank)
+		 order by sum(pg_relation_size(r.oid)) over (partition by c.oid), 1, r.step, r.name`, oids)
 	if err == nil {
 		err = scan(rows, func(partition int64, relation MeaningPrewarmRelation) {
 			if n := len(set.Partitions); n == 0 || set.Partitions[n-1].OID != uint32(partition) {

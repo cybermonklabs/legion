@@ -1036,9 +1036,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // here - a leased loop, or another hold - takes a connection of its own in this count. They
 // cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
 // compaction, and the shared pool's sharedPoolSize connections are what every request reads
-// through. The pass over the search pages (search.RunSearchPagesWarm) is the exception: one process
-// of all holds its lease search-pages-warm on a connection of the shared pool, for the minutes that
-// it reads, once after each start of the database. The document compaction holds only its lease here: each document it compacts reads and
+// through. Two loads of pages are the exception: one process of all holds the lease search-pages-warm
+// (search.RunSearchPagesWarm) on a connection of the shared pool, for the minutes that it reads, once
+// after each start of the database, and one the lease meaning-pages-warm (searchkit.keepMeaningPages),
+// once in every 15 minutes. The document compaction holds only its lease here: each document it compacts reads and
 // writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer

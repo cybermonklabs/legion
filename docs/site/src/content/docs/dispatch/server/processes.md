@@ -107,6 +107,12 @@ What several processes share, and what each keeps of its own:
   A process that stops before its pass has ended records nothing, and the next one begins again.
   A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
+- One `worker` process with an embedder reads the pages of `meaning_vectors` into the memory of the database's machine in every 15 minutes, as part of the job `meaning vector prewarm`, under the lease `meaning-pages-warm`.
+  It holds one connection of the shared pool while it reads, about 10 minutes for 46 GB.
+  `duty_passes` records the load by its 15 minutes, so no other process repeats it.
+  A process that stops before its load has ended records nothing, and the next one begins again.
+  A load in which a read fails is recorded, and the next one comes 15 minutes later.
+
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
   A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.

@@ -12,29 +12,24 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// MeaningPrewarmScope is what the prewarm reads into shared buffers for each graph before it
-// records the graph warm (DISPATCH_MEANING_PREWARM_SCOPE).
+// MeaningPrewarmScope is which pages keepMeaningPages keeps in the memory of the database's machine
+// (DISPATCH_MEANING_PREWARM_SCOPE).
 type MeaningPrewarmScope int
 
 const (
-	// MeaningPrewarmGraphs reads the graphs, each partition's heap and btrees, its primary key
-	// among them, and the owner tables' keys a walk probes (store.ReadMeaningVectorPrewarmSet).
-	// The owner rows those probes reach and the vectors' TOAST are read on demand.
+	// MeaningPrewarmGraphs is the graphs, rows and keys of meaning_vectors and the owner tables' keys
+	// a walk probes. The full vectors are read on demand.
 	MeaningPrewarmGraphs MeaningPrewarmScope = iota
-	// MeaningPrewarmRerank reads everything a search reads: also each partition's TOAST relation
-	// and its index, which the rerank and the exact reads detoast, and the owner rows a walk probes
-	// (meaningVectorRowsSQL). It serves a database whose cache holds them all.
+	// MeaningPrewarmRerank is also each partition's TOAST relation and its index: the full vectors,
+	// which the rerank and the exact reads detoast.
 	MeaningPrewarmRerank
 )
 
@@ -46,19 +41,22 @@ func (s MeaningPrewarmScope) String() string {
 	return "graphs"
 }
 
-// MeaningVectorPrewarm is what the prewarm reads (Scope) and how many sessions of each worker
-// process read it at once, each on a connection of its own (DISPATCH_MEANING_PREWARM_SESSIONS).
+// MeaningVectorPrewarm is which pages stay in memory (Scope), within how many bytes
+// (Room, DISPATCH_MEANING_PAGES_WARM_BYTES; 0 is effective_cache_size), and how many sessions of each
+// worker process read the graphs that are not recorded warm at once, each on a connection of its own
+// (DISPATCH_MEANING_PREWARM_SESSIONS).
 type MeaningVectorPrewarm struct {
 	Scope    MeaningPrewarmScope
 	Sessions int
+	Room     int64
 }
 
-// DefaultMeaningVectorPrewarm is the prewarm of a deployment that sets neither setting: one session
-// in each worker process. The sessions of all worker processes together should read within a
-// quarter of the disk's read IOPS and a quarter of its read throughput. On an 864 GB PD-SSD a
-// session reads about 92 MB/s and a quarter of the throughput is about 172 MB/s, so one worker
-// process stays within it and two do not.
-var DefaultMeaningVectorPrewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmGraphs, Sessions: 1}
+// DefaultMeaningVectorPrewarm is the prewarm of a deployment that sets none of the three. The sessions
+// of all worker processes and the one load of the pages (meaningPagesWarmRate) together should read
+// within a quarter of the disk's read IOPS and a quarter of its read throughput. On an 864 GB PD-SSD a
+// session reads about 92 MB/s and a quarter of the throughput is about 172 MB/s, so one session and the
+// load stay within it.
+var DefaultMeaningVectorPrewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmRerank, Sessions: 1}
 
 // MeaningVectorResidency prewarms the graphs of meaning_vectors' partitions into the database's
 // shared buffers, with what a walk of each reads beside it, and records each graph warm in
@@ -91,7 +89,6 @@ const (
 	meaningVectorPrewarmEvery = time.Minute
 	meaningVectorPrewarmBound = 10 * time.Minute
 	meaningVectorPrewarmRange = 2048
-	meaningVectorRowsBatch    = 2000
 )
 
 const (
@@ -112,7 +109,8 @@ const (
 
 // RunMeaningVectorPrewarm reads, every meaningVectorPrewarmEvery, whether the meaning_vectors fill
 // is done, and once it is, runs a pass of residency under meaningVectorPrewarmBound, with prewarm's
-// scope and sessions, and another every meaningVectorPrewarmEvery after it, until ctx ends. It runs
+// sessions, and another every meaningVectorPrewarmEvery after it, until ctx ends. Beside them, from the
+// end of the first pass, it keeps the pages of prewarm's scope in memory (keepMeaningPages). It runs
 // whatever DISPATCH_MEANING_VECTOR_ARMS says, so a deployment's graphs are recorded warm before it
 // turns the arms on.
 func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residency *MeaningVectorResidency, prewarm MeaningVectorPrewarm) {
@@ -130,8 +128,13 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 			return
 		}
 	}
-	for ctx.Err() == nil {
+	var keeping duty.Work
+	defer keeping.Wait()
+	for first := true; ctx.Err() == nil; first = false {
 		residency.Prewarm(ctx, database, meaningVectorPrewarmBound)
+		if first {
+			keeping.Go(func() { keepMeaningPages(ctx, c, database, prewarm) })
+		}
 		if c.Sleep(ctx, meaningVectorPrewarmEvery) != nil {
 			return
 		}
@@ -142,13 +145,14 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 // a time.
 //
 // A pass reads the graphs the catalog names valid, ready and live (store.ReadMeaningVectorIndexes)
-// that the database does not record warm, and for each one the set its scope names: every
-// non-graph relation and the rows first, for every partition of such a graph, and then the graphs
-// themselves, smallest first, so the graphs are the last pages read and stay in shared buffers
-// wherever the set fits. Its sessions take block ranges of the relations and batches of the rows
-// from one queue. It keeps its place in each relation and in each partition's rows across passes,
-// under the epoch of the server's current start, so a set larger than one pass is read over several
-// rather than started over. It records a graph as soon as its whole set has been read in this epoch,
+// that the database does not record warm, and for each one its set (store.ReadMeaningVectorPrewarmSet),
+// whatever the scope, because a search leaves a large slice of documents or comments out until its
+// graph is recorded: every non-graph relation first, for every partition of such a graph, and then the
+// graphs themselves, smallest first, so the graphs are the last pages read and stay in shared buffers
+// wherever the set fits. Its sessions take block ranges of the relations from one queue. It keeps its
+// place in each relation across passes, under the epoch of the server's current start, so a set larger
+// than one pass is read over several rather than started over. It records a graph as soon as its whole
+// set has been read in this epoch,
 // and reads a recorded graph again only once its file changes, as after a rebuild. Each session
 // logs one line at the end of the pass, also where it read nothing.
 func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.Store, bound time.Duration) {
@@ -159,9 +163,6 @@ type meaningSessionRead struct {
 	session          int
 	blocks           int64
 	sequential       time.Duration
-	probeBytes       int64
-	probe            time.Duration
-	windows          int64
 	readBytes        int64
 	readTime         time.Duration
 	recorded         int
@@ -173,13 +174,12 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 	defer cancel()
 	r.passes++
 	scope := [2]string{"scope", r.prewarm.Scope.String()}
-	sequential, probe := [2]string{"read", "sequential"}, [2]string{"read", "probe"}
+	sequential := [2]string{"read", "sequential"}
 	reads := make([]meaningSessionRead, r.prewarm.Sessions)
 	for session := range reads {
 		reads[session].session = session
 		label := [2]string{"session", strconv.Itoa(session)}
 		r.prewarmBytes.Declare(label, scope, sequential)
-		r.prewarmBytes.Declare(label, scope, probe)
 		r.prewarmReadSeconds.Declare(label, scope)
 		r.prewarmPasses.Declare(label, scope)
 	}
@@ -188,14 +188,12 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 		for _, read := range reads {
 			session := [2]string{"session", strconv.Itoa(read.session)}
 			r.prewarmBytes.Add(read.blocks*8192, session, scope, sequential)
-			r.prewarmBytes.Add(read.probeBytes, session, scope, probe)
 			if read.readsUnavailable == nil {
 				r.prewarmReadSeconds.Add(int64(read.readTime), session, scope)
 			}
 			r.prewarmPasses.Inc(session, scope)
 			attrs := []any{"pass", r.passes, "session", read.session, "scope", scope[1],
 				"sequential_bytes", read.blocks * 8192, "sequential_seconds", read.sequential.Seconds(),
-				"probe_bytes", read.probeBytes, "probe_seconds", read.probe.Seconds(),
 				"graphs_recorded", read.recorded, "graphs_left", left}
 			if read.readsUnavailable != nil {
 				attrs = append(attrs, "read_error", read.readsUnavailable.Error())
@@ -213,7 +211,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 		return reads
 	}
 	if epoch != r.place.epoch {
-		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
+		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}}
 	}
 	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool)
 	if err != nil {
@@ -272,7 +270,6 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 type meaningPrewarmPlace struct {
 	epoch     string
 	relations map[uint32]meaningRelationPlace
-	rows      map[meaningRowsKey]meaningRowsPlace
 }
 
 type meaningRelationPlace struct {
@@ -281,26 +278,13 @@ type meaningRelationPlace struct {
 	done     bool
 }
 
-type meaningRowsKey struct{ project, kind string }
-
-type meaningRowsPlace struct {
-	last string
-	done bool
-}
-
 type meaningPrewarmPass struct {
 	mu     sync.Mutex
-	scope  MeaningPrewarmScope
 	epoch  string
 	budget int64
-	queue  []meaningPrewarmWork
+	queue  []*meaningRelationWork
 	at     int
 	graphs []*meaningGraphWork
-}
-
-type meaningPrewarmWork struct {
-	relation *meaningRelationWork
-	rows     *meaningRowsWork
 }
 
 type meaningRelationWork struct {
@@ -319,23 +303,14 @@ func (w *meaningRelationWork) next() int64 {
 	return next
 }
 
-type meaningRowsWork struct {
-	key  meaningRowsKey
-	arm  *meaningVectorArmKind
-	last string
-	busy bool
-	done bool
-}
-
 type meaningGraphWork struct {
 	index             store.MeaningVectorIndex
 	relations         []*meaningRelationWork
-	rows              *meaningRowsWork
 	claimed, recorded bool
 }
 
 func (r *MeaningVectorResidency) plan(ctx context.Context, database *store.Store, indexes []store.MeaningVectorIndex, epoch string) (*meaningPrewarmPass, error) {
-	pass := &meaningPrewarmPass{scope: r.prewarm.Scope, epoch: epoch, budget: math.MaxInt64}
+	pass := &meaningPrewarmPass{epoch: epoch, budget: math.MaxInt64}
 	if r.passBudget > 0 {
 		pass.budget = r.passBudget
 	}
@@ -350,7 +325,7 @@ func (r *MeaningVectorResidency) plan(ctx context.Context, database *store.Store
 	if len(cold) == 0 {
 		return pass, nil
 	}
-	set, err := store.ReadMeaningVectorPrewarmSet(ctx, database.Pool, slices.Collect(maps.Keys(partitions)), r.prewarm.Scope == MeaningPrewarmRerank)
+	set, err := store.ReadMeaningVectorPrewarmSet(ctx, database.Pool, slices.Collect(maps.Keys(partitions)))
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +343,7 @@ func (r *MeaningVectorResidency) plan(ctx context.Context, database *store.Store
 		}
 		relations[of.OID] = work
 		if work.handed < work.Blocks {
-			pass.queue = append(pass.queue, meaningPrewarmWork{relation: work})
+			pass.queue = append(pass.queue, work)
 		}
 		return work
 	}
@@ -382,96 +357,39 @@ func (r *MeaningVectorResidency) plan(ctx context.Context, database *store.Store
 			byPartition[partition.OID] = append(byPartition[partition.OID], relation(of))
 		}
 	}
-	rows := map[meaningRowsKey]*meaningRowsWork{}
-	if r.prewarm.Scope == MeaningPrewarmRerank {
-		for _, index := range cold {
-			arm := meaningVectorFormArmOf(index.Kind)
-			if arm == nil {
-				continue
-			}
-			key := meaningRowsKey{project: index.Project, kind: arm.kind}
-			if _, ok := rows[key]; ok {
-				continue
-			}
-			place := r.place.rows[key]
-			work := &meaningRowsWork{key: key, arm: arm, last: place.last, done: place.done}
-			rows[key] = work
-			if !work.done {
-				pass.queue = append(pass.queue, meaningPrewarmWork{rows: work})
-			}
-		}
-	}
 	for _, index := range cold {
 		graph := &meaningGraphWork{index: index, relations: slices.Concat(owners, byPartition[index.Graph.PartitionOID])}
 		graph.relations = append(graph.relations, relation(store.MeaningPrewarmRelation{
 			OID: index.Graph.OID, Filenode: index.Graph.Filenode, Blocks: index.Blocks, Name: index.Index}))
-		if arm := meaningVectorFormArmOf(index.Kind); arm != nil {
-			graph.rows = rows[meaningRowsKey{project: index.Project, kind: arm.kind}]
-		}
 		pass.graphs = append(pass.graphs, graph)
 	}
 	return pass, nil
 }
 
-func meaningVectorFormArmOf(key string) *meaningVectorArmKind {
-	kind, ok := store.MeaningGraphKindOf(key)
-	if !ok {
-		return nil
-	}
-	for _, arm := range meaningVectorFormArms {
-		if arm.kind == kind.VectorKind {
-			return arm
-		}
-	}
-	return nil
-}
-
 func (r *MeaningVectorResidency) keep(pass *meaningPrewarmPass) {
 	pass.mu.Lock()
 	defer pass.mu.Unlock()
-	for _, item := range pass.queue {
-		switch {
-		case item.relation != nil:
-			work := item.relation
-			r.place.relations[work.OID] = meaningRelationPlace{filenode: work.Filenode, next: work.next(), done: work.done()}
-		case item.rows != nil:
-			r.place.rows[item.rows.key] = meaningRowsPlace{last: item.rows.last, done: item.rows.done}
-		}
+	for _, work := range pass.queue {
+		r.place.relations[work.OID] = meaningRelationPlace{filenode: work.Filenode, next: work.next(), done: work.done()}
 	}
 }
 
-func (p *meaningPrewarmPass) take() (work meaningPrewarmWork, first, last int64, ok bool) {
+func (p *meaningPrewarmPass) take() (relation *meaningRelationWork, first, last int64, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i := p.at; i < len(p.queue) && p.budget > 0; i++ {
-		item := p.queue[i]
-		switch {
-		case item.relation != nil:
-			relation := item.relation
-			if relation.handed >= relation.Blocks {
-				if i == p.at {
-					p.at++
-				}
-				continue
-			}
-			n := min(int64(meaningVectorPrewarmRange), relation.Blocks-relation.handed, p.budget)
-			first = relation.handed
-			relation.open[first] = true
-			relation.handed += n
-			p.budget -= n
-			return item, first, first + n - 1, true
-		case item.rows.done:
-			if i == p.at {
-				p.at++
-			}
-		case !item.rows.busy:
-			item.rows.busy = true
-			n := min(int64(meaningVectorRowsBatch), p.budget)
-			p.budget -= n
-			return item, 0, n, true
+	for ; p.at < len(p.queue) && p.budget > 0; p.at++ {
+		relation := p.queue[p.at]
+		if relation.handed >= relation.Blocks {
+			continue
 		}
+		n := min(int64(meaningVectorPrewarmRange), relation.Blocks-relation.handed, p.budget)
+		first = relation.handed
+		relation.open[first] = true
+		relation.handed += n
+		p.budget -= n
+		return relation, first, first + n - 1, true
 	}
-	return meaningPrewarmWork{}, 0, 0, false
+	return nil, 0, 0, false
 }
 
 func (p *meaningPrewarmPass) read(relation *meaningRelationWork, first, last, read int64, failed bool) {
@@ -487,28 +405,12 @@ func (p *meaningPrewarmPass) read(relation *meaningRelationWork, first, last, re
 	}
 }
 
-func (p *meaningPrewarmPass) readRows(rows *meaningRowsWork, limit, read int64, next string, failed bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	rows.busy = false
-	if failed {
-		return
-	}
-	p.budget += limit - read
-	if read < limit {
-		rows.done = true
-	}
-	if read > 0 {
-		rows.last = next
-	}
-}
-
 func (p *meaningPrewarmPass) ready() []*meaningGraphWork {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var ready []*meaningGraphWork
 	for _, graph := range p.graphs {
-		if graph.claimed || graph.rows != nil && !graph.rows.done {
+		if graph.claimed {
 			continue
 		}
 		if slices.ContainsFunc(graph.relations, func(relation *meaningRelationWork) bool { return !relation.done() }) {
@@ -543,14 +445,13 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 		read.readBytes, read.readTime = bytes-startBytes, spent-startTime
 	}()
 	for ctx.Err() == nil {
-		work, first, last, ok := p.take()
+		relation, first, last, ok := p.take()
 		if !ok {
 			break
 		}
 		if conn == nil {
 			acquired, err := database.Pool.Acquire(ctx)
 			if err != nil {
-				p.drop(work)
 				if ctx.Err() == nil {
 					slog.Warn(meaningVectorPrewarmFailedLine, "error", err)
 				}
@@ -561,33 +462,16 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 				read.readsUnavailable = err
 			}
 		}
-		if work.relation != nil {
-			began := time.Now()
-			blocks, err := store.PrewarmMeaningVectorBlocks(ctx, conn, work.relation.OID, first, last)
-			read.sequential += time.Since(began)
-			read.blocks += blocks
-			p.read(work.relation, first, last, blocks, err != nil)
-			if err != nil {
-				if ctx.Err() == nil {
-					slog.Warn(meaningVectorPrewarmFailedLine, "relation", work.relation.Name, "error", err)
-				}
-				break
+		began := time.Now()
+		blocks, err := store.PrewarmMeaningVectorBlocks(ctx, conn, relation.OID, first, last)
+		read.sequential += time.Since(began)
+		read.blocks += blocks
+		p.read(relation, first, last, blocks, err != nil)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn(meaningVectorPrewarmFailedLine, "relation", relation.Name, "error", err)
 			}
-		} else {
-			rows, err := prewarmMeaningVectorRowsBatch(ctx, conn, work.rows.key.project, work.rows.arm, work.rows.last, last)
-			read.windows += rows.windows
-			read.probeBytes += rows.bytes
-			read.probe += rows.took
-			if rows.readsUnavailable != nil {
-				read.readsUnavailable = rows.readsUnavailable
-			}
-			p.readRows(work.rows, last, rows.windows, rows.last, err != nil)
-			if err != nil {
-				if ctx.Err() == nil {
-					slog.Warn(meaningVectorPrewarmFailedLine, "project", work.rows.key.project, "kind", work.rows.key.kind, "error", err)
-				}
-				break
-			}
+			break
 		}
 		for _, graph := range p.ready() {
 			if p.record(ctx, conn, graph) {
@@ -596,14 +480,6 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 		}
 	}
 	return read
-}
-
-func (p *meaningPrewarmPass) drop(work meaningPrewarmWork) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if work.rows != nil {
-		work.rows.busy = false
-	}
 }
 
 func (p *meaningPrewarmPass) record(ctx context.Context, q store.Queryer, graph *meaningGraphWork) bool {
@@ -618,52 +494,6 @@ func (p *meaningPrewarmPass) record(ctx context.Context, q store.Queryer, graph 
 	}
 	graph.recorded = recorded
 	return recorded
-}
-
-type meaningRowsRead struct {
-	windows          int64
-	last             string
-	bytes            int64
-	took             time.Duration
-	readsUnavailable error
-}
-
-func prewarmMeaningVectorRowsBatch(ctx context.Context, conn *pgxpool.Conn, project string, arm *meaningVectorArmKind, last string, limit int64) (meaningRowsRead, error) {
-	read := meaningRowsRead{last: last}
-	var before int64
-	before, _, read.readsUnavailable = store.ReadMeaningVectorPrewarmReads(ctx, conn)
-	began := time.Now()
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := store.SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
-			return err
-		}
-		for _, setting := range []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local statement_timeout = '60s'"} {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				return err
-			}
-		}
-		var joined int64
-		var next *string
-		if err := tx.QueryRow(ctx, meaningVectorRowsSQL(arm), project, refs.VisibilityArg(model.Actor{}), last, limit).Scan(&read.windows, &next, &joined); err != nil {
-			return err
-		}
-		if next != nil {
-			read.last = *next
-		}
-		return nil
-	})
-	read.took = time.Since(began)
-	if err != nil {
-		return read, err
-	}
-	after, _, err := store.ReadMeaningVectorPrewarmReads(ctx, conn)
-	if err != nil {
-		read.readsUnavailable = err
-	}
-	if read.readsUnavailable == nil {
-		read.bytes = after - before
-	}
-	return read, nil
 }
 
 func (r *MeaningVectorResidency) checkMisses(ctx context.Context, database *store.Store, indexes []store.MeaningVectorIndex, pass *meaningPrewarmPass) {
@@ -715,7 +545,7 @@ func (r *MeaningVectorResidency) checkMisses(ctx context.Context, database *stor
 // RegisterMeaningGraphMisses registers the graph-miss gauge and the prewarm's per-session counters.
 func RegisterMeaningGraphMisses(registry *metrics.Registry, residency *MeaningVectorResidency) {
 	residency.prewarmBytes = registry.NewCounter(meaningPrewarmBytesMetric,
-		"Bytes read by meaning prewarm sessions, by session ordinal, scope and sequential or probe read")
+		"Bytes read by meaning prewarm sessions, by session ordinal and scope")
 	residency.prewarmReadSeconds = registry.NewDurationCounter(meaningPrewarmReadSecondsMetric,
 		"Backend I/O read seconds of meaning prewarm sessions, by session ordinal and scope")
 	residency.prewarmPasses = registry.NewCounter(meaningPrewarmPassesMetric,

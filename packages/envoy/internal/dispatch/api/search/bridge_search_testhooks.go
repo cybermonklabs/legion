@@ -76,7 +76,7 @@ const (
 
 var (
 	LoadSearchPagesForTest      = loadSearchPages
-	SearchPagesWarmLimitForTest = searchPagesWarmLimit
+	SearchPagesWarmLimitForTest = searchkit.PageLoadLimit
 )
 
 func WarmSearchPagesForTest(ctx context.Context, c clock.Clock, database *store.Store, started time.Time) (done bool, blocks int64, err error) {

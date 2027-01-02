@@ -249,6 +249,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_MEANING_PAGES_WARM_BYTES":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_PREWARM_SCOPE":             {"invalid-secret", nil},
 	"DISPATCH_MEANING_PREWARM_SESSIONS":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":        {"invalid-secret", nil},

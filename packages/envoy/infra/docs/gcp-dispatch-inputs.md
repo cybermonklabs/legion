@@ -1669,7 +1669,7 @@ only when given: with none given, nothing renders and existing pods stay unchang
 | --- | --- | --- | --- |
 | `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
 | `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the system pool of the app that runs `api`, which is its shared pool less the 4 connections of the request pool: by default 8, or 7 where that app also runs `worker`. |
-| `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
+| `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `rerank` | `graphs` or `rerank`. |
 | `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
 | `meaningGraphBuildMemory` | `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` | `1GB` | A whole number and `kB`, `MB`, `GB` or `TB`, such as `44GB`: at least `64MB`, at most `2147483647kB`, and at most `44GB` when `meaningGraphBuildWorkers` is above 0. |
 | `meaningGraphBuildCpus` | `DISPATCH_MEANING_GRAPH_BUILD_CPUS` | `1` | An integer of at least 1 plus `meaningGraphBuildWorkers`. |

@@ -22,10 +22,6 @@ var (
 			return searchRowFilters("i.status", "a.created_by", "ds.created_at", window)
 		},
 		projection: searchMeaningDocumentProjection,
-		rowsJoins: `
-          left join lateral (select s.search from search_items s where s.kind = 'document' and s.id = a.id::text limit 1) s on true
-          left join lateral (select x.slug from artifacts x where x.id::text = a.id::text limit 1) x on true`,
-		rowsCounted: `count(e.covers) + count(i.updated_at) + count(p.key) + count(ds.created_at) + count(s.search) + count(x.slug)`,
 		itemLive: `
     join lateral (select 1 from artifacts la
                    where la.id = ` + store.CanonicalUUID("s.id") + `
@@ -44,9 +40,6 @@ var (
 			return searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 		},
 		projection: searchMeaningCommentJoinedProjection + ",\n",
-		rowsJoins: `
-          left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true`,
-		rowsCounted: `count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)`,
 		itemLive: `
     join lateral (select 1 from comments lc where lc.id = ` + store.CanonicalUUID("s.id") + ` and lc.deleted_at is null limit 1) live on true`,
 	}
@@ -108,16 +101,6 @@ func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p
                               and v.kind = '` + own.windowKind + `'
                               and v.owner_id = l.id and v.model = $11` + notStatus + `
                               and ` + own.blocksSeen("e", own.blockRow, credential)
-}
-
-func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
-	return `with v as materialized (
-  select v.project_key, v.kind, v.id, v.owner_id, v.model from meaning_vectors v
-   where v.project_key = $1 and v.kind = '` + arm.kind + `' and v.id > $3 order by v.id limit $4
-)
-select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rowsCounted + `
-          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model") + arm.rowsJoins + `
-         where ` + arm.live("$2") + `)`
 }
 
 func (s *Server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters SearchParameters) bool {

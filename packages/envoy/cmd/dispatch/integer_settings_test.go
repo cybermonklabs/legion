@@ -120,6 +120,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_CPUS": "4"}), "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "3")
 		},
+		"DISPATCH_MEANING_PAGES_WARM_BYTES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PAGES_WARM_BYTES", "107374182400")
+		},
 		"DISPATCH_MEANING_PREWARM_SESSIONS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
 		},

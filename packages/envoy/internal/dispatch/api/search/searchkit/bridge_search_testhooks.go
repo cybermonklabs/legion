@@ -783,8 +783,6 @@ var MeaningQueueWalkSearchForTest = (*meaningQueue).walkSearch
 
 func MeaningSessionReadBlocksForTest(v *meaningSessionRead) int64 { return v.blocks }
 
-func MeaningSessionReadProbeBytesForTest(v *meaningSessionRead) int64 { return v.probeBytes }
-
 func MeaningSessionReadReadBytesForTest(v *meaningSessionRead) int64 { return v.readBytes }
 
 func MeaningSessionReadReadTimeForTest(v *meaningSessionRead) time.Duration { return v.readTime }
@@ -794,8 +792,6 @@ func MeaningSessionReadReadsUnavailableForTest(v *meaningSessionRead) error {
 }
 
 func MeaningSessionReadSessionForTest(v *meaningSessionRead) int { return v.session }
-
-func MeaningSessionReadWindowsForTest(v *meaningSessionRead) int64 { return v.windows }
 
 func MeaningVectorArmKindGraphForTest(v *meaningVectorArmKind) store.MeaningGraphKind { return v.graph }
 
@@ -808,6 +804,14 @@ var MeaningVectorParamsNextForTest = meaningVectorParams.next
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
+
+var WarmMeaningPagesForTest = warmMeaningPages
+
+const (
+	MeaningPagesWarmLeaseForTest  = meaningPagesWarmLease
+	MeaningPagesWarmPeriodForTest = meaningPagesWarmPeriod
+	MeaningPagesWarmRateForTest   = meaningPagesWarmRate
+)
 
 var MeaningVectorResidencyPassForTest = (*MeaningVectorResidency).pass
 
@@ -854,19 +858,11 @@ func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemA
 
 type MeaningPrewarmPassFieldsForTest struct {
 	Budget int64
-	Queue  []meaningPrewarmWork
+	Queue  []*meaningRelationWork
 }
 
 func NewMeaningPrewarmPassForTest(f MeaningPrewarmPassFieldsForTest) *meaningPrewarmPass {
 	return &meaningPrewarmPass{budget: f.Budget, queue: f.Queue}
-}
-
-type MeaningPrewarmWorkFieldsForTest struct {
-	Relation *meaningRelationWork
-}
-
-func NewMeaningPrewarmWorkForTest(f MeaningPrewarmWorkFieldsForTest) *meaningPrewarmWork {
-	return &meaningPrewarmWork{relation: f.Relation}
 }
 
 func NewMeaningQueueForTest(f core.MeaningQueueFieldsForTest) *meaningQueue {
@@ -1033,7 +1029,7 @@ var MeaningPageBindingsForTest = meaningPageBindings
 
 const MeaningPassItemForTest = meaningPassItem
 
-type MeaningPrewarmWorkForTest = meaningPrewarmWork
+type MeaningRelationWorkForTest = meaningRelationWork
 
 var MeaningQueueArmsForTest = meaningQueueArms
 
@@ -1072,8 +1068,6 @@ const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
 var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
-
-const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
 
 const MeaningWalkItemForTest = meaningWalkItem
 

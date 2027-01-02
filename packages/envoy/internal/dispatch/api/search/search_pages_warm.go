@@ -3,12 +3,11 @@ package search
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,9 +16,6 @@ const (
 	searchPagesWarmLease  = "search-pages-warm"
 	searchPagesWarmEvery  = time.Minute
 	searchPagesWarmPeriod = time.Microsecond
-	searchPagesWarmBound  = 10 * time.Minute
-	searchPagesWarmRate   = 40_000_000
-	searchPagesWarmRange  = 2048
 	searchPagesWarmTries  = 3
 )
 
@@ -102,42 +98,12 @@ func (w *searchPagesWarmer) pass(ctx context.Context, c clock.Clock, database *s
 	return done, blocks, err
 }
 
-func searchPagesWarmLimit(blocks int64) time.Duration {
-	return max(searchPagesWarmBound, time.Duration(blocks*8192/searchPagesWarmRate)*time.Second)
-}
-
 func loadSearchPages(ctx context.Context, c clock.Clock, logger *slog.Logger, q store.Queryer, room int64) (blocks int64, err error) {
-	began := c.Now()
 	relations, err := store.ReadSearchPages(ctx, q, room)
 	if err != nil {
 		return 0, err
 	}
-	var planned int64
-	for _, relation := range relations {
-		planned += relation.Blocks
-	}
-	limit := searchPagesWarmLimit(planned)
-	var left []string
-	for _, relation := range relations {
-		first := int64(0)
-		for ; first < relation.Blocks && c.Now().Sub(began) < limit; first += searchPagesWarmRange {
-			read, err := store.LoadSearchPages(ctx, q, relation.OID, first, min(first+searchPagesWarmRange, relation.Blocks)-1)
-			if err != nil {
-				return blocks, fmt.Errorf("load the %s: %w", relation.Name, err)
-			}
-			blocks += read
-		}
-		for _, unread := range []struct {
-			blocks int64
-			why    string
-		}{{relation.Blocks - first, "out of time"}, {relation.Left, "no room in memory"}} {
-			if unread.blocks > 0 {
-				left = append(left, fmt.Sprintf("%s: %d of %d bytes, %s", relation.Name, unread.blocks*8192, (relation.Blocks+relation.Left)*8192, unread.why))
-			}
-		}
-	}
-	logger.Info(searchPagesWarmLine, "bytes", blocks*8192, "seconds", c.Now().Sub(began).Seconds(), "complete", len(left) == 0, "left_out", strings.Join(left, "; "))
-	return blocks, nil
+	return searchkit.LoadPages(ctx, c, logger, q, searchPagesWarmLine, relations, 0)
 }
 
 func (w *searchPagesWarmer) warn(ctx context.Context, err error) {

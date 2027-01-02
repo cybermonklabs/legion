@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The pages that a search by meaning reads stay in the memory of the database's machine. One `worker`
+  process reads them again in every 15 minutes, the full vectors among them, at 80 MB a second at most.
+  Before, each graph was read once after a start of the database and the vectors not at all, so they
+  left memory while nobody searched, and a search by meaning then took about 3 s in production.
+  `DISPATCH_MEANING_PREWARM_SCOPE` is now `rerank` where it is not set, and chooses only what is kept in
+  memory; `graphs` leaves the full vectors out. The new setting `DISPATCH_MEANING_PAGES_WARM_BYTES`
+  limits the bytes, and is PostgreSQL's `effective_cache_size` where it is not set. The read that records
+  a graph warm no longer reads the vectors or the items' rows under `rerank`, so documents and comments
+  are found sooner after a start of the database. Each load logs
+  `dispatch: read the pages of meaning_vectors into the memory of the database's machine`. It needs no
+  migration.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-7302

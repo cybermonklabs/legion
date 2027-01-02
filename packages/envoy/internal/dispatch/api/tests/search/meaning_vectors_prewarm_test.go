@@ -206,7 +206,7 @@ type prewarmMetricLabels struct {
 }
 
 type prewarmMetricSample struct {
-	sequential, probe, seconds, passes float64
+	sequential, seconds, passes float64
 }
 
 func prewarmMetricSamples(t *testing.T, registry *metrics.Registry, sessions int, scope string) []prewarmMetricSample {
@@ -262,8 +262,6 @@ func prewarmMetricSamples(t *testing.T, registry *metrics.Registry, sessions int
 			switch key.read {
 			case "sequential":
 				sample.sequential = number
-			case "probe":
-				sample.probe = number
 			default:
 				t.Fatalf("/metrics holds an unexpected prewarm read label %+v", key)
 			}
@@ -288,7 +286,7 @@ func prewarmMetricSamples(t *testing.T, registry *metrics.Registry, sessions int
 		seen[key] = true
 	}
 	for session := range sessions {
-		for _, read := range []string{"sequential", "probe", "seconds", "passes"} {
+		for _, read := range []string{"sequential", "seconds", "passes"} {
 			key := prewarmMetricLabels{session: strconv.Itoa(session), scope: scope, read: read}
 			if !seen[key] {
 				t.Errorf("/metrics has no prewarm sample %+v", key)
@@ -352,9 +350,6 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 			if got, want := after[session].sequential-before[session].sequential, float64(searchkit.MeaningSessionReadBlocksForTest(&read)*8192); got != want {
 				t.Errorf("session %d's sequential counter rose by %v, want the pass's %v bytes", session, got, want)
 			}
-			if got, want := after[session].probe-before[session].probe, float64(searchkit.MeaningSessionReadProbeBytesForTest(&read)); got != want {
-				t.Errorf("session %d's probe counter rose by %v, want the pass's %v bytes", session, got, want)
-			}
 			if got, want := after[session].seconds-before[session].seconds, searchkit.MeaningSessionReadReadTimeForTest(&read).Seconds(); math.Abs(got-want) > 1e-9 {
 				t.Errorf("session %d's read-seconds counter rose by %v, want its backend's %v seconds", session, got, want)
 			}
@@ -373,45 +368,25 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		return before
 	}
 
-	t.Run("graphs, two sessions", func(t *testing.T) {
+	t.Run("two sessions", func(t *testing.T) {
 		residency := searchkit.NewMeaningVectorResidency()
-		(*searchkit.MeaningVectorResidencyPrewarmForTest(residency)) = searchkit.MeaningVectorPrewarm{Scope: searchkit.MeaningPrewarmGraphs, Sessions: 2}
+		(*searchkit.MeaningVectorResidencyPrewarmForTest(residency)) = searchkit.MeaningVectorPrewarm{Scope: searchkit.MeaningPrewarmRerank, Sessions: 2}
 		(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/3, 1)
 		registry := metrics.New()
 		searchkit.RegisterMeaningGraphMisses(registry, residency)
 		after := run(t, residency, registry)
 		var sequential float64
-		for session, sample := range after {
+		for _, sample := range after {
 			sequential += sample.sequential
-			if sample.probe != 0 {
-				t.Errorf("session %d under graphs counted %v probe bytes, want 0", session, sample.probe)
-			}
 		}
 		if sequential != float64(total*8192) {
-			t.Errorf("the graphs scope's sessions counted %v sequential bytes, want its %d blocks times 8,192, %d", sequential, total, total*8192)
+			t.Errorf("the sessions counted %v sequential bytes, want its %d blocks times 8,192, %d", sequential, total, total*8192)
 		}
 		idle := runPass(t, residency, registry, after)
 		for session, sample := range idle {
-			if sample.sequential != after[session].sequential || sample.probe != after[session].probe || sample.seconds != after[session].seconds {
+			if sample.sequential != after[session].sequential || sample.seconds != after[session].seconds {
 				t.Errorf("idle session %d changed its bytes or read time from %+v to %+v", session, after[session], sample)
 			}
-		}
-	})
-
-	t.Run("rerank, two sessions", func(t *testing.T) {
-		forget(t)
-		residency := searchkit.NewMeaningVectorResidency()
-		(*searchkit.MeaningVectorResidencyPrewarmForTest(residency)) = searchkit.MeaningVectorPrewarm{Scope: searchkit.MeaningPrewarmRerank, Sessions: 2}
-		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.database, searchkit.MeaningPrewarmRerank)
-		(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = max(sumBlocks(rerankGraphs, rerankOthers)/3, 1)
-		registry := metrics.New()
-		searchkit.RegisterMeaningGraphMisses(registry, residency)
-		var probed float64
-		for _, sample := range run(t, residency, registry) {
-			probed += sample.probe
-		}
-		if probed <= 0 {
-			t.Errorf("the rerank scope's sessions counted %v probe bytes, want more than 0", probed)
 		}
 	})
 
