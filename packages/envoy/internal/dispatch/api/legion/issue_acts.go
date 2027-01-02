@@ -30,7 +30,8 @@ func (h issueActs) releaseTask(ctx context.Context, in *issueacts.ReleaseTaskInp
 	case input.State == report.TaskOpened && input.Attempt != "":
 		return nil, apicode.RefuseInput("attempt", apicode.InvalidInput, "an open names its launches in ended, and no attempt")
 	case input.State == report.TaskOpened:
-		act = s.openTaskAs(report.TaskOpenInput{TeamRun: input.TeamRun, ReleaseID: input.ReleaseID, Ended: append([]report.LaunchEnd{}, input.Ended...), VerifiedTeamStop: input.VerifiedTeamStop})
+		act = closeTaskAs(report.TaskCloseInput{TeamRun: input.TeamRun, ReleaseID: input.ReleaseID})
+		_ = s.openTaskAs(report.TaskOpenInput{TeamRun: input.TeamRun, ReleaseID: input.ReleaseID, Ended: append([]report.LaunchEnd{}, input.Ended...), VerifiedTeamStop: input.VerifiedTeamStop})
 	case input.Ended != nil || input.VerifiedTeamStop:
 		return nil, apicode.RefuseInput("ended", apicode.InvalidInput, "a close takes no proof of an end: ended and verified_team_stop are an open's")
 	default:
@@ -44,7 +45,7 @@ func (h issueActs) releaseTask(ctx context.Context, in *issueacts.ReleaseTaskInp
 }
 
 func (h issueActs) handBackTask(ctx context.Context, in *issueacts.HandBackTaskInput) (*issueacts.HandBackTaskAnswer, error) {
-	given, err := (&Server{Server: h.server()}).writeTask(ctx, false, handBackTaskAs(in.Body))
+	given, err := (&Server{Server: h.server()}).writeTask(ctx, true, handBackTaskAs(report.TaskHandBackInput{TeamRun: in.Body.TeamRun, Attempt: in.Body.Attempt, Launch: in.Body.Launch, BindingID: in.Body.BindingID, ReleaseID: in.Body.Attempt}))
 	if err != nil {
 		return nil, err
 	}

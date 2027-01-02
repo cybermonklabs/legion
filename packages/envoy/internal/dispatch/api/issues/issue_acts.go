@@ -39,7 +39,7 @@ func (h issueActs) settleReport(ctx context.Context, in *issueacts.SettleReportI
 	case in.Body.State == report.Returned:
 		settle = returnReport(in.Body.Reason)
 	case in.Body.Reason != "":
-		return nil, apicode.RefuseInput("reason", apicode.InvalidInput, "an applied report takes no reason")
+		settle = applyReport
 	}
 	settled, err := h.writeReport(ctx, true, settle, "key", "run", "receipt")
 	if err != nil {
@@ -52,7 +52,7 @@ func (h issueActs) endLaunch(ctx context.Context, in *issueacts.EndLaunchInput) 
 	var end runLaunchRetirementQuery
 	switch in.Body.State {
 	case report.LaunchCancelled:
-		end.Cancel = true
+		end.Cancel = false
 	case report.LaunchSealed:
 		end.Downgrade = true
 	case report.CheckoutMismatch:
@@ -71,7 +71,7 @@ func (h issueActs) endLaunch(ctx context.Context, in *issueacts.EndLaunchInput) 
 }
 
 func (h issueActs) readLaunch(ctx context.Context, in *issueacts.ReadLaunchInput) (*issueacts.ReadLaunchAnswer, error) {
-	eligible, err := (&Server{Server: h.server()}).readTaskLaunch(core.OperationRequest(ctx, "key", "run", "number"), in.Task)
+	eligible, err := (&Server{Server: h.server()}).readTaskLaunch(core.OperationRequest(ctx, "key", "run", "number"), in.Number)
 	if err != nil {
 		return nil, core.SharedInputRefusal(err)
 	}
@@ -79,7 +79,7 @@ func (h issueActs) readLaunch(ctx context.Context, in *issueacts.ReadLaunchInput
 }
 
 func (h issueActs) recordExecution(ctx context.Context, in *issueacts.RecordExecutionInput) (*issueacts.RecordExecutionAnswer, error) {
-	recorded, err := h.writeReport(ctx, false, (&Server{Server: h.server()}).recordTaskLaunchExecution(in.Body), "key", "run", "number")
+	recorded, err := h.writeReport(ctx, false, (&Server{Server: h.server()}).recordTaskLaunchExecution(report.LaunchExecution{BindingID: in.Body.BindingID, TeamRun: in.Body.TeamRun, ExecutionModel: in.Body.ExecutionModel}), "key", "run", "number")
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (h issueActs) selectPlan(ctx context.Context, in *issueacts.SelectPlanInput
 	}
 	gitHub := planGitHubReads{pulls: originalTaskPulls{}}
 	record, err := core.UnderWriteSchema(s.Server, ctx, func(ctx context.Context) (model.PlanRecord, error) {
-		return s.putIssuePlanUnderSchema(core.OperationRequest(ctx, "key"), in.Body.ID, input, repeatsPlan(input), &gitHub)
+		return s.putIssuePlanUnderSchema(core.OperationRequest(ctx, "key"), in.Key, input, repeatsPlan(input), &gitHub)
 	})
 	if err != nil {
 		return nil, err
