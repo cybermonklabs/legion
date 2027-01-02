@@ -168,8 +168,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return err
 		})
 		if err != nil {
+			success := successOutcome(err)
 			reason, err := unsentReason(err, "a merge-bot post failed before the merge")
-			return false, "", l.revokeAfterPost(ctx, id, reason, err, successOutcome(err))
+			return false, "", l.revokeAfterPost(ctx, id, reason, err, success)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
@@ -468,6 +469,8 @@ func (l *landing) revokeAfterPost(ctx context.Context, id int64, reason string, 
 }
 
 const landUnitBudget = 30 * time.Second
+
+const _ = uint64(mergewindow.CheckCreateSettledAfter - landUnitBudget - mergewindow.GitHubWorks - mergewindow.GitHubClockSkew)
 
 func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), landUnitBudget)

@@ -157,6 +157,15 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 			t.Fatalf("after a layer's post of unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
 	})
+	t.Run("a stack layer's post that was not sent", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		r.b.Writes = unsentSuccess{landingGitHub: g, head: "head-3"}
+		r.landSteps(t, g, 2)
+		if c2, c3 := g.check("head-2"), g.check("head-3"); c2 != "failure" || c3 != "failure" || slices.Contains(g.merges(), "merge-async #3 head-3") ||
+			strings.Contains(r.logs.String(), "waiting for a success that an earlier pass may have sent") {
+			t.Fatalf("after a layer's post that was not sent: head-2 merge-bot = %q, head-3 merge-bot = %q, merges=%v; want both taken back at once; logs=%s", c2, c3, g.merges(), r.logs.String())
+		}
+	})
 }
 
 type unansweredSuccess struct {
@@ -176,6 +185,18 @@ func (w unansweredSuccess) PostCheck(ctx context.Context, repo string, post gith
 	}
 	*w.held = append(*w.held, post)
 	return 0, errors.New("check post outcome unknown")
+}
+
+type unsentSuccess struct {
+	*landingGitHub
+	head string
+}
+
+func (w unsentSuccess) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.HeadSHA != w.head || post.Conclusion != "success" {
+		return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	}
+	return 0, &mergebot.CheckPostNotSent{Cause: errors.New("the proxy refused the check post before it forwarded it")}
 }
 
 // GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so

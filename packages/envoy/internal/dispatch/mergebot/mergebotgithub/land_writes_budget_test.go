@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,15 +93,35 @@ func TestLandCheckGuardCanRefuseAfterReservationWithoutSpendingIt(t *testing.T) 
 		return n
 	}
 	wait := errors.New("the observed head changed")
+	var unsent *mergebot.CheckPostNotSent
 	if _, err := write.PostCheck(t.Context(), repo, post, func(ctx context.Context) error {
 		if n := reservations(ctx); n != 1 {
 			t.Fatalf("guard ran before its budget reservation: %d reservations", n)
 		}
 		return wait
-	}); !errors.Is(err, wait) || calls.Load() != 0 || reservations(t.Context()) != 0 {
-		t.Fatalf("refused guard sent %d writes or retained its budget reservation: %v", calls.Load(), err)
+	}); !errors.Is(err, wait) || !errors.As(err, &unsent) || calls.Load() != 0 || reservations(t.Context()) != 0 {
+		t.Fatalf("refused guard sent %d writes, retained its budget reservation, or answered %v, which a caller does not read as not sent", calls.Load(), err)
 	}
 	if id, err := write.PostCheck(t.Context(), repo, post, func(context.Context) error { return nil }); err != nil || id != 501 || calls.Load() != 1 {
 		t.Fatalf("authorized guard: id=%d writes=%d err=%v", id, calls.Load(), err)
+	}
+}
+
+// TestLandCheckThatCannotReserveItsBudgetIsNotSent posts a check with no database for the budget
+// reservation. Nothing reaches GitHub, and the writer answers an error that a caller reads as not
+// sent, so the landing takes back its earlier successes at once.
+func TestLandCheckThatCannotReserveItsBudgetIsNotSent(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"id":501}`)
+	})
+	write := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}
+	var unsent *mergebot.CheckPostNotSent
+	if _, err := write.PostCheck(t.Context(), repo, post, nil); err == nil || !errors.As(err, &unsent) || calls.Load() != 0 {
+		t.Fatalf("a check post with no budget reservation sent %d writes and answered %v; want none, and an error that a caller reads as not sent", calls.Load(), err)
 	}
 }

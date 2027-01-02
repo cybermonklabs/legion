@@ -48,7 +48,7 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	}
 	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
 	if err != nil {
-		return 0, err
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	if attempt == 0 {
 		return 0, mergebot.ErrCheckWriteBudget
@@ -63,7 +63,7 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	}
 	if beforeSend != nil {
 		if err := beforeSend(call.ctx); err != nil {
-			return 0, unsent(err)
+			return 0, unsent(&mergebot.CheckPostNotSent{Cause: err})
 		}
 	}
 	if err := sendgate.Check(call.ctx); err != nil {
@@ -73,7 +73,7 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	if refused := refusal(err); refused != nil {
 		return 0, unsent(refused)
 	}
-	if notSent(err) {
+	if notSent(err) || heldBeforeSend(err) {
 		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
 	}
 	return id, call.failure(err)
@@ -133,6 +133,11 @@ func notSent(err error) bool {
 	}
 	var op *net.OpError
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+}
+
+func heldBeforeSend(err error) bool {
+	held, limited := githubapp.AsRateLimit(err)
+	return limited && held.Held
 }
 
 func forwardingUnsaid(err error) bool {

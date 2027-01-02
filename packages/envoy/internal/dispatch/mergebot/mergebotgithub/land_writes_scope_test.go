@@ -1,6 +1,7 @@
 package mergebotgithub_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,8 +62,9 @@ func TestLandWritesShareTheWriterInstallationsRateScope(t *testing.T) {
 		t.Fatalf("the limit under %s was recorded with wait %v; want GitHub's", scope, wait)
 	}
 	_, err := writes.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "the request was not sent") || !strings.Contains(err.Error(), scope) {
-		t.Fatalf("the check post after the merge's limit answered %v; want the limit under %s holding it", err, scope)
+	var unsent *mergebot.CheckPostNotSent
+	if err == nil || !strings.Contains(err.Error(), "the request was not sent") || !strings.Contains(err.Error(), scope) || !errors.As(err, &unsent) {
+		t.Fatalf("the check post after the merge's limit answered %v; want the limit under %s holding it, in an error that a caller reads as not sent", err, scope)
 	}
 	mu.Lock()
 	defer mu.Unlock()

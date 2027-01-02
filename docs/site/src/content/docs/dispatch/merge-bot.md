@@ -284,10 +284,13 @@ To halt merging in an incident:
    no record has a count under `SENDS REMOVED` (`removed_sends` is null on each record), or after
    you check the pull requests of the removed sends on GitHub, as in step 5 of giving merging back.
 3. Read the journal, `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`, for each
-   UTC day of the landings. Check that it shows no merge call without its result: each merge has
-   `confirmed_at` set and a `commit` on each of its `layers`, or its pull request on GitHub is merged
-   or closed, or its head is no longer the `head` of its layer. A `failure_posted_at` is not such a
-   result: the call before that post can still reach GitHub.
+   UTC day of the landings. Check that it shows no merge call without its result. An entry has its
+   result where it has `confirmed_at` set and a `commit` on each of its `layers`, where it has a
+   `refused_kind` (GitHub refused or failed the merge, or each layer merged outside the bot), or
+   where its `posted_at` is null (the bot sent no merge call for it). For each other entry, check
+   that its pull request on GitHub is merged or closed, or that its head is no longer the `head` of
+   its layer. A `failure_posted_at` is not such a result: the call before that post can still reach
+   GitHub.
 4. Check that no open pull request's head carries a passing `merge-bot` check.
 
 To give merging back to people, do these steps in this order. One stop must stand, with no resume,
