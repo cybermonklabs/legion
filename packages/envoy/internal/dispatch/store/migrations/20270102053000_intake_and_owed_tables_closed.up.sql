@@ -52,7 +52,9 @@ grant execute on function
 
 revoke select, insert, update, delete on
   public.applied_deliveries,
+  public.backlink_count_epochs,
   public.backlink_counts,
+  public.backlink_marks,
   public.backlink_pending,
   public.branch_commits,
   public.check_run_post_attempts,
