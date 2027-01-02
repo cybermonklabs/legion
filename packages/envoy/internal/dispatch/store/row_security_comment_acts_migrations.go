@@ -9,8 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// commentCopyTables are the server's own record of how far the copy of the messages, and what follows it, has come.
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
+
+func withCommentCopyTables(classes RowSecurityList) RowSecurityList {
+	earlier := withMessages(classes)
+	for _, name := range commentCopyTables {
+		earlier[name] = RowSecurityTable{Class: RowSecurityServer, Surface: "content", Activated: true}
+	}
+	return earlier
+}
 
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	earlier := withMessages(classes)
@@ -64,7 +71,7 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 	}
 	tables := slices.Concat(commentActTables, commentCopyTables)
 	for _, name := range tables {
-		policy, err := rowSecurityPolicySQL(withMessages(RowSecurityClasses), name)
+		policy, err := rowSecurityPolicySQL(withCommentCopyTables(RowSecurityClasses), name)
 		if err != nil {
 			return "", err
 		}

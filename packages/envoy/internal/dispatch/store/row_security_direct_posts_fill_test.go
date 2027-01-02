@@ -239,20 +239,6 @@ func TestAPassLeavesACommentThatWaitsAsItStands(t *testing.T) {
 	}
 }
 
-// TestAnOpenPassOverTheWritersHoldsNoStepOfTheDirectPosts: the release before opens the row moved_post_writers of key_fills, and
-// nothing in this one ends it before the server runs.
-func TestAnOpenPassOverTheWritersHoldsNoStepOfTheDirectPosts(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	requireDirectPostsStep(t, database, "after the migrations", false)
-	changeRow(t, database, `insert into comments (author, body, direct_session_id) values ($1, 'Words.', 'direct-unknown')`, carolWrites)
-	changeRow(t, database, `insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	requireDirectPostsStep(t, database, "beside a direct post and an open pass", true)
-}
-
 func stepsOfTheReleaseBefore() []string {
 	return append(slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") }), StepsOfMessages()...)
 }

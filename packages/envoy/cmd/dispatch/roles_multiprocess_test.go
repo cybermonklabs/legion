@@ -123,7 +123,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
-	{name: docs.MovedPostsLease},
 	{name: docs.ObjectNodesLease, doneSQL: `select exists (select from graph_nodes where kind = 'artifact' and id = ` + takeoverNodelessDoc + `)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
@@ -534,8 +533,6 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
-	{job: jobMessageDrop, seed: (*workerAloneRig).seedStepOfMessages, check: workerAloneSQL(
-		`select done_at is not null from key_fills where table_name = 'moved_post_writers'`), unitTests: []string{"TestTheBuildBeforeServesAfterTheDrop"}},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_ask'))[1] < 9`)},
 	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(

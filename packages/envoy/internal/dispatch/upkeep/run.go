@@ -46,7 +46,6 @@ type Config struct {
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
 	Commit         string
-	Embeds         bool
 	configHooks
 }
 

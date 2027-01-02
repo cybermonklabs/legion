@@ -184,25 +184,11 @@ The comment backfill locks the owner and rereads the row, so that a cached batch
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
-The block-index loop has a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`), for the comments that were messages before (`comments.moved`).
-It marks these posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
-That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
-Its lease is its own, `moved-posts`.
-A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the posts it marked.
-The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
-It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
-They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
-A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
-A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
-A post that has its windows already, a deleted post and a post with no issue are passed over.
-A deployment with no embedder never empties the queue, so its old posts wait until it has one.
-The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
-
 The process that holds the search upkeep deletes the search windows of messages and the references that start at a message (`packages/envoy/internal/dispatch/upkeep/message_rows.go`), since the comment that each message became has its own.
 It deletes the rows of kind `message_block` in `embeddings`, `embedding_queue`, `embedding_window_states` and `meaning_vectors`, and those of `refs` with `from_kind = 'message'`, at most 500 in a transaction and one transaction a second.
 It starts one minute after the search upkeep does.
 A reference to a message stays, and opens the comment.
-It begins once every live process serves its build and the index `embeddings_cosine_message_block` is retired, and a server with an embedder also waits until `moved_posts_copy.windows_cursor` is null.
+It begins once every live process serves its build and the index `embeddings_cosine_message_block` is retired.
 It waits for no row, post or search upkeep slot that another transaction holds, and comes back to it.
 When no such row is left, it logs `dispatch upkeep: deleted the search windows and the references of messages` with the number that it deleted (`rows`).
 

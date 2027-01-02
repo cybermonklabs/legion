@@ -1903,13 +1903,23 @@ This version holds no file of the migrations that its newest baseline names.
 They refuse it before they change anything, and the message names the version or the index.
 This version first runs on a database in `envoy-dispatch migrate` (step 2 below), or, with the step off, in the first start of a server of this version.
 
-**Run the release directly before this version first, on every database that holds messages.**
-That release makes a comment of each message, and the servers of this version drop the message tables.
+**Run the release directly before this version first, on every database that a server of an older release has used.**
+The servers of that release drop the message tables, and nothing in this version does.
+Run it on every live server, and wait until the log of one says `dispatch: the message tables are gone`.
+While a message table stands, also an empty one, the migration `20270102062000_records_of_the_copy_gone` refuses the database and changes nothing.
+`migrate`, or the start of a server with the step off, then fails with `the records of the copy of the messages stay, and nothing has changed`, and names that log line.
+
+Where a server has an embedder, also wait until `select windows_cursor is null from moved_posts_copy;` gives `t`.
+Until then that release is still giving the older posts their entries for the search by meaning, and this version gives them none.
+The migration does not check it, because without an embedder it never becomes null.
+
+**That release needs the one directly before it first.**
+The earlier of the two makes a comment of each message.
 Where a message is stored, the migration `20270102020000_messages_left` refuses the database in three states, and changes nothing.
 `migrate`, or the start of a server with the step off, then fails with `the rules that read messages stay, and nothing has changed`, the state, and what has to end first:
 
 - `the copy of the messages into comments has not ended`.
-  Run `envoy-dispatch migrate` of the release directly before this one until it exits 0.
+  Run `envoy-dispatch migrate` of the release that makes the comments until it exits 0.
 
 - `the pass over what the messages say of their writers has not ended`.
   Run `envoy-dispatch migrate` of that release again until it logs that `moved-post-writers-copy` has its receipt.
@@ -1918,16 +1928,16 @@ Where a message is stored, the migration `20270102020000_messages_left` refuses 
 
 - `the key fill stands between the messages and their comments`.
   The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) has begun, and has to get past the comments and their deliveries.
-  Keep the release directly before this one running until `select table_name from key_fills where done_at is not null and table_name in ('comments', 'comment_deliveries_error_author', 'comment_deliveries');` gives three rows.
+  Keep the release that makes the comments running until `select table_name from key_fills where done_at is not null and table_name in ('comments', 'comment_deliveries_error_author', 'comment_deliveries');` gives three rows.
   Where the error says that the fill waits until somebody starts it, the fill is paused or its watch has ended: start it again, or repair the program that watches it.
   If `select stopped_because from key_fill_control;` gives a text, repair that cause and clear the stop first, as the key fill's section says.
   A fill that has not begun does not stop this migration.
 
 From that migration on, the key fill is held until the message tables are gone: the database refuses each `paused = false`, also after `envoy-dispatch key-fill clear-stop`.
-The servers drop the tables in the background once every live server runs this version, and log `dispatch: the message tables are gone`.
+The servers drop the tables in the background once every live server runs the release that drops them, and log `dispatch: the message tables are gone`.
 A fill that this migration stopped then goes on by itself.
 One that had not begun, and one that was paused already, wait for `update key_fill_control set paused = false;`, and that log line says `key_fill_waits_for_a_start=true`.
-Where a message differs from its comment, the tables stay and the fill stays held: the log names the message, and the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) says how to compare the two.
+Where a message differs from its comment, the tables stay and the fill stays held: the log names the message, and the store's `README.md` at that release's tag says under "Rolling releases" how to compare the two.
 Roll back no further than the release directly before this one, because an older release reads the message tables.
 
 To run migrations separately from serving, use the new image and the same database, dashboard

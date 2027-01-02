@@ -45,8 +45,6 @@ A process that stops in the middle of a pass logs no such warning.
 
 ## Work that two processes share
 
-The drop of the message tables (`messagedrop.Run`) takes no lease: a try holds a session's advisory lock, so a second process's try ends at once.
-Until the tables are gone it tries when it starts, every five minutes, and each time the live processes come to agree on one build.
 The suggestion outcome sweep takes no lease: each page locks the cursor row, so that a second process starts from the position that the first one stored.
 After its first pass, it picks no event or suggestion that is younger than its `settle` time, so that it usually judges the writes that an agent makes close together at once.
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once.

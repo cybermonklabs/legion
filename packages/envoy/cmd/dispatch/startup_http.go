@@ -355,7 +355,7 @@ func (state *startupState) serve() {
 		}
 		upkeep.Run(ctx, upkeep.Config{
 			Leases: leases.upkeep, Wake: state.wakes.upkeep, ReleaseTimeout: boot.SearchFillReleaseTimeout,
-			Commit: buildCommit, Embeds: state.embedder != nil,
+			Commit: buildCommit,
 		})
 	})
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))

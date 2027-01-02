@@ -12,8 +12,8 @@ var messageTables = []string{
 	"message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys", "messages", "user_agent_thread_dismissed",
 }
 
-// StepsOfMessages are the steps of the key fill that walked the message tables. This build walks none of them. The build before
-// passes over one that has its done_at, and once the tables are gone over one that has its started_at too.
+// StepsOfMessages are the steps of the key fill that walked the message tables, which are gone. Neither this build nor the build
+// before walks one of them, and their rows of key_fills stay ended.
 func StepsOfMessages() []string {
 	return []string{
 		"message_block_state", "message_blocks", "message_deliveries", "message_deliveries_error_author", "message_deliveries_error_receipts",

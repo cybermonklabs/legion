@@ -145,7 +145,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vector-index-build`
 - `index-retirement`
 - `owed-index-build`
-- `message-drop`
 - `meaning-vector-partition`
 - `text-tree-partition`
 - `merge-window-post-budget`

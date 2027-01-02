@@ -350,10 +350,6 @@ const storeDeletes = [
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
   {
-    table: "comment_parties_cursor",
-    set: "direct_session_id = DEFAULT, created_at = DEFAULT, id = DEFAULT",
-  },
-  {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
@@ -567,11 +563,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
-  },
-  moved_posts_copy: {
-    class: "server",
-    reason:
-      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and the moved posts' tick keeps its place in (internal/dispatch/docs/moved_window_marks.go): without it a process of the release before this one is never ready",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   task_run_starts_fill_unreadable: {

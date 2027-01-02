@@ -91,9 +91,9 @@ func deniedTo(err error) bool {
 	return errors.As(err, &refused) && refused.Code == pgerrcode.InsufficientPrivilege
 }
 
-// TestARequestWritesACommentBesideTheClosedTables: no request may touch the server's record of the copy, and none has to. A
-// trigger that wrote it with the rights of the request would end each save. In the control one does, and with the rights of
-// its owner it may.
+// TestARequestWritesACommentBesideTheClosedTables: no request may touch a table of the server's own work, and no save of a
+// comment has to. A trigger that wrote one with the rights of the request would end each save. In the control one does, and
+// with the rights of its owner it may.
 func TestARequestWritesACommentBesideTheClosedTables(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
@@ -103,14 +103,10 @@ func TestARequestWritesACommentBesideTheClosedTables(t *testing.T) {
 
 func requireCommentWritesBesideClosedTables(t *testing.T, database *Store, request *Pool) {
 	t.Helper()
-	for _, table := range commentCopyTables {
-		if _, stands := RowSecurityClasses[table]; !stands {
-			continue
-		}
-		var rows int
-		if err := request.QueryRow(WithViewer(t.Context(), Viewer{Person: "carol", Open: true, Sees: everyDirectProject}), `select count(*) from `+table).Scan(&rows); !deniedTo(err) {
-			t.Errorf("a request reads %d rows of %s (%v), want its right denied", rows, table, err)
-		}
+	const closed = "duty_lease_generations"
+	var rows int
+	if err := request.QueryRow(WithViewer(t.Context(), Viewer{Person: "carol", Open: true, Sees: everyDirectProject}), `select count(*) from `+closed).Scan(&rows); !deniedTo(err) {
+		t.Errorf("a request reads %d rows of %s (%v), want its right denied", rows, closed, err)
 	}
 	if err := writeAComment(t, request, "d4000000-0000-4000-8000-000000000001", "issue_key", "DIRPRIV-1"); err != nil {
 		t.Errorf("a comment on an issue: %v", err)
@@ -119,20 +115,20 @@ func requireCommentWritesBesideClosedTables(t *testing.T, database *Store, reque
 		t.Errorf("a direct post: %v", err)
 	}
 
-	changeRow(t, database, `create function note_the_copy() returns trigger language plpgsql as $$
+	changeRow(t, database, `create function note_the_change() returns trigger language plpgsql as $$
 		begin
-			insert into public.moved_posts_copy (done) values (true) on conflict do nothing;
+			insert into public.`+closed+` (name, generation) values ('a comment', 1) on conflict do nothing;
 			return null;
 		end $$;
-		create trigger note_the_copy after update of body on comments for each row execute function note_the_copy()`)
+		create trigger note_the_change after update of body on comments for each row execute function note_the_change()`)
 	if err := writeAComment(t, request, "d4000000-0000-4000-8000-000000000003", "direct_session_id", agentOfPrivate); !deniedTo(err) {
 		t.Errorf("control: a trigger with the rights of the request writes the closed table: %v, want its right denied", err)
 	}
-	changeRow(t, database, `alter function note_the_copy() security definer`)
+	changeRow(t, database, `alter function note_the_change() security definer`)
 	if err := writeAComment(t, request, "d4000000-0000-4000-8000-000000000004", "direct_session_id", agentOfPrivate); err != nil {
 		t.Errorf("a trigger with the rights of its owner: %v", err)
 	}
-	changeRow(t, database, `drop trigger note_the_copy on comments`)
+	changeRow(t, database, `drop trigger note_the_change on comments`)
 }
 
 func readsRow(t *testing.T, request *Pool, viewer Viewer, table, where, id string) (reads bool) {

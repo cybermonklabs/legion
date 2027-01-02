@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,10 +78,6 @@ func (r *workerAloneRig) seedOwedIndex() {
 
 func (r *workerAloneRig) seedKeyFill() {
 	r.exec(`update key_fill_control set duty = 1, paused = false`)
-}
-
-func (r *workerAloneRig) seedStepOfMessages() {
-	r.exec(`insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`)
 }
 
 func (r *workerAloneRig) seedSessionTuples() {
@@ -223,7 +218,6 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
-	r.waitFor("a pass of the moved posts' tick", func() bool { return r.p.loggedLine(logLine(leaseRan, "lease", docs.MovedPostsLease)) })
 }
 
 func (r *workerAloneRig) seedRefsForms() {
