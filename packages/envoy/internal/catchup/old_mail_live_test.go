@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -251,6 +252,7 @@ func TestOldMailWaitsWhileAllServersAreAway(t *testing.T) {
 	p.asksUntilHeld("the reader to ask for the copy that waits", held)
 	network.Cut()
 	require.NotContains(t, got, waiting)
+	require.Greater(t, mail[len(mail)-1], waiting+chains.OldBehind, "the copy that waits is an old one")
 	require.GreaterOrEqual(t, h.readerStandsAt(), waiting)
 
 	startsAgain := h.stops(t)
