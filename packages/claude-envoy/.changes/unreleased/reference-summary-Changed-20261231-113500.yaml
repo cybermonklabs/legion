@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch read --issue <KEY>` prints at most the 50 newest mentions each way under References and Referenced by, and every link set on purpose whatever their number. Where there are more mentions, the section's last line gives their count and the command that lists the rest: `dispatch read --issue <KEY> --references in|out --offset N` prints up to 100 mentions, newest first, and the command for the next page.
+time: 2026-12-31T11:35:00.000000000Z
+custom:
+    Issue: reference-summary

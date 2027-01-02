@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Resume releases a launch an earlier daemon recorded as owed for a worker the pause stopped.
+  A late owed launch keeps the recorded claim generation.
+time: 2026-12-30T21:37:12Z
+custom:
+  Issue: INFRA-10405

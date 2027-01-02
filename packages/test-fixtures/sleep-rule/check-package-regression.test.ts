@@ -56,13 +56,13 @@ function runChecker(tree: string): CheckResult {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-    },
+    }
   );
   const stdout = result.stdout.toString();
   const stderr = result.stderr.toString();
   if (result.exitCode === 2 || (result.exitCode !== 0 && result.exitCode !== 1)) {
     throw new Error(
-      `check-package.ts exited ${result.exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
+      `check-package.ts exited ${result.exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`
     );
   }
   return { exitCode: result.exitCode, stdout, stderr };
@@ -150,7 +150,7 @@ describe("equivalence with active list", () => {
       t,
       "r",
       "allowed.test.ts",
-      'import { test } from "bun:test";\ntest("x", async () => { await Bun.sleep(1); });\n',
+      'import { test } from "bun:test";\ntest("x", async () => { await Bun.sleep(1); });\n'
     );
     const clean = writeTestFile(t, "r", "other.test.ts", "export const x = 1;\n");
     writeInputs(t, [listed, clean], [listed]);
@@ -177,7 +177,7 @@ describe("suppression detection", () => {
       t,
       "r",
       "suppressed.test.ts",
-      "// biome-ignore lint/plugin/no-test-sleep: testing\nawait Bun.sleep(1);\n",
+      "// biome-ignore lint/plugin/no-test-sleep: testing\nawait Bun.sleep(1);\n"
     );
     writeInputs(t, [f], []);
     const result = runChecker(t);
@@ -198,12 +198,7 @@ describe("stealthy needle spellings", () => {
 
   test("setTimeout in a comment goes to plugin batch", () => {
     const t = tree("stealthy-timeout");
-    const f = writeTestFile(
-      t,
-      "r",
-      "cmt.test.ts",
-      "// uses setTimeout\nexport const x = 1;\n",
-    );
+    const f = writeTestFile(t, "r", "cmt.test.ts", "// uses setTimeout\nexport const x = 1;\n");
     writeInputs(t, [f], []);
     const result = runChecker(t);
     expect(result.exitCode).toBe(0);
@@ -238,16 +233,11 @@ describe("per-file discovery", () => {
     const noNeedle = writeTestFile(t, "r", "clean.test.ts", "export const x = 1;\n");
     writeInputs(t, [withNeedle, noNeedle], []);
     patchPluginJson(t, (cfg) => {
-      (cfg["files"] as Record<string, unknown>)["includes"] = [
-        "**/*.test.ts",
-        "!**/clean.test.ts",
-      ];
+      (cfg["files"] as Record<string, unknown>)["includes"] = ["**/*.test.ts", "!**/clean.test.ts"];
     });
     const result = runChecker(t);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain("packages/r/tests/clean.test.ts");
-    expect(result.stdout).toContain(
-      "Biome does not read this test file",
-    );
+    expect(result.stdout).toContain("Biome does not read this test file");
   });
 });

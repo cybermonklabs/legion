@@ -2,6 +2,8 @@ package pmdoc
 
 import "slices"
 
+// SettleDerived asks readBack, which nil makes ReadBackBlock, for blocks of before and of doc. A
+// readBack may answer from the changed rows of a table only for the tables of TablePairs.
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
 	if readBack == nil {
 		readBack = ReadBackBlock
@@ -53,6 +55,111 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		out.Children[index] = withDerived(block, settled, emptied)
 	}
 	return out
+}
+
+// TablePair is one top-level table before and after an edit.
+type TablePair struct{ Before, After *Node }
+
+// TablePairs is the changed top-level tables for which SettleDerived may be given the answers of
+// ReadBackBlockPair. SettleDerived finds what a cell was by the id of the cell, over the whole
+// document, and the last cell of that id counts. An answer from the changed rows says nothing of the
+// other rows, so a table is left out where a cell of it had no id before the edit, or shares its id
+// with another block of its document. A table is left out too where another one has its id.
+//
+// A caller that knows BlockIDRepairCount of before to be 0 says so with distinct. Only an id of what
+// changed can then name two blocks.
+func TablePairs(before, after *Node, distinct bool) []TablePair {
+	was, now := tablesByID(before), tablesByID(after)
+	var pairs []TablePair
+	for _, block := range after.Children {
+		if previous := was[block.ID()]; previous != nil && previous != block && now[block.ID()] == block {
+			pairs = append(pairs, TablePair{Before: previous, After: block})
+		}
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	var ambiguousBefore, ambiguousAfter map[string]bool
+	if distinct {
+		ambiguousAfter = repeatedChangedIDs(before, after)
+	} else {
+		ambiguousBefore, ambiguousAfter = repeatedIDs(before), repeatedIDs(after)
+		ambiguousBefore[""] = true
+	}
+	return slices.DeleteFunc(pairs, func(pair TablePair) bool {
+		return holdsCellNamed(pair.Before, ambiguousBefore) || holdsCellNamed(pair.After, ambiguousAfter)
+	})
+}
+
+func tablesByID(doc *Node) map[string]*Node {
+	tables := map[string]*Node{}
+	for _, block := range doc.Children {
+		id := block.ID()
+		if block.Type != "table" || id == "" {
+			continue
+		}
+		if _, repeated := tables[id]; repeated {
+			block = nil
+		}
+		tables[id] = block
+	}
+	return tables
+}
+
+func repeatedIDs(doc *Node) map[string]bool {
+	repeated := map[string]bool{}
+	Walk(doc, func(node *Node) bool {
+		if id := node.ID(); id != "" {
+			_, seen := repeated[id]
+			repeated[id] = seen
+		}
+		return true
+	})
+	return repeated
+}
+
+func repeatedChangedIDs(before, after *Node) map[string]bool {
+	times := map[string]int{}
+	changedIDs(before.Children, after.Children, times)
+	Walk(after, func(node *Node) bool {
+		if id := node.ID(); id != "" {
+			if seen, changed := times[id]; changed {
+				times[id] = seen + 1
+			}
+		}
+		return true
+	})
+	repeated := map[string]bool{}
+	for id, seen := range times {
+		if seen > 1 {
+			repeated[id] = true
+		}
+	}
+	return repeated
+}
+
+func changedIDs(before, after []*Node, ids map[string]int) {
+	first, end := ChangedBlocks(before, after)
+	for index := first; index < end; index++ {
+		block := after[index]
+		if len(before) == len(after) && before[index].ID() == block.ID() {
+			if before[index] != block {
+				ids[block.ID()] = 0
+				changedIDs(before[index].Children, block.Children, ids)
+			}
+			continue
+		}
+		Walk(block, func(node *Node) bool {
+			ids[node.ID()] = 0
+			return true
+		})
+	}
+}
+
+func holdsCellNamed(table *Node, ids map[string]bool) bool {
+	return slices.ContainsFunc(table.Children, func(row *Node) bool {
+		return slices.ContainsFunc(row.Children, func(cell *Node) bool { return ids[cell.ID()] })
+	})
 }
 
 func emptiedTask(node *Node) bool {

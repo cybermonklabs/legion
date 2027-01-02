@@ -45,6 +45,7 @@ go_library(
 go_test(
     name = "pg_test",
     srcs = [
+        "before_commit_test.go",
         "class_test.go",
         "codecs_test.go",
         "commit_first_test.go",
@@ -87,4 +88,15 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "gate.go",
+        "keys.go",
+        "locks.go",
+        "opening.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

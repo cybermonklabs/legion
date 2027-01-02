@@ -35,6 +35,7 @@ func TestStagingTypedStaleStackLeavesOnlyTheNamedMember(t *testing.T) {
 	if err != nil || s.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Reason != "stale_stack" || left[0].Test != "" {
 		t.Fatalf("stale stack was not isolated: %+v %+v %v", s, left, err)
 	}
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, s.Members)
 	if err != nil || len(excluded) != 1 || len(excluded[2]) != 1 || excluded[2][0] != "head-2" {
 		t.Fatalf("stale stack head was not held: %+v %v", excluded, err)
@@ -59,7 +60,7 @@ func TestStagingPermanentBuildFailureEndsAtTheDatabaseBound(t *testing.T) {
 				refusal = &conflicts.StaleStackError{Number: 999}
 			}
 			r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, err: refusal}
-			r.b.Now = func() time.Time { t.Fatal("stall timeout read the pod clock"); return time.Time{} }
+			r.freezeReadinessClock()
 			r.step(t)
 			if r.first(t).Verdict != "" {
 				t.Fatal("a young failed build ended before its bound")
@@ -103,7 +104,7 @@ func TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp(t *testing.T) {
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
 	r.b.StagingGitHub = unreadableStagingCause{r.g}
-	r.b.Now = func() time.Time { t.Fatal("completed-run bound read the pod clock"); return time.Time{} }
+	r.freezeReadinessClock()
 	r.step(t)
 	if s := r.first(t); s.Verdict != "" || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("completion was not preserved before the evidence error: %+v", s)

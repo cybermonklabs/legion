@@ -5,10 +5,33 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
+  ButtonLink,
+  Checkbox,
+  ChoiceMark,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+  DisclosureButton,
+  EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
+  GrowingTextarea,
   IconButton,
+  InlineTextarea,
   Input,
+  Listbox,
+  ListboxAction,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
+  ListboxOption,
+  ListboxSearch,
   Menu,
   MenuCheckboxItem,
   MenuGroup,
@@ -22,10 +45,26 @@ import {
   MenuSubTrigger,
   MenuTrigger,
   PaletteScope,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
   PopoverTrigger,
+  Radio,
+  RadioGroup,
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Skeleton,
+  Switch,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Textarea,
 } from "./index";
 
@@ -48,11 +87,106 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
   [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
+  [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">
       <Input />
       <Textarea />
     </Field>,
+  ],
+  ["GrowingTextarea", <GrowingTextarea id="notes" key="growing" />],
+  [
+    "InlineTextarea",
+    <InlineTextarea
+      focusShownBy="outline"
+      key="inline"
+      label="Title"
+      onChange={() => {}}
+      value=""
+    />,
+  ],
+  ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "ChoiceMark",
+    <span key="marks">
+      <ChoiceMark aria-label="One" type="radio" />
+      <ChoiceMark aria-label="Several" type="checkbox" />
+    </span>,
+  ],
+  [
+    "DisclosureButton",
+    <DisclosureButton key="disclosure" open={false}>
+      Show diff
+    </DisclosureButton>,
+  ],
+  ["Switch", <Switch checked key="switch" label="Live" />],
+  [
+    "Listbox",
+    <div key="listbox">
+      <ListboxHead htmlFor="labels-search">
+        <ListboxSearch aria-controls="labels" aria-label="Search labels" id="labels-search" />
+      </ListboxHead>
+      <Listbox aria-label="Labels" id="labels" multiple>
+        <ListboxOption active detail="3" mark="box" selected>
+          api
+        </ListboxOption>
+        <ListboxOption active={false} mark="check" selected={false}>
+          docs
+        </ListboxOption>
+        <ListboxAction>Clear</ListboxAction>
+      </Listbox>
+      <ListboxNote failed id="labels-error">
+        Could not load
+      </ListboxNote>
+      <ListboxFoot>
+        <ListboxAction afterMark>Two picked</ListboxAction>
+      </ListboxFoot>
+    </div>,
+  ],
+  [
+    "Radio",
+    <RadioGroup defaultValue="new" key="radio" label="Order">
+      <Radio label="Newest" value="new" />
+      <Radio label="Oldest" value="old" />
+    </RadioGroup>,
+  ],
+  [
+    "Tabs",
+    <Tabs defaultValue="open" key="tabs">
+      <TabList aria-label="Issues">
+        <Tab value="open">Open</Tab>
+        <Tab value="closed">Closed</Tab>
+      </TabList>
+      <TabPanel value="open">Two issues</TabPanel>
+    </Tabs>,
+  ],
+  [
+    "Select",
+    <Select defaultOpen defaultValue="new" key="select">
+      <SelectTrigger aria-label="Order">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectPopup>
+        <SelectGroup>
+          <SelectGroupLabel>Order</SelectGroupLabel>
+          <SelectItem value="new">Newest</SelectItem>
+        </SelectGroup>
+      </SelectPopup>
+    </Select>,
+  ],
+  [
+    "PickerTrigger",
+    <span key="picker">
+      <PickerTrigger>Version 2</PickerTrigger>
+      <PickerTrigger look="compact">Labels</PickerTrigger>
+    </span>,
   ],
   [
     "Menu",
@@ -83,6 +217,29 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       </PopoverPopup>
     </Popover>,
   ],
+  [
+    "Dialog",
+    <Dialog defaultOpen key="dialog">
+      <DialogTrigger>Rename</DialogTrigger>
+      <DialogPopup aria-label="Rename">
+        <DialogTitle>Rename</DialogTitle>
+        <DialogDescription>One line</DialogDescription>
+        <DialogClose>Close</DialogClose>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
+  ],
+  [
+    "EarlyDialogPopup",
+    <EarlyDialogPopup aria-label="Rename" key="early" onPressBackdrop={() => {}}>
+      Rename
+    </EarlyDialogPopup>,
+  ],
 ];
 
 test.each(CONTROLS)(
@@ -92,7 +249,8 @@ test.each(CONTROLS)(
     await act(async () => {});
     const painted = [...document.body.querySelectorAll("*")].filter(takesRole);
     expect(painted).not.toEqual([]);
-    expect(painted.filter((part) => part.getAttribute("data-palette") !== "page")).toEqual([]);
+    const unmarked = painted.filter((part) => part.getAttribute("data-palette") !== "page");
+    expect(unmarked.map((part) => part.className)).toEqual([]);
     inside.unmount();
     render(controls);
     await act(async () => {});
@@ -130,10 +288,26 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Popover>
         <PopoverTrigger render={<button type="button">Edit</button>} />
       </Popover>
+      <Select>
+        <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
+      </Select>
+      <Dialog>
+        <DialogTrigger render={<button type="button">Rename</button>} />
+      </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="New name">
+          <DialogClose render={<button type="button">Close</button>} />
+        </DialogPopup>
+      </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit"]) {
-    expect(screen.getByRole("button", { name }).hasAttribute("data-palette")).toBe(false);
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
+    const trigger =
+      document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
+    expect(trigger.hasAttribute("data-palette")).toBe(false);
   }
 });
 

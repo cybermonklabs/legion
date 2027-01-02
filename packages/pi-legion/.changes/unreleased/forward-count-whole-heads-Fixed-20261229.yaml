@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Keep complete SHA-1 and SHA-256 commit IDs in the operator's forward-count
+  report. Read a handoff's top-level head instead of a nested evidence head,
+  and retain pull-request fallback for unusable handoffs.
+custom:
+  Issue: INFRA-9239

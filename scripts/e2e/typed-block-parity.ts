@@ -136,12 +136,12 @@ function refusedAlike(refusal: string, message: string): boolean {
   );
 }
 
-const project = await call<unknown>("POST", "/api/v1/projects", {
+const project = await call<unknown>("POST", "/api/v2/projects", {
   key: "TBP",
   name: "Typed-block parity",
 });
 if (project.status !== 201) stop(`the project: ${shown(project)}`);
-const issue = await call<Issue>("POST", "/api/v1/issues", {
+const issue = await call<Issue>("POST", "/api/v2/issues", {
   project: "TBP",
   title: "Typed-block parity",
 });

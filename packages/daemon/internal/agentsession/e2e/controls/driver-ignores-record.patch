@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -219,7 +219,7 @@ func (s *session) resume() error {
+@@ -292,7 +292,7 @@ func (s *session) resume() error {
  	if err != nil {
  		return err
  	}

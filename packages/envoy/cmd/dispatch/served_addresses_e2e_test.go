@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -29,18 +33,21 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -98,12 +105,13 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
+	brokerTokenGiveUp     string
 	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
 	t.Helper()
-	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t)}
+	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t), brokerTokenGiveUp: clock.DeadlineAt(testwait.GiveUpAt(t)).String()}
 	rig.pool, rig.caPEM, rig.serving = e2eCertificates(t)
 	rig.holds("served-agents", e2eBrokerToken, rig.agent)
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
@@ -114,8 +122,8 @@ func newE2ERig(t *testing.T) *e2eRig {
 
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Active: true, Session: service + "-session", Service: service, ProjectScope: cipheroauth.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -130,15 +138,23 @@ func e2eRandom(t *testing.T) string {
 
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
-	authority, err := proxyrulestest.NewAuthority("served-addresses e2e CA")
+	authority, authorityKey := newTestAuthority(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, _, err := authority.Leaf(e2eHosts)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: e2eHosts[0]}, DNSNames: e2eHosts,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leaf, err := x509.CreateCertificate(rand.Reader, template, authority, &key.PublicKey, authorityKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return authority.Pool(), authority.CertificatePEM(), *leaf
+	pool := x509.NewCertPool()
+	pool.AddCert(authority)
+	return pool, certificatePEM(authority), tls.Certificate{Certificate: [][]byte{leaf, authority.Raw}, PrivateKey: key}
 }
 
 var e2eIssuerListening = regexp.MustCompile(`issuer listening url=(\S+)`)
@@ -177,6 +193,7 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 		"DISPATCH_SIGNIN_GROUP":                     e2eGroup,
 		"DISPATCH_AGENT_SECRETS_URL":                r.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": r.accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        r.brokerTokenGiveUp,
 	}
 }
 
@@ -473,6 +490,23 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
 }
 
+func runtimeSource(t *testing.T) string {
+	t.Helper()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+func runtimeFixture(t *testing.T, path string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(path)
+	}
+	return filepath.Join(runtimeSource(t), path)
+}
+
 const dispatchCLIEnv = "DISPATCH_TEST_CLI"
 
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
@@ -525,7 +559,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if strings.Contains(process.Output.String(), `msg="dispatch: listening"`) {
+		if logLine(listeningMessage).in(process.Output.String()) {
 			return true, true
 		}
 		select {
@@ -549,37 +583,17 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if code == 0 || !strings.Contains(output, naming) || strings.Contains(output, `msg="dispatch: listening"`) {
+	if code == 0 || !strings.Contains(output, naming) || logLine(listeningMessage).in(output) {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }
 
 func e2eStatus(answer httpAnswer) string { return strconv.Itoa(answer.status) }
 
-func e2eLogFields(line string) map[string]string {
+func e2eLogFields(line dispatchlog.Line) map[string]string {
 	fields := map[string]string{}
-	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
-		equals := strings.IndexByte(rest, '=')
-		if equals <= 0 {
-			break
-		}
-		key := rest[:equals]
-		rest = rest[equals+1:]
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				break
-			}
-			fields[key], _ = strconv.Unquote(quoted)
-			rest = rest[len(quoted):]
-			continue
-		}
-		end := strings.IndexByte(rest, ' ')
-		if end < 0 {
-			end = len(rest)
-		}
-		fields[key] = rest[:end]
-		rest = rest[end:]
+	for name := range line.Attrs {
+		fields[name], _ = line.Field(name)
 	}
 	return fields
 }
@@ -587,22 +601,54 @@ func e2eLogFields(line string) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for line := range strings.Lines(output[min(since, len(output)):]) {
-		if strings.HasPrefix(line, "{") {
-			if accesslogtest.Field(line, "message") == message {
-				fields := map[string]string{}
-				for _, member := range accesslogtest.Members(line) {
-					fields[member[0]] = member[1]
-				}
-				lines = append(lines, fields)
-			}
-			continue
-		}
-		if msg, _ := horizontest.Field(line, "msg"); msg == message {
+	for _, line := range s.process.linesOf(output[min(since, len(output)):]) {
+		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}
 	}
 	return lines
+}
+
+// TestTheServedAddressesLineReaderReadsEachBuildsLines reads, from the captured stderr of an earlier
+// build's start with slog's text handler and of a start with logging.NewCloudHandler's JSON, as this
+// tree's server writes, each the output of a start that served one GET /api/v1/whoami and one on the
+// previous shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token
+// line.
+func TestTheServedAddressesLineReaderReadsEachBuildsLines(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		fixture, host string
+		earlierBuild  bool
+	}{
+		{"text.stderr", "127.0.0.1:17431", true},
+		{"json.stderr", "127.0.0.1:17491", false},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			t.Parallel()
+			logged := &cmdtest.LockedBuffer{}
+			_, _ = logged.Write([]byte(serverLinesFixture(t, row.fixture)))
+			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}, earlierBuild: row.earlierBuild}}
+			for _, read := range []struct {
+				message string
+				want    map[string]string
+			}{
+				{accesslog.Message, map[string]string{"method": "GET", "path": "/api/v1/whoami", "host": row.host,
+					"address": "127.0.0.1", "peer": "127.0.0.1", "user_agent": "curl/8.14.1", "status": "200"}},
+				{e2ePreviousTokenLine, map[string]string{"entry": "2", "user_agent": "curl/8.14.1", "path": "/api/v1/whoami"}},
+			} {
+				lines := server.logLines(0, read.message)
+				if len(lines) != 1 {
+					t.Errorf("read %d lines of %q, want the one", len(lines), read.message)
+					continue
+				}
+				for name, value := range read.want {
+					if lines[0][name] != value {
+						t.Errorf("the line of %q names %s %q, want %q: %v", read.message, name, lines[0][name], value, lines[0])
+					}
+				}
+			}
+		})
+	}
 }
 
 func (s *e2eServer) waitForLine(t *testing.T, since int, message, what string, match func(map[string]string) bool) map[string]string {
@@ -691,15 +737,9 @@ func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) m
 
 func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	t.Helper()
-	var env []string
-	for _, entry := range s.process.Cmd.Env {
-		if !strings.HasPrefix(entry, "DISPATCH_LISTEN_FD=") {
-			env = append(env, entry)
-		}
-	}
-	cmd := exec.Command(s.process.Cmd.Path, "rebuild-refs")
-	cmd.Dir, cmd.Env = s.process.Cmd.Dir, env
-	output, err := cmd.CombinedOutput()
+	environment := environmentMap(s.process.Cmd.Env)
+	delete(environment, "DISPATCH_LISTEN_FD")
+	output, err := dispatchCommand(t, s.process.Cmd.Path, environment, "rebuild-refs").CombinedOutput()
 	if err != nil {
 		t.Fatalf("envoy-dispatch rebuild-refs: %v:\n%s", err, output)
 	}
@@ -754,6 +794,7 @@ func TestServedAddressesLive(t *testing.T) {
 		const after = "served-addresses-e2e c-l-record after the sign-in"
 		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
 		server.requestLineOf(t, after)
+		server.process.awaitLinesQueuedSoFar(t)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
@@ -847,7 +888,7 @@ func TestServedAddressesLive(t *testing.T) {
 			if authorization != "" {
 				header.Set("Authorization", authorization)
 			}
-			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
@@ -935,10 +976,11 @@ func TestServedAddressesLive(t *testing.T) {
 		written := server.api(t, http.MethodPost, "/api/v1/issues/"+server.issues[owner]+"/artifacts", upload)
 		var document struct {
 			Artifact struct {
+				ID   string `json:"id"`
 				Slug string `json:"slug"`
 			} `json:"artifact"`
 		}
-		if written.status != http.StatusCreated || json.Unmarshal(written.body, &document) != nil || document.Artifact.Slug == "" {
+		if written.status != http.StatusCreated || json.Unmarshal(written.body, &document) != nil || document.Artifact.ID == "" || document.Artifact.Slug == "" {
 			t.Fatalf("write the document: %s", written)
 		}
 		documentRef := "dispatch://" + server.issues[owner] + "/artifact/" + document.Artifact.Slug
@@ -946,6 +988,42 @@ func TestServedAddressesLive(t *testing.T) {
 
 		t.Logf("rebuild-refs: %s", server.rebuildRefs(t))
 		requireCited(t, "the document's references after rebuild-refs", server.citedFrom(t, documentRef, keys, wanted))
+
+		cited := server.api(t, http.MethodPost, "/api/v1/issues/"+keys[0]+"/comments", e2eWrite(map[string]any{"body": documentRef}))
+		if cited.status != http.StatusCreated {
+			t.Fatalf("cite the document from %s: %s", keys[0], cited)
+		}
+		answer := server.api(t, http.MethodGet, "/api/v1/issues/"+keys[0]+"/references", "")
+		var references model.IssueReferences
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &references) != nil {
+			t.Fatalf("read the references of %s: %s", keys[0], answer)
+		}
+		linkIndex := slices.IndexFunc(references.Links, func(link model.ReferenceLink) bool {
+			return link.Node.Kind == "artifact" && link.Node.ID == document.Artifact.ID
+		})
+		if linkIndex < 0 {
+			t.Fatalf("the references of %s have no link to %s: %s", keys[0], documentRef, answer.body)
+		}
+		node := references.Links[linkIndex].Node
+		if node.Ref != documentRef {
+			t.Errorf("the artifact link's ref = %q, want %q", node.Ref, documentRef)
+		}
+		if node.State != "live" {
+			t.Errorf("the artifact link's state = %q, want live", node.State)
+		}
+		if node.Visibility != "project" {
+			t.Errorf("the artifact link's visibility = %q, want project", node.Visibility)
+		}
+		if len(references.Members) != 1 || references.Members[0].Artifact.ID != document.Artifact.ID {
+			t.Fatalf("the references of %s have members %#v, want only %s", keys[0], references.Members, documentRef)
+		}
+		member := references.Members[0]
+		if member.Kind != "artifact" {
+			t.Errorf("the artifact member's kind = %q, want artifact", member.Kind)
+		}
+		if member.Address != node.Ref {
+			t.Errorf("the artifact member's address = %q, want its linked node's ref %q", member.Address, node.Ref)
+		}
 
 		for index, link := range links {
 			answer := server.api(t, http.MethodGet, "/api/v1/references?"+url.Values{"to": {pages[index]}}.Encode(), "")

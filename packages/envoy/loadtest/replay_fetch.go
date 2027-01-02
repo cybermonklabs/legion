@@ -26,20 +26,21 @@ import (
 )
 
 const (
-	replayPageLimit = 200
-	replayPageSlack = 10 * time.Minute
-	replayMaxConc   = 4
+	replayPageLimit    = 200
+	replayPageSlack    = 10 * time.Minute
+	replayMaxConc      = 4
+	replayListReadings = 3
 )
 
 func runReplayFetch(args []string) error {
-	fl := flag.NewFlagSet("replay-fetch", flag.ContinueOnError)
-	project := fl.String("project", "", "project key, e.g. LINUX")
-	atFlag := fl.String("at", "", "the state instant (RFC 3339)")
-	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339)")
-	out := fl.String("out", "", "bundle directory; its raw/ is the response cache")
+	fl := newCommandFlagSet("replay-fetch", flag.ContinueOnError)
+	project := fl.String("project", "", "project key, e.g. LINUX (required)")
+	atFlag := fl.String("at", "", "the state instant (RFC 3339; required)")
+	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339; required)")
+	out := fl.String("out", "", "bundle directory; its raw/ is the response cache (required)")
 	conc := fl.Int("concurrency", replayMaxConc, "requests in flight, 1 to 4")
 	keys := fl.String("keys", "", "comma-separated issue keys: a debug subset, with no placeholders")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *project == "" || *atFlag == "" || *untilFlag == "" || *out == "" {
@@ -137,17 +138,85 @@ func (f *replayFetcher) get(ctx context.Context, route, path string, attempts in
 }
 
 func (f *replayFetcher) cached(ctx context.Context, rel, route, path string) ([]byte, error) {
+	return f.kept(rel, func() ([]byte, error) { return f.get(ctx, route, path, 6) })
+}
+
+func (f *replayFetcher) kept(rel string, read func() ([]byte, error)) ([]byte, error) {
 	p := filepath.Join(f.raw, rel)
 	if b, err := os.ReadFile(p); err == nil {
 		return b, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	b, err := f.get(ctx, route, path, 6)
+	b, err := read()
 	if err != nil {
 		return nil, err
 	}
 	return b, writeFileAtomic(p, b)
+}
+
+func notOfV2(rel string, err error) error {
+	return fmt.Errorf("%s is no answer of /api/v2 (%w): an older replay-fetch kept it, so fetch again into an empty -out directory",
+		filepath.Join(bundleRawDir, rel), err)
+}
+
+func fetchList[T any](ctx context.Context, f *replayFetcher, rel, route, path string) ([]T, error) {
+	body, err := f.kept(rel, func() ([]byte, error) { return f.wholeList(ctx, route, path) })
+	if err != nil {
+		return nil, err
+	}
+	list, err := decodeList[T](body)
+	if err != nil {
+		return nil, notOfV2(rel, err)
+	}
+	return list.Items, nil
+}
+
+type listedRow struct {
+	Key    string `json:"key"`
+	ID     string `json:"id"`
+	Number int    `json:"number"`
+}
+
+func (f *replayFetcher) wholeList(ctx context.Context, route, path string) ([]byte, error) {
+	for range replayListReadings {
+		rows, err := f.readPages(ctx, route, path)
+		if err == nil {
+			return json.Marshal(listPage[json.RawMessage]{Items: rows, Total: new(len(rows))})
+		}
+		if !errors.Is(err, errListMoved) {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("GET %s: the list kept changing through %d readings: run replay-fetch again", route, replayListReadings)
+}
+
+func (f *replayFetcher) readPages(ctx context.Context, route, path string) ([]json.RawMessage, error) {
+	distinct := map[listedRow]bool{}
+	total := -1
+	return wholeList(func(held int) (page listPage[json.RawMessage], err error) {
+		body, err := f.get(ctx, route, fmt.Sprintf("%slimit=%d&offset=%d", path, replayPageLimit, held), 6)
+		if err != nil {
+			return page, err
+		}
+		if page, err = decodeList[json.RawMessage](body); err != nil {
+			return page, fmt.Errorf("GET %s: %w", route, err)
+		}
+		for _, raw := range page.Items {
+			var row listedRow
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return page, fmt.Errorf("GET %s: %w", route, err)
+			}
+			distinct[row] = true
+		}
+		if total < 0 {
+			total = *page.Total
+		}
+		if *page.Total != total || len(distinct) != held+len(page.Items) {
+			return page, errListMoved
+		}
+		return page, nil
+	})
 }
 
 type issueLog struct {
@@ -159,16 +228,25 @@ type issueLog struct {
 func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, until time.Time) (issueLog, error) {
 	lg := issueLog{Key: key, Number: number}
 	after := 0
-	for {
-		rel := filepath.Join("events", key, strconv.Itoa(after)+".json")
-		path := fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", url.PathEscape(key), after, replayPageLimit)
-		body, err := f.cached(ctx, rel, "/api/v1/issues/{key}/events", path)
+	var rel string
+	for page, err := range listPages(func(held int) (page listPage[json.RawMessage], err error) {
+		rel = filepath.Join("events", key, strconv.Itoa(after)+".json")
+		path := fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", url.PathEscape(key), after, replayPageLimit)
+		body, err := f.cached(ctx, rel, "/api/v2/issues/{key}/events", path)
+		if err != nil {
+			return page, err
+		}
+		if page, err = decodeList[json.RawMessage](body); err != nil {
+			return page, notOfV2(rel, err)
+		}
+		*page.Total = held + max(*page.Total, len(page.Items))
+		return page, nil
+	}) {
+		if errors.Is(err, errListMoved) {
+			return lg, fmt.Errorf("%s: %w", filepath.Join(bundleRawDir, rel), err)
+		}
 		if err != nil {
 			return lg, err
-		}
-		var page []json.RawMessage
-		if err := json.Unmarshal(body, &page); err != nil {
-			return lg, fmt.Errorf("%s events after %d: %w", key, after, err)
 		}
 		for _, raw := range page {
 			ev, err := parseReplayEvent(raw)
@@ -177,15 +255,19 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 			}
 			lg.Events = append(lg.Events, ev)
 		}
-		if len(page) < replayPageLimit {
-			return lg, nil
+		if len(page) == 0 {
+			break
 		}
 		last := lg.Events[len(lg.Events)-1]
+		if last.Seq <= after {
+			return lg, fmt.Errorf("%s: its last event is %d, and the page starts after %d", filepath.Join(bundleRawDir, rel), last.Seq, after)
+		}
 		if last.CreatedAt.After(until.Add(replayPageSlack)) {
-			return lg, nil
+			break
 		}
 		after = last.Seq
 	}
+	return lg, nil
 }
 
 type listedArtifact struct {
@@ -195,7 +277,7 @@ type listedArtifact struct {
 	Kind      string          `json:"kind"`
 	Primary   bool            `json:"primary"`
 	CreatedAt time.Time       `json:"created_at"`
-	Versions  []listedVersion `json:"versions"`
+	Versions  []listedVersion `json:"-"`
 }
 
 type listedVersion struct {
@@ -203,6 +285,48 @@ type listedVersion struct {
 	Size      *int      `json:"size"`
 	MIME      *string   `json:"mime"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+func artifactsFile(key string) string { return filepath.Join("artifacts", key+".json") }
+
+func versionsDir(id string) (string, error) {
+	dir := filepath.Join("versions", id)
+	if filepath.Dir(dir) != "versions" || filepath.Base(dir) != id {
+		return "", fmt.Errorf("artifact id %q is no name for a directory", id)
+	}
+	return dir, nil
+}
+
+func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]listedArtifact, error) {
+	return fetchList[listedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")
+}
+
+func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Time) ([]listedArtifact, error) {
+	listed, err := f.artifacts(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	held := make([]listedArtifact, 0, len(listed))
+	for _, la := range listed {
+		if !la.CreatedAt.Before(at) {
+			continue
+		}
+		dir, err := versionsDir(la.ID)
+		if err != nil {
+			return nil, err
+		}
+		la.Versions, err = fetchList[listedVersion](ctx, f, filepath.Join(dir, "list.json"), "/api/v2/artifacts/{id}/versions",
+			"/api/v2/artifacts/"+url.PathEscape(la.ID)+"/versions?")
+		var se *httpStatusError
+		if errors.As(err, &se) && (se.status == http.StatusNotFound || se.status == http.StatusGone) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		held = append(held, la)
+	}
+	return held, nil
 }
 
 func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
@@ -217,7 +341,11 @@ func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 }
 
 func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, bool, error) {
-	dir := filepath.Join(f.raw, "versions", id)
+	dir, err := versionsDir(id)
+	if err != nil {
+		return nil, false, err
+	}
+	dir = filepath.Join(f.raw, dir)
 	okPath := filepath.Join(dir, strconv.Itoa(n)+".document.json")
 	badPath := filepath.Join(dir, strconv.Itoa(n)+".unreadable")
 	body, err := os.ReadFile(okPath)
@@ -225,8 +353,8 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 		if _, err := os.Stat(badPath); err == nil {
 			return nil, false, nil
 		}
-		body, err = f.get(ctx, "/api/v1/artifacts/{id}/versions/{n}",
-			fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", url.PathEscape(id), n), 3)
+		body, err = f.get(ctx, "/api/v2/artifacts/{id}/versions/{n}",
+			fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", url.PathEscape(id), n), 3)
 		var se *httpStatusError
 		if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
 			return nil, false, writeFileAtomic(badPath, []byte(strconv.Itoa(se.status)+"\n"))
@@ -260,15 +388,9 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	if err := os.MkdirAll(f.raw, 0o755); err != nil {
 		return counts, err
 	}
-	listBody, err := f.cached(ctx, "issues.json", "/api/v1/issues", "/api/v1/issues?project="+url.QueryEscape(project))
+	listed, err := fetchList[listedRow](ctx, f, "issues.json", "/api/v2/issues", "/api/v2/issues?project="+url.QueryEscape(project)+"&sort=rank&")
 	if err != nil {
 		return counts, err
-	}
-	var listed []struct {
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(listBody, &listed); err != nil {
-		return counts, fmt.Errorf("issue listing: %w", err)
 	}
 	numbers := map[string]int{}
 	for _, is := range listed {
@@ -323,15 +445,9 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	g.SetLimit(f.conc)
 	for i, k := range existing {
 		g.Go(func() error {
-			body, err := f.cached(gctx, filepath.Join("artifacts", k+".json"), "/api/v1/issues/{key}/artifacts",
-				"/api/v1/issues/"+url.PathEscape(k)+"/artifacts")
-			if err != nil {
-				return err
-			}
-			if err := json.Unmarshal(body, &listingsByIdx[i]); err != nil {
-				return fmt.Errorf("%s artifacts: %w", k, err)
-			}
-			return nil
+			listing, err := f.artifactsAt(gctx, k, at)
+			listingsByIdx[i] = listing
+			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -445,7 +561,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 		}
 	}
 	dropResolvedOutsideText(&rec.State, docTexts)
-	mapsUnavailable, err := f.fetchBlockMaps(ctx, &rec.State, rec.Window, byID, docTexts)
+	mapsUnavailable, err := f.fetchBlockMaps(ctx, &rec.State, rec.Window, docTexts)
 	if err != nil {
 		return counts, err
 	}

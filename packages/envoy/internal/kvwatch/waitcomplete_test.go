@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,7 +50,7 @@ func refillingWatcher(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *armed) 
 	now := newClock()
 	w := kvwatch.New("test cache", scripted(kv, stallsAfter(0)).handle(), into,
 		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Until(t, "the first read to begin", func() ([]kvwatch.Read, bool) {
@@ -87,36 +87,23 @@ func TestWaitCompleteReturnsOnAFailedFirstStart(t *testing.T) {
 type recreatedStreams struct {
 	jetstream.JetStream
 
-	other     string
 	recreated *atomic.Bool
 }
 
 func (s recreatedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	if s.recreated.Load() {
-		name = s.other
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err != nil || !s.recreated.Load() {
+		return stream, err
 	}
-	return s.JetStream.Stream(ctx, name)
-}
-
-func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {
-	t.Helper()
-	const bucket = "kvwatch-test-other-stream"
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bucket}); err != nil {
-		t.Fatalf("create %s: %v", bucket, err)
-	}
-	return "KV_" + bucket
+	return createdStream{Stream: stream, created: stream.CachedInfo().Created.Add(time.Second)}, nil
 }
 
 func TestWaitCompleteReturnsWhenCheckFindsTheBucketRecreated(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	_, kv := bucket(t, uri)
 	recreated := &atomic.Bool{}
-	streams := recreatedStreams{JetStream: kv.Streams(), other: anotherBucketsStream(t, conn), recreated: recreated}
+	streams := recreatedStreams{JetStream: kv.Streams(), recreated: recreated}
 	w, _ := refillingWatcher(t, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams))
 
 	ctx := t.Context()

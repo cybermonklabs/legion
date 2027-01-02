@@ -1,0 +1,13 @@
+# nats-mailrules-way-of-another-session-counts: a name from the value of the replaced session counts as one whose handovers lead here.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANameKeepsThatItsWayWasSeen
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -140,7 +140,6 @@
+ 			if _, named := at[name.Session]; !named && counted {
+ 				countedBefore[name.Session] = true
+ 			}
+-			name.Led = false
+ 			add(name)
+ 		}
+ 	}

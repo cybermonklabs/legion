@@ -26,7 +26,7 @@ type probeStandIn struct {
 func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.URL.Path == "/api/v1/whoami" {
+	if r.URL.Path == "/api/v2/me" {
 		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && bearer != "shared" && !s.knows(bearer) {
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
 			return
@@ -34,7 +34,7 @@ func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"kind":"user"}`)
 		return
 	}
-	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/text") {
+	if r.Method == http.MethodGet && r.URL.Query().Get("include") == "text" {
 		_ = json.NewEncoder(w).Encode(map[string]string{"markdown": "# Spec\n\n" + revisionToken(s.rev) + "\n", "token": "doc-token"})
 		return
 	}
@@ -128,13 +128,8 @@ func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeSt
 	return s, p.run(context.Background(), 123456789)
 }
 
-// TestTheProbeFailsAStepThatCannotWriteEachKind runs `loadgen probe`'s writes and reads against a
-// stand-in Dispatch. With every kind of the default mix answered and committed, and every
-// identity read, the probe passes, writing each kind once with its marker and leaving the spec at
-// the seed's revision token. A stand-in that refuses one kind, one that answers a kind 2xx and
-// leaves no commit row of its event, and one that does not take the personal token each fail the
-// probe, naming the kind, the commit table or the identity.
 func TestTheProbeFailsAStepThatCannotWriteEachKind(t *testing.T) {
+	t.Parallel()
 	s, failed := probeWith(t, "", "", nil)
 	if len(failed) != 0 {
 		t.Fatalf("a Dispatch that takes every write and read failed the probe: %q", failed)

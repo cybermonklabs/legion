@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch no longer writes an ask's `open` state, the chosen options and the words of its answer into the document's ask block for servers of an earlier release, which read them there. The log line of the repair of closed issues' asks no longer has the `swept` count.
+time: 2026-12-29T07:15:00Z
+custom:
+    Issue: INFRA-7365

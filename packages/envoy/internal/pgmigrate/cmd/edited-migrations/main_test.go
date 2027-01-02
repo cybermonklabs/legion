@@ -214,20 +214,100 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
 			t.Cleanup(func() { stores = saved })
-			stores = stores[:0:0]
-			stores = append(stores, struct {
-				name, dir, former string
-				rule              pgmigrate.EditRule
-				isNew             bool
-			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true}, struct {
-				name, dir, former string
-				rule              pgmigrate.EditRule
-				isNew             bool
-			}{"other", "other/migrations", "", pgmigrate.ReplacesRule, false})
+			stores = []migrationStore{
+				{name: "events", dir: "new/schema", former: row.former, isNew: true},
+				{name: "other", dir: "other/migrations"},
+			}
 			tree(t, map[string]string{"new/schema/0001_init.up.sql": text, "other/migrations/0001_init.up.sql": text})
 			state := changeBaseOf(t, map[string]string{row.held: text, "other/migrations/0001_init.up.sql": text})
 			var stdout, stderr bytes.Buffer
 			status := run([]string{"--base-state", state}, &stdout, &stderr)
+			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
+			}
+		})
+	}
+}
+
+func TestADeclaredChangeOfAMergedDispatchMigrationPasses(t *testing.T) {
+	const dir = "packages/envoy/internal/dispatch/store/migrations"
+	const name = "0001_init.up.sql"
+	const bound = "-- pgmigrate:statement-timeout 1m\n"
+	const build = "create index things_kind on things (kind);\n"
+	line := func(text string) string {
+		return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(text)) + "\n"
+	}
+	merged := bound + "-- A later note.\n" + build + line(bound+build)
+	files := storeFiles()
+	files[path.Join(dir, name)] = merged
+	root, state := repository(t, files)
+	statement := strings.Replace(merged, "(kind)", "(kind, id)", 1)
+	directive := strings.Replace(merged, "1m", "2m", 1)
+	for _, row := range []struct {
+		name, head string
+		status     int
+		want       string
+	}{
+		{name: "a changed statement with every line", head: statement + line(merged), want: "0 unchanged, 1 edited accepting what the base records, 0 refused\n"},
+		{name: "a changed directive line with every line", head: directive + line(merged), want: "0 unchanged, 1 edited accepting what the base records, 0 refused\n"},
+		{name: "a changed statement without the merged text's line", head: statement, status: 1, want: "or add this line after the base's replaces lines: " + strings.TrimSpace(line(merged)) + "\n"},
+		{name: "a changed directive line without the merged text's line", head: directive, status: 1, want: "or add this line after the base's replaces lines: " + strings.TrimSpace(line(merged)) + "\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			writeFile(t, filepath.Join(root, filepath.FromSlash(dir), name), row.head)
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base-state", state}, &stdout, &stderr)
+			t.Logf("exit %d:\n%s", status, stdout.String())
+			if status != row.status || !strings.Contains(stdout.String(), row.want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
+			}
+			if named := strings.Contains(stdout.String(), "packages/envoy/internal/dispatch/store/README.md"); named != (row.status == 1) {
+				t.Errorf("exit %d and the rule on when to edit named: %t; want it named for a refused edit alone", status, named)
+			}
+		})
+	}
+}
+
+func TestAHeadRepairsABaseWithTwoMigrationsOfOneVersion(t *testing.T) {
+	const dir = "packages/envoy/internal/dispatch/store/migrations"
+	const first, second, down = "create table firsts (id int);\n", "create table seconds (id int);\n", "drop table seconds;\n"
+	set := func(parts ...map[string]string) map[string]string {
+		files := storeFiles()
+		for _, part := range parts {
+			for name, text := range part {
+				files[path.Join(dir, name)] = text
+			}
+		}
+		return files
+	}
+	base := map[string]string{"0002_first.up.sql": first, "0002_second.up.sql": second, "0002_second.down.sql": down}
+	for _, row := range []struct {
+		name       string
+		both, head map[string]string
+		status     int
+		want       string
+	}{
+		{name: "one renumbered", head: map[string]string{"0002_first.up.sql": first, "0003_second.up.sql": second, "0003_second.down.sql": down},
+			want: "edited-migrations: dispatch: NOT COMPARED: the base's 0002_second.up.sql, "},
+		{name: "one renumbered and the kept one changed", head: map[string]string{"0002_first.up.sql": second, "0003_second.up.sql": second},
+			status: 1, want: "edited-migrations: dispatch: REFUSED 0002_first.up.sql"},
+		{name: "the second deleted", head: map[string]string{"0002_first.up.sql": first},
+			status: 2, want: "share version 2: "},
+		{name: "the first deleted", head: map[string]string{"0002_second.up.sql": second, "0002_second.down.sql": down},
+			status: 2, want: "share version 2: "},
+		{name: "the first deleted beside another new migration", head: map[string]string{"0002_second.up.sql": second, "0003_third.up.sql": "create table thirds (id int);\n"},
+			status: 2, want: "share version 2: "},
+		{name: "the second deleted and its title at another version of both", both: map[string]string{"0003_second.up.sql": "create table thirds (id int);\n"},
+			head: map[string]string{"0002_first.up.sql": first}, status: 2, want: "share version 2: "},
+		{name: "both renumbered", head: map[string]string{"0003_first.up.sql": first, "0004_second.up.sql": second},
+			status: 2, want: "load the base's " + dir + ": "},
+		{name: "both kept", head: map[string]string{"0002_first.up.sql": first, "0002_second.up.sql": second},
+			status: 2, want: "load this tree's " + dir + ": "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree(t, set(row.both, row.head))
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base-state", changeBaseOf(t, set(row.both, base))}, &stdout, &stderr)
 			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
 			}
@@ -260,12 +340,12 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 		want       []string
 	}{
 		{name: "as landed", head: landed, status: 0, want: []string{
-			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 1 unchanged, 0 edited accepting what the base records, 0 refused\n"}},
+			"edited-migrations: events: compared the 1 migrations the base holds: 1 unchanged, 0 edited accepting what the base records, 0 refused\n"}},
 		{name: "a statement changed", head: changed, status: 1, want: []string{
-			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 0 edited accepting what the base records, 1 refused\n",
-			"edited-migrations: events: replaces rule: REFUSED " + name}},
+			"edited-migrations: events: compared the 1 migrations the base holds: 0 unchanged, 0 edited accepting what the base records, 1 refused\n",
+			"edited-migrations: events: REFUSED " + name}},
 		{name: "a statement changed under a replaces line", head: declared, status: 0, want: []string{
-			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused\n"}},
+			"edited-migrations: events: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused\n"}},
 	} {
 		writeFile(t, filepath.Join(root, filepath.FromSlash(dir), name), row.head)
 		var stdout, stderr bytes.Buffer
@@ -277,6 +357,9 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 			if !strings.Contains(stdout.String(), line) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
+		}
+		if strings.Contains(stdout.String(), "packages/envoy/internal/dispatch/store/README.md") {
+			t.Errorf("%s: events output includes Dispatch-only edit advice: %s", row.name, &stdout)
 		}
 	}
 }

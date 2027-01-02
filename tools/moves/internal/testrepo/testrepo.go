@@ -2,9 +2,11 @@ package testrepo
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
@@ -52,6 +55,64 @@ func Command(dir, program string, args ...string) *exec.Cmd {
 	cmd.Dir = dir
 	cmd.Env = Env(cmd.Environ())
 	return cmd
+}
+
+// Run runs a package's tests through testwait.Run with XDG_CONFIG_HOME set to a new directory,
+// removes that directory after them, and returns the code for os.Exit. jj git clone keeps the
+// clone's configuration in $XDG_CONFIG_HOME/jj/repos/<random>, else in ~/.config/jj/repos, and a
+// later jj command on the clone with another configuration directory makes a new, empty entry
+// there; nothing removes either when the clone's directory goes. A jj command of the run, also
+// one that the code under test starts, takes the new directory from the process's environment,
+// unless its test gives it another temporary one.
+//
+// The go command reads $XDG_CONFIG_HOME/go/env, else ~/.config/go/env, and bun install reads
+// $XDG_CONFIG_HOME/.bunfig.toml, else ~/.bunfig.toml; either can set a proxy or a registry. Where
+// GOENV is unset, Run sets it to the person's go/env, and it links the person's .bunfig.toml into
+// the new directory.
+func Run(m *testing.M) int {
+	return run(func() int { return testwait.Run(m) })
+}
+
+func run(tests func() int) (code int) {
+	dir, err := ownConfigHome()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			code = cmp.Or(code, 1)
+		}
+	}()
+	return tests()
+}
+
+func ownConfigHome() (string, error) {
+	var bunfig string
+	if config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME")); config != "" {
+		bunfig = filepath.Join(config, ".bunfig.toml")
+	}
+	if os.Getenv("GOENV") == "" {
+		if config, err := os.UserConfigDir(); err == nil {
+			if err := os.Setenv("GOENV", filepath.Join(config, "go", "env")); err != nil {
+				return "", err
+			}
+		}
+	}
+	dir, err := os.MkdirTemp("", "moves-test-config-")
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(bunfig); bunfig != "" && err == nil {
+		if err := os.Symlink(bunfig, filepath.Join(dir, ".bunfig.toml")); err != nil {
+			return "", errors.Join(err, os.RemoveAll(dir))
+		}
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		return "", errors.Join(err, os.RemoveAll(dir))
+	}
+	return dir, nil
 }
 
 func RequireJJ(t testing.TB) {

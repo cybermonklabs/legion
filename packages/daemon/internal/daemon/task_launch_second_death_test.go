@@ -153,9 +153,22 @@ func TestANativeTaskRelaunchesAfterItsStandaloneRecoveryProcessDies(t *testing.T
 	if notice == nil || !notice.Relaunch() || notice.TaskLaunch != nil {
 		t.Fatalf("second process pending=%+v, want a standalone recovery notice", notice)
 	}
-	handle(supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID})
+	ready := persisted()
+	if ready.Session == "" || ready.State != supervise.StateReady || ready.Generation != second.ProcessGeneration {
+		t.Fatalf("replacement is not registered and ready: session=%q state=%s generation=%d",
+			ready.Session, ready.State, ready.Generation)
+	}
 	snapshot.Attempts[0].Launches[0].Retired = true
 	snapshot.Attempts[0].Launches = append(snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &placement})
+	reconcile("attach the ready replacement while its standalone notice is pending")
+	if saved := latest(); saved.Session != ready.Session || client.confirmed[2].Session != ready.Session {
+		t.Fatalf("the ready replacement's session %q did not reach its exact launch: recorded=%q confirmed=%q",
+			ready.Session, saved.Session, client.confirmed[2].Session)
+	}
+	if p := persisted().Pending; p == nil || p.ID != notice.ID || p.TaskLaunch != nil {
+		t.Fatalf("attaching the replacement displaced its recovery notice %q: %+v", notice.ID, p)
+	}
+	handle(supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID})
 	observe(*first.ProcessLocator, clock.Now())
 	reconcile("keep the second process after stale death evidence and while its recovery turn is live")
 	c := persisted()
@@ -287,6 +300,9 @@ func (d *secondDeathDispatch) ConfirmTaskLaunch(ctx context.Context, issue, atte
 }
 
 func (d *secondDeathDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if slices.Contains(d.retired, number) {
+		return report.Retirement{}, nil
+	}
 	key := claim.TaskLaunch{Issue: issue, Task: secondDeathTask, Attempt: attempt, Launch: number}
 	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
 	if err != nil || l.EndedAt == nil || l.ProcessGeneration == 0 || l.ProcessLocator == nil ||

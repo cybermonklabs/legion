@@ -5,13 +5,17 @@ import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { bearerCredential } from "@legion/envoy-client/bearer"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import {
+  DispatchClient,
+  RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+} from "@legion/envoy-client/dispatch-http"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { type HandoffRecordFields, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { TaskReportStore } from "../../pi-shared/src/task-report-store"
 import pkg, { name, version } from "../package.json" with { type: "json" }
 import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
@@ -376,7 +380,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     session: "ses_reviewer",
     summary: "Reviewed.",
     body: report,
-    status: "applied",
+    status: "accepted",
   }
   const sent: Request[] = []
   const fetchReport = (async (input, init) => {
@@ -428,6 +432,81 @@ test("Claude sends a bound review using the head in the report, not the review c
   expect(requests).toEqual([])
 })
 
+test("Claude Code publishes a wait notice from its handoff tool's report sender", async () => {
+  const { client } = await daemon()
+  const env = { ...paneEnv, DISPATCH_STATE_DIR: scratch() }
+  const { issue, sessionID: session } = implementer
+  const run = "00000000-0000-4000-8000-000000000001"
+  const binding = "00000000-0000-4000-8000-000000000002"
+  const summary = "Implemented."
+  const pull = { repository: "acme/widgets", number: 16 }
+  const head = "a".repeat(40)
+  const report = JSON.stringify({ head, pull_request: pull })
+  new TaskReportStore(env, session).save(
+    [session, issue, run, 1, binding, null],
+    "reports",
+    JSON.stringify({ summary, report }),
+    { launch: 1, binding_id: binding, summary, commit: head, body: report, pull_request: pull },
+    Date.now() - 10 * 60_000,
+  )
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000003",
+    issue,
+    run,
+    launch: 1,
+    session,
+    summary,
+    body: report,
+    status: "accepted",
+  }
+  const notices: unknown[] = []
+  let attempts = 0
+  const fetchReport = (async (_input, _init) => {
+    if (attempts++ > 0) return Response.json(receipt)
+    return Response.json(
+      { code: RUN_REPORT_PULL_IDENTITY_UNAVAILABLE, error: "Waiting for pull request identity." },
+      { status: 503 },
+    )
+  }) as typeof fetch
+  const answer = await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => implementer,
+      env,
+      handoffReport: async (): Promise<never> => {
+        throw new Error("the saved report should be retried without a handoff lookup")
+      },
+      branchHead: noBranchHead,
+      dispatch: async () =>
+        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+      publishWait: async (notice) => {
+        notices.push(notice)
+        return {}
+      },
+    },
+    {
+      op: "handoff_complete",
+      summary,
+      report,
+      task_report: {
+        run,
+        launch: 1,
+        binding_id: binding,
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+    },
+  )
+  expect(answer).toEqual(receipt)
+  expect(notices).toEqual([
+    expect.objectContaining({
+      issue,
+      sourceSessionID: session,
+      message: expect.stringContaining("acme/widgets#16"),
+    }),
+  ])
+})
+
 test("Claude completes a bound retro through Dispatch with its optional plan rating", async () => {
   const { client, requests } = await daemon()
   const run = "00000000-0000-4000-8000-000000000011"
@@ -472,7 +551,13 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
   const input = {
     op: "handoff_complete",
     summary: receipt.summary,
-    task_report: { run, launch: 2, binding_id: binding, phase: "step", report_write_route: "reports" },
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "step",
+      report_write_route: "reports",
+    },
   }
   const reason = "The plan matched the work."
   await expect(
@@ -486,7 +571,11 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
       method: "PUT",
       path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
       body: {
-        launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
+        launch: 2,
+        binding_id: binding,
+        summary: receipt.summary,
+        rating: 5,
+        rating_reason: reason,
       },
     },
     {

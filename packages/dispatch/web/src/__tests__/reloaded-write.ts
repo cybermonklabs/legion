@@ -1,10 +1,14 @@
 import { expect } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 
 import type { WriteRequest } from "../api/client";
+import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
+import { writesOf } from "../features/writes/useWrites";
+import { plainWrite } from "../features/writes/write-kind";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
+import type { Writes } from "../features/writes/write-store";
 
 export function signedInClient(): QueryClient {
   const client = new QueryClient({
@@ -21,10 +25,12 @@ export function keptWriteOf(key: string): Record<string, unknown> {
 }
 
 export async function keptBeforeReload({
+  about,
   label,
   request,
   subject,
 }: {
+  readonly about?: string;
   readonly label: string;
   readonly request: WriteRequest;
   readonly subject: string;
@@ -33,6 +39,7 @@ export async function keptBeforeReload({
   try {
     void writes
       .run({
+        about,
         detail: null,
         kind: plainWrite,
         label,
@@ -52,14 +59,32 @@ export async function keptBeforeReload({
 
 export function reloadWith(
   key: string,
-  kept: Record<string, unknown>
+  kept: Record<string, unknown>,
+  pressedAgo = KEPT_SEND_RESUME_MS + 1_000
 ): { readonly client: QueryClient; readonly writes: Writes } {
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
-    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+    JSON.stringify({ ...kept, pressedAt: Date.now() - pressedAgo })
   );
   const client = signedInClient();
   const writes = writesOf(client);
   writes.resume("alice");
   return { client, writes };
+}
+
+let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
+
+export function closePage(): void {
+  page?.unmount();
+  page?.writes.clear();
+  page = undefined;
+}
+
+export function reload(key: string, kept: Record<string, unknown>, pressedAgo?: number): void {
+  closePage();
+  const { client, writes } = reloadWith(key, kept, pressedAgo);
+  const { unmount } = render(
+    createElement(QueryClientProvider, { client }, createElement(PendingWritesIndicator))
+  );
+  page = { unmount, writes };
 }

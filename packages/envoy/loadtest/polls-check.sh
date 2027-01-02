@@ -1,9 +1,27 @@
 #!/usr/bin/env bash
+# polls-check.sh: run-step.sh's --before-window check of the polls steps (polls-limits.sh): the
+# poll fixtures' counts in the database that takes the load.
+#
+#   polls-check.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
+#   polls-check.sh [STEP_DIR]
+#
+# Run after `stack.sh reset` has made database dispatch from dispatch_seed and started Dispatch, it
+# reads $LOADTEST_ROOT/polls-seed.json (`stack.sh seed --polls` writes it) and stack.json, and exits
+# 1, naming the count, when one is short of the seed's: the block asks on the seeded block specs,
+# the standing copied_from tuples on the seeded copy documents, the reply chains by depth, the asks
+# and the messages. Then it reads each seeded answers window through
+# GET /api/v2/agents/<session>/answers?max_chars=8000&limit=200 (its total, its items, its size and the
+# max_chars truncation) and one in ten of the empty sessions, which must answer none. Its last line,
+# `polls-check: ok: ...`, goes to STEP_DIR/polls-check.txt when STEP_DIR is a directory.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 
 out_dir=${1:-}
@@ -103,7 +121,7 @@ got_asks=$(sql_dispatch -At -c "select count(*) from asks where id = any($asks_s
 
 want_messages=$(jq -er '.qmap_message | length' "$POLLS_SEED")
 messages_sql=$(uuid_array_sql '.qmap_message')
-got_messages=$(sql_dispatch -At -c "select count(*) from messages where id = any($messages_sql)")
+got_messages=$(sql_dispatch -At -c "select count(*) from comments where id = any($messages_sql)")
 ((got_messages >= want_messages)) ||
   die "messages count short: got $got_messages, want at least $want_messages"
 
@@ -120,7 +138,7 @@ min_full_body=0
 
 while IFS=$'\t' read -r sid want_items want_bytes; do
   body=$(curl -fsS --max-time 10 -H @"$hdr" \
-    "http://127.0.0.1:${dispatch_port}/api/v1/agents/${sid}/answers?max_chars=8000") ||
+    "http://127.0.0.1:${dispatch_port}/api/v2/agents/${sid}/answers?max_chars=8000&limit=200") ||
     die "GET answers for full session $sid failed"
   bytes=${#body}
   read -r total items_len returned_chars < <(
@@ -151,7 +169,7 @@ checked_empty=0
 min_empty_body=0
 while IFS= read -r sid; do
   body=$(curl -fsS --max-time 10 -H @"$hdr" \
-    "http://127.0.0.1:${dispatch_port}/api/v1/agents/${sid}/answers?max_chars=8000") ||
+    "http://127.0.0.1:${dispatch_port}/api/v2/agents/${sid}/answers?max_chars=8000&limit=200") ||
     die "GET answers for empty session $sid failed"
   bytes=${#body}
   read -r total items_len < <(jq -er '[.total, (.items | length)] | @tsv' <<<"$body") ||

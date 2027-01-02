@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
+import { ANOTHER_ASSIGNEE, type TrialSeat } from "./vendor-base-trial";
 
 const manifestSuffix = ".arms.json";
 
@@ -171,23 +172,51 @@ export class TrialPromptLineage {
     return root;
   }
 
-  async resolveChild(sessionID: string, timeoutMs = 1_000): Promise<ChildTrial | undefined> {
+  async resolveChild(
+    sessionID: string,
+    timeoutMs = 1_000,
+    late?: { readonly signal: AbortSignal; readonly onReply: (answer: ChildTrial) => void }
+  ): Promise<ChildTrial | undefined> {
+    if (late?.signal.aborted) return undefined;
     if (isMainThread) return this.#resolve(sessionID);
     if (!sessionID) return undefined;
     const reply = crypto.randomUUID();
     const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
-    const send = new BroadcastChannel(lookupChannel);
+    receive.unref();
     const { promise, resolve } = Promise.withResolvers<ChildTrial | undefined>();
-    const clock = setTimeout(() => resolve(undefined), timeoutMs);
-    receive.onmessage = ({ data }) => resolve(data as ChildTrial | undefined);
+    let timedOut = false;
+    let closed = false;
+    const finish = (answer: ChildTrial | undefined) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(clock);
+      receive.close();
+      late?.signal.removeEventListener("abort", abort);
+      resolve(answer);
+    };
+    const abort = () => finish(undefined);
+    const clock = setTimeout(() => {
+      timedOut = true;
+      if (late) resolve(undefined);
+      else finish(undefined);
+    }, timeoutMs);
+    receive.onmessage = ({ data }) => {
+      if (closed) return;
+      const answer = data as ChildTrial | undefined;
+      finish(answer);
+      if (timedOut && answer) late?.onReply(answer);
+    };
+    late?.signal.addEventListener("abort", abort, { once: true });
+    const send = new BroadcastChannel(lookupChannel);
     try {
       send.postMessage({ sessionID, reply });
-      return await promise;
+    } catch (error) {
+      finish(undefined);
+      throw error;
     } finally {
-      clearTimeout(clock);
       send.close();
-      receive.close();
     }
+    return promise;
   }
 
   #resolve(sessionID: string): ChildTrial | undefined {
@@ -314,6 +343,13 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
+export function ranOnVendorBase(entries: readonly unknown[]): boolean {
+  return trialJournal(entries).some((row) => {
+    const live = recordOf(recordOf(row.data)?.live);
+    return live?.transform === "vendor-base" && live.status === "applied";
+  });
+}
+
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
   return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }
@@ -322,6 +358,23 @@ export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
   return trialJournal(entries).findLast(
     (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
   )?.data;
+}
+
+export function tookPartInVendorBase(
+  entries: readonly unknown[],
+  seat: TrialSeat
+): boolean | undefined {
+  const decided = trialJournal(entries)
+    .map((row) => recordOf(recordOf(row.data)?.live))
+    .findLast(
+      (live) =>
+        live?.transform === "vendor-base" &&
+        live.experiment === seat.experiment &&
+        live.issueKey === seat.issueKey &&
+        (typeof live.arm === "string" || live.detail === ANOTHER_ASSIGNEE)
+    );
+  if (decided?.detail === ANOTHER_ASSIGNEE) return false;
+  return decided?.arm === seat.arm ? true : undefined;
 }
 
 export function readLaunchTrialPrompt(

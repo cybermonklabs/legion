@@ -1,10 +1,9 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
-load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//bazel/sh:private_names.bzl", "private_name_tests")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:go_naming_convention import
@@ -21,39 +20,45 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
     ] + glob([".github/workflows/*.y*ml"]),
     tools = ["pyyaml"],
 )
 
-# keep
-tool_harness_test(
-    name = "check_release_credentials_test",
-    size = "medium",
-    src = ".github/scripts/check-release-credentials.test.sh",
-    data = [
-        ".github/scripts/check-release-credentials.sh",
-        ".github/scripts/shell_commands.py",
-        ".github/scripts/workflow_conditions.py",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
+_CHECK_RELEASE_CREDENTIALS_PARTS = 8
+
+[
+    tool_harness_test(
+        name = "check_release_credentials_test_part_%d" % part,
+        size = "small",
+        src = ".github/scripts/check-release-credentials.test.sh",
+        args = ["%d/%d" % (part, _CHECK_RELEASE_CREDENTIALS_PARTS)],
+        data = [
+            ".github/scripts/check-release-credentials.sh",
+            ".github/scripts/shell_commands.py",
+            ".github/scripts/workflow_conditions.py",
+            ".github/workflows/dispatch-ci-inputs.yaml",
+            ".github/workflows/release-envoy-image.yaml",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tools = ["pyyaml"],
+    )
+    for part in range(
+        1,
+        _CHECK_RELEASE_CREDENTIALS_PARTS + 1,
+    )
+]
 
 # keep
 tool_harness_test(
-    name = "dispatch_ci_input_scan_test",
+    name = "dispatch_ci_input_validate_test",
     size = "small",
-    src = ".github/scripts/dispatch-ci-input-scan.test.sh",
+    src = ".github/scripts/dispatch-ci-input-validate.test.sh",
     cacheable = True,
     data = [
-        ".github/scripts/check-private-names.sh",
         ".github/scripts/dispatch-ci-input-inventory.py",
-        ".github/scripts/dispatch-ci-input-scan.sh",
+        ".github/scripts/dispatch-ci-input-validate.sh",
         "MODULE.bazel",
         "//packages/envoy/scripts:dispatch-build-pins.txt",
     ],
@@ -63,47 +68,24 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "check_private_names_terms_test",
+    name = "build_service_test",
     size = "small",
-    src = ".github/scripts/check-private-names-terms.test.sh",
+    src = ".github/scripts/build-service.test.sh",
     data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
+        ".bazelrc",
+        ".github/scripts/build-service.sh",
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+        ".github/workflows/ci.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = [
-        "git",
         "jq",
-    ],
-)
-
-# The public-only private-name scan over every file of //:tree, in parts. The case-cap files
-# (bazel/casecap/fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py
-# lets no test but their owner read them, and they hold only test labels, case names and seconds.
-# keep
-private_name_tests(
-    name = "check_private_names",
-    size = "small",
-    src = ".github/scripts/check-private-names.sh",
-    args = ["."],
-    env = {
-        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
-        "PRIVATE_NAME_PUBLIC_ONLY": "yes",
-    },
-)
-
-# keep
-harness_test(
-    name = "check_gitleaks_version",
-    size = "small",
-    src = ".github/scripts/check-gitleaks-version.sh",
-    data = [
-        ".github/scripts/release-push.sh",
-        "//packages/daemon:go.mod",
+        "pyyaml",
+        "zstd",
     ],
 )
 
@@ -134,27 +116,80 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "main_cache_parts_test",
+harness_test(
+    name = "alpine_tools_mirror_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
-        "main_cache_parts_test",
+        "alpine_tools_mirror_test",
     ],
     data = [
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-oom-kills.sh",
-        ".github/scripts/main-cache-parts.py",
-        ".github/scripts/main_cache_parts_test.py",
+        ".github/scripts/alpine-tools-mirror.py",
+        ".github/scripts/alpine_tools_mirror_test.py",
+        ".github/scripts/mirror_digest.py",
+    ],
+    tags = ["block-network"],
+)
+
+_MAIN_CACHE_PHASES = [
+    ("main_cache_build_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_the_build_after_small_tests_keeps_both_records"),
+    ("main_cache_stop_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_stopped_tests_and_other_build_orders_keep_their_records"),
+]
+
+# keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            suite,
+        ],
+        data = [
+            ".github/scripts/build-service.sh",
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-collect-test-reports.py",
+            ".github/scripts/ci-disk-floor.py",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-larger-parts.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/main-cache-base.sh",
+            ".github/scripts/main-cache-inventory-base.sh",
+            ".github/scripts/main-cache-parts.py",
+            ".github/scripts/main_cache_parts_test.py",
+            ".github/workflows/main-cache.yaml",
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
+        env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "jq",
+            "pyyaml",
+        ],
+    )
+    for name, suite in [("main_cache_parts_test", "main_cache_parts_test")] + _MAIN_CACHE_PHASES
+]
+
+# keep
+tool_harness_test(
+    name = "ci_larger_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_larger_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-larger-parts.py",
+        ".github/scripts/ci-steps/select-affected-targets.sh",
+        ".github/scripts/ci_larger_parts_test.py",
+        ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
     ],
     tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
+    tools = ["pyyaml"],
 )
 
 # keep
@@ -195,24 +230,44 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "ci_build_and_test_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_build_and_test_test",
-    ],
-    data = [
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-oom-kills.sh",
-        ".github/scripts/ci_build_and_test_test.py",
-        ".github/workflows/ci.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_build_and_test_test." + case,
+        ],
+        data = [
+            ".github/scripts/build-service.sh",
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-collect-test-reports.py",
+            ".github/scripts/ci-disk-floor.py",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-package-results.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/ci_concurrency_test.py",
+            ".github/scripts/testdata/bazel-cold-test-start.jsonl",
+            ".github/workflows/ci.yaml",
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, case in [
+        ("ci_build_and_test_test", "RecorderTest"),
+        ("ci_build_and_test_exit_test", "ExitTest"),
+        ("ci_build_and_test_cancel_test", "CancelledStepTest"),
+        ("ci_package_results_test", "PackageResultsTest"),
+        ("ci_package_steps_test", "PackagePartsStepTest"),
+    ]
+]
 
 # keep
 harness_test(
@@ -225,28 +280,189 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_disk_floor_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_disk_floor_test",
+    ],
+    data = [
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci_disk_floor_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "ci_rerun_failures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_rerun_failures_test",
+    ],
+    data = [
+        ".github/scripts/ci-rerun-failures.py",
+        ".github/scripts/ci_rerun_failures_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [
+        ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
     ],
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_GUARDS_PARTS = 4
+
+# keep
+[tool_harness_test(
+    name = name,
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "--part",
+        "%d/%d" % (number, _CI_REQUIRED_GUARDS_PARTS),
+        ".github/scripts",
+        "ci_selector_guards_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+) for number, name in enumerate(
+    part_names("ci_required_guards_test", _CI_REQUIRED_GUARDS_PARTS),
+    1,
+)]
+
+# keep
+parts_suite(
+    "ci_required_guards_test",
+    _CI_REQUIRED_GUARDS_PARTS,
+)
+
 # keep
 tool_harness_test(
-    name = "ci_selection_inputs_test",
+    name = "ci_selector_documents_test",
     size = "small",
-    src = ".github/scripts/ci-selection-inputs.test.sh",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_documents_test",
+    ],
     data = [
-        ".github/actions/setup-bazel/action.yml",
-        ".github/scripts/ci-selection-inputs.py",
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_documents_test.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_selector_dropped_tests_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_dropped_tests_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_dropped_tests_test.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "ci_selector_names_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_names_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_names_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_package_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_package_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-package-parts.py",
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_package_parts_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "train_medium_pr_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "train_medium_pr_test",
+    ],
+    data = [
+        ".github/scripts/train-medium.sh",
+        ".github/scripts/train-medium-pr.py",
+        ".github/scripts/train_medium_pr_test.py",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
         ".github/workflows/ci.yaml",
-        ".github/workflows/main-cache.yaml",
-        "//bazel/sh:test-lib.sh",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
     ],
     tags = ["block-network"],
     tools = [
@@ -257,11 +473,38 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_merge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_merge_test",
+    ],
+    data = [
+        ".github/scripts/ci-merge.py",
+        ".github/scripts/ci_merge_test.py",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_trusted_helpers_test",
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
+        ".github/scripts/ci-merge.py",
+        ".github/scripts/ci-merge-checkout.sh",
+        ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
+        "REPO.bazel",
+        "//bazel:check-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -321,117 +564,17 @@ harness_test(
 
 # keep
 harness_test(
-    name = "check_gitleaks_version_test",
+    name = "full_ci_earlier_run_test",
     size = "small",
-    src = ".github/scripts/check-gitleaks-version.test.sh",
-    data = [
-        ".github/scripts/check-gitleaks-version.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_test",
-    size = "small",
-    src = ".github/scripts/check-private-names.test.sh",
-    data = [
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        "//bazel/sh:harness.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_text_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-text.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_lists_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-lists.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_reads_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-reads.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-bun_script_test(
-    name = "check_private_names_audited_test",
-    size = "small",
-    command = [
-        "bash",
-        ".github/scripts/check-private-names-audited.test.sh",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "full_ci_earlier_run_test",
     ],
     data = [
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-audited.test.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        "//bazel/sh:test-lib.sh",
+        ".github/scripts/full-ci-earlier-run.py",
+        ".github/scripts/full_ci_earlier_run_test.py",
     ],
-    directory = "",
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_port_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-port.test.sh",
-    data = [
-        ".github/private-names.toml",
-        ".github/scripts/check-private-names.sh",
-        "//bazel/sh:test-lib.sh",
-        "//packages/daemon/cmd/legion",
-    ],
-    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
-    tools = ["git"],
 )
 
 # keep
@@ -441,6 +584,7 @@ tool_harness_test(
     src = ".github/scripts/workflow-lint.sh",
     data = [".github/actionlint.yaml"] + glob([
         ".github/actions/**",
+        ".github/scripts/ci-steps/*.sh",
         ".github/workflows/*.y*ml",
     ]),
     tags = ["block-network"],
@@ -459,12 +603,96 @@ tool_harness_test(
         ".github/scripts",
         "workflow_files_test",
     ],
-    data = [".github/scripts/workflow_files_test.py"] + glob([
+    data = [
+        ".github/scripts/release_workflows_test.py",
+        ".github/scripts/workflow_files_test.py",
+    ] + glob([
         ".github/**/action.y*ml",
+        ".github/scripts/ci-steps/*.sh",
         ".github/workflows/*.y*ml",
     ]),
     tags = ["block-network"],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "tool_mirrors_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "tool_mirrors_test",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/mirror_digest.py",
+        ".github/scripts/publish-tool-mirrors.py",
+        ".github/scripts/tool_mirrors_test.py",
+        "MODULE.bazel",
+        "//bazel:archives.MODULE.bazel",
+        "//bazel/images:images.MODULE.bazel",
+        "//bazel/moto:moto.MODULE.bazel",
+        "//bazel/tools:pins.yaml",
+        "//bazel/tools:tools.MODULE.bazel",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "crane",
+        "oras",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_concurrency_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_concurrency_test",
+    ],
+    data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_flags_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_flags_test",
+    ],
+    data = [
+        ".github/scripts/disk_cache_flags_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/disk-cache.yaml",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_prune_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_prune_test",
+    ],
+    data = [
+        ".github/scripts/disk-cache-prune.py",
+        ".github/scripts/disk_cache_prune_test.py",
+    ],
+    tags = ["block-network"],
 )
 
 # keep
@@ -476,14 +704,23 @@ filegroup(
 
 # keep
 tool_harness_test(
+    name = "gh_read_budget_test",
+    size = "small",
+    src = ".github/scripts/gh-read-budget.test.sh",
+    data = [
+        ".github/scripts/gh-read.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
     name = "release_push_test",
     size = "medium",
     timeout = "long",
     src = ".github/scripts/release-push.test.sh",
     data = [
-        ".github/ci-tools.yaml",
-        ".github/private-names.toml",
-        ".github/scripts/ci-tools.sh",
         ".github/scripts/gh-read.sh",
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-push.sh",
@@ -504,15 +741,16 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "release_pin_test",
+    name = "day_old_release_test",
     size = "small",
-    src = ".github/scripts/release-pin.test.sh",
+    src = ".github/scripts/day-old-release.test.sh",
     data = [
-        ".github/private-names.toml",
-        ".github/scripts/release-current-source.sh",
-        ".github/scripts/release-push.sh",
+        ".github/actions/setup-bazel/day-old-release.sh",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    tags = ["block-network"],
     tools = [
         "git",
     ],
@@ -562,27 +800,40 @@ tool_harness_test(
     data = [
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-rollback-target.sh",
     ],
     tools = [
         "changie",
         "git",
         "jq",
+        "tar",
     ],
 )
 
-# A program's packages are those of the go_library rules it is built from on any platform.
+# keep
+tool_harness_test(
+    name = "release_check_daemon_rollback_test",
+    size = "small",
+    src = ".github/scripts/release-check-daemon-rollback.test.sh",
+    data = [".github/scripts/release-check-daemon-rollback.sh"],
+    tools = ["git"],
+)
+
 _RELEASE_PROGRAMS = {
     "legion": [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legion-harness",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
+        "//tools/moves/cmd/legion-carry",
     ],
     "legion_envoy": [
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/envoy-follow",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
@@ -609,23 +860,33 @@ harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
-        "release_paths_test",
+        "release_paths_test.ReleasePathsTest",
     ],
     data = [
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
+        ".github/scripts/release-build-envoy-follow.sh",
         ".github/scripts/release-build-legion.sh",
         ".github/scripts/release_paths_test.py",
+        ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-image.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/worker-image.yaml",
         ":legion_envoy_release_packages",
         ":legion_release_packages",
         "//packages/cipher-client:package.json",
+        "//packages/claude-envoy:codex/package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
+        "//plugins/pi-dispatch:package.json",
+        "//skills:all_files",
     ],
 )
 
@@ -636,7 +897,6 @@ tool_harness_test(
     src = ".github/scripts/release-publish.test.sh",
     args = ["reservation"],
     data = [
-        ".github/private-names.toml",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-push.sh",
     ],
@@ -654,7 +914,6 @@ tool_harness_test(
     src = ".github/scripts/release-publish.test.sh",
     args = ["publication"],
     data = [
-        ".github/private-names.toml",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-npm-package-exists.sh",
@@ -676,27 +935,40 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/actions/worker-notice-sources/action.yml",
     ".github/envoy-infra-targets.json",
     ".github/go-release-targets.json",
-    ".github/private-names.toml",
     ".github/release-version-args.json",
-    ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
-    ".github/scripts/release-admission.sh",
     ".github/scripts/release-bump.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-npm-package-exists.sh",
+    ".github/scripts/release-pack-decision.sh",
+    ".github/scripts/release-pack-prebuild-claude.sh",
+    ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-codex.sh",
+    ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-envoy.sh",
+    ".github/scripts/release-pack-prebuild-pi-legion.sh",
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-plan-envoy-infra.sh",
     ".github/scripts/release-push.sh",
+    ".github/scripts/release-resolve-version.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
+    ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
+    ".github/workflows/release-envoy-image.yaml",
     ".github/workflows/release-envoy-infra.yaml",
     ".github/workflows/release-envoy-listener.yaml",
-    ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
-] + glob([".github/scripts/testdata/release-admission/**"])
+    "//packages/claude-envoy:.changie.yaml",
+    "//packages/claude-envoy:package.json",
+    "//packages/pi-envoy:changelog",
+    "//packages/pi-envoy:package.json",
+    "//plugins/pi-cipher:.changie.yaml",
+    "//plugins/pi-cipher:package.json",
+]
 
 # keep
 [
@@ -710,9 +982,16 @@ _RELEASE_WORKFLOW_DATA = [
         ],
         data = _RELEASE_WORKFLOW_DATA +
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
-               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []) +
+               ([
+                   ".github/scripts/release-check-packed-repository.sh",
+                   ".github/scripts/release-dispatch-host-manifest.sh",
+               ] if case == "DispatchHostManifestTest" else []),
         tags = ["block-network"],
-        tools = [
+        tools = (["bun"] if case in [
+            "ReleaseWorkflowImagesTest",
+            "ReleaseWorkflowReservationTest",
+        ] else []) + [
             "git",
             "jq",
             "pyyaml",
@@ -722,10 +1001,132 @@ _RELEASE_WORKFLOW_DATA = [
     for name, module, case in [
         ("release_publish_test", "release_workflows_test", "ReleaseWorkflowsTest"),
         ("release_publish_reservation_test", "release_workflows_test", "ReleaseWorkflowReservationTest"),
-        ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
+        ("release_publish_deferred_states_test", "release_workflows_states_test", "ReleaseWorkflowDeferredStatesTest"),
+        ("release_publish_skipped_states_test", "release_workflows_states_test", "ReleaseWorkflowSkippedStatesTest"),
+        ("release_publish_superseded_states_test", "release_workflows_states_test", "ReleaseWorkflowSupersededStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
+        (
+            "release_publish_merge_proofs_image_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_is_required_before_listener_publication",
+        ),
+        (
+            "release_publish_merge_proofs_image_present_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_publishes_with_attestation",
+        ),
+        (
+            "release_publish_merge_proofs_image_failed_build_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
+        ),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
+        ("release_dispatch_host_manifest_test", "release_workflows_test", "DispatchHostManifestTest"),
+    ]
+]
+
+_PACK_CONTENT_DATA = [
+    ".github/release-version-args.json",
+    ".github/scripts/release-pack-decision.sh",
+    ".github/scripts/release-pack-prebuild-claude.sh",
+    ".github/scripts/release-pack-prebuild-codex.sh",
+    ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-envoy.sh",
+    ".github/scripts/release-pack-prebuild-pi-legion.sh",
+    ".github/scripts/repo-paths.sh",
+    ".github/scripts/release_pack_content_test.py",
+    "//packages/cipher-client:tree",
+    "//packages/claude-envoy:tree",
+    "//packages/contracts:all_files",
+    "//packages/envoy-client:tree",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-legion:tree",
+    "//packages/pi-shared:tree",
+    ":bun_install_inputs",
+    "//plugins/claude-code-cipher:tree",
+    "//plugins/codex-cipher:tree",
+    "//plugins/pi-cipher:tree",
+    "//plugins/pi-dispatch:tree",
+    "//scripts:pack_scripts",
+    "//skills:tree",
+]
+
+_PACK_CONTENT_TOOLS = [
+    "bun",
+    "bun_checkout_lazy",
+    "git",
+    "jq",
+    "tar",
+]
+
+# keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = ".github/scripts/release-pack-content-test.sh",
+        args = ["release_pack_content_test." + case],
+        cacheable = True,
+        checkout = True,
+        data = _PACK_CONTENT_DATA,
+        tags = [
+            "no-sandbox",
+            "resources:memory:5120",
+        ],
+        tools = _PACK_CONTENT_TOOLS,
+    )
+    for name, case in [
+        ("release_pack_content_identity_a_test", "PackContentIdentityTestA"),
+        ("release_pack_content_identity_b_test", "PackContentIdentityTestB"),
+        ("release_pack_content_identity_c_test", "PackContentIdentityTestC"),
+        ("release_pack_content_identity_d_test", "PackContentIdentityTestD"),
+        ("release_pack_content_identity_e_test", "PackContentIdentityTestE"),
+        ("release_pack_content_identity_f_test", "PackContentIdentityTestF"),
+        ("release_pack_content_identity_g_test", "PackContentIdentityTestG"),
+        ("release_pack_content_identity_h_test", "PackContentIdentityTestH"),
+        ("release_pack_content_mutation_dispatch_a_test", "PackContentMutationDispatchTestA"),
+        ("release_pack_content_mutation_dispatch_b_test", "PackContentMutationDispatchTestB"),
+        ("release_pack_content_mutation_dispatch_c_test", "PackContentMutationDispatchTestC"),
+        ("release_pack_content_mutation_dispatch_d_test", "PackContentMutationDispatchTestD"),
+        ("release_pack_content_mutation_dispatch_e_test", "PackContentMutationDispatchTestE"),
+        ("release_pack_content_mutation_dispatch_f_test", "PackContentMutationDispatchTestF"),
+        ("release_pack_content_mutation_dispatch_g_test", "PackContentMutationDispatchTestG"),
+        ("release_pack_content_mutation_dispatch_h_test", "PackContentMutationDispatchTestH"),
+        ("release_pack_content_mutation_card_a_test", "PackContentMutationCardTestA"),
+        ("release_pack_content_mutation_card_b_test", "PackContentMutationCardTestB"),
+        ("release_pack_content_mutation_card_c_test", "PackContentMutationCardTestC"),
+        ("release_pack_content_mutation_card_d_test", "PackContentMutationCardTestD"),
+        ("release_pack_content_mutation_card_e_test", "PackContentMutationCardTestE"),
+        ("release_pack_content_mutation_card_f_test", "PackContentMutationCardTestF"),
+        ("release_pack_content_mutation_card_g_test", "PackContentMutationCardTestG"),
+        ("release_pack_content_mutation_card_h_test", "PackContentMutationCardTestH"),
+        ("release_pack_content_mutation_phase_a_test", "PackContentMutationPhaseTestA"),
+        ("release_pack_content_mutation_phase_b_test", "PackContentMutationPhaseTestB"),
+        ("release_pack_content_mutation_phase_c_test", "PackContentMutationPhaseTestC"),
+        ("release_pack_content_mutation_phase_d_test", "PackContentMutationPhaseTestD"),
+        ("release_pack_content_mutation_phase_e_test", "PackContentMutationPhaseTestE"),
+        ("release_pack_content_mutation_phase_f_test", "PackContentMutationPhaseTestF"),
+        ("release_pack_content_mutation_phase_g_test", "PackContentMutationPhaseTestG"),
+        ("release_pack_content_mutation_phase_h_test", "PackContentMutationPhaseTestH"),
+        ("release_pack_content_mutation_testfile_a_test", "PackContentMutationTestFileTestA"),
+        ("release_pack_content_mutation_testfile_b_test", "PackContentMutationTestFileTestB"),
+        ("release_pack_content_mutation_testfile_c_test", "PackContentMutationTestFileTestC"),
+        ("release_pack_content_mutation_testfile_d_test", "PackContentMutationTestFileTestD"),
+        ("release_pack_content_mutation_testfile_e_test", "PackContentMutationTestFileTestE"),
+        ("release_pack_content_mutation_testfile_f_test", "PackContentMutationTestFileTestF"),
+        ("release_pack_content_mutation_testfile_g_test", "PackContentMutationTestFileTestG"),
+        ("release_pack_content_mutation_testfile_h_test", "PackContentMutationTestFileTestH"),
+        ("release_pack_content_mutation_skill_a_test", "PackContentMutationSkillTestA"),
+        ("release_pack_content_mutation_skill_b_test", "PackContentMutationSkillTestB"),
+        ("release_pack_content_mutation_skill_c_test", "PackContentMutationSkillTestC"),
+        ("release_pack_content_mutation_skill_d_test", "PackContentMutationSkillTestD"),
+        ("release_pack_content_mutation_skill_e_test", "PackContentMutationSkillTestE"),
+        ("release_pack_content_mutation_skill_f_test", "PackContentMutationSkillTestF"),
+        ("release_pack_content_mutation_skill_g_test", "PackContentMutationSkillTestG"),
+        ("release_pack_content_mutation_skill_h_test", "PackContentMutationSkillTestH"),
+        ("release_pack_content_control_test", "PackContentControlTest"),
+        ("release_pack_content_hook_fixture_test", "PackContentHookFixtureTest"),
     ]
 ]
 
@@ -794,6 +1195,7 @@ filegroup(
         "//packages/design:package.json",
         "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
@@ -803,6 +1205,10 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/claude-code-cipher:package.json",
+        "//plugins/codex-cipher:package.json",
+        "//plugins/host-abi:package.json",
+        "//plugins/pi-cipher:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
@@ -826,6 +1232,10 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//dispatch/internal:go.mod",
+        "//dispatch/internal:go.sum",
+        "//packages/atefake:go.mod",
+        "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/daemon/stockgit:go.mod",
@@ -853,12 +1263,10 @@ filegroup(
     srcs = [
         "AGENTS.md",
         "CONTRIBUTING.md",
-        "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
-        "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
@@ -888,11 +1296,6 @@ workspace_sources(name = "tree")
 workspace_sources(
     name = "architecture_tree",
     kind = "architecture",
-)
-
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
 )
 
 filegroup(

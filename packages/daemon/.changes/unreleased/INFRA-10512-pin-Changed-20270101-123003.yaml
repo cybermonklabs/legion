@@ -1,0 +1,5 @@
+kind: Changed
+body: Worker images and CI use Oh My Pi `v19.9.0-sami.20270101-113110`, the second release of the fork on upstream 19.9.0.
+time: 2027-01-01T12:30:03Z
+custom:
+  Issue: INFRA-10512

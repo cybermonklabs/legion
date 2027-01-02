@@ -28,6 +28,101 @@ func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
+type renewingAppLeaseTokens struct {
+	leaseTokens
+	round      int
+	duringMint func()
+}
+
+func (a *renewingAppLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	if a.duringMint != nil {
+		a.duringMint()
+	}
+	return appauth.Lease{Token: fmt.Sprintf("%s-write-%s-%d", app, owner, a.round), ExpiresAt: staticCredentialExpiry}, nil
+}
+
+func TestOutsideTaskRefreshKeepsTheOriginalRepositoryApp(t *testing.T) {
+	t.Parallel()
+	type selectedRepositoryRole struct{}
+	const outsideRole claim.Role = "source-builder"
+	repo := ghrepo.MustParse("acme/widgets")
+	tokens := &renewingAppLeaseTokens{}
+	var loc runtime.Locator
+	var revoked bool
+	apps := appauth.RoleApps{
+		Plan: func(ctx context.Context, _ string, role claim.Role) (appauth.Planned, error) {
+			if role != outsideRole {
+				return appauth.Planned{}, nil
+			}
+			if selected, _ := ctx.Value(selectedRepositoryRole{}).(bool); selected {
+				return appauth.Planned{Defines: true, Type: plan.TypeReview}, nil
+			}
+			return appauth.Planned{Defines: true, Type: plan.TypeImplementation}, nil
+		},
+		OutsideTask: func(_ context.Context, got runtime.Locator) (*appauth.OutsideTaskLease, error) {
+			if got.Claim != loc.Claim || got.Incarnation != loc.Incarnation || !got.OutsideTask {
+				return nil, fmt.Errorf("the original process was %s/%s", loc.Claim, loc.Incarnation)
+			}
+			if revoked {
+				return nil, errors.New("the original task grant was revoked")
+			}
+			return &appauth.OutsideTaskLease{
+				Repository: repo, Role: outsideRole, Planned: appauth.Planned{Defines: true, Type: plan.TypeReview},
+			}, nil
+		},
+	}
+	log := slog.New(slog.DiscardHandler)
+	f := newFakeServerRuntimeWith(t, nil, log, func(opts *Options) {
+		opts.GitHubBundles = appauth.GitHubBundles(tokens, servesOneOf(repo), ghrepo.Renames{}, nil, nil, apps, log)
+	})
+	spec := f.spec(t, outsideRole)
+	spec.TaskScope, spec.PlanRole = true, true
+	spec.RoleType = string(plan.TypeReview)
+	ctx := t.Context()
+	var err error
+	loc, err = f.Spawn(context.WithValue(ctx, selectedRepositoryRole{}, true), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
+	check := func(want string) {
+		t.Helper()
+		if got := readHostsToken(t, root); got != want {
+			t.Fatalf("the original task's credential = %q, want %q", got, want)
+		}
+	}
+	check("review-write-acme-0")
+	tokens.round = 1
+	f.refreshGitHubCredentials(ctx)
+	check("review-write-acme-1")
+
+	restarted := &Runtime{
+		stateDir: f.stateDir, newGitHubBundles: f.newGitHubBundles, tracked: map[string]*trackedProcess{},
+		claimRole: func(context.Context, claim.Token) (claim.Role, error) { return outsideRole, nil },
+		claimRepository: func(context.Context, claim.Token) (ghrepo.Repository, error) {
+			return ghrepo.MustParse("sjawhar/team"), nil
+		},
+		log: log, writeBundle: ghconfig.WriteBundle,
+	}
+	restarted.adoptExactly([]runtime.Locator{loc})
+	tokens.round = 2
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+	tokens.duringMint = func() {
+		revoked = true
+		tokens.duringMint = nil
+	}
+	tokens.round = 3
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+	if !revoked {
+		t.Fatal("the refresh did not reach the original App's mint")
+	}
+	tokens.round = 4
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+}
+
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

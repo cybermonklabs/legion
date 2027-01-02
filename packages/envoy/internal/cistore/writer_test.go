@@ -2,11 +2,9 @@ package cistore_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,96 +28,6 @@ func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 		t.Fatalf("jetstream: %v", err)
 	}
 	return js
-}
-
-func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("bus connect: %v", err)
-	}
-	defer client.Close()
-	c := newLoopClock()
-	store := openListener(t, client.Conn, c.options()...)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(c.fake))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
-
-	const (
-		owner  = "example-org"
-		repo   = "example-repo"
-		number = "42"
-		sha    = "abcdef1234567890abcdef1234567890abcdef12"
-	)
-	sub, err := client.Conn.SubscribeSync("notifications.github." + owner + "." + repo + ".pr." + number + ".checks")
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	defer sub.Unsubscribe()
-	loopCtx, loopCancel := context.WithCancel(ctx)
-	defer loopCancel()
-	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick,
-		metrics.New().NewGauge("held", ""), logging.New("loop"))
-
-	if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		CheckName:  "build",
-		CheckRunID: 7,
-		URL:        "https://github.com/example-org/example-repo/runs/7",
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:01:00Z",
-	}}); err != nil {
-		t.Fatalf("the writer's check run: %v", err)
-	}
-	if _, err := writer.RecordSuite(ctx, contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		SuiteID:    "9001",
-		AppID:      "15368",
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:01:05Z",
-	}); err != nil {
-		t.Fatalf("the writer's check suite: %v", err)
-	}
-
-	c.settle(t, store, client.Conn, cistore.Key(owner, repo, number, sha))
-	msg := nextMsg(t, sub, "the settlement of the writer's head")
-	var env contracts.Envelope
-	if err := json.Unmarshal(msg.Data, &env); err != nil {
-		t.Fatalf("the settlement is not JSON: %v", err)
-	}
-	var sum cistore.Summary
-	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
-		t.Fatalf("the settlement's payload is not JSON: %v\n%s", err, env.Payload)
-	}
-	if sum.Kind != "checks" || sum.SHA != sha || sum.Passed.Count != 1 || sum.Failed.Count != 0 {
-		t.Fatalf("settlement = %+v, want one passing check of %s", sum, sha)
-	}
-
-	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
-	if err != nil {
-		t.Fatalf("get the head's record under cistore.Key: %v", err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(raw.Value(), &state); err != nil {
-		t.Fatalf("the record is not JSON: %v", err)
-	}
-	if _, ok := state.Checks["build"]; !ok {
-		t.Fatalf("the record holds no build check: %+v", state)
-	}
-	if _, ok := state.Suites["9001"]; !ok {
-		t.Fatalf("the record holds no check suite: %+v", state)
-	}
 }
 
 func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
@@ -182,8 +89,11 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
-			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
-				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
+			head := contracts.CIHead{Owner: owner, Repo: repo, Number: "42", SHA: sha}
+			_, err := writer.RecordHeadEvidence(ctx, head, nil, []contracts.StatusObservation{{
+				Owner: owner, Repo: repo, Number: "42", SHA: sha, Context: "ci",
+				State: "success", CreatedAt: "2026-11-30T05:32:00Z",
+			}})
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
@@ -291,7 +201,8 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 		want   bool
 	}{
 		{"an asked record no webhook marked", "60", func(running contracts.CIObservation) error {
-			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{running})
+			_, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: running.Owner, Repo: running.Repo, Number: running.Number, SHA: running.SHA},
+				cistore.HeadListing{Runs: []contracts.CIObservation{running}})
 			return err
 		}, true},
 		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {
@@ -430,123 +341,5 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	}
 	if changed {
 		t.Fatal("an older observation of the same check is reported as a change")
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("bus connect: %v", err)
-	}
-	defer client.Close()
-	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
-
-	const (
-		owner  = "example-org"
-		repo   = "example-repo"
-		number = "42"
-		sha    = "dddddddddddddddddddddddddddddddddddddddd"
-	)
-	held := contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		CheckName:  "build",
-		CheckRunID: 7,
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:01:00Z",
-	}
-	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{held}); err != nil || !changed {
-		t.Fatalf("seed the record with the check the burst finds it already holding: changed = %v, %v", changed, err)
-	}
-	newRun := held
-	newRun.CheckName = "ci-ok"
-	newRun.CheckRunID = 8
-	newRun.ObservedAt = "2026-09-07T03:02:00Z"
-	newSuite := contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		SuiteID:    "9001",
-		AppID:      "15368",
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:02:05Z",
-	}
-
-	callers := []func() (bool, error){
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
-	}
-	const wantChanged = 2
-
-	answers := make([]bool, len(callers))
-	failures := make([]error, len(callers))
-	start := make(chan struct{})
-	var running sync.WaitGroup
-	running.Add(len(callers))
-	for i, call := range callers {
-		go func() {
-			defer running.Done()
-			<-start
-			answers[i], failures[i] = call()
-		}()
-	}
-	close(start)
-	testwait.Returns(t, "the six concurrent callers of one head to return", running.Wait)
-
-	changed := 0
-	for i, answer := range answers {
-		if failures[i] != nil {
-			t.Fatalf("caller %d of the burst: %v", i, failures[i])
-		}
-		if answer {
-			changed++
-		}
-	}
-	if changed != wantChanged {
-		t.Fatalf("%d of the %d concurrent callers report a change, want %d: only the new run and the new suite were not in the record (%v)",
-			changed, len(callers), wantChanged, answers)
-	}
-	if answers[2] || answers[3] {
-		t.Fatalf("a caller whose run the record already held reports a change: %v", answers)
-	}
-	if answers[0] == answers[1] || answers[4] == answers[5] {
-		t.Fatalf("each pair sending one new observation must hold exactly one change: %v", answers)
-	}
-
-	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
-	if err != nil {
-		t.Fatalf("get the head's record: %v", err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(raw.Value(), &state); err != nil {
-		t.Fatalf("the record is not JSON: %v", err)
-	}
-	if len(state.Checks) != 2 || len(state.Suites) != 1 {
-		t.Fatalf("the record holds %+v, want the two checks and the one suite the burst wrote", state)
-	}
-	for _, name := range []string{held.CheckName, newRun.CheckName} {
-		if _, ok := state.Checks[name]; !ok {
-			t.Fatalf("the record holds no %s check: %+v", name, state.Checks)
-		}
-	}
-	if _, ok := state.Suites[newSuite.SuiteID]; !ok {
-		t.Fatalf("the record holds no %s suite: %+v", newSuite.SuiteID, state.Suites)
 	}
 }

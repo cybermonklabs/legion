@@ -317,15 +317,13 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if task.State != record.TaskRunning || task.Place != was.Place || !task.StepsByDefault || !reflect.DeepEqual(after.plan.Steps, running.plan.Steps) {
 			t.Fatalf("task a after the same block given again = %+v with steps %v, want it running at %+v on the same steps", task, stepsOfTask(after.plan, "a"), was.Place)
 		}
-		if !reflect.DeepEqual(after.issue, running.issue) || after.outbox != running.outbox+1 {
-			t.Fatalf("the same block given again moved %s or queued %d outbox rows, want no move and one row, the plan node", root.Key, after.outbox-running.outbox)
+		if !reflect.DeepEqual(after.issue, running.issue) || after.outbox != running.outbox {
+			t.Fatalf("the same block given again moved %s or queued %d outbox rows, want no move and no rows", root.Key, after.outbox-running.outbox)
 		}
 		node := record.PlanRecord{ID: PlanID(root.Key, root.Generation), Generation: root.Generation, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
 			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
-		if nodes := planWrites(t, pool, root.Key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
-			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the newest %+v", root.Key, nodes, node)
-		}
+		assertRetainedPlan(t, pool, root.Key, node)
 	})
 
 	t.Run("a plan given at a generation the issue has left is refused", func(t *testing.T) {
@@ -361,10 +359,6 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	})
 }
 
-func runningRefusal() *intake.Refusal {
-	return intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
-}
-
 func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	t.Parallel()
 	t.Run("while a runs, then after it is stopped", func(t *testing.T) {
@@ -378,10 +372,6 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 		before := planStandingOf(t, pool, engine, key, gen)
-		id := planID(key, gen, 2)
-		assertPlanRefusal(t, pool, engine, key, gen, id,
-			apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))), runningRefusal(), before)
-
 		mustTake(t, "version 4 with a's block as it is", apply(planID(key, gen, 4), ownersPlan(t, key, gen, 4, built)))
 		kept := planStandingOf(t, pool, engine, key, gen)
 		if !reflect.DeepEqual(kept.versions, []string{"1 owner", "4 owner"}) {
@@ -391,17 +381,15 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			!reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) || !sameReturnCounts(task.Counts, was.Counts) {
 			t.Fatalf("task a after version 4 = %+v, want it running at %+v on its steps, its counts as they were", task, was.Place)
 		}
-		if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
-			t.Fatalf("version 4 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
+		if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox {
+			t.Fatalf("version 4 moved %s or queued %d outbox rows, want no move and no rows", key, kept.outbox-before.outbox)
 		}
 		node := record.PlanRecord{ID: PlanID(key, gen), Generation: gen, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 4},
 			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}}
-		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
-			t.Fatalf("the plan nodes of %s after version 4 = %+v, want the newest %+v", key, nodes, node)
-		}
+		assertRetainedPlan(t, pool, key, node)
 
-		id = planID(key, gen, 2)
+		id := planID(key, gen, 2)
 		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))),
 			&intake.Refusal{Status: 409, Code: "PLAN_VERSION_OLD",
 				Message: "the plan in force of LEGION-208 is version 4, and Legion takes only a later version: version 2 changed nothing."}, kept)
@@ -421,14 +409,12 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		mustTake(t, "version 5 with a's block as it is", apply(planID(key, gen, 5), ownersPlan(t, key, gen, 5, built)))
 		still := planStandingOf(t, pool, engine, key, gen)
 		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Held ||
-			still.outbox != stopped.outbox+1 {
-			t.Fatalf("task a after version 5 = %+v, %s %s, %d outbox rows queued, want it stopped where it stood, the issue held, one row, the plan node",
+			still.outbox != stopped.outbox {
+			t.Fatalf("task a after version 5 = %+v, %s %s, %d outbox rows queued, want it stopped where it stood, the issue held, no rows",
 				task, key, still.issue.Phase, still.outbox-stopped.outbox)
 		}
 		node.Version = 5
-		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
-			t.Fatalf("the plan nodes of %s after version 5 = %+v, want the newest %+v", key, nodes, node)
-		}
+		assertRetainedPlan(t, pool, key, node)
 
 		mustTake(t, "version 6 with other steps", apply(planID(key, gen, 6), ownersPlan(t, key, gen, 6, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 
@@ -490,36 +476,6 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	apply := applyFacts(t, pool, engine)
-	root := stepRoot(t, pool, phase.Admitted)
-	key, gen := root.Key, root.Generation
-	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	id, version2 := planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-
-	if result := apply(id, version2); !reflect.DeepEqual(result.Refusal, runningRefusal()) || processed(t, pool, id) {
-		t.Fatalf("version 2 while a runs = %+v (processed %v), want the running refusal, its id unmarked", result, processed(t, pool, id))
-	}
-	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-
-	mustTake(t, "version 2 given again after the stop", apply(id, version2))
-
-	after := planStandingOf(t, pool, engine, key, gen)
-	if !processed(t, pool, id) || !reflect.DeepEqual(after.versions, []string{"1 owner", "2 owner"}) || after.issue.Phase != phase.Implementing {
-		t.Fatalf("version 2 given again left %s %s with versions %v (processed %v), want it taken: implementing on version 2, its id marked",
-			key, after.issue.Phase, after.versions, processed(t, pool, id))
-	}
-	if got := stepsOfTask(after.plan, "a"); !slices.Equal(got, []string{"implementer/implementation", "reviewer/review"}) {
-		t.Fatalf("the steps of a after version 2 = %v, want version 2's", got)
-	}
 }
 
 func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
@@ -590,7 +546,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 				engine = returnEngine()
 			}
 		}
-		assertPlanNodes(t, pool, key, "after the walk", ownersNode(1))
+		assertRetainedPlan(t, pool, key, ownersNode(1))
 		return walked
 	}
 

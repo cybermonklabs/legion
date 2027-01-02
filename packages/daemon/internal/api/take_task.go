@@ -34,7 +34,7 @@ type TaskTaker func(ctx context.Context, architect supervise.Claim, issue, task 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	var req TaskTakeRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"task", req.Task}) {
+		field{"grantId", provenGrant(r, &req.GrantID)}, field{"issue", req.Issue}, field{"task", req.Task}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -45,12 +45,11 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m, ok := s.claimHolds(grant)
+	architect, ok := s.claimHolds(grant)
 	if !ok {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
-	architect := m.Claim()
 	current := func() error {
 		if _, err := s.grants.Redeem(grant.ID); err != nil {
 			return errTaskTakeActorChanged

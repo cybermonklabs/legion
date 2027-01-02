@@ -1,0 +1,879 @@
+{
+  "AdmitMacro": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "AllGoalsSorry": {
+    "declarations": [
+      {
+        "count": 2,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "ApplyQAlias": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesApplyQ",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "applyq-alias"]
+  },
+  "AutoParamSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesAutoParam",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "autoparam-sorry"]
+  },
+  "BareSorryAx": {
+    "declarations": [
+      {
+        "bare": true,
+        "count": 1,
+        "kind": "def",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "BatteriesLemma": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "lemma",
+        "name": "kept",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "BatteriesLemmaOff": {
+    "declarations": [],
+    "error": true
+  },
+  "BodyReprove": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "body-reprove"]
+  },
+  "BodyUnifHint": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "Seed",
+        "probe": "T"
+      },
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "body-unif-hint"]
+  },
+  "CleanAlias": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesClean",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "ctl-clean-alias"]
+  },
+  "CustomCommandTheorem": {
+    "custom_command_theorems": ["bloom"],
+    "declarations": []
+  },
+  "DecreasingBySorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "Nest.wrapper",
+        "probe_helpers": ["Nest.wrapper.go"]
+      }
+    ],
+    "probe": ["forms", "proof-decreasing"]
+  },
+  "DefaultSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesDefault",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "default-sorry"]
+  },
+  "DotMacroImported": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "def",
+        "name": "initial",
+        "syntax_count": 0
+      },
+      {
+        "count": 1,
+        "kind": "def",
+        "name": "result",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "DotNumeralSuffix": {
+    "declarations": [],
+    "error": true
+  },
+  "DotPipeMacro": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "def",
+        "name": "result",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "ElabAdmitGoal": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesElab",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "elab-admit"]
+  },
+  "ElabMkSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesMkSorry",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "mksorry-elab"]
+  },
+  "GluedSymbolSorry": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "GrindTrace": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe_helpers": ["t._proof_1"],
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "grind-trace"]
+  },
+  "GrindWrittenPlaceholders": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "grindWrittenSorry",
+        "syntax_count": 1
+      },
+      {
+        "kind": "theorem",
+        "name": "grindWrittenAdmit",
+        "syntax_count": 1
+      },
+      {
+        "kind": "theorem",
+        "name": "grindHiddenTrace",
+        "syntax_count": 0
+      },
+      {
+        "kind": "abbrev",
+        "name": "grindLiteralText",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "GuardedSorryAlias": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesSorryAlias",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "ctl-guarded-sorry"]
+  },
+  "HashCheckExact": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "ctl-hash-check-exact"]
+  },
+  "HashCheckId": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "hash-checkid"]
+  },
+  "HashCheckSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "hash-checksorry"]
+  },
+  "HashCheckSorryGlued": {
+    "declarations": [
+      {
+        "has_sorry": false,
+        "kind": "theorem",
+        "name": "a"
+      }
+    ]
+  },
+  "HashExitNow": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "a",
+        "syntax_count": 0
+      }
+    ],
+    "print_before": "  #exitNow",
+    "probe": ["deep", "hash-exitnow"]
+  },
+  "HashNumeralDef": {
+    "declarations": [],
+    "error": true
+  },
+  "ImportedLazyEquation": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "later",
+        "syntax_count": 0,
+        "via": "earlier.eq_1"
+      }
+    ]
+  },
+  "ImportedSorriedTheorem": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "usesBad",
+        "syntax_count": 0,
+        "via": "bad"
+      }
+    ]
+  },
+  "ImportedSorryAxTerm": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "InterpolationThroughImports": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "t"
+      }
+    ]
+  },
+  "InterpolationWithoutImport": {
+    "declarations": [],
+    "error": true
+  },
+  "LabeledSorryCountsOnce": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "one",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "LakeOptionAutoImplicit": {
+    "declarations": [],
+    "error": true
+  },
+  "LeftArrowSorry": {
+    "declarations": [],
+    "error": true
+  },
+  "LocalAutoParam": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "needs"
+      },
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesAutoParam",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "local-autoparam"]
+  },
+  "LocalControl": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "needs"
+      },
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesAutoParam"
+      }
+    ],
+    "probe": ["import", "local-control"]
+  },
+  "LocalDefault": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "withDefault"
+      },
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesDefault",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "local-default"]
+  },
+  "LocalPropInstance": {
+    "declarations": [
+      {
+        "kind": "class",
+        "name": "Grove.Ripe"
+      },
+      {
+        "kind": "instance",
+        "name": "Grove.instRipe",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "LocalStructureDefault": {
+    "declarations": [
+      {
+        "kind": "structure",
+        "name": "Box",
+        "probe_command_count": true
+      },
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesBox",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "local-structure-default"]
+  },
+  "MacroExpiredHead": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "grain",
+        "probe": "pebble"
+      },
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "sample",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["forms", "macro-expired-head"]
+  },
+  "MacroRulesCoreTrivial": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesTrivial",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "macro-rules-core"]
+  },
+  "MacroShadowId": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "Grove.id",
+        "probe": "Pack.id"
+      },
+      {
+        "kind": "theorem",
+        "name": "Grove.t",
+        "probe": "Pack.sample",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["forms", "macro-shadow-id"]
+  },
+  "ModifiedTheorem": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "hidden",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "MutualDottedDeclarations": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "alpha",
+        "syntax_count": 0
+      },
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "alpha.witness",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "MutualDottedDependency": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "own",
+        "syntax_count": 0,
+        "via": "own.proof"
+      },
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "own.proof",
+        "syntax_count": 1
+      }
+    ]
+  },
+  "MutualHelperSorry": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "first",
+        "via": "second"
+      },
+      {
+        "count": 1,
+        "helpers": ["second.seed"],
+        "kind": "theorem",
+        "name": "second"
+      }
+    ]
+  },
+  "NestedCommentOpen": {
+    "declarations": [
+      {
+        "has_sorry": false,
+        "kind": "theorem",
+        "name": "a"
+      }
+    ]
+  },
+  "NestedSorryInType": {
+    "declarations": [
+      {
+        "count": 2,
+        "kind": "theorem",
+        "name": "nested",
+        "syntax_count": 2
+      }
+    ]
+  },
+  "NoDeclaration": {
+    "declarations": []
+  },
+  "NotationShadowId": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "Grove.id",
+        "probe": "Pack.id"
+      },
+      {
+        "kind": "theorem",
+        "name": "Grove.t",
+        "probe": "Pack.sample",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["forms", "notation-shadow-id"]
+  },
+  "OptionHeartbeats": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "ctl-option-heartbeats"]
+  },
+  "OptionProofAsSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "option-proof-as-sorry-simp"]
+  },
+  "OptionTerminalTacticsAsSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "option-terminal-omega"]
+  },
+  "OrdinaryMacro": {
+    "declarations": [
+      {
+        "has_sorry": false,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "OrdinaryNotation": {
+    "declarations": [
+      {
+        "has_sorry": false,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "OwnNotTransitive": {
+    "declarations": [
+      {
+        "kind": "def",
+        "name": "spec"
+      },
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "bad"
+      },
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "usesBad",
+        "syntax_count": 0,
+        "via": "bad"
+      }
+    ]
+  },
+  "PlainGrind": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "ctl-plain-grind"]
+  },
+  "PropInstance": {
+    "declarations": [
+      {
+        "kind": "class",
+        "name": "Garden.Ready"
+      },
+      {
+        "kind": "instance",
+        "name": "Garden.instReady",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "RefusedNumeral": {
+    "declarations": [],
+    "error": true
+  },
+  "ScientificSuffixSorry": {
+    "declarations": [
+      {
+        "has_sorry": false,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "ScopedPropInstance": {
+    "declarations": [
+      {
+        "kind": "class",
+        "name": "Orchard.Open"
+      },
+      {
+        "kind": "instance",
+        "name": "Orchard.instOpen",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "SorryAxTerm": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesSorryAx",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "sorryax-term"]
+  },
+  "SorryAxiomMacro": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "SorryMacro": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "SorryNotation": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "SorryPrefix": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "SorryTheorem": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 1
+      }
+    ],
+    "probe": ["deep", "ctl-sorry-theorem"]
+  },
+  "StopAlias": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesStop",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "stop-alias"]
+  },
+  "StopMacro": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "StopNotation": {
+    "declarations": [
+      {
+        "has_sorry": true,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "StructureDefaultSorry": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "probe": "usesBox",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["import", "structure-default"]
+  },
+  "TabsAndLoneCR": {
+    "declarations": [],
+    "error": true
+  },
+  "TacticImpossible": {
+    "declarations": [
+      {
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0
+      }
+    ],
+    "probe": ["deep", "tactic-impossible"]
+  },
+  "TwoWrittenSorries": {
+    "declarations": [
+      {
+        "count": 2,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 2
+      }
+    ]
+  },
+  "UnclosedBlockComment": {
+    "declarations": [],
+    "error": true
+  },
+  "UnclosedDocComment": {
+    "declarations": [],
+    "error": true
+  },
+  "UnclosedModuleDoc": {
+    "declarations": [],
+    "error": true
+  },
+  "UnlabeledSorryDeduplication": {
+    "declarations": [
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "t",
+        "syntax_count": 0,
+        "unlabeled": true
+      }
+    ]
+  },
+  "WhereBoth": {
+    "declarations": [
+      {
+        "count": 2,
+        "helpers": ["t.seed"],
+        "kind": "theorem",
+        "name": "t",
+        "probe": "Nest.sample",
+        "probe_helpers": ["Nest.sample.helper"]
+      }
+    ],
+    "probe": ["forms", "where-both"]
+  },
+  "WhereCleanControl": {
+    "declarations": [
+      {
+        "count": 0,
+        "helpers": ["t.seed"],
+        "kind": "theorem",
+        "name": "t",
+        "probe": "Nest.sample",
+        "probe_helpers": ["Nest.sample.helper"]
+      }
+    ],
+    "probe": ["forms", "where-clean-control"]
+  },
+  "WhereHelperOnly": {
+    "declarations": [
+      {
+        "count": 1,
+        "helpers": ["t.seed"],
+        "kind": "theorem",
+        "name": "t",
+        "probe": "Nest.sample",
+        "probe_helpers": ["Nest.sample.helper"]
+      }
+    ],
+    "probe": ["forms", "where-helper-only"]
+  }
+}

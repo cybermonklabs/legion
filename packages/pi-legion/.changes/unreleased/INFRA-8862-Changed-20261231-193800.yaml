@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `plan-reviewer` agent takes a blocker as settled by the issue's architect or, for a part of a plan, by the agent that gave out that part.
+time: 2026-12-31T19:38:00Z
+custom:
+  Issue: INFRA-8862

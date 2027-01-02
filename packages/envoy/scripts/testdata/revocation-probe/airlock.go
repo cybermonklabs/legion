@@ -68,7 +68,7 @@ const (
 	githubAppID     = "123456"
 	// carriedBound is how long after a grant's revocation its open call may still run:
 	// the bound on the WebSocket's end and the eviction's 407.
-	carriedBound = 15 * time.Second
+	carriedBound = 10 * time.Second
 	// removedHeader is the count of value cache entries a 407 reports it removed.
 	removedHeader = "Cipher-Proxy-Values-Removed"
 	// socketAValue and socketBValue are the stand-in values grants A and B hold for the socket
@@ -252,6 +252,10 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return storedSecret{Name: secretsPrefix + name, Value: string(appValue), Tags: map[string]string{
 			"owner": owner, "tier": tier, policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: githubOwner, policy.TagProxy: "github"}}
 	}
+	// A profile's own allow narrows a source that carries this tag, and no other profile may use
+	// such a source.
+	narrowed := app("revocation-app-narrowed", serviceName, "agent")
+	narrowed.Tags[policy.TagProxyNarrowed] = "true"
 	secrets := []storedSecret{
 		stored("revocation-socket-a", socketAValue),
 		stored("revocation-socket-b", socketBValue),
@@ -259,6 +263,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		stored("revocation-evict-http2", "evict-http2-stand-in-value"),
 		app(proxiedAppSecret, serviceName, "agent"),
 		app("revocation-app-human", ada, "human"),
+		narrowed,
 	}
 	secretsFile, err := writeJSONFile(o.dir, "memory-secrets.json", map[string]any{"secrets": secrets})
 	if err != nil {
@@ -273,10 +278,13 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return map[string]any{"name": name, "source": source, "github": block}
 	}
 	proofs := []string{githubOwner + "/proofs"}
-	// A release is served the token the broker holds for its scope (requests/scope_tokens.go), and
-	// both App secrets hold one value, so on proofs alone the automatic grant would be served the
-	// token the approved grant's release minted and would make no mint for its row to count.
+	// A grant's first call is served the token the broker holds for its scope
+	// (requests/scope_tokens.go), and both App secrets hold one value, so on proofs alone the
+	// automatic grant's first call would be served the token the approved grant's minted, and would
+	// make no mint for its row to count.
 	automatic := []string{githubOwner + "/proofs", githubOwner + "/automatic"}
+	narrow := profile("REVOCATION_APP_NARROW", "REVOCATION_APP_NARROWED", nil)
+	narrow["allow"] = []map[string]string{{"method": "GET", "pathPrefix": "/repos/"}}
 	profilesFile, err := writeJSONFile(o.dir, "profiles.json", map[string]any{
 		"kinds": []map[string]any{
 			{"name": "github", "hosts": []string{githubHost}, "ways": []string{"mint"},
@@ -289,6 +297,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 			profile("REVOCATION_APP_FIRST_USE", "REVOCATION_APP_PROXIED", nil),
 			profile("REVOCATION_APP_AUTOMATIC", "REVOCATION_APP_PROXIED", automatic),
 			profile("REVOCATION_APP_APPROVED", "REVOCATION_APP_HUMAN", proofs),
+			narrow,
 		},
 	})
 	if err != nil {
@@ -532,23 +541,25 @@ func (w *airlockWorld) mintRows(ctx context.Context) {
 		fmt.Sprintf("approved on the broker's page, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t2-t1, r2-r1),
 		map[string]any{"mints": t2 - t1, "revokes": r2 - r1})
 
-	// A request nobody is asked about costs one mint in total, its release check's.
+	// A request nobody is asked about, for a profile that names repositories: its release mints
+	// nothing, and its calls cost one mint.
 	t0, r0 = w.mints()
 	g, err := w.grantOf(ctx, w.first, "REVOCATION_APP_AUTOMATIC")
+	tRelease, _ := w.mints()
 	ok, words = false, errText(err)
 	if err == nil {
 		ok, words = w.useTwice(ctx, g)
 	}
 	t1, r1 = w.mints()
-	w.rep.check("airlock.mint.automatic-one-mint", ok && t1-t0 == 1 && r1-r0 == 0,
-		"a request nobody is asked about, released and used twice, costs one mint in total and no revoke",
-		fmt.Sprintf("granted at once, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t1-t0, r1-r0),
-		map[string]any{"mints": t1 - t0, "revokes": r1 - r0})
+	w.rep.check("airlock.mint.automatic-one-mint", ok && tRelease == t0 && t1-t0 == 1 && r1-r0 == 0,
+		"the release of a request nobody is asked about mints nothing, and its two calls cost one mint and no revoke",
+		fmt.Sprintf("granted at once, its release sent GitHub %d token requests; used twice (%s); in all GitHub was sent %d token requests and %d revokes", tRelease-t0, words, t1-t0, r1-r0),
+		map[string]any{"release_mints": tRelease - t0, "mints": t1 - t0, "revokes": r1 - r0})
 
 	// A release that mints nothing, and eight first calls at once: one mint.
 	t0, r0 = w.mints()
 	g, err = w.grantOf(ctx, w.first, "REVOCATION_APP_FIRST_USE")
-	tRelease, _ := w.mints()
+	tRelease, _ = w.mints()
 	forwarded := 0
 	if err == nil {
 		var calls sync.WaitGroup
@@ -657,9 +668,9 @@ func (w *airlockWorld) moveAppValue() error {
 // revokeAfterRead away, and a watch slower than the bound allows could then still end the socket
 // in time. readDelay is how long the delayed-read row holds the read after the revocation, and
 // lockLead how long before that read's earliest moment a row takes the lock it holds it with.
-// readBudget is the 2 s of the 15 s bound left for the read after the revocation, its hold check,
-// any values it reads and the cut, from that read's start: the failed-read row's next read must
-// have ended the socket within it.
+// readBudget is the 4 s of the 10 s bound that the read after the revocation, its hold check and the
+// close may take from that read's start: the failed-read row's next read must have ended the socket
+// within it.
 const (
 	upgradeWindowBound = 100 * time.Millisecond
 	upgradeTries       = 10
@@ -667,7 +678,7 @@ const (
 	revokeTolerance    = 200 * time.Millisecond
 	readDelay          = 1500 * time.Millisecond
 	lockLead           = time.Second
-	readBudget         = 2 * time.Second
+	readBudget         = 4 * time.Second
 )
 
 // phaseExpected is how each socket row's expected words state the revocation's phase.
@@ -1042,7 +1053,7 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnecti
 	detail := w.phase(sockA, revoked)
 	detail["ended_after_seconds"], detail["ended_before_revocation"] = seconds(end.at.Sub(revoked.sent)), end.at.Before(revoked.sent)
 	w.rep.check("airlock.ws.revoked-closes", endedOnTime(revoked, end),
-		fmt.Sprintf("the revoked grant's open WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 15 s after that send", phaseExpected),
+		fmt.Sprintf("the revoked grant's open WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 10 s after that send", phaseExpected),
 		fmt.Sprintf("%s; grant A's socket %s: %s", w.phaseWords(sockA, revoked), endWords(end, revoked.sent), end), detail)
 	pause(ctx, time.Until(revoked.sent.Add(carriedBound+time.Second)))
 	errB = exchange(sockB.conn, "a message after grant A was revoked")
@@ -1074,10 +1085,11 @@ func (w *airlockWorld) openRevocable(ctx context.Context) (phasedSocket, error) 
 	return s, nil
 }
 
-// connectionReadStatement is a part of the statement of AirlockConnection (requests.Machine), the
+// connectionReadStatement is the start of the statement of AirlockConnection (requests.Machine), the
 // read of a grant that every watch read begins with, by which a read row tells a watch read's
-// backend from any other that waits on its lock.
-const connectionReadStatement = "where p.placeholder_sha256 = $1"
+// backend from any other that waits on its lock. pg_stat_activity shows the first 1,023 bytes of a
+// statement and no more (track_activity_query_size), and this one is longer.
+const connectionReadStatement = "select p.grant_id, g.enrollment_id,"
 
 // readHold is a lock that holds the watch reads of the run's own database: airlock_placeholders in
 // access exclusive mode, the one mode a plain select waits on, and that table is the first of the
@@ -1144,7 +1156,7 @@ func (h *readHold) awaitRead(ctx context.Context, by time.Time) ([]int32, time.T
 	if until(ctx, time.Until(by), 10*time.Millisecond, func() bool {
 		var rows pgx.Rows
 		if rows, err = h.watcher.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and position($2 in query) > 0`, h.pid, connectionReadStatement); err != nil {
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and starts_with(query, $2)`, h.pid, connectionReadStatement); err != nil {
 			return true
 		}
 		pids, err = pgx.CollectRows(rows, pgx.RowTo[int32])
@@ -1203,7 +1215,7 @@ func (h *readHold) release(ctx context.Context) time.Time {
 // socket must be open at the revocation's send and still end within carriedBound of it.
 func (w *airlockWorld) delayedReadRow(ctx context.Context) {
 	const id = "airlock.ws.delayed-read-closes"
-	expected := fmt.Sprintf("with the watch read after the revocation held %s on a lock of airlock_placeholders in the run's database, taken before that read's earliest moment, the revoked grant's WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 15 s after that send", readDelay, phaseExpected)
+	expected := fmt.Sprintf("with the watch read after the revocation held %s on a lock of airlock_placeholders in the run's database, taken before that read's earliest moment, the revoked grant's WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 10 s after that send", readDelay, phaseExpected)
 	s, err := w.openRevocable(ctx)
 	if err != nil {
 		w.rep.add(id, false, expected, "the socket: "+err.Error(), nil)
@@ -1343,11 +1355,11 @@ func (w *airlockWorld) entries(ctx context.Context) (float64, error) {
 
 // evictRow keeps one proxy connection for a grant's call, revokes the grant through the broker's
 // API on another connection, and holds the next call on the kept connection to a 407 that reports
-// the one entry it removed, before 15 s from the revocation's send, and to the gauge's loss. Each
+// the one entry it removed, before 10 s from the revocation's send, and to the gauge's loss. Each
 // of its three answers must be in the Proto of the version the row is for.
 func (w *airlockWorld) evictRow(ctx context.Context, id, name string, http2 bool) {
 	want := protoOf(http2)
-	expected := "on the kept proxy connection, every answer in " + want + ", the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 15 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
+	expected := "on the kept proxy connection, every answer in " + want + ", the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 10 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
 	g, err := w.grantOf(ctx, w.second, name)
 	if err != nil {
 		w.rep.add(id, false, expected, "the grant: "+err.Error(), nil)
@@ -1428,25 +1440,28 @@ func (w *airlockWorld) connectHost(ctx context.Context, password, host string) (
 	return answer.StatusCode, answer.Header.Values(removedHeader), nil
 }
 
-// outsideProfileRow sends what the socket kind does not allow: neither reaches the upstream.
+// outsideProfileRow sends what a GitHub profile's own allow leaves out: a write, and a read that its
+// kind allows and the profile alone refuses. Neither reaches the upstream, and a read inside the
+// profile does.
 func (w *airlockWorld) outsideProfileRow(ctx context.Context) {
-	expected := "a write and a read outside the profile's allow are refused by the proxy, 403 not forwarded, and the upstream receives neither"
-	g, err := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_B")
-	if err != nil {
-		g, err = w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
-	}
+	expected := "a read inside the profile's allow is forwarded; a write and a read outside it, the read one that its kind allows, are refused by the proxy, 403 REQUEST_NOT_ALLOWED not forwarded, and the upstream receives neither"
+	g, err := w.grantOf(ctx, w.first, "REVOCATION_APP_NARROW")
 	if err != nil {
 		w.rep.add("airlock.outside-profile.refused", false, expected, "the grant: "+err.Error(), nil)
 		return
 	}
-	writesBefore, readsBefore := w.up.sent(socketHost, "/v1/write"), w.up.sent(socketHost, "/v2/outside")
+	refused := func(c call) bool {
+		return c.status == http.StatusForbidden && c.forwarded == "false" && c.code == "REQUEST_NOT_ALLOWED"
+	}
 	c := w.client(g, false)
-	write := w.get(ctx, c, g, http.MethodPost, socketHost, "/v1/write")
-	read := w.get(ctx, c, g, http.MethodGet, socketHost, "/v2/outside")
-	writes, reads := w.up.sent(socketHost, "/v1/write")-writesBefore, w.up.sent(socketHost, "/v2/outside")-readsBefore
+	inside := w.get(ctx, c, g, http.MethodGet, githubHost, mintPath)
+	writesBefore, readsBefore := w.up.sent(githubHost, mintPath), w.up.sent(githubHost, "/user")
+	write := w.get(ctx, c, g, http.MethodPost, githubHost, mintPath)
+	read := w.get(ctx, c, g, http.MethodGet, githubHost, "/user")
+	writes, reads := w.up.sent(githubHost, mintPath)-writesBefore, w.up.sent(githubHost, "/user")-readsBefore
 	w.rep.check("airlock.outside-profile.refused",
-		write.status == http.StatusForbidden && write.forwarded == "false" && read.status == http.StatusForbidden && read.forwarded == "false" && writes == 0 && reads == 0,
-		expected, fmt.Sprintf("POST /v1/write %s; GET /v2/outside %s; the upstream received %d writes and %d reads", write, read, writes, reads), nil)
+		inside.status == http.StatusOK && inside.forwarded == "true" && refused(write) && refused(read) && writes == 0 && reads == 0,
+		expected, fmt.Sprintf("GET %s %s; POST %s %s; GET /user %s; the upstream received %d writes and %d reads", mintPath, inside, mintPath, write, read, writes, reads), nil)
 }
 
 // --- Grant-isolated conditional GETs and the repeat counter -----------------------------------------

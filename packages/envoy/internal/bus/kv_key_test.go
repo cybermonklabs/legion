@@ -289,6 +289,180 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
+func TestAnEdgesKeyBoundsAreThoseOfTheRequestsItSends(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_edge_bounds"
+	_, url := testnats.Start(t)
+	open := func(t *testing.T, options ...ConnectOption) (*Client, KeyValue) {
+		t.Helper()
+		client, err := Connect([]string{url}, options...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bucket)
+		if err != nil {
+			t.Fatalf("open the bucket: %v", err)
+		}
+		return client, kv
+	}
+	owner := testnats.Connect(t, url)
+	js, err := owner.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	_, hub := open(t)
+	written := strings.Repeat("w", maxSubjectBytes-watchOverhead(bucket))
+	if _, err := hub.Put(written, []byte("hub")); err != nil {
+		t.Fatalf("put the longest key a client on the default inbox writes: %v", err)
+	}
+	stored := strings.Repeat("s", maxSubjectBytes-getOverhead(bucket))
+	revision, err := hub.Legacy().Put(stored, []byte("hub"))
+	if err != nil {
+		t.Fatalf("setup: store a key past the write bound: %v", err)
+	}
+
+	for _, tc := range []struct {
+		machineID  int
+		watchBound int
+	}{
+		{6, maxSubjectBytes - watchOverhead(bucket)},
+		{30, 4009 - watchOverhead(bucket)},
+	} {
+		t.Run(fmt.Sprintf("a machine id of %d bytes", tc.machineID), func(t *testing.T) {
+			inbox := WithInboxPrefix("_INBOX_envoy_edge_" + strings.Repeat("e", tc.machineID))
+			client, edge := open(t, inbox, WithStreamMessageReads())
+			direct, directReads := open(t, inbox)
+			for _, key := range []string{written, stored} {
+				if err := edge.RefusesRead(key); err != nil {
+					t.Errorf("the edge's RefusesRead of a key of %d bytes = %v, want none", len(key), err)
+				}
+				for name, read := range map[string]func() (nats.KeyValueEntry, error){
+					"the edge's Get":                    func() (nats.KeyValueEntry, error) { return edge.Get(key) },
+					"the edge's GetWithin":              func() (nats.KeyValueEntry, error) { return edge.GetWithin(testwait.Context(t), key) },
+					"GetFromLeader beside direct reads": func() (nats.KeyValueEntry, error) { return directReads.GetFromLeader(testwait.Context(t), key) },
+				} {
+					if entry, err := read(); err != nil || string(entry.Value()) != "hub" {
+						t.Errorf("%s of a key of %d bytes = %v, %v, want its value", name, len(key), entry, err)
+					}
+				}
+			}
+			if entry, err := directReads.GetRevisionFromLeader(testwait.Context(t), stored, revision); err != nil || string(entry.Value()) != "hub" {
+				t.Errorf("GetRevisionFromLeader of a key of %d bytes = %v, %v, want its value", len(stored), entry, err)
+			}
+			if err := edge.RefusesRead(stored + "s"); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("the edge's RefusesRead of a key of %d bytes = %v, want it refused too large", len(stored)+1, err)
+			}
+
+			longest := strings.Repeat("e", len(written))
+			created, err := edge.CreateWithin(testwait.Context(t), longest, []byte("edge"))
+			if err != nil {
+				t.Fatalf("the edge's create of a key of %d bytes = %v, want it written", len(longest), err)
+			}
+			updated, err := edge.UpdateWithin(testwait.Context(t), longest, []byte("again"), created)
+			if err != nil {
+				t.Fatalf("the edge's update of a key of %d bytes = %v, want it written", len(longest), err)
+			}
+			if err := edge.DeleteWithin(testwait.Context(t), longest, jetstream.LastRevision(updated)); err != nil {
+				t.Errorf("the edge's delete of a key of %d bytes = %v, want it deleted", len(longest), err)
+			}
+			if err := edge.RefusesWrite(longest + "e"); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("the edge's RefusesWrite of a key of %d bytes = %v, want it refused too large", len(longest)+1, err)
+			}
+
+			watched := strings.Repeat("c", tc.watchBound)
+			if _, err := edge.Put(watched, []byte("edge")); err != nil {
+				t.Fatalf("the edge's put of a key of %d bytes = %v, want it written", len(watched), err)
+			}
+			watchKey(t, edge, watched)
+			if _, err := edge.WatchKeys(testwait.Context(t), watched+"c"); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("the edge's watch of a key of %d bytes = %v, want it refused too large", len(watched)+1, err)
+			}
+			for _, conn := range []*nats.Conn{client.Conn, direct.Conn} {
+				if reconnects := conn.Stats().Reconnects; !conn.IsConnected() || reconnects != 0 {
+					t.Fatalf("a connection is %v after %d reconnects, want it up with none", conn.Status(), reconnects)
+				}
+			}
+		})
+	}
+}
+
+func TestACreateOverADeletedKeyRefusesWhatItsReadCannotCarry(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_create_read_bound"
+	_, url := testnats.Start(t)
+	inbox := "_INBOX_envoy_edge_" + strings.Repeat("e", 30)
+	readBound, writeBound := protocolLineLimit(len(inbox)+int(muxReply), 0, 0)-getOverhead(bucket), maxSubjectBytes-watchOverhead(bucket)
+	if readBound >= writeBound {
+		t.Fatalf("control: under an inbox prefix of %d bytes a read takes keys of up to %d bytes and a write %d; want the read's bound below the write's", len(inbox), readBound, writeBound)
+	}
+	open := func(t *testing.T, options ...ConnectOption) (*Client, KeyValue) {
+		t.Helper()
+		client, err := Connect([]string{url}, options...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bucket)
+		if err != nil {
+			t.Fatalf("open the bucket: %v", err)
+		}
+		return client, kv
+	}
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	_, hub := open(t)
+
+	for _, tc := range []struct {
+		name, letter string
+		create       func(t *testing.T, kv KeyValue, key string) error
+	}{
+		{"Create", "c", func(_ *testing.T, kv KeyValue, key string) error {
+			_, err := kv.Create(key, []byte("v"))
+			return err
+		}},
+		{"CreateWithin", "w", func(t *testing.T, kv KeyValue, key string) error {
+			_, err := kv.CreateWithin(testwait.Context(t), key, []byte("v"))
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, kv := open(t, WithInboxPrefix(inbox))
+			longest := strings.Repeat(tc.letter, readBound)
+			for _, when := range []string{"a new key", "a deleted key"} {
+				if err := tc.create(t, kv, longest); err != nil {
+					t.Fatalf("the create of %s of %d bytes, the longest that a read takes = %v, want it written", when, len(longest), err)
+				}
+				if err := kv.Delete(longest); err != nil {
+					t.Fatalf("delete the key of %d bytes: %v", len(longest), err)
+				}
+			}
+
+			past := longest + tc.letter
+			if _, err := hub.Put(past, []byte("v")); err != nil {
+				t.Fatalf("setup: put a key of %d bytes on the default inbox: %v", len(past), err)
+			}
+			if err := hub.Delete(past); err != nil {
+				t.Fatalf("setup: delete the key of %d bytes on the default inbox: %v", len(past), err)
+			}
+			if err := tc.create(t, kv, past); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("the create of a deleted key of %d bytes, one past the read's bound = %v, want it refused too large", len(past), err)
+			}
+			if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || reconnects != 0 {
+				t.Errorf("after that create the connection is %v after %d reconnects, want it up with none", client.Conn.Status(), reconnects)
+			}
+		})
+	}
+}
+
 func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})

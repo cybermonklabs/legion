@@ -102,7 +102,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 					_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 					held func() bool) (legionruntime.Runtime, error) {
 					opts := issueSandboxOptions(t, st, log)
-					opts.Project, opts.StreamURL = proof.project, address
+					opts.Project, opts.Conns, opts.StreamURL = proof.project, listener, address
 					opts.ProjectReleaseHolds = held
 					rt, err := sandbox.New(ctx, sandboxRESTConfig(api.url), opts)
 					if err != nil {
@@ -135,7 +135,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 					err := pool.QueryRow(t.Context(), `select pid, backend_start, pg_terminate_backend(pid)
 						from pg_stat_activity
 						where application_name = $1 and datname = current_database()
-						  and query like 'delete from outbox where id = %'
+						  and query like '%delete from outbox where id = %'
 						  and $2::int = any(pg_blocking_pids(pid)) and `+lockwaittest.Waiting,
 						application, blocker).Scan(&pid, &started, &sent)
 					if errors.Is(err, pgx.ErrNoRows) {

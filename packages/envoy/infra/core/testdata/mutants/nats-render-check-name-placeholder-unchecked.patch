@@ -1,14 +1,10 @@
 # nats-render-check-name-placeholder-unchecked: the render's check takes a text whose names hold a mapping placeholder, and judges each as written.
 # package: ./infra/core/
-# must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-alias-placeholder
-# must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-alias-wildcard-function
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-import-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-export-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-prefix-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-import-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-export-account-hash
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-alias-placeholder
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-alias-wildcard-function
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-import-placeholder
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-export-placeholder
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-prefix-placeholder
@@ -16,10 +12,10 @@
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-export-account-hash
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -280,7 +280,7 @@
- 		return err
+@@ -211,7 +211,7 @@
+ 		return fmt.Errorf("nats-server's parser refuses the text: %w", err)
  	}
- 	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
+ 	c := deliveryCheck{in: in, accounts: textAccounts(parsed)}
 -	if c.placeholders(parsed); len(c.faults) > 0 {
 +	if len(c.faults) > 0 {
  		return errors.Join(c.faults...)

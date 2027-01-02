@@ -11,56 +11,58 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type mainsLoaderText struct {
-	store.Queryer
-	statement recordedStatement
-	issues    string
-	sent      bool
-}
-
-func (q *mainsLoaderText) Query(ctx context.Context, _ string, args ...any) (pgx.Rows, error) {
-	if q.sent {
-		return q.Queryer.Query(ctx, q.issues, args...)
-	}
-	q.sent = true
-	return q.Queryer.Query(ctx, q.statement.sql, q.statement.args...)
-}
-
 func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 	t.Helper()
 	frozen := refstest.MainC38ec898Loaders(t)
 	registry := maps.Clone(nodeRegistry)
-	for _, kind := range []string{"issue", "artifact", "comment", "ask", "message"} {
+	for _, kind := range []string{"issue", "artifact", "comment", "ask"} {
 		entry := registry[kind]
 		load := entry.load
-		entry.load = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-			statement := mainC38ec898Statement(frozen, who, kind, byRefKey, ids)
-			statement.sql = withMainsScopes(t, statement.sql, kind, scopes)
-			sending := &mainsLoaderText{
-				Queryer:   q,
-				statement: withMainsAccess(t, statement, who, kind, byRefKey),
-				issues:    withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(who)}}, who, "issue", false).sql,
+		entry.load = func(read *nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			statement := mainC38ec898Statement(frozen, read.who, kind, byRefKey, ids)
+			statement.sql = withMainsScopes(t, statement.sql, kind, read.scopes)
+			statement = withMainsAccess(t, statement, read.who, kind, byRefKey)
+			if kind == "artifact" && byRefKey {
+				issues := withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(read.who)}}, read.who, "issue", false)
+				statement.sql = withMainsRetiredIssues(t, statement.sql, issues.sql)
 			}
-			return load(ctx, sending, who, kind, byRefKey, scopes, ids, nodes)
+			from := len(read.loads)
+			if err := load(read, kind, byRefKey, ids, nodes); err != nil {
+				return err
+			}
+			if queued := len(read.loads) - from; queued != 1 {
+				t.Fatalf("the %s loader queues %d statements, not one", kind, queued)
+			}
+			read.loads[from].sql, read.loads[from].args = statement.sql, statement.args
+			return nil
 		}
 		registry[kind] = entry
 	}
 	return registry
 }
 
+func withMainsRetiredIssues(t *testing.T, documents, issues string) string {
+	t.Helper()
+	const listed = "i.key = any($1)"
+	if strings.Count(issues, listed) != 1 {
+		t.Fatalf("main's issue loader reads %q %d times, not once", listed, strings.Count(issues, listed))
+	}
+	return `select mains.*, issue.* from (` + documents + `) mains (id, ref_key, issue_key, project, session, slug, name, kind, is_primary,
+		created_by, created_at, authors, version_at, deleted_at, deleted_by, state, visibility, retired)
+		left join lateral (` + strings.Replace(issues, listed, "i.key = mains.issue_key and mains.retired and mains.deleted_at is null", 1) + `) issue on true`
+}
+
 var mainsCommentScopes = []func() string{
 	sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") }),
 	sync.OnceValue(func() string {
 		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.replies_to_block is not null then ` + replyBlockScopeColumn("c.replies_to_block", "$2") + `
 		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
 		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
 		       end`
@@ -72,7 +74,6 @@ func withMainsScopes(t *testing.T, sql, kind string, scopes nodeScopes) string {
 	columns := map[string][]func() string{
 		"ask":     {askNodeScope},
 		"comment": mainsCommentScopes,
-		"message": {messageNodeScope, messageParentScope},
 	}[kind]
 	parts := strings.Split(sql, "null::text")
 	if len(parts) != len(columns)+1 {
@@ -110,7 +111,7 @@ func withMainsAccess(t *testing.T, statement recordedStatement, who model.Actor,
 		}
 		statement.sql += heldAccessFor(viewer, kind, column, byRefKey)
 	default:
-		statement.sql += heldAccessFor(viewer, kind, map[string]string{"ask": "k", "comment": "c", "message": "m"}[kind]+".id::text", false)
+		statement.sql += heldAccessFor(viewer, kind, map[string]string{"ask": "k", "comment": "c"}[kind]+".id::text", false)
 	}
 	return recordedStatement{statement.sql, args}
 }
@@ -119,17 +120,19 @@ func mainsArtifactsByUUID(sql string) string {
 	return strings.Replace(sql, "where a.ref_key = ", "where a.id::text = ", 1)
 }
 
+func withOwnerlessColumn(sql string) string {
+	return strings.Replace(sql, "\n\t\tfrom comments c\n", ", c.issue_key is null and c.artifact_id is null\n\t\tfrom comments c\n", 1)
+}
+
 func mainC38ec898Statement(frozen refstest.MainC38ec898LoaderStatements, who model.Actor, kind string, byRefKey bool, ids []string) recordedStatement {
 	seen := VisibilityArg(who)
 	switch kind {
 	case "issue":
 		return recordedStatement{frozen.Issue, []any{ids, seen}}
 	case "comment":
-		return recordedStatement{frozen.Comment, []any{ids, seen}}
+		return recordedStatement{withOwnerlessColumn(frozen.Comment), []any{ids, seen}}
 	case "ask":
 		return recordedStatement{frozen.Ask, []any{ids, seen}}
-	case "message":
-		return recordedStatement{frozen.Message, []any{ids, seen}}
 	case "artifact":
 		statement := recordedStatement{frozen.ArtifactMany, []any{ids, seen}}
 		if len(ids) == 1 {
@@ -208,4 +211,9 @@ func requireMainsNodes(t *testing.T, ctx context.Context, q store.Queryer, reade
 		t.Errorf("%s: %d nodes of %d differ from main c38ec898's, which answers %d of them where this build answers %d", subject, differ, len(rows), len(mains), len(got))
 	}
 	return mains
+}
+
+func replyBlockScopeColumn(column, param string) string {
+	kind, id := replyBlockHolder(column)
+	return ScopeColumnByKind(kind, id, param)
 }

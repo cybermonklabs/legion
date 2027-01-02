@@ -9,7 +9,9 @@ import {
   createProject,
   getDocumentQuestions,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
+import { questionMapOf } from "./question-documents";
 import { expect, type Locator, type Page, type Request } from "./test";
 
 export interface Shape {
@@ -84,17 +86,15 @@ export function recordMapRequests(page: Page): MapRequest[] {
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    const carried = url.pathname === "/api/v1/reference-reads";
-    if (!carried && url.pathname !== "/api/v1/references/questions") return;
+    const carried = apiPath(url.pathname) === "reference-reads";
     const paths = carried ? url.searchParams.getAll("read") : [`${url.pathname}${url.search}`];
     const reads = paths.flatMap((read, index) => {
-      const member = new URL(read, url);
-      if (member.pathname !== "/api/v1/references/questions") return [];
+      const map = questionMapOf(new URL(read, url));
+      if (map === undefined) return [];
       const entry: MapRequest = {
+        ...map,
         answered: false,
         document: null,
-        id: member.searchParams.get("id") ?? "",
-        kind: member.searchParams.get("kind") ?? "",
         read,
         status: null,
         via: carried ? "reference-reads" : "direct",
@@ -132,7 +132,7 @@ export function recordMapRequests(page: Page): MapRequest[] {
             typeof document === "string" &&
             document !== "" &&
             (entry.kind !== "artifact" || document === entry.id) &&
-            Array.isArray(field(body, "questions")),
+            Array.isArray(field(body, "questions") ?? field(body, "items")),
           body
         );
       }
@@ -160,7 +160,7 @@ export function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
-export type SourceKind = "comment" | "ask" | "message";
+export type SourceKind = "comment" | "ask";
 
 function askIdOf(reference: string): string {
   return reference.slice(reference.lastIndexOf("/") + 1);
@@ -237,7 +237,7 @@ export async function seedQuestionPage(ciShape: boolean) {
   const texts = [
     text("comment", comment.id, "q1", "Comment reference:"),
     text("ask", ask.id, "q2", "Ask reference:"),
-    text("message", message.id, "q3", "Message reference:"),
+    text("comment", message.id, "q3", "Message reference:"),
     text("comment", anchored.id, "n1", "Second document reference:"),
   ];
   return { a, second, texts };

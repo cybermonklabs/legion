@@ -2,9 +2,11 @@ package logindb_test
 
 import (
 	"context"
+	"io/fs"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -120,6 +123,38 @@ func TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer(t *testing.T) {
 	requireDue(t, login, true, "where each version is recorded and one has another build's file")
 }
 
+func TestEachDatabaseHasItsOwnId(t *testing.T) {
+	t.Parallel()
+	idOf := func(login *logindb.Database) (id string) {
+		t.Helper()
+		require.NoError(t, login.Pool.QueryRow(t.Context(), `select id::text from login_database`).Scan(&id))
+		return id
+	}
+	first, second, older := open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t))
+	require.NoError(t, first.Migrate(t.Context()))
+	require.NoError(t, second.Migrate(t.Context()))
+	id := idOf(first)
+	require.NotEqual(t, id, idOf(second), "the ids of two new databases")
+	require.NoError(t, first.Migrate(t.Context()))
+	require.Equal(t, id, idOf(first), "the id after a second Migrate")
+
+	toVersion6 := logindb.Migrations()
+	names, err := fs.Glob(toVersion6.Files, "migrations/000[1-6]_*")
+	require.NoError(t, err)
+	require.Len(t, names, 6)
+	files := fstest.MapFS{}
+	for _, name := range names {
+		text, err := fs.ReadFile(toVersion6.Files, name)
+		require.NoError(t, err)
+		files[name] = &fstest.MapFile{Data: text}
+	}
+	toVersion6.Files = files
+	require.NoError(t, (&store.Store{Pool: older.Pool}).MigrateSet(t.Context(), toVersion6))
+	requireDue(t, older, true, "in a database at version 6")
+	require.NoError(t, older.Migrate(t.Context()))
+	require.NotContains(t, []string{id, idOf(second)}, idOf(older), "the id of a database that was at version 6")
+}
+
 func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -157,10 +192,10 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	databaseURL := storetest.DatabaseURL(t)
 	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
 	defer endRelay()
-	login, watch := open(t, address), open(t, databaseURL)
-	made := func() (tables int) {
+	login, watch, uncut := open(t, address), open(t, databaseURL), open(t, storetest.DatabaseURL(t))
+	made := func(in *logindb.Database) (tables []string) {
 		t.Helper()
-		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_tables where schemaname = 'public'`).Scan(&tables))
+		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(tablename::text order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
 		return tables
 	}
 
@@ -171,10 +206,11 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	testwait.Receive(t, "the migration's connection to go silent", silent)
 	cut()
 	require.ErrorIs(t, testwait.Receive(t, "the migration to end with its time", ended), context.Canceled)
-	require.Zero(t, made(), "tables that the cut migration left")
+	require.Empty(t, made(watch), "tables that the cut migration left")
 
 	require.NoError(t, login.Migrate(testwait.Context(t)))
-	require.Equal(t, 10, made())
+	require.NoError(t, uncut.Migrate(t.Context()))
+	require.Equal(t, made(uncut), made(watch))
 	requireDue(t, login, false, "after the migration that was made whole")
 	_, err := login.LabelKey(t.Context())
 	require.NoError(t, err)

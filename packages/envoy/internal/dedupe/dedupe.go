@@ -1,129 +1,131 @@
 package dedupe
 
 import (
-	"sync"
+	"slices"
+	"strings"
 	"time"
 )
 
-type Key[K comparable] struct {
-	Message   K
+// The ages a record counts for. A delivered record stops repeats for DeliveredAge; an attempt the
+// delivery kept (Keep), which a pair a delivery disposed of for good leaves, for AttemptedAge.
+const (
+	DeliveredAge = 10 * time.Minute
+	AttemptedAge = 5 * time.Minute
+)
+
+func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) bool {
+	limit := takeoverAfter
+	if kept {
+		limit = AttemptedAge
+	}
+	return age < limit
+}
+
+func deliveredStops(age time.Duration) bool {
+	return age < DeliveredAge
+}
+
+// Key identifies one delivery: an envelope's dedupe key to one session.
+type Key struct {
+	DedupeKey string
 	SessionID string
 }
 
-type Cache[K comparable] struct {
-	mu       sync.RWMutex
-	entries  map[Key[K]]entry
-	forwards map[string]stored
-	ttl      time.Duration
-	clock    func() time.Time
-	stop     chan struct{}
-}
+// Verdict is the ledger's answer to an Attempt.
+type Verdict uint8
 
-type entry struct {
-	at       time.Time
-	sequence uint64
-}
+const (
+	// Proceed: this process now holds the pair's attempt and delivers or forwards it, then
+	// settles the attempt with Record, Clear or Keep.
+	Proceed Verdict = iota + 1
+	// Delivered: the pair was delivered within DeliveredAge; the message is skipped and acked.
+	Delivered
+	// InFlight: this process holds the pair's attempt and has not resolved it: the attempt is not
+	// settled yet and younger than the takeover age (its delivery may still be running), or the
+	// delivery kept it (Keep) less than AttemptedAge ago. The message is skipped and acked. An
+	// attempted record of this process that it holds no such attempt for (a clear that could not
+	// be written, a write whose reply was lost) is taken over, which is Proceed.
+	InFlight
+	// Deferred: another process attempted the pair less than its takeover age ago and may still
+	// be delivering it. The durable lane retries the message once RetryIn has passed, when the
+	// attempt is old enough to take over; a core lane skips it.
+	Deferred
+)
 
-type stored struct {
-	sessionID string
-	at        time.Time
-	sequence  uint64
-}
-
-func New[K comparable](ttl time.Duration) *Cache[K] {
-	return NewWithClock[K](ttl, time.Now)
-}
-
-func NewWithClock[K comparable](ttl time.Duration, clock func() time.Time) *Cache[K] {
-	c := &Cache[K]{
-		entries:  make(map[Key[K]]entry),
-		forwards: make(map[string]stored),
-		ttl:      ttl,
-		clock:    clock,
-		stop:     make(chan struct{}),
+func (v Verdict) String() string {
+	switch v {
+	case Proceed:
+		return "proceed"
+	case Delivered:
+		return "delivered"
+	case InFlight:
+		return "in_flight"
+	case Deferred:
+		return "deferred"
+	default:
+		return "none"
 	}
-	go c.cleanup()
-	return c
 }
 
-func (c *Cache[K]) Seen(message K, sessionID string) bool {
-	_, ok := c.Stored(message, sessionID)
-	return ok
+type Forward struct {
+	Digest   string
+	Holder   string
+	Sequence uint64
+	MsgID    string
 }
 
-func (c *Cache[K]) Stored(message K, sessionID string) (uint64, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.entries[Key[K]{Message: message, SessionID: sessionID}]
-	if !ok || c.clock().Sub(e.at) > c.ttl {
-		return 0, false
+// Attempt is the ledger's answer for one pair; InDoubt, the forwards an attempt it took over meant to store. The zero Attempt
+// holds nothing: Record, Clear and Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
+type Attempt struct {
+	Verdict  Verdict
+	RetryIn  time.Duration
+	Forwards []Forward
+	InDoubt  []Forward
+
+	pair     Key
+	key      string
+	revision uint64
+	intended []Forward
+}
+
+func (a Attempt) Clone() Attempt {
+	a.pair = Key{DedupeKey: strings.Clone(a.pair.DedupeKey), SessionID: strings.Clone(a.pair.SessionID)}
+	a.key = strings.Clone(a.key)
+	a.Forwards, a.InDoubt, a.intended = cloneForwards(a.Forwards), cloneForwards(a.InDoubt), cloneForwards(a.intended)
+	return a
+}
+
+func cloneForwards(forwards []Forward) []Forward {
+	forwards = slices.Clone(forwards)
+	for i, forward := range forwards {
+		forwards[i] = Forward{Digest: strings.Clone(forward.Digest), Holder: strings.Clone(forward.Holder), Sequence: forward.Sequence, MsgID: strings.Clone(forward.MsgID)}
 	}
-	return e.sequence, true
+	return forwards
 }
 
-func (c *Cache[K]) Record(message K, sessionID string) {
-	c.RecordStored(message, sessionID, 0)
-}
-
-func (c *Cache[K]) RecordStored(message K, sessionID string, sequence uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[Key[K]{Message: message, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence}
-}
-
-func (c *Cache[K]) RecordForward(request, sessionID string, sequence uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.forwards[request] = stored{sessionID: sessionID, at: c.clock(), sequence: sequence}
-}
-
-func (c *Cache[K]) Forward(request string) (sessionID string, sequence uint64, ok bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	s, ok := c.forwards[request]
-	if !ok || c.clock().Sub(s.at) > c.ttl {
-		return "", 0, false
-	}
-	return s.sessionID, s.sequence, true
-}
-
-func (c *Cache[K]) Clear(message K, sessionID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, Key[K]{Message: message, SessionID: sessionID})
-}
-
-func (c *Cache[K]) Len() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.entries)
-}
-
-func (c *Cache[K]) Stop() {
-	close(c.stop)
-}
-
-func (c *Cache[K]) cleanup() {
-	ticker := time.NewTicker(c.ttl)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			c.mu.Lock()
-			now := c.clock()
-			for k, e := range c.entries {
-				if now.Sub(e.at) > c.ttl {
-					delete(c.entries, k)
-				}
-			}
-			for k, s := range c.forwards {
-				if now.Sub(s.at) > c.ttl {
-					delete(c.forwards, k)
-				}
-			}
-			c.mu.Unlock()
-		case <-c.stop:
-			return
+func withIntended(intended []Forward, added ...Forward) []Forward {
+	intended = slices.Clone(intended)
+	for _, forward := range added {
+		if !slices.ContainsFunc(intended, func(earlier Forward) bool { return earlier.MsgID == forward.MsgID }) {
+			intended = append(intended, forward)
 		}
 	}
+	return intended[max(0, len(intended)-forwardsKept):]
 }
+
+// Ledger is the delivery ledger the listener's delivery paths ask before they forward a role-lane
+// message to a session or record a copy it read itself. KV and Memory are its two implementations,
+// and Joining moves from the one to the other.
+type Ledger interface {
+	Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error)
+	Record(attempt Attempt, forwards ...Forward) error
+	Clear(attempt Attempt) error
+	Keep(attempt Attempt)
+	RecordForward(dedupeKey, sessionID string, forward Forward) error
+}
+
+var (
+	_ Ledger = (*KV)(nil)
+	_ Ledger = (*Memory)(nil)
+	_ Ledger = (*Joining)(nil)
+)

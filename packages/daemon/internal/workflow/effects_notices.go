@@ -15,6 +15,18 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 	switch at {
 	case phase.Done:
 		if issue.DispatchStatus != record.DoneStatus {
+			if reason == "" {
+				newest, err := e.store.NewestCloseRequest(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				if newest != nil {
+					if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow); err != nil || !newest.Held {
+						return err
+					}
+					return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, newest.Reason, issue.Generation))
+				}
+			}
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
@@ -25,11 +37,21 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
-			return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", issue.DispatchStatus, reason))
+			return e.queueOrdinaryStatus(ctx, tx, issue.Key, "in_progress", issue.DispatchStatus, reason)
 		}
 	}
 	if reason != "" {
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
+	}
+	return nil
+}
+
+func (e *Engine) queueOrdinaryStatus(ctx context.Context, tx pgx.Tx, issue, status, observed, reason string) error {
+	if err := e.enqueue(ctx, tx, issue, record.OrdinaryStatusWrite(status, observed, "")); err != nil {
+		return err
+	}
+	if reason != "" {
+		return e.enqueue(ctx, tx, issue, record.MessagePost{Body: reason})
 	}
 	return nil
 }
@@ -93,33 +115,4 @@ func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 		reason = hold.Reason
 	}
 	return record.Notice{Kind: "held", Role: role, Phase: s.standsAt(), Reason: string(reason)}, err
-}
-
-func ChildReenteredNotice(child, root string) record.Notice {
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is todo; it runs again under %s", child, root)}
-}
-
-func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
-	why := childAdmissionReason(waited)
-	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
-		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+
-		"notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not "+
-		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
-}
-
-func ChildAdmittedNotice(child, root string, waited []string) record.Notice {
-	reason := fmt.Sprintf("%s was admitted under %s: %s. Its own architect is queued and owns its decomposition, "+
-		"children and acceptance while holding the role. You hear its child-status and child-closed notices, a worker-died "+
-		"or worker-stalled of its architect, and its other notices while its architect does not hold the role",
-		child, root, childAdmissionReason(waited))
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
-}
-
-func childAdmissionReason(waited []string) string {
-	if len(waited) == 0 {
-		return "it reached the front of the waiting line and took an admission slot"
-	}
-	return fmt.Sprintf("it no longer waits on %s: each is done or has its required merges on the default branch",
-		strings.Join(waited, ", "))
 }

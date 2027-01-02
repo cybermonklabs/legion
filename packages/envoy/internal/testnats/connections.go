@@ -5,6 +5,7 @@ package testnats
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -41,6 +42,45 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 			takenConnections(t, srv) == taken
 		return record, settled
 	}).connections
+}
+
+// DisconnectClient closes the server's end of each open client connection named name, as
+// nats-server's kick does (Server.DisconnectClientByID), and answers how many it closed. Each such
+// client reads its connection's end and reconnects through the relay to the server, which runs
+// on, so a request the client had in flight is lost with the connection while every other
+// connection, and the cut client's once it has reconnected, carries on.
+func (s *Server) DisconnectClient(t testing.TB, name string) int {
+	t.Helper()
+	return s.disconnect(t, name, func(connection *natsserver.ConnInfo) bool { return connection.Name == name })
+}
+
+// DisconnectSubscriber is DisconnectClient for each client with a subscription of subject.
+func (s *Server) DisconnectSubscriber(t testing.TB, subject string) int {
+	t.Helper()
+	return s.disconnect(t, "the subscribers of "+subject, func(connection *natsserver.ConnInfo) bool {
+		return slices.Contains(connection.Subs, subject)
+	})
+}
+
+func (s *Server) disconnect(t testing.TB, who string, chosen func(*natsserver.ConnInfo) bool) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: disconnect %s from the server at %s, which is stopped", who, s.url)
+	}
+	connz, err := srv.Connz(&natsserver.ConnzOptions{State: natsserver.ConnOpen, Limit: math.MaxInt, Subscriptions: true})
+	if err != nil {
+		t.Fatalf("testnats: list the open connections of the server at %s: %v", s.url, err)
+	}
+	closed := 0
+	for _, connection := range connz.Conns {
+		if connection.Kind != clientKind || !chosen(connection) {
+			continue
+		}
+		s.CloseConnection(t, connection.Cid)
+		closed++
+	}
+	return closed
 }
 
 func (s *Server) CloseConnection(t testing.TB, cid uint64) {

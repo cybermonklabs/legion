@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,12 +30,14 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,11 +47,14 @@ import (
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
 
+const productionMemoryLimit = 24 << 30
+
+func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
+
 type memoryHarness struct {
-	database      *store.Store
-	issue         string
-	env           []string
-	prepareWindow func(*memoryServer) (func() error, error)
+	database *store.Store
+	issue    string
+	env      []string
 }
 
 func newMemoryHarness(t *testing.T) *memoryHarness {
@@ -104,16 +110,15 @@ func (h *memoryHarness) tryWaitForSettled(ctx context.Context, testName, artifac
 var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live at GOGC=(-?\d+)\n`)
 
 type memoryServer struct {
-	command       *exec.Cmd
-	base          string
-	output        *cmdtest.LockedBuffer
-	exited        <-chan struct{}
-	waitCtx       context.Context
-	idle          int64
-	prepareWindow func() error
-	readingCtx    context.Context
-	database      *store.Store
-	writer        bool
+	command    *exec.Cmd
+	base       string
+	output     *cmdtest.LockedBuffer
+	exited     <-chan struct{}
+	waitCtx    context.Context
+	idle       int64
+	readingCtx context.Context
+	database   *store.Store
+	writer     bool
 
 	pid       int
 	testName  string
@@ -148,85 +153,50 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
-	releaseSlot := dispatchSlots.take(t)
-	held := cmdtest.HoldPort(t)
-	port := strconv.Itoa(held.Port)
-	h.drainBeforeStart(t, port)
-	command := exec.Command(dispatchCopy(t))
 	dbConfig := h.database.Pool.Config()
 	databaseURL := dbConfig.ConnString()
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + t.TempDir(),
-		memoryTestServeEnv + "=1",
-		"DATABASE_URL=" + databaseURL,
-		"DISPATCH_AGENT_TOKEN=" + memoryTestToken,
-		"DISPATCH_SIGNING_KEY=" + memoryTestSigningKey,
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + port,
-		"DISPATCH_WEB_DIST=" + t.TempDir(),
-		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,
-		"GOGC=25",
-		memoryTestCollectEnv + "=1",
-	}
-	command.Env = append(command.Env, h.env...)
-	command.Env = append(command.Env, env...)
-	held.Pass(command, "DISPATCH_LISTEN_FD")
-	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
-	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
+	requireProductionPools(t, serverPoolBudget(t, databaseURL), "a memory row measures one Dispatch process's resident memory against a "+
 		"bound stated for production's process, whose pools hold production's connections")
-	startCPU := readHostCPUTicks()
-	startedAt := time.Now()
-	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
-		releaseConnections()
-		releaseSlot()
-	})
-	pid := command.Process.Pid
-	waitCtx := t.Context()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithDeadline(waitCtx, deadline)
-		t.Cleanup(cancel)
+	environment := map[string]string{
+		"PATH":                 os.Getenv("PATH"),
+		memoryTestServeEnv:     "1",
+		memoryTestCollectEnv:   "1",
+		"DISPATCH_AGENT_TOKEN": memoryTestToken,
+		"GOGC":                 "25",
+		memorybudget.LimitEnv:  strconv.FormatInt(productionMemoryLimit, 10),
+	}
+	for _, entry := range slices.Concat(h.env, env) {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
 	}
 	server := &memoryServer{
-		command:    command,
-		base:       "http://127.0.0.1:" + port,
-		output:     process.Output,
-		exited:     process.Exited,
 		database:   h.database,
-		waitCtx:    waitCtx,
 		readingCtx: testwait.ReadingContext(t),
-		pid:        pid,
 		testName:   t.Name(),
 		dbName:     dbConfig.ConnConfig.Database,
-		godebug:    "none",
-		startedAt:  startedAt,
-		startCPU:   startCPU,
+		gogc:       environment["GOGC"],
+		godebug:    cmp.Or(environment["GODEBUG"], "none"),
 	}
-	for _, entry := range command.Env {
-		if value, ok := strings.CutPrefix(entry, "GOGC="); ok {
-			server.gogc = value
-		} else if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
-			server.godebug = value
-		}
-	}
-	if prepare := h.prepareWindow; prepare != nil {
-		var closeSetup func() error
-		server.prepareWindow = func() error {
-			var err error
-			closeSetup, err = prepare(server)
-			return err
-		}
-		t.Cleanup(func() {
-			if closeSetup != nil {
-				if err := closeSetup(); err != nil {
-					t.Error(err)
-				}
-			}
-		})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary:     dispatchCopy(t),
+		Dir:        ".",
+		SigningKey: memoryTestSigningKey,
+		Env:        environment,
+		Without:    hookSettingNames(),
+		BeforeStart: func(command *exec.Cmd, port int) {
+			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
+			h.drainBeforeStart(t, server.base)
+			command.Env = append(command.Env, "DISPATCH_SERVER_URL="+server.base)
+			server.startCPU, server.startedAt = readHostCPUTicks(), time.Now()
+		},
+	})
+	server.command, server.pid = process.Cmd, process.Cmd.Process.Pid
+	server.output, server.exited = process.Output, process.Exited
+	server.waitCtx = t.Context()
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		server.waitCtx, cancel = context.WithDeadline(server.waitCtx, deadline)
+		t.Cleanup(cancel)
 	}
 	t.Cleanup(func() { server.stop(t) })
 	return server
@@ -273,9 +243,6 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	p.gogc = strconv.Itoa(collected.gcPercent)
 	p.endMu.Unlock()
 	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%d godebug=%s boot_gc_pct=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, collected.gcPercent, p.godebug, bootGC)
-	if p.prepareWindow != nil {
-		return p.prepareWindow()
-	}
 	return nil
 }
 
@@ -310,22 +277,22 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 	return owed
 }
 
-func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
+func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -341,10 +308,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		if owed.documents == 0 {
-			documentIndexSlot = nil
-		}
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -414,19 +378,9 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	if documentIndexSlot != nil {
-		queued := time.Now()
-		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
-		began := time.Now()
-		defer func() {
-			t.Logf("owed document block index ended after %s", time.Since(began))
-			documentIndexSlot <- struct{}{}
-		}()
-		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
-	}
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	owed := lazyText(func() string {
@@ -443,6 +397,12 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service,
 				t.Fatalf("write the block index a starting server would write: %v; the documents owed one: %s", err, owed)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
+		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
 		}
 		cursors = tick.Cursor
 		documents += tick.Documents
@@ -681,7 +641,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	written := p.output.Len()
 	operationErr := during()
 	peak, err := p.tryResident("VmHWM")
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+	return peak - p.idle, errors.Join(operationErr, err, noPassIn(p.outputFrom(written), opened))
 }
 
 func (p *memoryServer) refuseWriter() error {
@@ -691,39 +651,29 @@ func (p *memoryServer) refuseWriter() error {
 	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
-func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
-		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
+func noPassIn(window string, opened time.Time) error {
+	if line, found := passIn(window, opened); found {
+		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
-	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+	for _, line := range dispatchlog.EmbeddedServerLines(window) {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
 			continue
 		}
-		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
+		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
 			continue
 		}
-		return line, true
+		return line.Raw, true
 	}
 	return "", false
 }
 
-func logLineTime(line string) (time.Time, bool) {
-	value, ok := strings.CutPrefix(line, "time=")
-	if !ok {
-		return time.Time{}, false
-	}
-	value, _, _ = strings.Cut(value, " ")
-	stamp, err := time.Parse(time.RFC3339Nano, value)
-	return stamp, err == nil
-}
-
-func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
+func (p *memoryServer) holdPassLeases() (func() error, error) {
+	return tryHoldPassLeases(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
 func reportMemoryWindowError(t *testing.T, name string, err error) {
@@ -910,7 +860,7 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 
 func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	written := p.output.Len()
-	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	connection, answer, err := dialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})
@@ -951,23 +901,18 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	if err := connection.Close(); err != nil {
 		return fmt.Errorf("close the connection: %w", err)
 	}
-	return p.tryWaitForRequestLine(written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+	return p.tryWaitForRequestLine(written, logLine(accesslog.Message, "route", "/ws/doc/{room}", "path", "/ws/doc/"+artifactID))
 }
 
-func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error {
-	return waitForMemory(p.waitCtx, p.testName, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool, error) {
+func (p *memoryServer) tryWaitForRequestLine(offset int, want lineWant) error {
+	return waitForMemory(p.waitCtx, p.testName, "the server to log the request "+want.String(), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		for _, line := range accesslogtest.Lines(logged) {
-			if !slices.ContainsFunc(fields, func(field string) bool {
-				key, value, _ := strings.Cut(field, "=")
-				return accesslogtest.Field(line, key) != value
-			}) {
-				return "", true, nil
-			}
+		if want.in(logged) {
+			return "", true, nil
 		}
 		select {
 		case <-p.exited:
-			return "", false, fmt.Errorf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+			return "", false, fmt.Errorf("the server exited before it logged the request %s:\n%s", want, p.outputTail())
 		default:
 		}
 		return "what the server wrote since the request began: " + tailOf(logged), false, nil
@@ -993,7 +938,7 @@ func (p *memoryServer) outputFrom(offset int) string {
 	return output[offset:]
 }
 
-func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue], rollWindow bool) {
+func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue]) {
 	t.Helper()
 	textDB, issue := writes.open(t)
 	artifactID := issue.PrimaryArtifactID
@@ -1008,7 +953,7 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 			return err
 		},
 	}
-	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, rollWindow, edit)
+	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, edit)
 	peak := edit.peak
 	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
 	if answer.status != http.StatusOK {
@@ -1019,11 +964,8 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 	}
 }
 
-func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit *memoryWindow) {
+func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, edit *memoryWindow) {
 	t.Helper()
-	if rollWindow {
-		textDB.prepareWindow = registerWindowEarlierBuild
-	}
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
@@ -1031,10 +973,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
 		server := h.start(t)
-		if rollWindow {
-			other := registerOtherBuild(t, testwait.Context(t), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-			defer other.stop()
-		}
 		peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
 		recordColdRead(t, name, "websocket load", peak)
 		server.stop(t)
@@ -1042,10 +980,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	})
 	fourDB, _ := afterWebsocket.open(t)
 	edit.harness, _ = afterWebsocket.open(t)
-	if rollWindow {
-		fourDB.prepareWindow = registerWindowEarlierBuild
-		edit.harness.prepareWindow = registerWindowEarlierBuild
-	}
 	four := &memoryWindow{
 		name: "four text reads", harness: fourDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
@@ -1056,10 +990,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 
 	recordColdRead(t, name, "text read", text.peak)
 	t.Logf("%s: four cold text reads at once, %d MiB above idle", name, four.peak>>20)
-}
-
-func registerWindowEarlierBuild(p *memoryServer) (func() error, error) {
-	return tryRegisterOtherBuild(p.waitCtx, p.readingCtx, p.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 }
 
 func recordColdRead(t *testing.T, name, coldName string, peak int64) {

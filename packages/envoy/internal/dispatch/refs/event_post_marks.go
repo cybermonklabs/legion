@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -58,18 +59,14 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 		if len(ids[kind]) == 0 {
 			continue
 		}
-		items, _, err := kind.ItemTable()
-		if err != nil {
-			return nil, err
-		}
 		quoteCleared := "false"
 		if kind == ItemComment {
 			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
 		}
 		arguments = append(arguments, ids[kind])
 		selects = append(selects, fmt.Sprintf(`
-		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from comments
+		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, len(arguments)))
 	}
 	if len(selects) == 0 {
 		return marks, nil
@@ -103,24 +100,37 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 }
 
 func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([]byte, error) {
-	decoded := map[string]any{}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
+	members := map[string]json.RawMessage{}
+	sorted, err := model.SortedMembers(payload)
+	if err == nil {
+		err = json.Unmarshal(sorted, &members)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode %s payload: %w", eventType, err)
 	}
+	var failures []error
+	set := func(name string, value any) {
+		failures = append(failures, model.SetStoredMember(members, name, value))
+	}
 	if marks.editedAt != nil {
-		decoded["edited_at"] = marks.editedAt
+		set("edited_at", marks.editedAt)
 	}
 	if marks.deletedAt != nil {
-		delete(decoded, "body")
-		delete(decoded, "body_truncated")
-		delete(decoded, "suggestion")
-		if anchor, ok := decoded["anchor"].(map[string]any); ok && marks.quoteCleared {
-			anchor["quote"] = ""
+		delete(members, "body")
+		delete(members, "body_truncated")
+		delete(members, "suggestion")
+		var anchor map[string]json.RawMessage
+		if err := json.Unmarshal(members["anchor"], &anchor); err == nil && anchor != nil && marks.quoteCleared {
+			anchor["quote"] = json.RawMessage(`""`)
+			set("anchor", anchor)
 		}
-		decoded["deleted_at"] = marks.deletedAt
-		decoded["deleted_by"] = marks.deletedBy
+		set("deleted_at", marks.deletedAt)
+		set("deleted_by", marks.deletedBy)
 	}
-	encoded, err := json.Marshal(decoded)
+	if err := errors.Join(failures...); err != nil {
+		return nil, fmt.Errorf("mark %s payload: %w", eventType, err)
+	}
+	encoded, err := json.Marshal(members)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s payload: %w", eventType, err)
 	}

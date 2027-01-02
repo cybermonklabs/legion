@@ -2,6 +2,27 @@
 set -euo pipefail
 
 
+daemon_go_inventory() {
+  jq -ces '
+    [.[] | select(.Action == "start") | .Package] as $packages |
+    [.[] | select(.Action == "output" and (.Output | type) == "string")
+      | {package: .Package, text: (.Output | rtrimstr("\n"))}] as $output |
+    [$output[] | select(.text | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
+    "legion-testwait-skip-child: " as $prefix |
+    [$output[] | select(.text | startswith($prefix)) | .text |= ltrimstr($prefix)] as $children |
+    ($listed | map(.text)) as $names |
+    if ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
+       any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
+    elif any($children[]; .package != $packages[0] or (.text | test("^Test[\\p{L}\\p{Nd}_]*$") | not))
+      then error("Go reported an invalid child test declaration")
+    elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
+    else
+      ($names - ($children | map(.text)) | sort) as $runnable |
+      if ($runnable | length) == 0 then error("Go listed no tests to run")
+      else {package: $packages[0], names: $runnable} end
+    end'
+}
+
 daemon_go_results() {
   local log=$1 names=$2 package=${3:-} count_skips=${4:-true}
   local ci_only=${5:-'{}'} paths=${6:-'{}'}
@@ -60,15 +81,184 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_batch_program is the batcher. It writes each batch as one line, a JSON object with one key,
+# daemon_go_batch, whose value is the list of the batch's lines: an event as its JSON object, any other line as
+# a JSON string. The key marks a batch for every reader; no other line that
+# reaches stdout has it. A batch line is at most LIMIT bytes long before its newline, and LIMIT is at most 16,383,
+# because the container runtime splits a log line of 16 KiB or more; a line that does not fit in a batch of its
+# own goes to stdout unchanged.
+daemon_go_batch_program='
+import json, os, select, signal, sys, time
+
+head, tail = b"{\"daemon_go_batch\":[", b"]}"
+line_max = 16383
+limit, window = min(int(sys.argv[1]), line_max), float(sys.argv[2])
+source, out = sys.stdin.fileno(), sys.stdout.buffer
+frame = len(head) + len(tail)
+# size is the length, without its newline, of the line that flush would write now.
+batch, size, opened, pending, stopping = [], frame, None, b"", False
+wake, woken = os.pipe()
+os.set_blocking(wake, False)
+os.set_blocking(woken, False)
+signal.set_wakeup_fd(woken)
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, lambda *_: None)
+if len(sys.argv) > 3:
+    os.write(int(sys.argv[3]), b"r")
+    os.close(int(sys.argv[3]))
+
+def write(data):
+    out.write(data)
+    out.flush()
+
+def flush():
+    global batch, size, opened
+    if batch:
+        write(head + b",".join(batch) + tail + b"\n")
+    batch, size, opened = [], frame, None
+
+# Python reads NaN and Infinity, which JSON lacks; a line that holds one is text, so each batch stays JSON.
+def constant(name):
+    raise ValueError(name)
+
+def add(raw, newline=b"\n"):
+    global size, opened
+    text = raw.decode("utf-8", "replace")
+    try:
+        event = isinstance(json.loads(text, parse_constant=constant), dict)
+    except Exception:
+        # A line that does not parse, as one nested deeper than Python recurses, is text.
+        event = False
+    item = text.encode() if event else json.dumps(text).encode()
+    if frame + len(item) > limit:
+        flush()
+        write(raw + newline)
+        return
+    if batch and size + 1 + len(item) > limit:
+        flush()
+    size += len(item) + (1 if batch else 0)
+    batch.append(item)
+    if opened is None:
+        opened = time.monotonic()
+
+while True:
+    wait = None if opened is None else max(0.0, opened + window - time.monotonic())
+    ready = select.select([source, wake], [], [], wait)[0]
+    if wake in ready:
+        try:
+            os.read(wake, 512)
+        except BlockingIOError:
+            pass
+        stopping = True
+        flush()
+    if source in ready:
+        chunk = os.read(source, 1 << 16)
+        if not chunk:
+            break
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            add(line)
+        if stopping or (opened is not None and time.monotonic() - opened >= window):
+            flush()
+    elif not ready:
+        flush()
+if pending:
+    add(pending, b"")
+flush()
+# Python sets TERM, INT and HUP back to their defaults as it finalizes; os._exit skips that, so a stop signal
+# that comes after the last flush cannot end the batcher with status 143.
+os._exit(0)
+'
+
+# daemon_go_wait PID waits for PID to end, through any trap that interrupts the wait, and returns its status.
+# A wait that a trap interrupts returns above 128 while PID runs on; once PID has ended, bash keeps its
+# status for the last wait, even when an earlier wait or its SIGCHLD handler reaped it.
+daemon_go_wait() {
+  while kill -0 "$1" 2>/dev/null; do wait "$1" 2>/dev/null || true; done
+  wait "$1"
+}
+
+# daemon_go_pipe FIFO opens FIFO as a pipe, and sets daemon_go_pipe_r and daemon_go_pipe_w to its read and write
+# ends. A FIFO that this shell holds open for reading and writing has a reader and a writer, so neither open blocks.
+daemon_go_pipe() {
+  local both opened=0
+  exec {both}<>"$1" || return 1
+  exec {daemon_go_pipe_r}<"$1" {daemon_go_pipe_w}>"$1" || opened=1
+  exec {both}>&-
+  return "$opened"
+}
+
+# daemon_go_stop SIGNAL is the trap of SIGNAL while daemon_go_run_tests runs: it stops go test and tells the
+# batcher to write each line as soon as it reads it.
+daemon_go_stop() {
+  daemon_go_stopped=${daemon_go_stopped:-$1}
+  [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true
+  [ -z "$daemon_go_batcher" ] || kill -TERM "$daemon_go_batcher" 2>/dev/null || true
+}
+
+# daemon_go_run_tests LOG ERR COMMAND... runs COMMAND, appends its stdout to LOG and its stderr to ERR, writes its
+# stdout to this shell's stdout in batches, and sets status to its exit status. The shell owns the three pipes,
+# so no stage blocks on an open, and a stage that cannot start closes its ends as it exits. The batcher says it
+# is ready only once it handles TERM, INT and HUP, and COMMAND starts only then. A batcher that ends without
+# saying so leaves tee to write each line to stdout as it is, as before batching, with one warning. On one of
+# those signals, the runner stops COMMAND, has the batcher flush at once and after each read, waits until tee
+# and the batcher have written every line, and then raises the signal again. The runner sets no trap of its own
+# for these signals, so this function leaves them at their defaults when it returns.
 daemon_go_run_tests() {
-  local log=$1 err=$2
+  local log=$1 err=$2 pipes made=0 ready='' batcher teer='' tee_status=0 batch_status=0
+  local events_r events_w batches_r batches_w ready_r ready_w
   shift 2
-  set +e
-  "$@" 2>>"$err" | tee -a "$log"
-  local -a statuses=("${PIPESTATUS[@]}")
-  set -e
-  [ "${statuses[1]}" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
-  status=${statuses[0]}
+  status=0
+  pipes=$(mktemp -d) || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  { mkfifo "$pipes/events" "$pipes/batches" "$pipes/ready" &&
+    daemon_go_pipe "$pipes/events" && events_r=$daemon_go_pipe_r events_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/batches" && batches_r=$daemon_go_pipe_r batches_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/ready" && ready_r=$daemon_go_pipe_r ready_w=$daemon_go_pipe_w; } || made=$?
+  rm -rf "$pipes"
+  [ "$made" -eq 0 ] || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  daemon_go_producer='' daemon_go_batcher='' daemon_go_stopped=''
+  trap 'daemon_go_stop TERM' TERM
+  trap 'daemon_go_stop INT' INT
+  trap 'daemon_go_stop HUP' HUP
+  (exec python3 -c "$daemon_go_batch_program" 15000 1 3 <&"$batches_r" 3>&"$ready_w" \
+    {events_r}<&- {events_w}>&- {batches_r}<&- {batches_w}>&- {ready_r}<&- {ready_w}>&-) &
+  batcher=$!
+  exec {batches_r}<&- {ready_w}>&-
+  until read -r -n 1 -u "$ready_r" ready || [ "$?" -le 128 ]; do :; done
+  exec {ready_r}<&-
+  if [ "$ready" = r ]; then
+    daemon_go_batcher=$batcher
+  else
+    exec {batches_w}>&-
+    daemon_go_wait "$batcher" || batch_status=$?
+    batcher=''
+    exec {batches_w}>&1
+    [ -n "$daemon_go_stopped" ] ||
+      echo "the step's batcher did not start (exit $batch_status): its stdout gets each line of $log unbatched" >&2
+    batch_status=0
+  fi
+  if [ -z "$daemon_go_stopped" ]; then
+    (trap '' TERM INT HUP; exec tee -a -p "$log" <&"$events_r" >&"$batches_w" {events_r}<&- {events_w}>&- {batches_w}>&-) &
+    teer=$!
+    # env gives COMMAND SIGINT and SIGQUIT at their defaults, which bash ignores in a background job.
+    env --default-signal=INT,QUIT "$@" >&"$events_w" 2>>"$err" <&0 {events_r}<&- {events_w}>&- {batches_w}>&- &
+    daemon_go_producer=$!
+  fi
+  exec {events_r}<&- {events_w}>&- {batches_w}>&-
+  [ -z "$daemon_go_stopped" ] || daemon_go_stop "$daemon_go_stopped"
+  if [ -n "$daemon_go_producer" ]; then daemon_go_wait "$daemon_go_producer" || status=$?; fi
+  daemon_go_producer=''
+  [ -z "$teer" ] || daemon_go_wait "$teer" || tee_status=$?
+  [ -z "$batcher" ] || daemon_go_wait "$batcher" || batch_status=$?
+  daemon_go_batcher=''
+  trap - TERM INT HUP
+  [ "$tee_status" -eq 0 ] || echo "step could not write its log: $log" >&2
+  [ "$batch_status" -eq 0 ] || echo "the step's batched stdout stopped (exit $batch_status): Cloud Logging lacks the rest of its events, which $log keeps" >&2
+  if [ -n "$daemon_go_stopped" ]; then
+    [ -n "$teer" ] || status=$((128 + $(kill -l "$daemon_go_stopped")))
+    kill -s "$daemon_go_stopped" "$BASHPID"
+  fi
+  [ "$tee_status" -eq 0 ] || return 3
 }
 
 daemon_go_shared_executable() {
@@ -77,17 +267,6 @@ daemon_go_shared_executable() {
   IFS=$'\t' read -r object generation sha256 <<<"$fields"
   bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$object" "$generation" "$sha256" "$path.part" &&
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
-}
-
-daemon_go_prepush_strace() {
-  local config=$1 path=$2 strace
-  strace=$(jq -c '.prepush_strace // empty' "$config") || return 1
-  [ -n "$strace" ] || return 0
-  if ! daemon_go_shared_executable "$strace" "$path"; then
-    echo "could not stage the prepush strace recorder of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
-    return 1
-  fi
-  export LEGION_PREPUSH_STRACE="$path"
 }
 
 daemon_go_nats_server() {
@@ -106,6 +285,7 @@ daemon_go_nats_server() {
 
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from owner=packages/envoy
+  local -a stamp=()
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   while [ ! -f "$owner/go.mod" ]; do
     case $owner in
@@ -124,7 +304,9 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build -modfile="$copy/go.mod" \
+    { [ -n "$older" ] || [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] ||
+      mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh); } &&
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build "${stamp[@]}" -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
@@ -178,11 +360,11 @@ daemon_go_jj() {
 }
 
 daemon_go_postgres() {
-  local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local config=$1 dsn=$2 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
   local endpoint=${dsn##*@}
   local -a settings=() shows=() values=()
-  mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
-  [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
+  mapfile -t settings < <(jq -r '.postgres_settings // [] | .[]' "$config")
+  [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings to hold the server to" >&2; return 1; }
   for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
   shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $endpoint did not answer them" >&2; return 1; }
   mapfile -t values <<<"$shown"
@@ -209,25 +391,16 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-# daemon_go_database_from KIND prints the setting a step's `env` takes for its database, or nothing.
-daemon_go_database_from() {
-  case "$1" in
-    postgres | postgres_bun) ;;
-    pg_stat) echo DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL ;;
-    *) echo "database the Job does not run: $1" >&2; return 3 ;;
-  esac
-}
-
-# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's server in its
+# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's login in its
 # environment: every user of the machine can read a process's arguments.
 daemon_go_on_database() {
   local kind=$1 bun_dsn=$2
   shift 2
-  if [ "$kind" = postgres_bun ]; then
-    LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@"
-  else
-    "$@"
-  fi
+  case "$kind" in
+    postgres) "$@" ;;
+    postgres_bun) LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@" ;;
+    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+  esac
 }
 
 daemon_go_setup_error() {
@@ -421,7 +594,7 @@ daemon_go_script_step() {
     { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
     DATABASE_URL="${database_server%/*}/$database?sslmode=disable" \
-      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
       PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
@@ -481,8 +654,8 @@ daemon_go_step_record() {
 
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
-  local database_kind database_from
-  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local database_kind
+  local -a race=() stamp=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
   source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
@@ -507,12 +680,9 @@ daemon_go_main() {
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
-  local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
   local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
-  export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
-  daemon_go_prepush_strace "$config" "$scratch/bin/prepush-strace" || return 3
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
@@ -520,10 +690,8 @@ daemon_go_main() {
       { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
     export PATH="$scratch/bin:$PATH"
   fi
-  daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
+  daemon_go_postgres "$config" "$dsn" || return 3
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
-  daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
-  postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
   if jq -e 'any(.steps[] | (.runs // [.])[]; .database == "postgres_bun")' "$config" >/dev/null; then
     if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
       -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
@@ -578,9 +746,10 @@ daemon_go_main() {
   local -a caller_env=() step_env=()
   mapfile -d '' -t caller_env < <(jq -j '(.env // {}) | del(.LEGION_BASE_SHA, .CI_COMPARISON_KIND) |
     to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
-  step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
+  step_env=(env -u OUTPUT -u INPUT "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh)
+  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${stamp[@]}")
   : >"$scratch/step-records.ndjson"
   : >"$scratch/subtest-skips.tsv"
   : >"$scratch/verdict-rows.tsv"
@@ -631,12 +800,12 @@ daemon_go_main() {
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-      local package_paths envoy_packages names pattern pg_names pg_pattern listing inventory import_path='' recorded count_skips=true check_mode=named
+      local package_paths envoy_packages names pattern listing inventory import_path='' recorded count_skips=true check_mode=named
       local setup_error=$scratch/step-setup.stderr
       local selection runnable_names skip_pattern
       local -a group_packages=()
       if ! jq -r '.ordinary_without_bazel[]? |
-        "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using ordinary PostgreSQL."' \
+        "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using the ordinary PostgreSQL login."' \
         <<<"$step" >"$errors"; then
         echo "step $n: could not write its error log" >&2
         return 3
@@ -653,27 +822,17 @@ daemon_go_main() {
       package_paths=$(jq -c '[.package_metadata | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||
         return 3
       database_kind=$(jq -r '.database // "postgres"' <<<"$step")
-      database_from=$(daemon_go_database_from "$database_kind") || return 3
       whole=$(jq -r '.whole_package // false' <<<"$step")
       step_status=0
       if [ "$whole" = true ]; then
         if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
-          ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+          LEGION_TEST_WAIT_LIST_CHILDREN=1 "${runfiles[@]}" \
+          "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
           return 3
         fi
-        if ! inventory=$(jq -ces '
-          [.[] | select(.Action == "start") | .Package] as $packages |
-          [.[] | select(.Action == "output" and (.Output | type) == "string")
-            | {package: .Package, name: (.Output | rtrimstr("\n"))}
-            | select(.name | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
-          ($listed | map(.name)) as $names |
-          if ($names | length) == 0 then error("Go listed no tests")
-          elif ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
-               any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
-          elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
-          else {package: $packages[0], names: ($names | sort)} end' <<<"$listing"); then
+        if ! inventory=$(daemon_go_inventory <<<"$listing"); then
           echo "step $n: invalid Go test inventory for ${packages[0]}" >&2
           return 3
         fi
@@ -693,21 +852,13 @@ daemon_go_main() {
       ci_only=$(jq -c '.ci_only' <<<"$selection")
       runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
       if [ "$whole" = true ]; then
-        pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
-          [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
-        pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
-        if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$runnable_names")" ]; then
+        if [ "$(jq length <<<"$runnable_names")" -gt 0 ]; then
           local -a skip=()
-          skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
+          skip_pattern=$(jq -r 'keys | join("|")' <<<"$ci_only")
           [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
           daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
           step_status=$status
-        fi
-        if [ -n "$pg_pattern" ]; then
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
-            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
-          [ "$status" -eq 0 ] || step_status=$status
         fi
       else
         local invocation invocations
@@ -717,9 +868,8 @@ daemon_go_main() {
           pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
           mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
           database_kind=$(jq -r '.database' <<<"$invocation")
-          database_from=$(daemon_go_database_from "$database_kind") || return 3
           daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
           [ "$status" -eq 0 ] || step_status=$status
         done <<<"$invocations"
       fi

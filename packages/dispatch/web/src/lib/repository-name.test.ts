@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Project } from "@legion/contracts";
 import {
   GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
@@ -7,16 +8,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
 import { keyedAttempt } from "../__tests__/keyed-attempt";
 import { boxTakes, rowsAsTyped, serverTakes } from "../__tests__/repository-rows";
 import { api } from "../api/client";
 import { repoParams, storedRepoParams } from "../api/paths";
-import type { Project } from "../api/types";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSourcesSection";
-import { NOT_OWNER_NAME } from "../features/settings/classes";
 import { ProjectsSection } from "../features/settings/ProjectsSection";
+import { NOT_OWNER_NAME } from "../theme/settings-classes";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -77,15 +76,14 @@ test("the default-repository cell sends each row the server takes, and refuses e
   }));
   const listProjects = spyOn(api, "listProjects").mockImplementation(async () => [...projects]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
-    async (project, { repo }) => {
-      const stored = repo === null ? null : repo.toLowerCase();
-      projects = projects.map((row) =>
-        row.key === project && stored !== null ? { ...row, default_repo: stored } : row
-      );
-      return { project, repo: stored };
-    }
-  );
+  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
+    const stored = input.default_repository?.toLowerCase();
+    projects = projects.map((row) =>
+      row.key === project && stored !== undefined ? { ...row, default_repo: stored } : row
+    );
+    const { default_repo: repo, ...saved } = projects.find(({ key }) => key === project) as Project;
+    return repo === undefined ? saved : { ...saved, default_repository: repo };
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -114,28 +112,28 @@ test("the default-repository cell sends each row the server takes, and refuses e
       pressed.map(({ cell, project, value }) => ({
         value,
         refusal: within(cell).queryByRole("alert")?.textContent ?? null,
-        sent: put.mock.calls.filter((call) => call[0] === project).map((call) => call[1]),
+        sent: patch.mock.calls.filter((call) => call[0] === project).map((call) => call[1]),
       }))
     ).toEqual(
       rowsAsTyped.map(({ repository, typed, value }) => ({
         value,
         refusal: repository === null ? NOT_OWNER_NAME : null,
-        sent: repository === null || repository === "clear" ? [] : [{ repo: typed }],
+        sent: repository === null || repository === "clear" ? [] : [{ default_repository: typed }],
       }))
     );
-    for (const call of put.mock.calls) expect(call[2]).toEqual(keyedAttempt);
+    for (const call of patch.mock.calls) expect(call[2]).toEqual(keyedAttempt);
   } finally {
     cleanup();
     queryClient.clear();
     listProjects.mockRestore();
     listDefaults.mockRestore();
-    put.mockRestore();
+    patch.mockRestore();
   }
 });
 
 test("the architecture source form's repository box takes exactly the rows the server takes", async () => {
   const user = userEvent.setup();
-  const listSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
+  const listSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([
     {
       created_at: "2026-09-01T00:00:00Z",

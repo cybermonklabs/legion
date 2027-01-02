@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,7 +23,7 @@ import (
 
 func relayed(t *testing.T, databaseURL string, connected func() (passes func(sent []byte) bool), answered func()) (throughARelay string, endRelay func()) {
 	t.Helper()
-	return relayedBy(t, databaseURL, "disable", func(_ context.Context, client, server net.Conn) {
+	return storetest.Relay(t, databaseURL, "disable", func(_ context.Context, client, server net.Conn) {
 		var answers sync.WaitGroup
 		answers.Go(func() {
 			defer client.Close()
@@ -37,51 +36,6 @@ func relayed(t *testing.T, databaseURL string, connected func() (passes func(sen
 		_ = server.Close()
 		answers.Wait()
 	})
-}
-
-func relayedBy(t *testing.T, databaseURL, sslMode string, relay func(ctx context.Context, client, server net.Conn)) (throughARelay string, endRelay func()) {
-	t.Helper()
-	address, err := url.Parse(databaseURL)
-	require.NoError(t, err)
-	database := address.Host
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address.Host = listener.Addr().String()
-	query := address.Query()
-	query.Set("sslmode", sslMode)
-	address.RawQuery = query.Encode()
-
-	ctx, end := context.WithCancel(context.Background())
-	var passing sync.WaitGroup
-	pass := func(client net.Conn) {
-		defer client.Close()
-		server, err := (&net.Dialer{}).DialContext(ctx, "tcp", database)
-		if err != nil {
-			return
-		}
-		defer server.Close()
-		defer context.AfterFunc(ctx, func() {
-			_ = client.Close()
-			_ = server.Close()
-		})()
-		relay(ctx, client, server)
-	}
-	passing.Go(func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			passing.Go(func() { pass(client) })
-		}
-	})
-	endRelay = sync.OnceFunc(func() {
-		_ = listener.Close()
-		end()
-		passing.Wait()
-	})
-	t.Cleanup(endRelay)
-	return address.String(), endRelay
 }
 
 func copyThrough(to io.Writer, from io.Reader, passes func([]byte) bool) {
@@ -106,7 +60,7 @@ func lostAnswers(t *testing.T, databaseURL, statement string) string {
 	t.Helper()
 	certified := httptest.NewTLSServer(nil)
 	t.Cleanup(certified.Close)
-	address, _ := relayedBy(t, databaseURL, "require", func(ctx context.Context, plain, server net.Conn) {
+	address, _ := storetest.Relay(t, databaseURL, "require", func(ctx context.Context, plain, server net.Conn) {
 		const sslRequest = 8
 		if _, err := io.CopyN(io.Discard, plain, sslRequest); err != nil {
 			return

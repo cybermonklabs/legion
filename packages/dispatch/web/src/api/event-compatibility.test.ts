@@ -6,8 +6,7 @@ import {
   artifactTextQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+} from "../features/refs/reference-queries";
 import {
   type ReloadReason,
   requireBuildReload,
@@ -221,6 +220,13 @@ for (const [lister, listing] of [
     "its details",
     { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },
   ],
+  [
+    "its whole-issue details",
+    {
+      key: ["issue", "CORE-1", "full"],
+      data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC },
+    },
+  ],
   ["its documents list", { key: ["artifacts", "CORE-1"], data: ISSUE_DOCUMENTS }],
 ] as const) {
   test(`unknown issue event refreshes the question maps of the documents ${lister} lists`, () => {
@@ -248,8 +254,6 @@ const issueReaders = (key: string): QueryKey[] => [
   ["comments", key],
   ["events", key],
   ["events", key, "head"],
-  ["issue-messages", key],
-  messageQuery(key, "m-1").queryKey,
   ["artifacts", key],
   handoffsQuery(key).queryKey,
   ["subscribers", key],
@@ -281,7 +285,6 @@ const projectReaders = (project: string): QueryKey[] => [
 const projectWideReaders = (project: string): QueryKey[] => [
   documentSummaryQuery(project, "a").queryKey,
   ["related", project, "A title"],
-  ["issue-ancestors", project, "CORE-9"],
   projectIssuesQuery(project, []).queryKey,
 ];
 const projectOthers = [

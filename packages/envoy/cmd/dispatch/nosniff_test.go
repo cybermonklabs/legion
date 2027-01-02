@@ -16,7 +16,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
-	handler := dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	const person = "alice@example.com"
 	for _, row := range []struct {
 		name    string
@@ -42,7 +42,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 			request: func(*testing.T) *http.Request {
 				return httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/no-such-route", nil)
 			},
-			status: http.StatusNotFound,
+			status: http.StatusGone,
 		},
 		{
 			name: "GET /auth/whoami signed in",

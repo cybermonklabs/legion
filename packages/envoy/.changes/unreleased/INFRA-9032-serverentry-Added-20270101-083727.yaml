@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The public package `serverentry` is the entry of a server, a program that takes no commands, with the standard library alone. Its `Server.Run` answers `-h`, `--help`, `help` and `--version` with exit 0, parses the server's own options, and refuses every other word and an unknown option with exit 2 before the server reads a setting or starts. It also holds the settings accessor that refuses a read before parsing ends in a build with the `testhooks` tag, `NewLogger` over the program's own `slog.Handler`, and `ResolveBuildIdentity`, which takes the product's production identity first, then Go's build information, then a development identity. No program uses it yet.
+time: 2027-01-01T08:37:27Z
+custom:
+  Issue: INFRA-9032
