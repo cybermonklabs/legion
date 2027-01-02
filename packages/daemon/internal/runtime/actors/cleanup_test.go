@@ -239,7 +239,7 @@ func TestTheDeleteRouteIsHeldBySavedReportUntilDispatchsReceiptThenBothFilesGo(t
 		t.Fatal(err)
 	}
 	g.mu.Lock()
-	g.savedRoot = func(substrate.Actor) string { return states }
+	g.holds[owner.UID] = shimwire.LauncherSavedListResult{} // Control plant: the test supplies the list.
 	g.mu.Unlock()
 
 	const token = "operator-delete-token"
