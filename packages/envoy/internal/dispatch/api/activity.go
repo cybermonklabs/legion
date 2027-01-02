@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/activityhours"
-	"github.com/sjawhar/envoy/internal/dispatch/activitystuck"
+	"github.com/sjawhar/envoy/internal/dispatch/activityopen"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -33,12 +33,12 @@ type activityQuery struct {
 
 func (s *server) activityReaders() activity.ReaderTable {
 	return activity.ReaderTable{
-		{By: activity.ByIssue, State: activity.StateStuck}: activitystuck.Read,
-		{By: activity.ByIssue, View: activity.ViewHours}:   activityhours.Reader(s.Deps.ActivityHours),
+		{By: activity.ByIssue, State: activity.StateOpen}: activityopen.Read,
+		{By: activity.ByIssue, View: activity.ViewHours}:  activityhours.Reader(s.Deps.ActivityHours),
 	}.WithExperiment(s.Deps.ActivityExperiments, s.Deps.ActivityExperimentReader)
 }
 
-const activitySupported = "by=issue with state=stuck or view=hours"
+const activitySupported = "by=issue with state=open or view=hours"
 
 // activityServed says which requests this server reads: the readers by issue it holds, and
 // by=experiment where the deployment's setting registered that reader.

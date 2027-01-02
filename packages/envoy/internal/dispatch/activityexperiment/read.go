@@ -8,18 +8,22 @@
 // (activity.ExperimentStore), read for each experiment over the window, with the scope checked
 // again before each read. A read the store refuses for a read limit is made again as two reads of
 // the window's halves, split on a whole hour, down to one hour and at most maxStoreReads reads for
-// each experiment; the rows of all the reads are then checked together. The merged pull requests come only from the store's merge facts, which the reader
-// does not read yet, so they are null beside the reason not_read. The parts of the agent time are the
-// framework's groups of the span states: work is model and tool_work; waiting is message_wait,
-// parked and poll_loop; stalled, interrupted, and outside_classifier (no_spans) are one state
-// each; unknown is every other state; and the CI, merge queue and person waits are null, because
-// no record the reader may read gives them. A figure of the store is null beside its reason when
-// the deployment sets no telemetry reader, the project is private, the store refuses the read or
-// gives rows it cannot hold, the store left out a session the viewer may not see (so no figure is
-// a total), or the window starts before the store's span rows are complete; never 0. The cost is
-// null when a model call in the window has no price. When the store's rows are complete only to a
-// time before the window's end, the figures are as read and read_short gives that time. The
-// grader's counts are always null: Dispatch reads no grader count of an experiment.
+// each experiment; the rows of all the reads are then checked together. The merged pull requests
+// come only from the store's merge facts, which the reader does not read yet, so they are null
+// beside the reason not_read. The parts of the agent time are the groups of activity.StateGroup:
+// work is model and tool_work; waiting is message_wait, parked and poll_loop; stalled and
+// interrupted are one state each; outside_classifier is outside_classifier and no_spans; unknown is
+// every other state; and the CI, merge queue and person waits are null, because no record the
+// reader may read gives them. The figures count the sessions that the store lists (coverage
+// listed_sessions). A figure of the store is null beside its reason when the deployment sets no
+// telemetry reader, the project is private, the store refuses the read or gives rows it cannot
+// hold, the store lists no session of the experiment in the window, or the window starts before
+// the store's span rows are complete; never 0. The cost is null when a model call in the window
+// has no price. When the store's rows are complete only to a time before the window's end, the
+// figures are as read and read_short gives that time. The grader's counts come from the
+// experiment's own record in MLflow (activity.GradeStore), and are null beside their reason
+// when the deployment names no grade source, the record is missing or ambiguous, or the store does
+// not say that every run of the experiment is on issues the viewer may see.
 //
 // The comparison follows the framework: each selection is cut into four periods of equal length,
 // the spread of a measure is the range of its values over the periods, and a difference is real
