@@ -602,6 +602,12 @@ filegroup(
 )
 
 # keep
+exports_files(
+    ["testdata/two-releases/inventory.tsv"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "launch_adapter_frames",
     srcs = glob(["testdata/launch-adapter/*.json"]),

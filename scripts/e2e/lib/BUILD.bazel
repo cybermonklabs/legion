@@ -232,7 +232,10 @@ harness_test(
 )
 
 exports_files(
-    ["driver-junit.py"],
+    [
+        "driver-junit.py",
+        "two-releases-earlier-server.go.txt",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
