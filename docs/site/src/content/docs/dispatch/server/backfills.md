@@ -209,6 +209,52 @@ Where a search items worker of the release before takes that version's queue row
 The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
 
+### Giving comments their lost places back
+
+An agent's edit could take the place of a comment or a question in a document away, although the words that it stood on were still there.
+A background job of the server gives those places back under the same ids (`docs.SettleLostPlaces`, lease `lost-places`).
+It touches only open threads, and puts a comment only on words that it stood on before:
+
+1. a comment without a place, whose words stand exactly once in the block that it names;
+2. a comment without a place, whose block is gone or was never named, and whose words are at least 30 characters long and stand exactly once in the document;
+3. a comment that stands on a part of its first words, where all of them stand exactly once in the same block;
+4. a comment that stands on other text, sharing at most half of its first words, where the first words stand exactly once in the block that it names, or are at least 30 characters long and stand exactly once in the document.
+
+Every other comment stays as it is, and so does every suggestion: where the sentence around its words is another, it would ask for another change than its author meant.
+
+One row, `lost_places_control`, says which `step` the job has to do.
+After a release that brings the job, the first step is `count`: the job lists in `lost_places` what it would change, with the `kind` from 1 to 4, and changes no comment and no document.
+It then sets the step to `counted`, writes the numbers into `result`, and waits.
+
+An operator starts the return with one statement, and the job takes it up within about five minutes, with no restart:
+
+```sql
+update public.lost_places_control set step = 'return' where step = 'counted';
+```
+
+The job waits until every live process serves the same build as itself.
+It then takes one document at a time, in one transaction that waits at most two seconds for a lock, and rests after each document for as long as it took, at least 100 ms.
+Before it writes, it decides again from the document as it stands, so a comment that was resolved or deleted after the count stays as it is.
+A document whose newest version is younger than ten minutes, or whose text is newer than that version, is being edited: the job leaves it out and tries it again every five minutes, for a day at most.
+At the end the step is `returned`, and `result` holds the number of places for each kind, of questions among them, of documents, of listed places that are `left`, and of open suggestions without a place, which stay so (`suggestions_that_stay`).
+
+The job makes no document version, so each approval stands, and it writes no notice: its events are `comment.anchor_refreshed` and `ask.anchor_refreshed`, which wake nobody.
+Those events stand in the log of the issue, so each issue of a changed document, also a closed one, gets a new time of its last change.
+An open page shows the marks without a reload.
+The tokens of a document and of its changed blocks change, as they do with each new comment, so an edit that carries an older token is refused once and has to read the document again.
+
+To stop the job before its next document, set the step back to `counted`.
+What it has returned stays, and a new `return` goes on with the rest.
+To see what has changed, read `lost_places`: `before` and `after` are the anchors, and `returned_at` is the time.
+
+This statement takes the places back, and `kinds` limits it, here to the comments that came back in another block than the one they name:
+
+```sql
+update public.lost_places_control set step = 'take back', kinds = '{2}' where step = 'returned';
+```
+
+Each comment then stands as it did before the return, unless its thread is over or its place has changed since; those stay as they are and count as `left`.
+
 ### The version pass
 
 Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatch/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.

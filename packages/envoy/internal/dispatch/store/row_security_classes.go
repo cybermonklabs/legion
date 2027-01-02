@@ -1053,6 +1053,8 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_readiness_policy_fences": {Class: RowSecurityServer, Holds: "a repository and a ruleset"},
 	"merge_window_reconcile_attempts":      {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_window_repairs":                 {Class: RowSecurityServer, Holds: "a repository and a pull request"},
+	"lost_places":                          {Class: RowSecurityServer, Holds: "a document and a comment or question of it, with the words that it stood on"},
+	"lost_places_control":                  {Class: RowSecurityServer, Holds: "how many comments and questions of all projects a one-time job gave their place back"},
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
 	"person_node_notes":                    {Class: RowSecurityServer, Holds: "a person, a session and an item, until the write that names them commits", Requests: true},

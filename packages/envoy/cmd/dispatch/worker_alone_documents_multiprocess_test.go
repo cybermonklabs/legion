@@ -91,6 +91,7 @@ func (r *workerAloneRig) seedMeaningVectorsFill() {
 
 func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {
 	r.exec(`update anchor_artifact_spelling_fill set done = false, started_at = null`)
+	r.exec(`update lost_places_control set step = 'count', result = null`)
 }
 
 func (r *workerAloneRig) seedCheckStates() {

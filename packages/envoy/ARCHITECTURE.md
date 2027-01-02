@@ -708,6 +708,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A read, and a page that only opens the document, changes nothing.
   Where an agent's open write keeps that settlement from a page's edit, the page's next edit asks for it again.
 
+- `docs.SettleLostPlaces` gives open comments and asks a place back that a fault of an edit took from them, on the step that `lost_places_control` names.
+  A suggestion stays as it is, because its words can ask for another change where the sentence around them is another.
+  `pmdoc.PlaceFinder.ReturnOf` decides from the row, the quote in the event that opened it and the document alone, and it gives a place only where those words stand exactly once.
+  The job decides once for its list (`lost_places`) and again under the document's lock, and it writes the marks, the anchors, their events and the record of the anchor before in that one transaction.
+  The write changes marks alone, so the following settlement finds no changed text and makes no version.
+
 - An upload asks `pmdoc.PlaceFinder` once for the place of each row, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.

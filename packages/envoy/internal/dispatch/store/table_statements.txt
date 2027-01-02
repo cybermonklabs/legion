@@ -252,6 +252,8 @@ legion_fences setting | the lowest epoch at which a daemon may still write for a
 legion_observations observation | each change of a value of a daemon's state, for an issue or for the whole project, with the time at which it was seen
 legion_reads event | each reading of a daemon's state, and how it ended
 legion_settings setting | where the daemon of a project publishes its state
+lost_places duty | each comment and question that lost its place in a document through a fault of an edit, with what it was before and after one job put it back | until nobody wants to take that back any more, then INFRA-10507 deletes it | nearest comments: that row holds where the comment stands now, not where it stood before the job
+lost_places_control duty | which step the job that puts lost places back is asked for, and what the last one found | until nobody wants to take that back any more, then INFRA-10507 deletes it | nearest lost_places: one row of that table is one comment, and it is empty before the first step
 machine_login_revocations duty | the people who lost their access while a sign-in of theirs on a machine may last; no build ends such a sign-in | until no running build writes it, then INFRA-10507 deletes it
 meaning_vectors view | the meaning numbers of each text in the form that the search reads, divided by project | from embeddings, issues, artifacts, comments, messages, asks
 meaning_vectors_fill duty | how far the first filling of the meaning search is | until that filling is done in every database, then INFRA-10507 deletes it

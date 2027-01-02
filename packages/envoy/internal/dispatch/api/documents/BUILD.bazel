@@ -57,6 +57,7 @@ go_library(
         "going_catalogue.go",
         "handler_errors.go",
         "issue_summary.go",
+        "lost_places.go",
         "premortem_convert.go",
         "project_artifact_stream.go",
         "project_artifacts.go",

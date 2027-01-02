@@ -976,6 +976,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
+//   - lost-places: the return of the lost places (documents.RunLostPlaces), after the anchor artifact
+//     spelling fill in one job on one caller.
 //   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
 //     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
@@ -1045,7 +1047,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the merge window
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
-// word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
+// word counts' walk one more, the anchor artifact spelling fill
+// and the return of the lost places one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
 // delivery resume one more, the object pass one more, the two sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
