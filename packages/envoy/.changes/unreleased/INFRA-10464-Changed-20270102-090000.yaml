@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch serves `POST /api/v2/artifacts/{id}/versions` as a Huma operation of the module `artifacts`, in place of a row of its route table. Huma now reads the request. A fault in the request itself is still a 400, and its code is now `INVALID_INPUT` where it was `INVALID_JSON`, `INVALID_QUERY` or `NUL_CHARACTER`. A body without `summary`, and one whose `summary` is null, is now `INVALID_INPUT` where it was `INVALID_VERSION`. A member named twice, a member's name in capitals and bytes that are not UTF-8 were accepted and are now refused.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10464

@@ -622,13 +622,6 @@ func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.
 	})
 }
 
-func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !documentkit.Of(s.Server).RequireArtifactV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.NameVersion(w, r, core.V2Body[CreateVersionInput](r))
-}
-
 type artifactVersionV2Query struct {
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`

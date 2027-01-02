@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/artifacts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -212,10 +213,7 @@ func (s *Server) versionName(ctx context.Context, artifact model.Artifact, numbe
 	return versionFilename(artifact.Name, true, number, newer), nil
 }
 
-type CreateVersionInput struct {
-	Summary string       `json:"summary" required:"true"`
-	Actor   *model.Actor `json:"actor"`
-}
+type CreateVersionInput = artifacts.CreateVersionInput
 
 func (s *Server) CreateNamedVersion(w http.ResponseWriter, r *http.Request) {
 	var input CreateVersionInput
@@ -223,17 +221,13 @@ func (s *Server) CreateNamedVersion(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.NameVersion(w, r, input)
-}
-
-func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input CreateVersionInput) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
-	if summary == "" {
-		core.WriteError(w, r, apicode.InvalidVersion, "named versions require a summary")
+	summary, err := versionSummary(input.Summary)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := validateArtifactRequestRef(r); err != nil {
@@ -251,6 +245,23 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	core.SuccessorValue(r, "id", artifact.ID)
+	version, err := s.nameVersion(r, artifact, summary, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, version)
+}
+
+func versionSummary(sent string) (string, error) {
+	summary := strings.TrimSpace(pmdoc.LineFeeds(sent))
+	if summary == "" {
+		return "", core.Errorf(apicode.InvalidVersion, "named versions require a summary")
+	}
+	return summary, nil
+}
+
+func (s *Server) nameVersion(r *http.Request, artifact model.Artifact, summary string, actor model.Actor) (model.Version, error) {
 	eventOwner := core.OwnerForArtifact(artifact)
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {
@@ -262,34 +273,29 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Version{}, err
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	named, err := s.Deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Version{}, err
 	}
 	version := named.Version
 	diff, err := s.NamedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Version{}, err
 	}
 	event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, named, diff)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Version{}, err
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Version{}, err
 	}
 	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-	routing.WriteJSON(w, http.StatusCreated, core.VisibleArtifactVersion(r.Context(), artifact.Project, version))
+	return core.VisibleArtifactVersion(r.Context(), artifact.Project, version), nil
 }
 
 func loadVersionRow(ctx context.Context, q core.Queryer, artifact model.Artifact, number int) (model.Version, error) {
