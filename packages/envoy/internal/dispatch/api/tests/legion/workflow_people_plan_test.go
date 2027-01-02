@@ -26,6 +26,10 @@ const (
 	askAnswered, askReplied, askWaitedFor = "ask.answered", "comment.created", "workflow.wait.declared"
 	askAnsweredBySession                  = "ask.answered by a session"
 	askAnsweredByAnother                  = "ask.answered by another person"
+	askWaitedForOnTheFirstRevision        = "workflow.wait.declared on the first revision, as an import does"
+	askWaitedForPastTheDeadline           = "workflow.wait.declared with a deadline that has passed"
+	askWaitedForUntilTomorrow             = "workflow.wait.declared with a deadline to come"
+	askResolvedBySession                  = "ask.resolved by a session"
 	noEvent                               = -1
 )
 
@@ -49,6 +53,13 @@ var questionHistories = []struct {
 	{events: []string{askOpened, askWaitedFor, askHandedBack}, revision: 2, answer: noEvent, wait: 1, waitedOn: 0, decision: noEvent},
 	{events: []string{askOpened, askWaitedFor, askEdited, askAnswered}, revision: 2, answer: 3, wait: 1, waitedOn: 0, decision: noEvent},
 	{events: []string{askOpened, askWaitedFor, askEdited, askAnswered, askEdited}, revision: 4, answer: 3, wait: 1, waitedOn: 0, decision: noEvent},
+	{events: []string{askOpened, askWaitedFor, askResolvedBySession}, revision: 0, answer: noEvent, wait: 1, waitedOn: 0, decision: noEvent, current: true},
+	{events: []string{askOpened, askWaitedForUntilTomorrow, askAnswered, askReplied}, revision: 0, answer: 2, wait: 1, waitedOn: 0, decision: 2, current: true},
+	{events: []string{askOpened, askWaitedForUntilTomorrow, askReplied, askAnswered}, revision: 0, answer: 3, wait: 1, waitedOn: 0, decision: 2, current: true},
+	{events: []string{askOpened, askWaitedForPastTheDeadline, askReplied}, revision: 0, answer: noEvent, wait: 1, waitedOn: 0, decision: noEvent, current: true},
+	{events: []string{askOpened, askWaitedFor, askEdited, askReplied}, revision: 2, answer: noEvent, wait: 1, waitedOn: 0, decision: noEvent},
+	{events: []string{askOpened, askEdited, askWaitedFor, askWaitedForOnTheFirstRevision, askAnswered}, revision: 1, answer: 4, wait: 2, waitedOn: 1, decision: noEvent},
+	{events: []string{askOpened, askEdited, askWaitedFor, askWaitedForOnTheFirstRevision, askReplied}, revision: 1, answer: noEvent, wait: 2, waitedOn: 1, decision: noEvent},
 	{events: []string{askOpened, askAnswered, askHandedBack, askWaitedFor}, revision: 2, answer: noEvent, wait: 3, waitedOn: 2, decision: noEvent, current: true},
 }
 
@@ -80,7 +91,7 @@ func questionsOf(issue string, count int, now time.Time) seededQuestions {
 			}
 			return first + place
 		}
-		ask, wait := uuid.NewString(), uuid.NewString()
+		ask, wait, imported := uuid.NewString(), uuid.NewString(), ""
 		state, answer := "open", any(nil)
 		if history.answer != noEvent {
 			state, answer = "answered", given
@@ -103,9 +114,22 @@ func questionsOf(issue string, count int, now time.Time) seededQuestions {
 				kind, actor, payload["answer"] = askAnswered, map[string]string{"kind": "user", "id": "bob"}, given
 			case askReplied:
 				actor, payload = person, map[string]any{"ask_id": ask, "ask_waiting_on": "agent"}
-			case askWaitedFor:
+			case askResolvedBySession:
+				kind = "ask.resolved"
+			case askWaitedFor, askWaitedForPastTheDeadline, askWaitedForUntilTomorrow:
 				payload = map[string]any{"wait_id": wait}
+				switch kind {
+				case askWaitedForPastTheDeadline:
+					payload["deadline"] = now.Add(-time.Hour)
+				case askWaitedForUntilTomorrow:
+					payload["deadline"] = now.Add(24 * time.Hour)
+				}
+				kind = askWaitedFor
 				seeded.waits = append(seeded.waits, []any{issue, wait, ask, first + history.waitedOn, first + place})
+			case askWaitedForOnTheFirstRevision:
+				imported = uuid.NewString()
+				kind, payload = askWaitedFor, map[string]any{"wait_id": imported}
+				seeded.waits = append(seeded.waits, []any{issue, imported, ask, first, first + place})
 			}
 			seeded.events = append(seeded.events, []any{issue, first + place, kind, actor, payload, false, now})
 		}
@@ -113,6 +137,9 @@ func questionsOf(issue string, count int, now time.Time) seededQuestions {
 		if history.wait != noEvent {
 			seeded.someWait = wait
 			seeded.wantWaits = append(seeded.wantWaits, waitText(wait, first+history.waitedOn, history.current, at(history.decision)))
+		}
+		if imported != "" {
+			seeded.wantWaits = append(seeded.wantWaits, waitText(imported, first, false, "none"))
 		}
 		seeded.nextSeq += len(history.events)
 	}
@@ -136,7 +163,7 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 		}
 		return events
 	}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
