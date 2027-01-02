@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,8 +35,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type chainDispatch struct {
@@ -1001,6 +1004,110 @@ func TestAFirstArchitectWaitsForParentageAsNewAsItsAdmission(t *testing.T) {
 	line.client.issues[root] = observedUnder(root, "in_progress", "", 7, true)
 	if err := w.checkArchitectProcessStart(t.Context(), current); err != nil {
 		t.Fatalf("the matching current parent and admission do not allow the architect to start: %v", err)
+	}
+}
+
+type architectAdmissionBoard struct {
+	*chainDispatch
+	dispatch.TaskIssueClient
+	mu        sync.Mutex
+	snapshots []int64
+	parentage []int64
+	current   dispatch.Issue
+	next      dispatch.Issue
+}
+
+func (b *architectAdmissionBoard) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	row := b.current
+	b.snapshots = append(b.snapshots, row.LastSeq)
+	if len(b.snapshots) == 2 {
+		b.current = b.next
+	}
+	return dispatch.WorkflowSnapshot{
+		Issue: row.Key, Project: row.Project, Open: true, Labeled: row.HandedOver, Status: row.Status, Revision: row.LastSeq,
+	}, nil
+}
+
+func (b *architectAdmissionBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if key != b.current.Key {
+		return b.chainDispatch.IssueRow(ctx, key)
+	}
+	b.parentage = append(b.parentage, b.current.LastSeq)
+	return b.current, nil
+}
+
+func TestAFirstArchitectStartsOnlyWithOneCurrentDispatchRevision(t *testing.T) {
+	t.Parallel()
+	const tree, root = "LEGION-168", "LEGION-214"
+	for _, tc := range []struct {
+		name, status string
+		labeled      bool
+	}{
+		{name: "Backlog", status: "backlog", labeled: true},
+		{name: "label removal", status: "in_progress"},
+		{name: "unrelated edit", status: "in_progress", labeled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			queued := recordedOn(root, root, "in_progress")
+			queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "in_progress", 6
+			line := newAncestryLine(t, tree, queued)
+			holdSlot(t, line.pool, root)
+			claims := outboxTreeStore(t, line.pool, root)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			onTheClaimsStore(sup, claims, false)
+			board := &architectAdmissionBoard{
+				chainDispatch: line.client,
+				current:       observedUnder(root, "in_progress", "", 7, true),
+				next:          observedUnder(root, tc.status, "", 8, tc.labeled),
+			}
+			w := line.w
+			w.dispatch, w.dispatchProject = board, queued.Project
+			w.taskIssues = &taskIssueQueue{client: board}
+			sup.deps.CheckProcessStart = w.checkArchitectProcessStart
+			runner := &outbox{
+				dispatchProject: queued.Project, pool: line.pool, records: line.records, supervisor: sup, trees: claims,
+				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), dispatch: board, now: time.Now, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+				}},
+			}
+			row := mustOutboxRow(t, root, record.SuperviseRequest{
+				Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: queued.Generation,
+			}, time.Now())
+			firstErr := runner.execute(ctx, row)
+			board.mu.Lock()
+			snapshots, parentage := slices.Clone(board.snapshots), slices.Clone(board.parentage)
+			board.mu.Unlock()
+			if !slices.Equal(snapshots, []int64{7, 7}) || !slices.Equal(parentage, []int64{8}) {
+				t.Fatalf("did not reach the final launch with split Dispatch revisions: workflow=%v, parentage=%v, err=%v", snapshots, parentage, firstErr)
+			}
+			if got := len(rt.CallsOf("Spawn")); got != 0 {
+				t.Fatalf("started %d architects using workflow revision 7 and parentage revision 8", got)
+			}
+			token := mustClaimToken(t, root, claim.RoleArchitect)
+			machine, found := sup.Machine(token)
+			if !found || machine.Claim().Locator != nil {
+				t.Fatalf("refused first start did not leave an unlaunched claim: found=%t", found)
+			}
+			if tc.status != "in_progress" || !tc.labeled {
+				return
+			}
+			if !machine.RetryWaitingLaunch() {
+				t.Fatal("the first launch is not waiting for a current Dispatch read")
+			}
+			testwait.Eventually(t, "the matching Dispatch revision to start the architect", func() bool {
+				return machine.Claim().Locator != nil
+			})
+			if got := len(rt.CallsOf("Spawn")); got != 1 {
+				t.Fatalf("matching Dispatch revision 8 started %d architects, want one", got)
+			}
+		})
 	}
 }
 

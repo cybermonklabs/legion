@@ -826,14 +826,22 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 }
 
 func (w *workflowRuntime) readPlacementParents(ctx context.Context, issue record.Issue) (intake.AncestryRead, error) {
-	row, err := w.dispatch.IssueRow(ctx, issue.Key)
+	row, err := w.readPlacementIssue(ctx, issue)
 	if err != nil {
 		return intake.AncestryRead{}, err
 	}
-	if row.Key != issue.Key || row.Project != issue.Project || row.LastSeq < issue.LastDispatchSeq || row.LastSeq <= 0 {
-		return intake.AncestryRead{}, fmt.Errorf("Dispatch has not shown the current parent of %s at revision %d", issue.Key, issue.LastDispatchSeq)
-	}
 	return w.readAncestry(ctx, make(ancestry), issue.Key, issue.Project, intake.ParentKey(row.Parent), row.LastSeq), nil
+}
+
+func (w *workflowRuntime) readPlacementIssue(ctx context.Context, issue record.Issue) (dispatch.Issue, error) {
+	row, err := w.dispatch.IssueRow(ctx, issue.Key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if row.Key != issue.Key || row.Project != issue.Project || row.LastSeq < issue.LastDispatchSeq || row.LastSeq <= 0 {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch has not shown the current state of %s at revision %d", issue.Key, issue.LastDispatchSeq)
+	}
+	return row, nil
 }
 
 func (w *workflowRuntime) placementParentsCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, read intake.AncestryRead) (bool, error) {

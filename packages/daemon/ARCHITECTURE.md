@@ -300,6 +300,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A pass of admission gives a starting slot only to an issue whose current status and parentage it has read at Dispatch.
   A parent read that the pass has not attempted stops the line; a read that fails holds that issue for another pass.
   A complete read that puts a reserved issue under another owner releases the reservation without a status write.
+  A queued root joins a recorded tree only if its current Dispatch chain includes that tree root.
+  A first architect start and a warm root architect start use eligibility and placement from the same Dispatch issue revision.
+  A closed root's architect can still wake for its recorded retro.
   Each edge must agree with any newer observation published to the local Dispatch mirror, including before recovery folds that observation.
   A fresh direct parent remains usable even when the rest of the chain is not current.
   These checks do not move or stop already running work.

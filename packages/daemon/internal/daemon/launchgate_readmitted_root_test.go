@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -168,6 +169,50 @@ func TestAReadmittedRootWithAParentStartsWhereItsLogShowsNothingLater(t *testing
 				t.Fatalf("the architect's start = %v, want a launch wait", err)
 			case tc.err != nil && !errors.Is(err, tc.err):
 				t.Fatalf("the architect's start = %v, want the unanswered read beside the wait", err)
+			}
+		})
+	}
+}
+
+func TestAWarmRootArchitectUsesCurrentDispatchStopAndPlacement(t *testing.T) {
+	t.Parallel()
+	const root, parent = "LEGION-931", "LEGION-930"
+	pool := isolatedOutboxPool(t)
+	recorded := recordedOn(root, root, "in_progress")
+	recorded.Parent, recorded.LastDispatchSeq = record.ParentOf(parent), 7
+	for _, tc := range []struct {
+		name, status, parent string
+		labeled, held        bool
+		revision             int64
+		starts               bool
+	}{
+		{name: "Backlog", status: "backlog", parent: parent, labeled: true, revision: 8},
+		{name: "label removed", status: "in_progress", parent: parent, revision: 8},
+		{name: "coherent held Todo", status: "todo", parent: parent, labeled: true, held: true, revision: 8},
+		{name: "reparented", status: "in_progress", parent: "LEGION-939", labeled: true, revision: 8},
+		{name: "newer placement", status: "in_progress", parent: parent, labeled: true, revision: 7},
+		{name: "Dispatch no longer holds the root", status: "todo", parent: parent, labeled: true, revision: 8, starts: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := observedUnder(root, tc.status, tc.parent, 8, tc.labeled)
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: root, Project: recorded.Project, Open: true, Labeled: tc.labeled, Status: tc.status, Revision: tc.revision,
+			}
+			if tc.held {
+				snapshot.Lifecycle = &report.TaskLifecycle{Holding: &report.TaskLifecycleEvent{Seq: 8, Cause: "backlog", By: root}}
+			}
+			w := &workflowRuntime{pool: pool, records: readmittedRootRecords{Store: record.NewStore(), issue: recorded},
+				dispatch:   &linkedRootBoard{row: row},
+				taskIssues: &taskIssueQueue{client: linkedRootSnapshot{answer: snapshot}}}
+			err := w.checkArchitectProcessStart(t.Context(), supervise.Claim{
+				Token: mustClaimToken(t, root, claim.RoleArchitect), Project: "legion", Tree: root, Issue: root, Role: claim.RoleArchitect,
+				Generation: 2, ServingGeneration: recorded.Generation, State: supervise.StateLaunching,
+			})
+			switch {
+			case tc.starts && err != nil:
+				t.Fatalf("the current Dispatch revision allows this warm architect to start: %v", err)
+			case !tc.starts && !errors.Is(err, supervise.ErrLaunchWaits):
+				t.Fatalf("the warm architect's start = %v, want it to wait for current Dispatch authority", err)
 			}
 		})
 	}

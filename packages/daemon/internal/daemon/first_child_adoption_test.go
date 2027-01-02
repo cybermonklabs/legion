@@ -115,6 +115,35 @@ func TestAFirstChildRecordingCannotAdoptAQueuedRootThatMovedAway(t *testing.T) {
 	}
 }
 
+func TestAQueuedRootCannotJoinItsMovedParentsFormerTree(t *testing.T) {
+	t.Parallel()
+	const formerTree, moved, currentParent, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"
+	member := recordedOn(moved, formerTree, "in_progress")
+	member.Parent, member.LastDispatchSeq, member.DispatchStatus, member.HandedOver = record.ParentOf(formerTree), 5, "in_progress", false
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "todo", 2
+	queued.Parent, queued.Ancestry = record.ParentOf(moved), []string{moved, formerTree}
+	line := newAncestryLine(t, formerTree, member, queued, recordedOn(currentParent, currentParent, "in_progress"))
+	holdSlot(t, line.pool, currentParent)
+	openTree(t, line.pool, queued.Project, currentParent)
+	line.client.issues[moved] = observedUnder(moved, "in_progress", currentParent, 6, false)
+	line.client.issues[root] = observedUnder(root, "todo", moved, 2, true)
+	line.client.issues[currentParent] = observedUnder(currentParent, "in_progress", "", 4, true)
+
+	fact := workflow.RecordedFact(member)
+	fact.Seq, fact.Type, fact.Parent, fact.ParentKnown = 6, "issue.updated", currentParent, true
+	line.deliver(fact)
+	standing := readIssue(t, line.pool, moved)
+	if standing == nil || standing.Tree != formerTree || intake.ParentKey(standing.Parent) != currentParent {
+		t.Fatalf("the moved parent must retain its original running tree and its current Dispatch parent: %+v", standing)
+	}
+	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != queued.Generation ||
+		intake.ParentKey(got.Parent) != moved || !slices.Equal(got.Ancestry, []string{moved, currentParent}) ||
+		startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("the moved parent's former tree adopted or started its queued child: slot=%t, issue=%+v", slotted, got)
+	}
+}
+
 func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testing.T) {
 	t.Parallel()
 	const tree, former, current, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"

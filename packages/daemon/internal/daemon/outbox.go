@@ -4851,7 +4851,8 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 		return false, false, 0, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
 			current.Issue, current.Project, issue.Key, issue.Project)
 	}
-	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) {
+	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) ||
+		current.Lifecycle != nil && current.Lifecycle.Holding != nil {
 		return true, true, current.Revision, nil
 	}
 	if current.Revision < issue.LastDispatchSeq || current.Status == "todo" || current.Status == "" {

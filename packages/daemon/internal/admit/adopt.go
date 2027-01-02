@@ -106,7 +106,7 @@ func (a *operation) placementParentage(ctx context.Context, tx pgx.Tx, candidate
 }
 
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
-	prepared, readPass := ctx.Value(queuedRootReadsKey{}).(map[string]intake.AncestryRead)
+	prepared, _ := ctx.Value(queuedRootReadsKey{}).(map[string]intake.AncestryRead)
 	if err := a.applyReread(ctx, tx, prepared); err != nil {
 		return passRead{}, err
 	}
@@ -131,7 +131,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				continue
 			}
 			if a.rootParentage(ctx, issue) != parentageCurrent ||
-				a.parentsRead[issue.Key].revision == 0 && (issue.Parent != nil && readPass || slices.Contains(retrying, issue.Key)) {
+				a.parentsRead[issue.Key].revision == 0 && (issue.Parent != nil || slices.Contains(retrying, issue.Key)) {
 				a.unadopted = append(a.unadopted, issue.Key)
 				continue
 			}
@@ -163,7 +163,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if _, ok := live[target.Key]; !ok {
 				continue
 			}
-			if a.parentsRead[issue.Key].revision > 0 && !slices.Contains(issue.Ancestry, target.Key) {
+			if !slices.Contains(issue.Ancestry, target.Key) {
 				continue
 			}
 			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)
