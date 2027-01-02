@@ -21,7 +21,7 @@ ways must have worked on it.
 --control makes the run fail on purpose:
   open-task       the daemon loses the open tasks of the busy issue when it goes back
   every-role      the setting gets every role, whatever --roles says. It is UNKNOWN before anything is
-                  made while a role of the project does not run Claude Code
+                  made while the launcher cannot run the program of a role of the project
 
 staging-run.ts makes, starts, reads and cleans up both issues, with its STAGING_RUN_* settings.
 AGENT_ROLLOUT_SITE is an absolute executable of the staging environment, and agent-rollout-staging.ts
@@ -30,7 +30,7 @@ beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR
                              what it read at the start
   SITE roles [ROLE...]       writes acp_roles (the one word "all" is every role), starts the daemon
                              again, and returns when the new one serves
-  SITE immovable ROLE...     prints those of the roles that do not run Claude Code in this project, a JSON
+  SITE immovable ROLE...     prints those of the roles that the launcher cannot run in this project, a JSON
                              list, and writes nothing. The one word "all" is every role
   SITE hold on|off ISSUE     while on, a report of ISSUE gets no answer of Dispatch, neither from a pod
                              nor from the daemon, and every other request works
@@ -630,7 +630,7 @@ IFS=, read -ra forward <<<"$roles"
 [ "$control" != every-role ] || forward=(all)
 immovable=$(site immovable "${forward[@]}" | jq -r 'join(", ")') || unknown "nobody can read which program each role of the project runs"
 [ -z "$immovable" ] ||
-  unknown "${control:+control $control: }the project cannot give these roles to the launcher, because they do not run Claude Code: $immovable"
+  unknown "${control:+control $control: }the project cannot give these roles to the launcher, because they run neither Oh My Pi nor Claude Code: $immovable"
 
 trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
