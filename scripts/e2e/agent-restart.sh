@@ -53,6 +53,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-restart-stop.sh
+. "$root/scripts/e2e/lib/agent-restart-stop.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -786,7 +788,7 @@ self_test_hung() {
 # loads a conversation or when a request failed.
 # shellcheck disable=SC2016
 talk='
-  def tool($run): {"paused": "Bash", "no-daemon": "Bash", "tool-call": "Read", "tool-call-hangs": "Read", "daemon-down": "Read", "architect-hangs": "Read", "subagent-hangs": "Agent",
+  def tool($run): {"cannot-start": "Bash", "no-controller": "Bash", "paused": "Bash", "no-daemon": "Bash", "tool-call": "Read", "tool-call-hangs": "Read", "daemon-down": "Read", "architect-hangs": "Read", "subagent-hangs": "Agent",
     "slow-subagent": "Agent", "own-deadline": "Bash"}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
   def said: .kind == "message" and (.text | cut_off | not);
@@ -809,7 +811,7 @@ talk='
   # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
   def told($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300)] |
-      group_by([.to, .key // .at])[] | first | {to: (.to | receiver($agents)), text}];'
+      group_by([.to, .key // .at])[] | first | {at, to: (.to | receiver($agents)), text}];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
@@ -1081,6 +1083,12 @@ self_test() {
     printf 'FAIL self-test of frozen-pod: %s\n' "$frozen" >&2
     faults=1
   fi
+  local stop
+  stop=$(self_test_stop) || stop='the judge of a pod that cannot start does not run'
+  if [ -n "$stop" ]; then
+    printf 'FAIL self-test of a pod that cannot start: %s\n' "$stop" >&2
+    faults=1
+  fi
   local hung
   hung=$(self_test_hung) || hung='the judge of hung-call does not run'
   if [ -n "$hung" ]; then
@@ -1121,7 +1129,7 @@ done
 on_staging=''
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each=$runs on_staging=yes ;;
+  pods:frozen-pod) each="$runs $stops" on_staging=yes ;;
   pods:hung-call) each=$calls on_staging=yes ;;
   pods:daemon-restart) each=$restarts on_staging=yes ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
@@ -1131,6 +1139,7 @@ if [ -n "$on_staging" ]; then
   [ "$program" = claude-code ] || unknown "the conversation of $program cannot be read, only that of claude-code"
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   [ -n "$spec" ] || [ -z "$only" ] || spec=$root/scripts/e2e/agent-restart-texts/$only.md
+  [[ " $stops " != *" $only "* || -e $spec ]] || spec=$root/scripts/e2e/agent-restart-texts/paused.md
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
 fi
@@ -1394,6 +1403,7 @@ show() {
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' role=implementer
+held='' silent='' gone_at='' held_at='' back_at='' order_at=''
 [ "$what" != architect-hangs ] || role=architect
 finish() {
   local status=$?
@@ -1412,6 +1422,8 @@ finish() {
   elif [ -n "$down" ] && ! recover; then
     printf 'the daemon is still down or does not answer: start it with legion start --config %s\n' "$config" >&2
   fi
+  [ -z "$held" ] || staging "do" controller go-on || printf 'the controller of the project is still held\n' >&2
+  [ -z "$silent" ] || staging "do" controller end-pod || printf 'the pod of the controller is still paused\n' >&2
   if [ -n "$turn_dir" ]; then
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
@@ -1456,7 +1468,10 @@ until works; do
   [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
   sleep 5
 done
-if [ "$case" = frozen-pod ]; then
+if [[ " $stops " == *" $what "* ]]; then
+  stops_starting
+  wrong=$(judge_stop "$what" "$issue" "$dir/run.json") || unknown "the observations cannot be read"
+elif [ "$case" = frozen-pod ]; then
   freezes
   wrong=$(judge_frozen "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = hung-call ]; then

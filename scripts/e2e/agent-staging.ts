@@ -17,6 +17,8 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|pause-pod
+  agent-staging.ts do ISSUE controller delete-pod|retry|hold|go-on|pause-pod|end-pod
+  agent-staging.ts do ISSUE controller exec WORD...
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -990,6 +992,65 @@ function pausedOf({ stopped, left }: Paused): number {
   return stopped;
 }
 
+function runAsController(words: string[]) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    let settings: string[] = [];
+    try {
+      settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").filter(Boolean);
+    } catch {}
+    const env = Object.fromEntries(
+      settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
+    );
+    if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
+    const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+    process.exit(exitCode);
+  }
+  console.error("no controller runs in its pod");
+  process.exit(1);
+}
+
+function asController(...words: string[]): string[] {
+  return ["bun", "-e", `(${runAsController})(${JSON.stringify(words)})`];
+}
+
+const holdSeconds = 1800;
+
+async function controllerDoes(issue: string, order: string, words: string[]): Promise<unknown> {
+  const pod = (await agentsOf(issue)).pods.find((each) => each.issue === "");
+  if (!pod) throw new Error("the project has no controller");
+  const reason = `a run of agent-staging.ts for ${issue}`;
+  switch (order) {
+    case "delete-pod":
+      return inPod(pod, ...asController(order, "--issue", issue, "--reason", reason));
+    case "retry":
+      return inPod(pod, ...asController(order, "--issue", issue));
+    case "exec": {
+      const at = ["--namespace", required("AGENT_STAGING_NAMESPACE"), "--container", "roles"];
+      const { name } = await needPod(issue);
+      return inPod(pod, ...asController(order, ...at, "--pod", name, "--", ...words));
+    }
+    case "hold":
+    case "go-on": {
+      const pids = (await programsOf(pod)).flatMap((each) => each.pids).join(" ");
+      if (pids === "") throw new Error("no program of the controller runs");
+      const signal = order === "hold" ? freeze(pids, holdSeconds) : `kill -CONT ${pids}`;
+      await inPod(pod, "sh", "-c", signal);
+      return;
+    }
+    case "pause-pod":
+      return pausedOf(JSON.parse(await inPod(pod, "bun", "-e", pausing(1))));
+    case "end-pod":
+      await kubectl("delete", "pod", pod.name, "--wait=false");
+      return;
+    default:
+      throw new Error(`the controller has no order ${order}`);
+  }
+}
+
 async function restart(issue: string, token: string, generation: number) {
   const until = Date.now() + turnWait;
   const { claims, pods } = await agentsOf(issue);
@@ -1352,6 +1413,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
     case "claims":
       return (await claimsOf("--issue", issue)).map(claimSaid);
+    case "controller":
+      return (await claimsOf()).filter((each) => each.role === "controller").map(claimSaid);
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
@@ -1524,6 +1587,7 @@ async function call(argv: string[]): Promise<unknown> {
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
+      if (what === "controller") return controllerDoes(issue, who, words.slice(2));
       if (what === "daemon" && (who === "pause" || who === "resume")) {
         const reason =
           who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
@@ -1822,7 +1886,6 @@ async function selfTest() {
     (await run(says, { PATH: `${daemonFiles}:${process.env.PATH}` })).split("\n"),
     [...words, "--config", config, "--operator-token-file", "/run/token", ""]
   );
-  rmSync(daemonFiles, { recursive: true });
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
   const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
@@ -1866,6 +1929,29 @@ async function selfTest() {
   same("and stops the other", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+
+  const ordered = asController("delete-pod", "--reason", "two words");
+  const secretless = await asleep({ LEGION_CONTROLLER: "1" });
+  let noController = "";
+  await run(ordered).catch((error) => {
+    noController = String(error);
+  });
+  same("an order without a controller", /no controller runs in its pod/.test(noController), true);
+  const started = await asleep({
+    LEGION_CONTROLLER: "1",
+    LEGION_BOOT_TOKEN_FILE: "/run/start",
+    PATH: `${daemonFiles}:${process.env.PATH}`,
+  });
+  same("an order of the controller", (await run(ordered)).split("\n"), [
+    "controller",
+    "delete-pod",
+    "--reason",
+    "two words",
+    "",
+  ]);
+  started.kill();
+  secretless.kill();
+  rmSync(daemonFiles, { recursive: true });
 
   const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
   const beside = await asleep({});
