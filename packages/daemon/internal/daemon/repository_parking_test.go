@@ -791,7 +791,7 @@ func TestAFollowRequestMadeWhileAPassRunsKeepsItsNewWorkForTheNextPass(t *testin
 func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testing.T) {
 	t.Parallel()
 	const gadgets = "implement orbit/gadgets"
-	h := newRequestHarness(t, nil, true)
+	h := newRequestHarness(t, nil, true, false)
 	h.installs.setFailing(errors.New("GitHub answered 502"), gadgets)
 	h.client.mu.Lock()
 	h.client.failing = map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}}
@@ -817,7 +817,7 @@ func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testin
 func TestARetainedRelistReadsAParkedRepositoryOnlyFromItsStoredAnswer(t *testing.T) {
 	t.Parallel()
 	const gadgets, key = "implement orbit/gadgets", "LEGION-3703"
-	h := newRequestHarness(t, nil, true)
+	h := newRequestHarness(t, nil, true, false)
 	relist := newRetainedRelist()
 	relist.clock = h.refresher
 	h.w.retainedRelist = relist

@@ -30,6 +30,15 @@ var mainRepositoryRequests = map[string]repositoryRequests{
 	"the issue reconcile retries an unread repository 2 h":   {total: 73, charged: 3},
 	"a repository fails 30 min while another has failed 1 h": {total: 14, charged: 0},
 	"a dropped retained listing is relisted 2 h while its unread repository is parked": {total: 75, charged: 1},
+	"an App is not installed 2 h, then an installation event names it":                 {total: 38, charged: 2},
+	"a start while an App is not installed, 2 h":                                       {total: 36, charged: 2},
+	"an App is not installed 2 h, then a truncated installation event":                 {total: 38, charged: 2},
+	"an App is not installed 2 h, suspended, then unsuspended":                         {total: 38, charged: 2},
+	"a new installation, its event 1 s before GitHub shows it":                         {total: 38, charged: 2},
+	"a missed installation event, then a new issue":                                    {total: 38, charged: 2},
+	"an installation event for another account while an App is not installed 2 h":      {total: 36, charged: 2},
+	"an App is not installed 2 h, with a NATS reconnect each 10 min":                   {total: 38, charged: 2},
+	"installation events refused, an App is not installed 2 h":                         {total: 38, charged: 2},
 }
 
 type requestHarness struct {
