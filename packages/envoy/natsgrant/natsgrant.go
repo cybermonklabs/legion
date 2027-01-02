@@ -1201,7 +1201,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
-// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
+// It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
+// that ENVOY_TOPOLOGY_ADD_LANES names.
 // It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}

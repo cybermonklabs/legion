@@ -29,6 +29,7 @@ const HANDS: RowHands = {
   act: () => undefined,
   closeMenu: () => undefined,
   draft: () => undefined,
+  holdDatePicker: () => undefined,
   leave: () => undefined,
   menuAct: () => undefined,
   quote: () => undefined,

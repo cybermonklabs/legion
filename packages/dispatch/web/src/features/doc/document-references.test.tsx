@@ -345,7 +345,7 @@ const reviewing: Agent = {
 
 function listening(agents: Agent[]): void {
   answerRequests(
-    http.get("/api/v1/agents/states", async ({ request }) => {
+    http.get("/api/v2/agents/states", async ({ request }) => {
       const query = new URL(request.url).searchParams;
       const { rows: items } = await statesOf(agents)(query.getAll("id"), query.getAll("role"));
       return Response.json({ items, limit: 100, offset: 0, total: items.length });

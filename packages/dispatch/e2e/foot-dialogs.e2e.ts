@@ -17,6 +17,7 @@ import {
 import { offerReload, openWithRefusedMoves, serveNextBuild, updateBanner } from "./foot-floats";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
+import { pressOnceTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -215,7 +216,7 @@ test("Create issue stands in front of Pending changes at the full height of a ph
   try {
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
-    await page.keyboard.press("c");
+    await pressOnceTheShellListens(page, "c");
     const dialog = page.getByRole("dialog", { name: "Create issue" });
     const field = dialog.getByRole("textbox", { name: "Title" });
     await field.fill("Name the owner of the mirror");
@@ -301,6 +302,7 @@ test("the update banner leaves the open New message dialog and the banner's Relo
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
     await serveNextBuild(page);
+    await expect(page.getByRole("button", { exact: true, name: "New message" })).toBeVisible();
     await page.keyboard.press("n");
     const dialog = page.getByRole("dialog", { name: "New message" });
     await listTrigger(dialog, "Recipients").click();
@@ -340,7 +342,7 @@ test("the update banner leaves Search and the banner's Reload in reach on a phon
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
     await serveNextBuild(page);
-    await page.keyboard.press("Control+k");
+    await pressOnceTheShellListens(page, "Control+k");
     const dialog = page.getByRole("dialog", { name: "Search" });
     const field = dialog.getByRole("combobox", { name: "Search" });
     await field.fill("zzqx");
@@ -377,7 +379,7 @@ async function openManyResults(
 ): Promise<{ readonly dialog: Locator; readonly field: Locator; readonly results: Locator }> {
   await openWithRefusedMoves(page, moves, path);
   await serveNextBuild(page);
-  await page.keyboard.press("Control+k");
+  await pressOnceTheShellListens(page, "Control+k");
   const dialog = page.getByRole("dialog", { name: "Search" });
   const field = dialog.getByRole("combobox", { name: "Search" });
   await field.fill(SEARCH_WORDS);
