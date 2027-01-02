@@ -730,7 +730,7 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	shown := cardText(e, "notifications.agent."+ownSession)
 	for _, want := range []string{
 		"from: session-2 (INFRA-12 implementer)", "at: 2026-12-30T04:46:41Z", "id: m1", "re: event-0", "urgency: high",
-		"topic: notifications.agent." + ownSession, "reply_with: envoy send --message-file <file> session-2",
+		"topic: notifications.agent." + ownSession, `reply_with: {"tool":"envoy_send","args":{"session_id":"session-2","in_reply_to":"m1","message":"..."}}`,
 	} {
 		require.Contains(t, shown, want)
 	}
