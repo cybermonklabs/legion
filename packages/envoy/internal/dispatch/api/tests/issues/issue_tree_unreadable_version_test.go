@@ -25,11 +25,12 @@ func TestAnIssueTreeWithTreesOverAVersionThisBuildCannotReadIsRefused(t *testing
 	for _, unread := range []struct {
 		name, markdown string
 		status         int
-		code, names    string
+		code           string
+		names          []string
 	}{
-		{"an element of a newer build", apitest.DeclaredNewerElement, http.StatusConflict, "DOC_NEWER_CONTENT", docs.UnknownElementForTest},
-		{"block HTML", "\n<div>\nOutside the schema.\n</div>\n", http.StatusConflict, "DOC_SCHEMA", "HTML"},
-		{"a block pointer that breaks a rule", "\n:::plan_task{#broken serves=\"bad\"}\nA task.\n:::\n", http.StatusBadRequest, "INVALID_MARKDOWN", "serves"},
+		{"an element of a newer build", apitest.DeclaredNewerElement, http.StatusConflict, "DOC_NEWER_CONTENT", []string{docs.UnknownElementForTest}},
+		{"block HTML", "\n<div>\nOutside the schema.\n</div>\n", http.StatusConflict, "DOC_SCHEMA", []string{"HTML"}},
+		{"a block pointer that breaks a rule", "\n:::plan_task{#broken serves=\"bad\"}\nA task.\n:::\n", http.StatusConflict, "DOC_SCHEMA", []string{"broken", "serves"}},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,7 +63,7 @@ func TestAnIssueTreeWithTreesOverAVersionThisBuildCannotReadIsRefused(t *testing
 					request.Header.Set("Dispatch-Trees", "1")
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.RequireRefused(t, response, unread.status, unread.code, unread.names)
+					apitest.RequireRefused(t, response, unread.status, unread.code, unread.names...)
 				})
 			}
 		})

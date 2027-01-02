@@ -81,14 +81,17 @@ func (results *hiddenResults) asAgent(t *testing.T, method, path string, body an
 	return results.Rig.Serve(results.agent.Presenting(t, method, path, token, body))
 }
 
+func (results *hiddenResults) read(t *testing.T, path, reader string) *httptest.ResponseRecorder {
+	t.Helper()
+	if reader == agentNamingSeen {
+		return results.asAgent(t, http.MethodGet, path, nil, apitest.SightControl, apitest.SightSeen)
+	}
+	return apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path, nil, reader)
+}
+
 func (results *hiddenResults) checks(t *testing.T, path, reader string) (map[string]displaymodel.CheckBlock, string) {
 	t.Helper()
-	var response *httptest.ResponseRecorder
-	if reader == agentNamingSeen {
-		response = results.asAgent(t, http.MethodGet, path, nil, apitest.SightControl, apitest.SightSeen)
-	} else {
-		response = apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path, nil, reader)
-	}
+	response := results.read(t, path, reader)
 	apitest.RequireTaken(t, "read "+path+" as "+reader, response, http.StatusOK)
 	body := apitest.DecodeBody[struct {
 		Checks []displaymodel.CheckBlock `json:"checks"`
@@ -241,6 +244,57 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 			for _, subject := range got.Subjects {
 				if subject.Answer != model.PassStandsYes || len(subject.Roles) != 0 || subject.NoRole || len(subject.Results) != 0 {
 					t.Errorf("%s reads that %s stands at %s by %+v, want yes and no evidence", reader, check, subject.Basis.Commit, subject)
+				}
+			}
+		}
+	}
+}
+
+func TestTheChecksOfAParentAnswerForThePlanOfItsChild(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	results.HiddenNoLonger(t)
+	plan := testserver.CreateIssueDocument(t, results.Rig.Handler, results.child, "plan.md",
+		":::plan_role{#checker type=\"implementation\"}\nCheck this change.\n:::\n\n"+
+			":::plan_task{#default steps=\"implementer checker reviewer\"}\nVerify the change.\n:::\n")
+	body := apitest.DefaultPlanBody(apitest.DaemonSessionOf(apitest.SightHidden), 1)
+	body["source"], body["artifact_id"], body["version"] = "owner", plan.ID, 1
+	body["tasks"] = []map[string]any{{"id": "default", "block_id": "default", "steps": []string{"implementer", "checker", "reviewer"}}}
+	apitest.PutPlanRecordOK(t, results.Rig.Handler, results.child, uuid.NewString(), body)
+	recorded := results.record(t, results.child, "hidden", hiddenResultRun)
+	apitest.SeedExec(t, results.Rig.Database, "record the pass as a reviewer's over a check whose job did not run",
+		`update check_results set role = 'reviewer', ci_absent = true where id = $1`, recorded.ID)
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	old, current := "/api/v1/issues/"+results.parent+"/results", "/api/v2/issues/"+results.parent+"/checks"
+	readers := []string{apitest.SightControl, apitest.SightOutsider, agentNamingSeen}
+	for _, reader := range readers {
+		results.checks(t, old, reader)
+		results.checks(t, current, reader)
+	}
+	apitest.SeedExec(t, results.Rig.Database, "store a plan outside the schema", `update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`,
+		plan.ID, ":::plan_task{#default needs=\"bad\"}\nVerify the change.\n:::\n")
+	read := "read roles of the selected plan " + plan.ID + " at version 1: "
+	for _, reader := range readers {
+		for _, row := range []struct {
+			path        string
+			status      int
+			code, words string
+		}{
+			{old, http.StatusBadRequest, "INVALID_MARKDOWN", read},
+			{current, http.StatusConflict, "DOC_SCHEMA", "document is outside the Proof schema: block default: " + read},
+		} {
+			if reader != apitest.SightControl {
+				row.status, row.code = http.StatusConflict, "DOC_SCHEMA"
+				row.words = "document is outside the Proof schema: it is the selected plan of an issue, and you cannot read it. "
+			}
+			answer := results.read(t, row.path, reader)
+			code, words := testserver.RefusalOf(t, answer)
+			if answer.Code != row.status || code != row.code || !strings.HasPrefix(words, row.words) {
+				t.Errorf("GET %s as %s answered %d %s %q, want %d %s %q", row.path, reader, answer.Code, code, words, row.status, row.code, row.words)
+			}
+			for _, named := range []string{plan.ID, results.child, "plan_task", "needs"} {
+				if strings.Contains(answer.Body.String(), named) && reader != apitest.SightControl {
+					t.Errorf("GET %s as %s answered %s, want no %q in it", row.path, reader, answer.Body, named)
 				}
 			}
 		}
