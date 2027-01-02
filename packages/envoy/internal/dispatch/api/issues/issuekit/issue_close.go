@@ -20,6 +20,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -592,7 +593,7 @@ func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]che
 	}
 	reads := make(core.CloseDeployReads, len(answers))
 	for _, check := range checks {
-		if !checkkit.ReadsTheLiveDeploy(check) {
+		if !docs.ReadsTheLiveDeploy(check) {
 			continue
 		}
 		repo := cmp.Or(checkkit.CiRepoScope(check), check.Repo)
@@ -731,7 +732,7 @@ func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []cl
 		return nil
 	}
 	scope := checkkit.CiRepoScope(check)
-	if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
+	if scope == "" && docs.ReadsTheLiveDeploy(check) {
 		scope = check.Repo
 	}
 	if scope == "" {
