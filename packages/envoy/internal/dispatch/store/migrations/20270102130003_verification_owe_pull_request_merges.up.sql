@@ -17,10 +17,8 @@ set local lock_timeout = '3s';
 create trigger verification_owe_pull_request_merges_insert after insert on pull_request_heads
   for each row execute function verification_owe_on_pull_request_merges();
 create trigger verification_owe_pull_request_merges_update after update on pull_request_heads
-  for each row when ((old.repo, old.number, old.head_sha, old.base_ref, old.state, old.merge_commit_sha, old.issue_key,
-      old.head_ref, old.read_via)
-    is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.merge_commit_sha, new.issue_key,
-      new.head_ref, new.read_via)
+  for each row when ((old.repo, old.number, old.head_sha, old.base_ref, old.state, old.merge_commit_sha, old.issue_key)
+    is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.merge_commit_sha, new.issue_key)
     or (old.event_at, old.checked_at, old.verified_head_repository, old.verified_repository_head_sha,
       old.verified_repository_event_at)
     is distinct from (new.event_at, new.checked_at, new.verified_head_repository, new.verified_repository_head_sha,
