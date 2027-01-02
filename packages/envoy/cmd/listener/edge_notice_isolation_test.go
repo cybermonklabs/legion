@@ -138,7 +138,7 @@ func newNoticeIsolationRig(t *testing.T, url string, limit int64, bare bool) *no
 	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
 	owner.copyReachesEveryMessage(t)
-	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
+	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: time.Hour, flushWait: testwait.PastTheRun, connectOptions: held})
 	met := metrics.New()
 	at := time.Now()
 	socket.sockets.repositories = &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(met), answers: map[string]repositoryAnswer{

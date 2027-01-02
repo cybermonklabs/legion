@@ -4,6 +4,7 @@ parent: legion
 depends_on:
   daemon: runtime
   daemon-api: runtime
+  dispatch-delivery: build
   dispatch-web: runtime
   envoy: build
   envoy-ci-evidence: build

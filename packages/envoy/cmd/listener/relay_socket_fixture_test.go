@@ -40,14 +40,19 @@ const (
 )
 
 type relaySocketClock struct {
-	mu     sync.Mutex
-	offset time.Duration
+	mu        sync.Mutex
+	offset    time.Duration
+	stoppedAt time.Time
 }
 
 func (c *relaySocketClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
+	now := c.stoppedAt
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return now.Add(c.offset)
 }
 
 func (c *relaySocketClock) advance(d time.Duration) {
@@ -80,8 +85,11 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	flushWait                 time.Duration
+	ownerReceiptWait          time.Duration
+	ownerAckWait              time.Duration
 	held                      *heldWrites
 	socketClock               *clocktest.Fake
+	verifierTime              time.Time
 	controlWrites             *controlWrites
 	checkContext              func() (context.Context, context.CancelFunc)
 	upgradeWait               time.Duration
@@ -142,12 +150,24 @@ func withFlushWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.flushWait = wait }
 }
 
+func withOwnerReceiptWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerReceiptWait = wait }
+}
+
+func withOwnerAckWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerAckWait = wait }
+}
+
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
 
 func withSocketClock(fake *clocktest.Fake) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.socketClock = fake }
+}
+
+func withStoppedVerifierClock(at time.Time) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.verifierTime = at }
 }
 
 func withControlWrites(rec *controlWrites) relaySocketRigOption {
@@ -186,6 +206,12 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	}
 	owner := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant, config.ownerOptions...)
 	owner.relays.clock = config.ownerClock
+	if config.ownerReceiptWait > 0 {
+		owner.relays.receiptWait = config.ownerReceiptWait
+	}
+	if config.ownerAckWait > 0 {
+		owner.relays.delivery.consumers.SetAckWait(config.ownerAckWait)
+	}
 	owner.relays.setOwned(endlessTerm())
 
 	url := owner.url
@@ -211,7 +237,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	t.Cleanup(client.Close)
 
 	broker := ciphertokentest.NewStubBroker(t)
-	clock := &relaySocketClock{}
+	clock := &relaySocketClock{stoppedAt: config.verifierTime}
 	tokens := newBrokerTokens(listenerBrokerConfig{
 		BrokerURL:        broker.Server.URL,
 		AccountTokenFile: "/var/run/secrets/broker/token",

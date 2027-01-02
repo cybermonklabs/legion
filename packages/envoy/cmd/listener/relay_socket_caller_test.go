@@ -17,7 +17,7 @@ const relaySocketOtherPerson = "another-outside@example.com"
 
 func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withMaxSockets(relaySocketMaxPerCaller+1))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withMaxSockets(relaySocketMaxPerCaller+1), withFlushWait(testwait.PastTheRun))
 	sessionOf := func(i int) string { return "ses_edge_many_" + strconv.Itoa(i/relaySocketMaxPerSession) }
 	for i := range relaySocketMaxPerCaller {
 		rig.open(t, sessionOf(i))
@@ -41,7 +41,7 @@ func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 	t.Parallel()
 	const budget, share = 8 << 20, 2 << 20
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget), withCallerBudget(share))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget), withCallerBudget(share), withFlushWait(testwait.PastTheRun))
 	const other = "ses_edge_share_other"
 	client, _ := rig.openAs(t, relaySocketOtherPerson, other)
 	client.subscribeOwn(other)
@@ -107,7 +107,7 @@ func TestAPersonsClosedSocketsGiveTheirPlacesBack(t *testing.T) {
 
 func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(2<<20))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(2<<20), withFlushWait(testwait.PastTheRun))
 	const idle, session = "ses_edge_refund_idle", "ses_edge_refund_held"
 	kept, _ := rig.open(t, idle)
 	kept.subscribeOwn(idle)
@@ -134,7 +134,7 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 
 //nolint:paralleltest // it requires the replica to keep the socket's place through a 1 s quiet window (testwait.Holds(time.Second)) after the client closes.
 func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_pump_last"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
@@ -161,7 +161,7 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 
 func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session, other = "ses_edge_own_receipts", "ses_edge_someone_else"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
