@@ -1,0 +1,102 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_SESSION_ID=session-1
+env ENVOY_MACHINE_ID=box-1
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch POST /api/v2/projects created.route
+
+# Help, completion, an unknown flag, a typo (which the old form dispatch project refuses) and a missing required flag make no request.
+fake-mark dispatch
+dispatch-exit 0 project create --help
+stdout 'project create'
+stdout '--default-assignee'
+dispatch-exit 0 __complete project create --
+stdout '--name'
+dispatch-exit 2 project create --key CORE --name Core --keyz
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 project craete
+! stdout .
+stderr 'old form "dispatch project" is retired'
+dispatch-exit 2 project create --name Core
+! stdout .
+stderr 'key'
+fake-idle dispatch
+
+# A dry run prints the parsed input and sends nothing (c-contract-output part 16).
+fake-mark dispatch
+dispatch-exit 0 project create --key CORE --name Core --default-assignee alice@example.com --dry-run
+cmp stdout dry-run.txt
+fake-idle dispatch
+
+# leaf: project create output,whole
+dispatch-exit 0 project create --key CORE --name Core --default-assignee alice@example.com
+cmpenv stdout created.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch POST /api/v2/projects /key 1 '^CORE$'
+fake-field dispatch POST /api/v2/projects /name 1 '^Core$'
+fake-field dispatch POST /api/v2/projects /default_assignee 1 '^alice@example\.com$'
+fake-field dispatch POST /api/v2/projects /actor/kind 1 '^session$'
+fake-field dispatch POST /api/v2/projects /actor/id 1 '^session-1$'
+
+# leaf: project create json,whole
+dispatch-exit 0 project create --key CORE --name Core --json
+cmp stdout created.json
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch POST /api/v2/projects /key 2 '^CORE$'
+! fake-field dispatch POST /api/v2/projects /default_assignee 2
+
+# leaf: project create fields
+dispatch-exit 0 project create --key CORE --name Core --fields key,created_at
+stdout '^key: CORE$'
+stdout '^created_at: 2026-10-11T00:00:00Z$'
+
+# leaf: project create refused-field
+fake-mark dispatch
+dispatch-exit 2 project create --key CORE --name Core --fields nonexistent
+! stdout .
+stderr 'not in the output schema'
+fake-idle dispatch
+
+# leaf: project create stderr
+fake-route dispatch POST /api/v2/projects refused.route
+fake-mark dispatch
+dispatch-exit 1 project create --key CORE --name Core
+! stdout .
+stderr 'PROJECT_EXISTS'
+fake-fed dispatch stderr GET /api/v2/openapi
+
+# leaf: project create old-forms
+fake-mark dispatch
+dispatch-exit 2 project --key CORE --name Core
+! stdout .
+stderr 'dispatch project create'
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"key": {}, "name": {}, "default_assignee": {}, "actor": {}}}}}}}}}}
+
+-- created.route --
+[{"status": 201, "body_file": "created.json"}]
+
+-- created.json --
+{"key":"CORE","name":"Core","open_asks":0,"gated_steps":[],"proven_sessions":false,"created_at":"2026-10-11T00:00:00Z","default_assignee":"alice@example.com"}
+
+-- created.txt --
+Created project CORE (Core) at 2026-10-11T00:00:00Z: $DISPATCH_URL/projects/CORE
+Its unowned work lands on alice@example.com: a question without an explicit recipient on an issue nobody holds reaches them.
+-- dry-run.txt --
+{
+  "key": "CORE",
+  "name": "Core",
+  "default_assignee": "alice@example.com"
+}
+-- refused.route --
+[{"status": 409, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 409, "title": "Conflict", "code": "PROJECT_EXISTS", "detail": "a project with this key already exists"}

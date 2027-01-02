@@ -1,0 +1,117 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_SESSION_ID=session-1
+env ENVOY_MACHINE_ID=box-1
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch POST /api/v2/projects/CORE/architecture-syncs synced.route
+
+# Help, completion, an unknown flag, a typo, a bad repository and no project make no request.
+fake-mark dispatch
+dispatch-exit 0 architecture sync --help
+stdout 'architecture sync'
+stdout '--repo'
+dispatch-exit 0 __complete architecture sync --
+stdout '--project'
+dispatch-exit 2 architecture sync --project CORE --repos acme/infra
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 architecture snyc
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'sync'
+dispatch-exit 2 architecture sync --project CORE --repo acme
+! stdout .
+stderr '--repo is not a repository: give it as owner/name, such as acme/infra\.'
+dispatch-exit 2 architecture sync --repo acme/infra
+! stdout .
+stderr 'project'
+fake-idle dispatch
+
+# A dry run prints the parsed input and sends nothing (c-contract-output part 16).
+fake-mark dispatch
+dispatch-exit 0 architecture sync --project CORE --repo acme/infra --dry-run
+cmp stdout dry-run.txt
+fake-idle dispatch
+
+# leaf: architecture sync output,whole
+dispatch-exit 0 architecture sync --project CORE --repo acme/infra
+cmp stdout synced.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch POST /api/v2/projects/CORE/architecture-syncs /repos/0 1 '^acme/infra$'
+
+# leaf: architecture sync json,whole
+dispatch-exit 0 architecture sync --project CORE --json
+cmp stdout synced.json
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-expect dispatch first.json
+
+# leaf: architecture sync fields
+dispatch-exit 0 architecture sync --project CORE --repo acme/infra --fields repo,last_commit
+stdout '^repo: acme/infra$'
+stdout '^last_commit: beef01$'
+
+# leaf: architecture sync refused-field
+fake-mark dispatch
+dispatch-exit 2 architecture sync --project CORE --fields nonexistent
+! stdout .
+stderr 'not in the output schema'
+fake-idle dispatch
+
+# leaf: architecture sync stderr
+fake-route dispatch POST /api/v2/projects/CORE/architecture-syncs failed.route
+fake-mark dispatch
+dispatch-exit 1 architecture sync --project CORE
+! stdout .
+stderr 'Sync failed for CORE \(legion/arch@main\): api.md: duplicate component id'
+stderr 'The previous model of legion/arch stays up \(commit c0ffee\)\.'
+fake-fed dispatch stderr GET /api/v2/openapi
+
+# leaf: architecture sync stderr
+fake-route dispatch POST /api/v2/projects/CORE/architecture-syncs refused.route
+fake-mark dispatch
+dispatch-exit 1 architecture sync --project CORE --repo acme/infra
+! stdout .
+stderr 'SOURCE_NOT_FOUND'
+fake-fed dispatch stderr GET /api/v2/openapi
+
+# leaf: architecture sync old-forms
+fake-mark dispatch
+dispatch-exit 2 architecture-sync --project CORE
+! stdout .
+stderr 'dispatch architecture sync'
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects/{key}/architecture-syncs": {"post": {"parameters": [{"in": "path", "name": "key"}], "requestBody": {"content": {"application/json": {"schema": {"properties": {"repos": {}}}}}}}}}}
+
+-- synced.route --
+[{"body_file": "synced.json"}]
+
+-- synced.json --
+{"items":[{"project":"CORE","repo":"acme/infra","branch":"main","enabled":true,"created_by":{"kind":"user","id":"alice"},"created_at":"2026-09-17T00:00:00Z","last_sync_at":"2026-09-17T00:05:00Z","last_commit":"beef01","last_error":null,"components":4}],"total":1,"limit":1,"offset":0}
+
+-- synced.txt --
+Synced CORE architecture from acme/infra@main: commit beef01 (2026-09-17T00:05:00Z).
+-- dry-run.txt --
+{
+  "project": "CORE",
+  "repo": "acme/infra"
+}
+-- failed.route --
+[{"body_file": "failed.json"}]
+
+-- failed.json --
+{"items":[{"project":"CORE","repo":"legion/arch","branch":"main","enabled":true,"created_by":{"kind":"user","id":"alice"},"created_at":"2026-09-17T00:00:00Z","last_sync_at":"2026-09-17T00:10:00Z","last_commit":"c0ffee","last_error":"api.md: duplicate component id","components":4}],"total":1,"limit":1,"offset":0}
+
+-- refused.route --
+[{"status": 404, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 404, "title": "Not Found", "code": "SOURCE_NOT_FOUND", "detail": "no architecture source acme/infra configured for CORE"}
+
+-- first.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/openapi"}, {"method": "POST", "path": "/api/v2/projects/CORE/architecture-syncs", "body": {"repos": ["acme/infra"]}}, {"method": "GET", "path": "/api/v2/openapi"}, {"method": "POST", "path": "/api/v2/projects/CORE/architecture-syncs"}]

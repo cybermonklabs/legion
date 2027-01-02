@@ -1,0 +1,113 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_SESSION_ID=session-1
+env ENVOY_MACHINE_ID=box-1
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch PATCH /api/v2/projects/CORE patched.route
+fake-route dispatch PATCH /api/v2/projects/OPS patched.route
+fake-route dispatch PATCH /api/v2/projects/DOC patched.route
+
+# Help, completion, an unknown flag, a typo (which the old form dispatch project refuses) and refused values make no request (spec R19).
+fake-mark dispatch
+dispatch-exit 0 project update --help
+stdout 'project update'
+stdout '--proven-sessions'
+dispatch-exit 0 __complete project update CORE --
+stdout '--default-repository'
+dispatch-exit 2 project update CORE --default-assigne alice
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 project updaet
+! stdout .
+stderr 'old form "dispatch project" is retired'
+dispatch-exit 2 project update CORE
+! stdout .
+stderr '--default-assignee'
+dispatch-exit 2 project update CORE --proven-sessions maybe
+! stdout .
+stderr '--proven-sessions'
+dispatch-exit 2 project update --proven-sessions on
+! stdout .
+stderr 'KEY'
+fake-idle dispatch
+
+# A dry run prints the parsed input and sends nothing (c-contract-output part 16).
+fake-mark dispatch
+dispatch-exit 0 project update CORE --default-assignee new@example.com --dry-run
+cmp stdout dry-run.txt
+fake-idle dispatch
+
+# leaf: project update output,whole
+dispatch-exit 0 project update CORE --default-assignee new@example.com
+cmp stdout patched.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch PATCH /api/v2/projects/CORE /default_assignee 1 '^new@example\.com$'
+fake-field dispatch PATCH /api/v2/projects/CORE /actor/id 1 '^session-1$'
+! fake-field dispatch PATCH /api/v2/projects/CORE /default_repository 1
+! fake-field dispatch PATCH /api/v2/projects/CORE /proven_sessions 1
+
+# leaf: project update json,whole
+dispatch-exit 0 project update OPS --proven-sessions off --json
+cmp stdout patched.json
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch PATCH /api/v2/projects/OPS /proven_sessions 1 '^false$'
+! fake-field dispatch PATCH /api/v2/projects/OPS /default_assignee 1
+
+# An empty --default-repository clears it: the patch sends null.
+dispatch-exit 0 project update DOC --default-repository '' --json
+fake-field dispatch PATCH /api/v2/projects/DOC /default_repository 1 '^null$'
+
+# leaf: project update fields
+dispatch-exit 0 project update CORE --proven-sessions on --fields key,proven_sessions
+stdout '^key: CORE$'
+stdout '^proven_sessions: true$'
+
+# leaf: project update refused-field
+fake-mark dispatch
+dispatch-exit 2 project update CORE --proven-sessions on --fields nonexistent
+! stdout .
+stderr 'not in the output schema'
+fake-idle dispatch
+
+# leaf: project update stderr
+fake-route dispatch PATCH /api/v2/projects/CORE refused.route
+fake-mark dispatch
+dispatch-exit 1 project update CORE --proven-sessions on
+! stdout .
+stderr 'PROJECT_SCOPE'
+fake-fed dispatch stderr GET /api/v2/openapi
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects/{key}": {"patch": {"parameters": [{"in": "path", "name": "key"}, {"in": "query", "name": "session"}], "requestBody": {"content": {"application/json": {"schema": {"properties": {"actor": {}, "default_assignee": {}, "default_repository": {}, "proven_sessions": {}}}}}}}}}}
+
+-- patched.route --
+[{"body_file": "patched.json"}]
+
+-- patched.json --
+{"key":"CORE","name":"Core","open_asks":0,"gated_steps":[],"default_repository":"acme/widgets","proven_sessions":true,"created_at":"2026-09-01T00:00:00Z","default_assignee":"new@example.com"}
+
+-- patched.txt --
+{
+  "key": "CORE",
+  "name": "Core",
+  "open_asks": 0,
+  "gated_steps": [],
+  "default_repository": "acme/widgets",
+  "proven_sessions": true,
+  "created_at": "2026-09-01T00:00:00Z",
+  "default_assignee": "new@example.com"
+}
+-- dry-run.txt --
+{
+  "project": "CORE",
+  "default_assignee": "new@example.com"
+}
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "PROJECT_SCOPE", "detail": "this token is scoped to project OPS"}
