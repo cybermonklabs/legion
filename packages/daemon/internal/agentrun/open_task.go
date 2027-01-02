@@ -68,7 +68,7 @@ func (r *runner) taskState() (launcherwire.TaskState, error) {
 func taskLaunch(state launcherwire.TaskState) (launch journal.Launch, started bool) {
 	switch task := state.(type) {
 	case launcherwire.TaskStarted:
-		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, true
+		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Role: task.Role, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, true
 	case launcherwire.TaskFailed:
 		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, false
 	}

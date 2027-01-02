@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    routing.SightOwn,
 		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
 			WriteNote: "The first read of a launch's text records its time in workflow_launch_task_texts.read_at."},
-		Description: "Read the task of the session the path names, with that session's own proven credential: its issue, its key in the plan, " +
+		Description: "Read the task of the session the path names, with that session's own proven credential: its issue, its key and its role in the plan, " +
 			"the attempt, the launch, the binding, the team's run and the text that the daemon saved when it confirmed the launch. " +
 			"A launch is open while it may still work on its task and no report of it stands. " +
 			"Any open launch whose text and inputs are ready answers 200, also when a newer launch was taken from the session: " +

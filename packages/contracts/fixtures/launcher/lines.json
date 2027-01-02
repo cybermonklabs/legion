@@ -388,6 +388,22 @@
       "line": { "id": "r-10", "state": "refused", "code": "version", "supported": [1] }
     },
     {
+      "name": "the agent has started a task whose role Dispatch did not say",
+      "reader": "TaskState",
+      "is": "TaskStarted",
+      "line": {
+        "state": "started",
+        "issue": "LEGION-311",
+        "task_key": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "team_run": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "at": "2026-12-28T06:52:42.318Z"
+      }
+    },
+    {
       "name": "the agent has started a task of another issue than its own",
       "reader": "TaskState",
       "is": "TaskStarted",
@@ -395,6 +411,7 @@
         "state": "started",
         "issue": "LEGION-311",
         "task_key": "build-api",
+        "role": "implementer",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
         "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",

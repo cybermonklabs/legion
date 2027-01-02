@@ -434,6 +434,11 @@ export const LauncherTaskStartedSchema = /* @__PURE__ */ lazySchema("LauncherTas
     issue: z.string(),
     /** The key of the task in the plan of its issue. */
     task_key: z.string(),
+    /**
+     * The role of the task in the plan, such as implementer or acceptance. It is absent when Dispatch
+     * does not say it. The launcher asks an architect only about an acceptance or a retro.
+     */
+    role: z.string().optional(),
     /** The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch. */
     attempt: z.string(),
     /** The number of this start of the agent for the attempt, from 1. */

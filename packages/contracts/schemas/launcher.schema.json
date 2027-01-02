@@ -313,6 +313,10 @@
           "description": "The key of the task in the plan of its issue.",
           "type": "string"
         },
+        "role": {
+          "description": "The role of the task in the plan, such as implementer or acceptance. It is absent when Dispatch does not say it. The launcher asks an architect only about an acceptance or a retro.",
+          "type": "string"
+        },
         "attempt": {
           "description": "The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.",
           "type": "string"

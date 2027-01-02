@@ -95,11 +95,12 @@ type Conversation struct {
 }
 
 // Launch is a launch of a task. Issue is the issue of the task, Task its key in the plan of that issue, and
-// Number counts the starts of the agent for the attempt from 1. Task and BindingID are empty where the launcher
-// does not know them.
+// Number counts the starts of the agent for the attempt from 1. Role is the role of the task in that plan. Task, Role
+// and BindingID are empty where the launcher does not know them.
 type Launch struct {
 	Issue     string `json:"issue"`
 	Task      string `json:"task,omitempty"`
+	Role      string `json:"role,omitempty"`
 	Attempt   string `json:"attempt"`
 	Number    uint64 `json:"launch"`
 	BindingID string `json:"binding_id,omitempty"`

@@ -1263,7 +1263,6 @@ func TestATurnThatShowsNoSilenceIsNotJudged(t *testing.T) {
 		during  func(r *rig)
 		ends    agentruntest.Outcome
 	}{
-		"the agent is an architect":  {prepare: func(r *rig) { r.settings.Agent.Role = "architect" }},
 		"the agent is a controller":  {prepare: func(r *rig) { r.settings.Agent.Issue = "" }},
 		"a person stopped the turn":  {during: func(r *rig) { r.stopTurn(r.running()) }},
 		"the turn failed":            {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Overloaded()},
@@ -1380,4 +1379,179 @@ func TestTheEndOfATurnNamesNoReportOfTheTurnAfterIt(t *testing.T) {
 			t.Fatalf("the daemon got the ends %+v, want the report with the second turn alone", ends)
 		}
 	})
+}
+
+func architect(t *testing.T, steps ...step) *rig {
+	t.Helper()
+	r := worker(t, steps...)
+	r.settings.Agent.Role = "architect"
+	r.daemon.receipt = accepted
+	return r
+}
+
+func withRole(launch journal.Launch, role string) journal.Launch {
+	launch.Role = role
+	return launch
+}
+
+func TestAnArchitectIsAskedOnceAboutItsAcceptanceAndItsRetro(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"acceptance", "retro"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				task := withRole(firstLaunch, role)
+				var r *rig
+				r = architect(t, does(func() { r.startTask(task) }))
+				r.launch()
+				r.says("m1")
+				wantPrompts(t, r, "Do m1.", asksReport)
+				wantPrompts(t, r, "Do m1.", "the project's controller hears of it")
+				wantSilent(t, r, task)
+				r.says("m2")
+				r.says("m3")
+				wantPrompts(t, r, "Do m1.", asksReport, "Do m2.", "Do m3.")
+				wantSilent(t, r, task, task, task)
+			})
+		})
+	}
+}
+
+func TestAnArchitectThatAnswersTheQuestionAboutItsAcceptanceIsNotSilent(t *testing.T) {
+	t.Parallel()
+	task := withRole(firstLaunch, "acceptance")
+	for name, answers := range map[string]func(r *rig){
+		"it reports":         func(r *rig) { r.save(report()) },
+		"it declares a wait": func(r *rig) { r.save(waitUntil(task, time.Now().Add(time.Hour))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var r *rig
+				r = architect(t, does(func() { r.startTask(task) }), does(func() { answers(r) }))
+				r.launch()
+				r.says("m1")
+				wantPrompts(t, r, "Do m1.", asksReport)
+				wantSilent(t, r)
+			})
+		})
+	}
+}
+
+func TestAnArchitectIsNotAsked(t *testing.T) {
+	t.Parallel()
+	acceptance := withRole(firstLaunch, "acceptance")
+	for name, turn := range map[string]func(r *rig){
+		"about a design":                                   func(r *rig) { r.startTask(withRole(firstLaunch, "architect")) },
+		"about an implementation of its own":               func(r *rig) { r.startTask(withRole(firstLaunch, "implementer")) },
+		"about a task whose role Dispatch does not say":    func(r *rig) { r.startTask(firstLaunch) },
+		"about an acceptance for which it declared a wait": func(r *rig) { r.startTask(acceptance); r.save(waitUntil(acceptance, time.Now().Add(time.Hour))) },
+		"about an acceptance that it reported":             func(r *rig) { r.startTask(acceptance); r.save(report()) },
+		"after a start that Dispatch did not answer": func(r *rig) {
+			r.taskState(launcherwire.TaskFailed{Reason: "Dispatch did not answer.", Session: "s1", At: time.Now().UTC().Truncate(time.Millisecond)})
+		},
+		"without a task": func(*rig) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var r *rig
+				r = architect(t, does(func() { turn(r) }))
+				r.launch()
+				r.says("m1")
+				wantPrompts(t, r, "Do m1.")
+				wantSilent(t, r)
+			})
+		})
+	}
+}
+
+func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
+	t.Parallel()
+	next := journal.Launch{Issue: "LEG-7", Task: "accept", Role: "acceptance", Attempt: "a2", Number: 1, BindingID: "b2"}
+	for name, tc := range map[string]struct {
+		turn    func(r *rig)
+		waits   journal.Launch
+		message bool
+		asked   bool
+	}{
+		"it goes on without a start":                      {waits: next, asked: true},
+		"the notice comes after the daemon's word":        {waits: next, message: true, asked: true},
+		"it starts it and reports":                        {turn: func(r *rig) { r.startTask(next); r.save(reportOf(next.Attempt, next.Number, 0)) }, waits: next},
+		"a design waits":                                  {waits: withRole(next, "architect")},
+		"a task waits whose role the daemon does not say": {waits: withRole(next, "")},
+		"it works on a design that is open":               {turn: func(r *rig) { r.startTask(withRole(firstLaunch, "architect")) }, waits: next},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var r *rig
+				told := make(chan struct{})
+				r = architect(t, does(func() {
+					<-told
+					if tc.turn != nil {
+						tc.turn(r)
+					}
+				}))
+				r.launch()
+				r.turn("m1", "Do m1.").next()
+				synctest.Wait()
+				if err := r.daemon.orders().TaskWaits(r.opened, tc.waits); err != nil {
+					t.Fatal(err)
+				}
+				prompts := []string{"Do m1."}
+				if tc.message {
+					r.view("write").hearsOf("d-1", waiting(tc.waits))
+				}
+				close(told)
+				pass(time.Minute)
+				if tc.message {
+					prompts = append(prompts, "A task waits for you.")
+				}
+				if !tc.asked {
+					wantPrompts(t, r, prompts...)
+					wantSilent(t, r)
+					return
+				}
+				prompts = append(prompts, asksStart)
+				wantPrompts(t, r, prompts...)
+				silent := tc.waits
+				if tc.message {
+					silent.Task, silent.BindingID = "", ""
+				}
+				wantSilent(t, r, silent)
+				r.says("m2")
+				wantPrompts(t, r, append(prompts, "Do m2.")...)
+			})
+		})
+	}
+}
+
+func TestAnArchitectThatWasStartedAnewIsAskedOnceToStartItsAcceptance(t *testing.T) {
+	t.Parallel()
+	for role, asked := range map[string]bool{"acceptance": true, "retro": true, "architect": false, "": false} {
+		t.Run(cmp.Or(role, "a role that Dispatch did not say"), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				task := withRole(firstLaunch, role)
+				r := architect(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { turn.Show(); return turn.Hold() }
+				r.launch()
+				r.turn("m1", "Do m1.").next()
+				r.startTask(task)
+				r.crash()
+				r.does()
+				r.launch()
+				pass(time.Hour)
+				r.says("m2")
+				if !asked {
+					wantPrompts(t, r, "Do m1.", again, "Do m2.")
+					wantSilent(t, r)
+					return
+				}
+				wantPrompts(t, r, "Do m1.", again, asksStart, "Do m2.")
+				wantSilent(t, r, task, task)
+			})
+		})
+	}
 }

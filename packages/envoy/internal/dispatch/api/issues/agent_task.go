@@ -139,7 +139,7 @@ func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaun
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNoTaskReady
 	}
-	return report.AgentTask{Issue: launch.Issue, TaskKey: attempt.TaskKey, Attempt: launch.Attempt, Launch: uint64(launch.Number),
+	return report.AgentTask{Issue: launch.Issue, TaskKey: attempt.TaskKey, Role: attempt.Definition.Role, Attempt: launch.Attempt, Launch: uint64(launch.Number),
 		BindingID: launch.BindingID, TeamRun: attempt.TeamRun, Text: text, ReadAt: readAt}, err
 }
 

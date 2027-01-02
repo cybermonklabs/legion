@@ -191,9 +191,12 @@ type LauncherUnsaved struct {
 	Error string    `json:"error"`
 }
 
+// LauncherTaskLaunch is a launch of a task. Role is the role of the task in its plan. It is empty unless a
+// LauncherTaskWaits of an architect has it.
 type LauncherTaskLaunch struct {
 	claim.TaskLaunch
 	BindingID string `json:"bindingId"`
+	Role      string `json:"role,omitempty"`
 }
 
 // LauncherTurnEnded tells the end of a turn. Generation and Session are the ones in which the turn ran.
