@@ -144,9 +144,16 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
 			f.Worker.StalePlugin = true
 		}, StartStep{Do: ConfirmLaunch, Way: RestartProcess}},
-		{"a worker in its turn on another plugin contract is given no task", keyed(func(f *StartFacts) {
+		{"a worker in its turn on another plugin contract is given no task", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
 			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true
-		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		}, StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"a worker that reads its task by command takes it in its turn on another plugin contract", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a free worker that reads its task by command keeps its process on another plugin contract", keyed(func(f *StartFacts) {
+			f.Worker.StalePlugin = true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
 		{"a live session starts again only after the update of its pod", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 			f.Worker.InPodRound = true
@@ -269,7 +276,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		// A session that Dispatch already bound to the launch was found to fit before it was bound, and a process that
 		// was started for the launch fits it.
 		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" &&
-			(own && f.Launch.Generation != 0 || f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound && !f.Worker.StalePlugin)
+			(own && f.Launch.Generation != 0 || f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound)
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:
