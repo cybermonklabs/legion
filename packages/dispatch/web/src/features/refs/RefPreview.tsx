@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import { floatLayer } from "../../components/float-layer";
+import { issuePriority } from "../../components/list/issue-priority";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -30,7 +31,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { issuePriority } from "../issue/issue-priority";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";

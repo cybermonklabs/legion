@@ -13,6 +13,7 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { IssueRow } from "../../components/list/IssueRow";
+import { issuePriority } from "../../components/list/issue-priority";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -20,7 +21,6 @@ import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { issueStatuses, statusText } from "../../lib/issue-status";
-import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {

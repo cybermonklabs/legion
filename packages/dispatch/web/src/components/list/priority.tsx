@@ -12,7 +12,6 @@ import {
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "../../features/issue/badge-select";
-import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
@@ -28,6 +27,7 @@ import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../M
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
+import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
 
 const UNSET = "";
 
