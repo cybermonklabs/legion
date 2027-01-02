@@ -126,6 +126,10 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_REFUSED_MARK = [
+    "TestAMarkTheLaunchCouldNotWriteStaysDue",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another, and
 # two together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a
 # test can start after most of the shard's time is gone. So each has a part of its own.
@@ -158,6 +162,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _REFUSED_MARK
     + sorted(_ATTESTATION.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -560,6 +565,23 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_refused_mark_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_REFUSED_MARK),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     for name, test in _ATTESTATION.items():
