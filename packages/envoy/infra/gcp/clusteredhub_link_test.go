@@ -8,6 +8,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natslayout"
@@ -66,7 +67,7 @@ func requireTheSeedAndThenTheNewServers(t *testing.T, args func() *gcp.Clustered
 		"name": "envoy-hub-link", "key": "seed", "optional": true,
 	}}}, env["NATS_HUB_LINK_SEED"])
 	delete(env, "NATS_HUB_LINK_SEED")
-	require.Equal(t, chartValues(t, plain), withSeed)
+	require.Equal(t, withoutKeys(chartValues(t, plain), authConfPath), withSeed)
 	require.Equal(t, clusteredPolicyRules(t, plain), clusteredPolicyRules(t, linked))
 }
 
@@ -82,7 +83,8 @@ func TestANewHubOpensTheLinksPortToTheOldHubsPodsAlone(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"op": "add", "path": "/spec/ports/-", "value": map[string]any{
 		"name": "hub-link", "port": 7422.0, "targetPort": 7422.0, "appProtocol": "tcp",
 	}}}, values["service"].(map[string]any)["patch"])
-	require.Equal(t, withoutKeys(without, []string{"podTemplate"}), withoutKeys(values, []string{"podTemplate"}, []string{"service", "patch"}), "the input changes more than the Service's ports and the files of the pods")
+	hash := []string{"statefulSet", "merge", "metadata", "annotations", accountgate.ChartValuesAnnotation}
+	require.Equal(t, withoutKeys(without, []string{"podTemplate"}, hash), withoutKeys(values, []string{"podTemplate"}, hash, []string{"service", "patch"}), "the input changes more than the Service's ports and the files of the pods")
 
 	rule := map[string]any{
 		"from": []any{map[string]any{

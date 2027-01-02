@@ -31,7 +31,7 @@ func TestTheChartRendersBothSidesOfTheHubLink(t *testing.T) {
 	require.Equal(t, plain.container(t, "nats"), linked.container(t, "nats"))
 	require.Equal(t, plain.natsConf, linked.natsConf)
 	ports := servicePorts(t, plain)
-	ports["hub-link"] = float64(7422)
+	ports["hub-link"] = 7422
 	require.EqualValues(t, ports, servicePorts(t, linked))
 
 	old := render(liveHubArgs(keys), nil)
