@@ -53,6 +53,8 @@ export const RUN_STATE_WORDS = {
 
 export const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved";
 
+export const PLAN_MOVED_NEXT = "Read each row marked “Changed since the plan”, then approve again";
+
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
 export function errorWords(error: unknown, whenSilent: string): string {
