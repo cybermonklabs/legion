@@ -100,7 +100,6 @@ import {
   useMarginDrawer,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { PROPERTY_GROUP_NAMES } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -208,143 +207,6 @@ test("with no node focused, the facts are the issue's", () => {
     view.unmount();
   }
 });
-
-test("Edit on the reader's own comment sets the writer to edit it", async () => {
-  let writer: OutlineWriter | undefined;
-  function Probe(): ReactNode {
-    writer = useOutlineWriter();
-    return null;
-  }
-  const comment: FocusedNode = {
-    author: OWN_COMMENT.author,
-    id: "comment-1",
-    item: { id: "comment-1", kind: "comment" },
-    reference: `dispatch://${KEY}/comment/comment-1`,
-    text: OWN_COMMENT.body,
-    type: "comment",
-  };
-  const facts = (
-    <FocusedNodeProvider>
-      <Focus node={comment} />
-      <DetailsFocusedNode issue={issue} state={undefined} />
-    </FocusedNodeProvider>
-  );
-  const alone = render(
-    <MemoryRouter>
-      <QueryClientProvider client={readsHeld()}>{facts}</QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await waitFor(() =>
-      expect(screen.getByTestId("focused-node-facts").getAttribute("data-focused-node")).toBe(
-        "comment-1"
-      )
-    );
-    expect(screen.queryByRole("button", { name: CONTROL_LABELS.edit })).toBeNull();
-  } finally {
-    alone.unmount();
-  }
-
-  const client = readsHeld();
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
-          <Probe />
-          {facts}
-        </OutlineWriterProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    const edit = await screen.findByRole("button", { name: CONTROL_LABELS.edit });
-    expect(writer?.editing, "the writer edited something before Edit").toBeUndefined();
-
-    await userEvent.click(edit);
-
-    await waitFor(() =>
-      expect(writer?.editing).toEqual({ body: OWN_COMMENT.body, id: "comment-1" })
-    );
-    expect(writer?.reply).toBeNull();
-
-    act(() => {
-      client.setQueryData(
-        ["comments", KEY],
-        [{ ...OWN_COMMENT, author: { id: "Alice", kind: "user" } }]
-      );
-    });
-    expect(
-      screen.queryByRole("button", { name: CONTROL_LABELS.edit }),
-      "the reader's own comment under their login in another casing draws no Edit"
-    ).not.toBeNull();
-    act(() => {
-      client.setQueryData(
-        ["comments", KEY],
-        [{ ...OWN_COMMENT, author: { ...OWN_COMMENT.author, act: { session: "planner" } } }]
-      );
-    });
-    expect(
-      screen.queryByRole("button", { name: CONTROL_LABELS.edit }),
-      "an agent's comment for the reader draws Edit"
-    ).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "under Threads the facts of the reader's own comment draw no Edit, and under Conversation they do (width %i)",
-  async (width) => {
-    const restoreViewport = stubViewport(width);
-    const comment: FocusedNode = {
-      author: OWN_COMMENT.author,
-      id: "comment-1",
-      item: { id: "comment-1", kind: "comment" },
-      reference: `dispatch://${KEY}/comment/comment-1`,
-      text: OWN_COMMENT.body,
-      type: "comment",
-    };
-
-    try {
-      for (const [preset, edits] of [
-        ["threads", false],
-        ["conversation", true],
-      ] as const) {
-        const view = render(
-          <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
-            <QueryClientProvider client={readsHeld()}>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
-                <FocusedNodeProvider>
-                  <Focus node={comment} />
-                  <DetailsFocusedNode issue={issue} state={undefined} />
-                </FocusedNodeProvider>
-              </OutlineWriterProvider>
-            </QueryClientProvider>
-          </MemoryRouter>
-        );
-        try {
-          const facts = await waitFor(() => {
-            const drawn = screen.getByTestId("focused-node-facts");
-            expect(drawn.getAttribute("data-focused-node")).toBe("comment-1");
-            return drawn;
-          });
-          expect(
-            within(facts).queryByRole("button", { name: CONTROL_LABELS.resolve }),
-            `the facts of the reader's own comment draw no Resolve under ${preset} at ${width} px`
-          ).not.toBeNull();
-          expect(
-            within(facts).queryByRole("button", { name: CONTROL_LABELS.edit }) !== null,
-            `the facts of the reader's own comment ${edits ? "draw no" : "draw"} Edit under ${preset} at ${width} px`
-          ).toBe(edits);
-        } finally {
-          view.unmount();
-        }
-      }
-    } finally {
-      restoreViewport();
-    }
-  }
-);
 
 function readTo(seq: number): UserState {
   return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
@@ -1704,12 +1566,10 @@ function drawCommentFacts(comment: Comment) {
   const drawn = (of: IssueDetails) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
-          <FocusedNodeProvider>
-            <Focus node={node} />
-            <DetailsFocusedNode issue={of} state={undefined} />
-          </FocusedNodeProvider>
-        </OutlineWriterProvider>
+        <FocusedNodeProvider>
+          <Focus node={node} />
+          <DetailsFocusedNode issue={of} state={undefined} />
+        </FocusedNodeProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1734,17 +1594,11 @@ function drawCommentFacts(comment: Comment) {
   };
 }
 
-const COMMENT_CONTROLS = [
-  CONTROL_LABELS.resolve,
-  CONTROL_LABELS.accept,
-  CONTROL_LABELS.reject,
-  CONTROL_LABELS.edit,
-];
+const COMMENT_CONTROLS = [CONTROL_LABELS.resolve, CONTROL_LABELS.accept, CONTROL_LABELS.reject];
 
-test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Reject or Edit", async () => {
+test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept or Reject", async () => {
   const suggestion = bobsComment("comment-7", {
     anchor: HELD_ANCHOR,
-    author: OWN_COMMENT.author,
     suggestion: { accepted: null, replace_with: "the drafts store" },
   });
   const facts = drawCommentFacts(suggestion);
@@ -1834,32 +1688,6 @@ test("an Accept the reader stopped says nothing more once a new read shows the s
     facts.unmount();
     listComments.mockRestore();
     acceptComment.mockRestore();
-  }
-});
-
-test("the facts of the reader's own comment draw no Edit once it is deleted", async () => {
-  const own = bobsComment("comment-8", { author: OWN_COMMENT.author });
-  const facts = drawCommentFacts(own);
-  try {
-    await facts.landed();
-    expect(
-      facts.control(CONTROL_LABELS.edit),
-      "the reader's own comment draws no Edit"
-    ).not.toBeNull();
-
-    facts.read({
-      ...own,
-      body: "",
-      deleted_at: "2026-11-15T11:00:00Z",
-      deleted_by: OWN_COMMENT.author,
-    });
-    expect(
-      facts.control(CONTROL_LABELS.edit),
-      "the reader's own deleted comment draws Edit"
-    ).toBeNull();
-    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
-  } finally {
-    facts.unmount();
   }
 });
 

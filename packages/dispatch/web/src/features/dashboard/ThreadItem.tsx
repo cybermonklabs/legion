@@ -22,8 +22,8 @@ import type {
 } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
+import { newestAttempt } from "../../lib/newest-attempt";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { newestAttempt } from "../agents/exchange-delivery";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";

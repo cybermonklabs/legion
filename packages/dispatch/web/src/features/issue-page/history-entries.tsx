@@ -24,7 +24,6 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
-import { type TreeReply, useTreeReply } from "../conversation-tree/tree-reply";
 import { turnLanding } from "../inbox/turn-landing";
 import { keptThreadsSwitch } from "../issue/conversation-switch";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -49,11 +48,11 @@ import type {
 import { HistoryReplyBox } from "./history-reply-box";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
-import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
+import { type TreeReply, useTreeReply } from "./tree-reply-reach";
 
 const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs ${pageLineBorder} ${pageMutedText}`;
 
@@ -602,7 +601,6 @@ function Turn({
   tree: TreeReply | undefined;
   turn: HistoryTurn;
 }): ReactNode {
-  const writer = useOutlineWriter();
   const drawer = useMarginDrawer();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const threads = useThreadsOpen();
@@ -612,17 +610,6 @@ function Turn({
   let press: (() => void) | undefined;
   if (threads || turn.deleted !== null) {
     press = undefined;
-  } else if (writer !== undefined) {
-    press = () => {
-      shutOnPhone();
-      writer.replyTo({
-        author: turn.author,
-        id: turn.id,
-        kind: turn.kind,
-        questionDocument: turn.questionDocument,
-        text: turn.body,
-      });
-    };
   } else if (turn.kind === "comment" && tree?.placeOf(turn.id) === "tree") {
     press = () => {
       shutOnPhone();

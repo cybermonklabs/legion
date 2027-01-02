@@ -78,7 +78,7 @@ export function useDocumentQuoteReply(
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {
-      quoteInto(issueDocumentCommentKey(key, false), quoteBlocks);
+      quoteInto(issueDocumentCommentKey(key), quoteBlocks);
       void navigate(buildIssuePath({ key, kind: "conversation" }), {
         state: issueDocumentQuoteNavigation,
       });

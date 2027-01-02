@@ -49,6 +49,7 @@ import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff"
 import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
+import { newestAttempt } from "../../lib/newest-attempt";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
@@ -70,7 +71,7 @@ import {
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { failedSend, latestAttempt, withdrawnFromSession } from "../agents/attempts";
-import { agentReplyTo, newestAttempt, unreadAgentReplyTo } from "../agents/exchange-delivery";
+import { agentReplyTo, unreadAgentReplyTo } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { BYLINE_NAME } from "../ask-body/ask-agent";

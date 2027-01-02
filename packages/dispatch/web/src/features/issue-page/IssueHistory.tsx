@@ -51,12 +51,7 @@ import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
-import {
-  type AddressedHistory,
-  type AddressedTurn,
-  useHistoryLanding,
-  useHistoryLandings,
-} from "./history-landing";
+import { type AddressedHistory, type AddressedTurn, useHistoryLandings } from "./history-landing";
 import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
@@ -70,7 +65,6 @@ import {
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
-import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
@@ -257,14 +251,6 @@ export function IssueHistory({
     keptPlace !== undefined &&
     loadedFrom !== undefined &&
     compareTimestamps(keptPlace.at, loadedFrom) < 0;
-  const writer = useOutlineWriter();
-  const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
-  const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
-  const landingPlace = useMemo(
-    () => (reopenedFor === undefined ? undefined : turnPlace(days, reopenedFor)),
-    [days, reopenedFor]
-  );
-  const landingUnread = reopenedFor !== undefined && landingPlace === undefined;
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
@@ -293,7 +279,7 @@ export function IssueHistory({
   }
   const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
-  const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
+  const reach = [itemPlace, settled ? keptPlace : undefined].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
   );
   let nextEnd = end;
@@ -307,7 +293,8 @@ export function IssueHistory({
   }
   if (nextEnd !== end) setEnd(nextEnd);
   const seeksThread =
-    ((item !== undefined && itemPlace === undefined) || landingUnread) &&
+    item !== undefined &&
+    itemPlace === undefined &&
     comments.data !== undefined &&
     messages.data !== undefined &&
     log.hasNextPage &&
@@ -486,20 +473,6 @@ export function IssueHistory({
     if (!keeping.current || log.isFetching || pressWaits) return;
     keeping.current = false;
     anchor.current?.keepRow(null);
-  });
-  useHistoryLanding({
-    bringIntoBox: (element) => {
-      if (landing?.mayFocus?.() !== false) bringIntoBox(element);
-    },
-    days,
-    endLanding: writer?.landed,
-    handTo: (element) => {
-      if (landing?.mayFocus?.() !== false) handTo(element);
-    },
-    landing,
-    list: anchorRoot,
-    open,
-    readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
   const refreshFailed = useFailedReadLine("activity", historyLogKey(issueKey), log);

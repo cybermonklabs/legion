@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Actor, AskResolution } from "@legion/contracts";
+import type { AskResolution } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
 import { ASK_RESOLUTION_WORDS, askResolutionBadge } from "../refs/actor";
 import { freeze } from "./page-structure";
@@ -11,7 +11,6 @@ import {
   GAP_WORDS,
   GLYPH_NAMES,
   GLYPH_TOKENS,
-  isReader,
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
   NODE_TYPES,
@@ -196,12 +195,6 @@ test("each way a question is closed has one word on its card and in the list", (
     expect(askResolutionBadge(resolution), kind).toBe(word);
     expect(NODE_STATE_WORDS.ask[kind as keyof typeof NODE_STATE_WORDS.ask], kind).toBe(word);
   }
-});
-
-test("the reader's own words are theirs whatever the case of the login", () => {
-  const alice: Actor = { id: "Alice", kind: "user" };
-  expect(isReader(alice, "alice")).toBe(true);
-  expect(isReader({ ...alice, act: { session: "planner" } }, "alice")).toBe(false);
 });
 
 function entriesOf(value: unknown): unknown {

@@ -10,14 +10,6 @@ export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 const CONDENSED_AFTER = 40;
 
-export const FOOT_HEIGHT_PROPERTY = "--issue-composer-height";
-
-export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
-
-export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
-
-export const FOOT_BOX_TEST_ID = "issue-composer";
-
 export const CLEARANCE = 8;
 
 function roomOnScreen(): { clear: number; floor: number } {
@@ -28,7 +20,7 @@ function roomOnScreen(): { clear: number; floor: number } {
   };
   return {
     clear: height(IDENTITY_HEIGHT_PROPERTY),
-    floor: window.innerHeight - height(FOOT_HEIGHT_PROPERTY),
+    floor: window.innerHeight,
   };
 }
 

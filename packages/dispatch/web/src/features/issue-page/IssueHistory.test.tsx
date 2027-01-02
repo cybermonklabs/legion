@@ -29,15 +29,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import {
-  act,
-  type RenderResult,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
@@ -64,7 +56,6 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import * as readersPlace from "../doc/readers-place";
@@ -81,10 +72,8 @@ import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-land
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { IssueHistory } from "./IssueHistory";
-import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
-import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
@@ -299,63 +288,6 @@ test("a reader on one of two threads whose events are unread keeps their entry w
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("a turn's Reply sets the writer to reply to that turn", async () => {
-  const { restore: restoreReads } = stubHistoryReads([], {
-    messages: [agentMessage("m-turn", 60)],
-  });
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  queryClient.setQueryData(["agents"], []);
-  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
-  let writer: OutlineWriter | undefined;
-  function Probe(): ReactNode {
-    writer = useOutlineWriter();
-    return null;
-  }
-  const history = (
-    <HeldHistory
-      activityFollowing={undefined}
-      issue={issue}
-      item={undefined}
-      state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
-      visitMark={99}
-    />
-  );
-  let unmount: (() => void) | undefined;
-
-  try {
-    unmount = render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>
-          <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-            <Probe />
-            {history}
-          </OutlineWriterProvider>
-        </QueryClientProvider>
-      </MemoryRouter>
-    ).unmount;
-    const reply = await screen.findByRole("button", { name: CONTROL_LABELS.reply });
-    expect(reply.getAttribute("data-history-reply")).toBe("m-turn");
-    expect(writer?.reply, "the writer replied to something before Reply").toBeNull();
-
-    await userEvent.click(reply);
-
-    await waitFor(() =>
-      expect(writer?.reply).toMatchObject({ id: "m-turn", parentKind: "message" })
-    );
-    expect(
-      document.querySelector("[data-history-reply-box]"),
-      "Reply with the outline's writer opened the history's own box"
-    ).toBeNull();
-    expect(writer?.editing).toBeUndefined();
-  } finally {
-    unmount?.();
-    restoreReads();
-  }
-});
-
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   "under Threads a turn of the history draws no Reply, and under Conversation it does (width %i)",
   async (width) => {
@@ -370,7 +302,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ["threads", false],
         ["conversation", true],
       ] as const) {
-        const view = drawHistory(undefined, { at: presetPath(KEY, preset), writer: {} });
+        const view = drawHistory(undefined, { at: presetPath(KEY, preset) });
         try {
           const turn = await waitFor(() => {
             const drawn = document.querySelector<HTMLElement>('[data-history-item="m-turn"]');
@@ -510,20 +442,16 @@ function drawHistory(
     at,
     cached,
     container,
-    details,
     eventFeed = false,
     published,
     visitMark = 99999,
-    writer,
   }: {
     at?: string;
     cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
-    details?: HeldDetails;
     eventFeed?: boolean;
     published?: PublishedReferences;
     visitMark?: number;
-    writer?: HeldWriter;
   } = {}
 ): DrawnHistory {
   const queryClient = new DispatchQueryClient({
@@ -550,21 +478,11 @@ function drawHistory(
         {history}
       </ReferenceNamesProvider>
     );
-  const drawn = details === undefined ? named : <WhileDetailsOpen>{named}</WhileDetailsOpen>;
-  const written =
-    writer === undefined ? (
-      drawn
-    ) : (
-      <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-        <WriterProbe held={writer} />
-        {drawn}
-      </OutlineWriterProvider>
-    );
   const { unmount } = render(
     <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
         {eventFeed ? <HistoryEventFeed /> : null}
-        {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
+        {named}
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? {} : { container }
@@ -575,37 +493,6 @@ function drawHistory(
 function HistoryEventFeed(): null {
   useEventFeed();
   return null;
-}
-
-interface HeldWriter {
-  writer?: OutlineWriter;
-}
-
-function WriterProbe({ held }: { readonly held: HeldWriter }): null {
-  held.writer = useOutlineWriter();
-  return null;
-}
-
-interface HeldDetails {
-  open?: boolean;
-  setOpen?: (open: boolean) => void;
-}
-
-function ShellDetails({ children, held }: { children: ReactNode; held: HeldDetails }): ReactNode {
-  const [open, setOpen] = useState(true);
-  held.open = open;
-  held.setOpen = setOpen;
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open,
-    setOpen,
-    setPage: () => undefined,
-  };
-  return <MarginSlotProvider drawer={drawer}>{children}</MarginSlotProvider>;
-}
-
-function WhileDetailsOpen({ children }: { children: ReactNode }): ReactNode {
-  return useMarginDrawer()?.open === true ? children : null;
 }
 
 const REFRESH_FAILED = "Could not refresh the activity. Showing what was last loaded.";
@@ -1856,11 +1743,7 @@ test("the next page's Retry whose last page adds no entry hands the focus to the
 
 const VIEW_HEIGHT = 600;
 
-function installDetailsLayout(
-  box: HTMLElement,
-  heightOf: (row: Element) => number,
-  turnHeight?: (turn: Element) => number
-): () => void {
+function installDetailsLayout(box: HTMLElement, heightOf: (row: Element) => number): () => void {
   const rows = () => [...box.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rectOf = (top: number, height: number) =>
     ({
@@ -1879,17 +1762,10 @@ function installDetailsLayout(
   ) {
     if (this === box) return rectOf(0, VIEW_HEIGHT);
     const row = this.closest("[data-event-seq]");
-    const turn = this.closest("[data-history-item]");
     const start = LIST_TOP - box.scrollTop;
     let top = start;
     for (const one of rows()) {
-      if (one === row) {
-        if (turn === null || turnHeight === undefined) return rectOf(top, heightOf(one));
-        for (const other of one.querySelectorAll("[data-history-item]")) {
-          if (other === turn) return rectOf(top, turnHeight(other));
-          top += turnHeight(other);
-        }
-      }
+      if (one === row) return rectOf(top, heightOf(one));
       top += heightOf(one);
     }
     return rectOf(start, top - start);
@@ -2121,509 +1997,6 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   }
 });
 
-const ALICE = { id: "alice", kind: "user" } as const;
-
-function daemonThread(later: readonly MessageRead["message"][] = []): MessageRead {
-  const earlier = {
-    ...agentMessage("m-earlier", 90).message,
-    author: ALICE,
-    in_reply_to: "m-root",
-  };
-  return { ...agentMessage("m-root", 120), replies: [earlier, ...later] };
-}
-
-const MINE = {
-  ...agentMessage("m-mine", 1).message,
-  author: ALICE,
-  body: "My reply from the line at the foot.",
-  in_reply_to: "m-root",
-};
-
-const TURN_HEIGHTS: Record<string, number> = { "m-earlier": 50, "m-mine": 100, "m-root": 50 };
-
-async function drawLandingHistory({
-  comments = [],
-  newer = 10,
-  phone = false,
-}: {
-  comments?: readonly Comment[];
-  newer?: number;
-  phone?: boolean;
-} = {}): Promise<{
-  box: HTMLElement;
-  detailsOpen: () => boolean | undefined;
-  field: HTMLElement;
-  queryClient: QueryClient;
-  restore: () => void;
-  setDetailsOpen: (open: boolean) => Promise<void>;
-  writer: () => OutlineWriter | undefined;
-}> {
-  await warmMarkdownRenderer();
-  const restoreViewport = phone ? stubViewport(PHONE_WIDTH) : undefined;
-  const { restore: restoreReads } = stubHistoryReads(
-    Array.from({ length: newer }, (_, index) => claimAgo(newer + 10 - index, index + 1)),
-    { comments, messages: [daemonThread()] }
-  );
-  const box = document.body.appendChild(document.createElement("div"));
-  box.style.overflowY = "auto";
-  const turnHeight = (turn: Element) =>
-    TURN_HEIGHTS[turn.getAttribute("data-history-item") ?? ""] ?? ROW_HEIGHT;
-  const restoreLayout = installDetailsLayout(
-    box,
-    (row) => {
-      const turns = [...row.querySelectorAll("[data-history-item]")];
-      return turns.length === 0
-        ? ROW_HEIGHT
-        : turns.reduce((sum, turn) => sum + turnHeight(turn), 0);
-    },
-    turnHeight
-  );
-  const foot = document.body.appendChild(document.createElement("section"));
-  foot.setAttribute(FOOT_BOX_ATTRIBUTE, "");
-  foot.setAttribute("data-testid", FOOT_BOX_TEST_ID);
-  const field = foot.appendChild(document.createElement("textarea"));
-  const details: HeldDetails = {};
-  const held: HeldWriter = {};
-  const { queryClient, unmount } = drawHistory(undefined, {
-    container: box,
-    ...(phone ? { details } : {}),
-    writer: held,
-  });
-  act(() => {
-    queryClient.setQueryData(["whoami"], { kind: "user", login: ALICE.id });
-  });
-  const restore = () => {
-    unmount();
-    restoreLayout();
-    foot.remove();
-    box.remove();
-    restoreReads();
-    restoreViewport?.();
-  };
-  try {
-    if (newer >= PAGE_SIZE) {
-      const more = await waitFor(() => {
-        const control = screen.getByRole("button", { name: SHOW_MORE });
-        expect(
-          control.textContent,
-          "Show more does not count the thread among the entries left"
-        ).toBe(showMoreName(newer + 1 - PAGE_SIZE));
-        return control;
-      });
-      await userEvent.click(more);
-    }
-    await waitFor(() =>
-      expect(
-        box.querySelector('[data-history-item="m-earlier"]'),
-        "the thread is not drawn"
-      ).not.toBeNull()
-    );
-    if (!phone) act(() => field.focus());
-    return {
-      box,
-      detailsOpen: () => details.open,
-      field,
-      queryClient,
-      restore,
-      setDetailsOpen: (open) =>
-        act(async () => {
-          details.setOpen?.(open);
-        }),
-      writer: () => held.writer,
-    };
-  } catch (error) {
-    restore();
-    throw error;
-  }
-}
-
-// If this test fails because it is brittle, delete it.
-test("a reply sent to a turn of the history takes the focus to the reader's new turn there once it is drawn, wholly in Details' view", async () => {
-  const { box, field, queryClient, restore, writer } = await drawLandingHistory();
-  const intoView = spyOn(Element.prototype, "scrollIntoView");
-  const focus = spyOn(HTMLElement.prototype, "focus");
-
-  try {
-    act(() => writer()?.land({ to: "newest", under: { id: "m-root", kind: "message" } }));
-    expect(
-      writer()?.landing,
-      "a landing under a turn of the history is not the history's"
-    ).toMatchObject({ in: "history" });
-    expect(
-      document.activeElement,
-      "the history moved the focus before the reader's new turn was drawn"
-    ).toBe(field);
-
-    act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
-    });
-    const turn = await waitFor(() => {
-      const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
-      expect(
-        drawn?.contains(document.activeElement) === true,
-        "the landing did not move the focus to the reader's new turn in the history"
-      ).toBe(true);
-      return drawn as HTMLElement;
-    });
-    expect(document.activeElement, "the focus is not on the new turn's first control").toBe(
-      turn.querySelector("a[href], button:not(:disabled)")
-    );
-    expect(
-      writer()?.landing,
-      "the landing did not end once it took the reader there"
-    ).toBeUndefined();
-    const at = turn.getBoundingClientRect();
-    expect(
-      at.top >= 0 && at.bottom <= VIEW_HEIGHT,
-      `the reader's new turn stood at ${at.top} to ${at.bottom} px, out of Details' view (0 to ${VIEW_HEIGHT})`
-    ).toBe(true);
-    expect(at.bottom, "Details scrolled more than the least that shows the new turn").toBe(
-      VIEW_HEIGHT
-    );
-    expect(box.scrollTop).toBe(100);
-    expect(window.scrollY, "the page under Details scrolled").toBe(0);
-    expect(
-      intoView,
-      "an element was scrolled into view, which scrolls the page too"
-    ).not.toHaveBeenCalled();
-    expect(focus.mock.calls.at(-1), "the focus moved with a scroll of its own").toEqual([
-      { preventScroll: true },
-    ]);
-  } finally {
-    intoView.mockRestore();
-    focus.mockRestore();
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a reader who moves to another field before their new turn is drawn in the history keeps the focus and the words typed there", async () => {
-  const { box, field, queryClient, restore, writer } = await drawLandingHistory();
-  const { result, unmount } = renderHook(() => useLeavingWatch());
-  const user = userEvent.setup();
-  const elsewhere = document.body.appendChild(document.createElement("input"));
-  elsewhere.setAttribute("aria-label", "Elsewhere");
-
-  try {
-    result.current.start(true, (node) => field.parentElement?.contains(node) === true);
-    act(() =>
-      writer()?.land({
-        mayFocus: () => result.current.held() !== undefined,
-        to: "newest",
-        under: { id: "m-root", kind: "message" },
-      })
-    );
-    await user.click(elsewhere);
-    await user.keyboard("ab");
-    act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
-    });
-    await waitFor(() =>
-      expect(
-        box.querySelector('[data-history-item="m-mine"]'),
-        "the read did not draw the reader's new turn"
-      ).not.toBeNull()
-    );
-    expect(
-      document.activeElement,
-      "the read that drew the reader's new turn took the focus from the other field"
-    ).toBe(elsewhere);
-    expect(elsewhere.value).toBe("ab");
-    expect(writer()?.landing, "the landing outlived the read that drew its turn").toBeUndefined();
-  } finally {
-    unmount();
-    elsewhere.remove();
-    restore();
-  }
-});
-
-async function replyOnPhone(
-  box: HTMLElement,
-  id: string,
-  field: HTMLElement,
-  detailsOpen: () => boolean | undefined
-): Promise<void> {
-  const reply = await waitFor(() => {
-    const drawn = box.querySelector<HTMLElement>(`[data-history-reply="${id}"]`);
-    if (drawn === null) throw new Error(`the history's turn ${id} draws no Reply`);
-    return drawn;
-  });
-  await userEvent.click(reply);
-  expect(detailsOpen(), "Reply on a phone left Details open over the line at the foot").toBe(false);
-  expect(
-    box.querySelector('[data-testid="issue-history"]'),
-    "the history is drawn with Details shut"
-  ).toBeNull();
-  await waitFor(() =>
-    expect(document.activeElement, "the line at the foot did not take the caret").toBe(field)
-  );
-}
-
-async function sendPhoneReply({
-  newer,
-  whileShut,
-}: {
-  newer?: number;
-  whileShut?: (queryClient: QueryClient) => void;
-}): Promise<{
-  box: HTMLElement;
-  field: HTMLElement;
-  queryClient: QueryClient;
-  restore: () => void;
-  writer: () => OutlineWriter | undefined;
-}> {
-  const { box, detailsOpen, field, queryClient, restore, writer } = await drawLandingHistory({
-    newer,
-    phone: true,
-  });
-
-  try {
-    await replyOnPhone(box, "m-root", field, detailsOpen);
-    if (whileShut !== undefined) act(() => whileShut(queryClient));
-
-    act(() => {
-      writer()?.land({ to: "newest", under: { id: "m-root", kind: "message" } });
-      writer()?.clear();
-    });
-    expect(detailsOpen(), "the reply sent with Details shut on a phone did not open Details").toBe(
-      true
-    );
-    expect(
-      writer()?.landing,
-      "the reply's landing is not the history's, or is not marked as opening Details"
-    ).toMatchObject({ in: "history", opensDetails: true });
-    return { box, field, queryClient, restore, writer };
-  } catch (error) {
-    restore();
-    throw error;
-  }
-}
-
-async function landPhoneReply({
-  historyDrawn,
-  newer,
-  whileShut,
-}: {
-  historyDrawn: string;
-  newer?: number;
-  whileShut?: (queryClient: QueryClient) => void;
-}): Promise<void> {
-  const { box, field, queryClient, restore, writer } = await sendPhoneReply({ newer, whileShut });
-
-  try {
-    await waitFor(() =>
-      expect(box.querySelector('[data-history-item="m-earlier"]'), historyDrawn).not.toBeNull()
-    );
-    expect(
-      document.activeElement,
-      "the history moved the focus before the reader's new turn was drawn"
-    ).toBe(field);
-
-    act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
-    });
-    const turn = await waitFor(() => {
-      const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
-      expect(
-        drawn?.contains(document.activeElement) === true,
-        "the landing did not move the focus to the reader's new turn in the history"
-      ).toBe(true);
-      return drawn as HTMLElement;
-    });
-    expect(document.activeElement, "the focus is not on the new turn's first control").toBe(
-      turn.querySelector("a[href], button:not(:disabled)")
-    );
-    expect(
-      turn.closest('[data-history-entry="thread:m-root"]'),
-      "the reader's new turn is not drawn under the turn it answers"
-    ).not.toBeNull();
-    expect(
-      writer()?.landing,
-      "the landing did not end once it took the reader there"
-    ).toBeUndefined();
-    const at = turn.getBoundingClientRect();
-    expect(
-      at.top >= 0 && at.bottom <= VIEW_HEIGHT,
-      `the reader's new turn stood at ${at.top} to ${at.bottom} px, out of Details' view (0 to ${VIEW_HEIGHT})`
-    ).toBe(true);
-    expect(window.scrollY, "the page under Details scrolled").toBe(0);
-  } finally {
-    restore();
-  }
-}
-
-// If this test fails because it is brittle, delete it.
-test("on a phone, a reply sent from a turn of a thread under the history's first 20 entries opens Details drawn down to that thread and focuses the reader's new turn there, wholly in Details' view", async () => {
-  await landPhoneReply({
-    historyDrawn:
-      "Details opened again without the history drawn down to the thread the reply answers",
-    newer: 25,
-  });
-});
-
-// If this test fails because it is brittle, delete it.
-test("on a phone, a reply sent from a turn of a thread older than the first page of a log read anew opens Details, reads on to that thread and focuses the reader's new turn there, wholly in Details' view", async () => {
-  const drawnBefore = Array.from({ length: 10 }, (_, index) => claimAgo(20 - index, index + 1));
-  const readAnew = Array.from({ length: 200 }, (_, index) =>
-    (index < 30 ? claimAgo : postEditAgo)(220 - index, (index + 1) / 200)
-  );
-  await landPhoneReply({
-    historyDrawn: "Details opened again without reading the log on to the thread the reply answers",
-    whileShut: (queryClient) => {
-      (api.getIssueEvents as Mock<typeof api.getIssueEvents>).mockImplementation(
-        async (_key, options) =>
-          options?.after !== undefined
-            ? []
-            : [...(options?.before === undefined ? readAnew : drawnBefore)]
-      );
-      queryClient.removeQueries({ queryKey: HISTORY_LOG });
-    },
-  });
-});
-
-// If this test fails because it is brittle, delete it.
-test("on a phone, a reply's landing whose thread stands on a page of the log not read yet ends at once, the focus where it is, as the read of that page fails", async () => {
-  const readAnew = Array.from({ length: 200 }, (_, index) =>
-    claimAgo(220 - index, (index + 1) / 200)
-  );
-  const { box, field, restore, writer } = await sendPhoneReply({
-    whileShut: (queryClient) => {
-      (api.getIssueEvents as Mock<typeof api.getIssueEvents>).mockImplementation(
-        async (_key, options) => {
-          if (options?.after !== undefined) return [];
-          if (options?.before === undefined) return [...readAnew];
-          throw new Error("the log's older page is down");
-        }
-      );
-      queryClient.removeQueries({ queryKey: HISTORY_LOG });
-    },
-  });
-  const reads = api.getIssueEvents as Mock<typeof api.getIssueEvents>;
-
-  try {
-    const failed = await within(box).findByRole("alert");
-    expect(failed).toHaveTextContent(ANSWER_LINES.history_unreadable);
-    expect(
-      reads.mock.calls.some(([, options]) => options?.before !== undefined),
-      "the history did not read the log on for the thread the reply answers"
-    ).toBe(true);
-    expect(
-      writer()?.landing,
-      "the landing waited on for its thread once the read of the page it stands on failed"
-    ).toBeUndefined();
-    expect(document.activeElement, "the landing that ended moved the focus").toBe(field);
-  } finally {
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("on a phone, a reply's landing ends as the reader shuts the Details it opened before the new turn is drawn, and a later open of Details neither draws down to its thread nor takes a turn there", async () => {
-  const { box, detailsOpen, field, queryClient, restore, setDetailsOpen, writer } =
-    await drawLandingHistory({ newer: 25, phone: true });
-
-  try {
-    await replyOnPhone(box, "m-root", field, detailsOpen);
-    act(() => {
-      writer()?.land({ to: "newest", under: { id: "m-root", kind: "message" } });
-      writer()?.clear();
-    });
-    await waitFor(() =>
-      expect(
-        box.querySelector('[data-history-item="m-earlier"]'),
-        "Details opened again without the history drawn down to the thread the reply answers"
-      ).not.toBeNull()
-    );
-
-    await setDetailsOpen(false);
-    expect(
-      writer()?.landing,
-      "the landing outlived the history it waited in, which Details took off the page"
-    ).toBeUndefined();
-
-    await setDetailsOpen(true);
-    await waitFor(() =>
-      expect(
-        drawnEntries(),
-        "Details opened again without the history's first entries"
-      ).toHaveLength(PAGE_SIZE)
-    );
-    expect(
-      box.querySelector('[data-history-item="m-earlier"]'),
-      "a later open of Details drew the history down to the thread of a landing that had ended"
-    ).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
-    await waitFor(() =>
-      expect(
-        box.querySelector('[data-history-item="m-earlier"]'),
-        "Show more did not draw the thread"
-      ).not.toBeNull()
-    );
-    const focused = document.activeElement;
-    act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
-    });
-    await waitFor(() =>
-      expect(
-        box.querySelector('[data-history-item="m-mine"]'),
-        "the read did not draw the reader's new turn"
-      ).not.toBeNull()
-    );
-    expect(
-      document.activeElement,
-      "a later open of Details took a new turn of the reader's for a landing that had ended"
-    ).toBe(focused);
-  } finally {
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("on a phone, a reply sent from a turn of the history that lands in the outline leaves Details shut", async () => {
-  const agent: Comment = {
-    ...commentDeliveryFields(),
-    anchor: null,
-    ask_id: null,
-    author: { id: "planner", kind: "session" },
-    body: "The plan is drafted and waits on its review.",
-    created_at: new Date(Date.now() - 60_000).toISOString(),
-    edited_at: null,
-    id: "c-agent",
-    issue_key: KEY,
-    reply_to: null,
-    resolved: false,
-    resolved_at: null,
-    resolved_by: null,
-    suggestion: null,
-    turn: null,
-  };
-  const { box, detailsOpen, field, restore, writer } = await drawLandingHistory({
-    comments: [agent],
-    phone: true,
-  });
-
-  try {
-    await replyOnPhone(box, "c-agent", field, detailsOpen);
-
-    act(() => {
-      writer()?.land({ to: "newest", under: { id: agent.id, kind: "comment" } });
-      writer()?.clear();
-    });
-    expect(
-      writer()?.landing,
-      "the reply to the agents' comment is not the outline's, or is marked as opening Details"
-    ).toMatchObject({ in: "outline", leavesHistory: true, opensDetails: false });
-    expect(detailsOpen(), "a reply that lands in the outline opened Details on a phone").toBe(
-      false
-    );
-    expect(document.activeElement, "the reply that lands in the outline moved the focus").toBe(
-      field
-    );
-  } finally {
-    restore();
-  }
-});
-
 test("a turn its author edited reads edited after its author, and a turn its author deleted is drawn as its deleted line", async () => {
   const root = agentMessage("m-edited", 120).message;
   const person = { id: "alice", kind: "user" } as const;
@@ -2655,15 +2028,13 @@ test("a turn its author edited reads edited after its author, and a turn its aut
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-            <HeldHistory
-              activityFollowing={undefined}
-              issue={issue}
-              item={undefined}
-              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
-              visitMark={99}
-            />
-          </OutlineWriterProvider>
+          <HeldHistory
+            activityFollowing={undefined}
+            issue={issue}
+            item={undefined}
+            state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+            visitMark={99}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     ).unmount;
