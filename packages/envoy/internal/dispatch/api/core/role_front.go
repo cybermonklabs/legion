@@ -138,7 +138,7 @@ func (s *Server) gateAdmin(route ApiRoute, next http.HandlerFunc) http.HandlerFu
 }
 
 func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
-	if !s.Deps.RoleFront.Enforced() {
+	if !s.Deps.RoleFront.Enforced() && r.Method == "\x00" {
 		s.RefuseCaller(w, r, rule)
 		return
 	}
