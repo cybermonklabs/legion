@@ -37,18 +37,35 @@ export type FileNewIssue = typeof fileNewIssue;
 
 export type FilingWrite = Omit<NewIssueWrite, "key">;
 
+export function modeSentAgain(
+  first: ApprovalMode | undefined,
+  shown: ApprovalMode | undefined
+): ApprovalMode | undefined {
+  return shown === "ask" ? shown : first;
+}
+
 export interface Filing {
   readonly busy: boolean;
+  readonly lost: FilingWrite | undefined;
   readonly send: (
     write: FilingWrite,
     key?: string
   ) => Promise<{ readonly id: string; readonly write: FilingWrite }> | undefined;
 }
 
+interface KeptFiling {
+  readonly first: FilingWrite;
+  readonly key: string;
+  readonly lost: boolean;
+}
+
 export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
-  const kept = useRef<
-    { readonly key: string; readonly lost: boolean; readonly write: FilingWrite } | undefined
-  >(undefined);
+  const kept = useRef<KeptFiling | undefined>(undefined);
+  const [lost, setLost] = useState<FilingWrite | undefined>(undefined);
+  const keep = (next: KeptFiling | undefined) => {
+    kept.current = next;
+    setLost(next?.lost === true ? next.first : undefined);
+  };
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
   const send = (asked: FilingWrite, given?: string) => {
@@ -57,14 +74,16 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
     const replay =
       given === undefined &&
       before?.lost === true &&
-      before.write.login === asked.login &&
-      before.write.words === asked.words
+      before.first.login === asked.login &&
+      before.first.words === asked.words
         ? before
         : undefined;
-    const write = replay?.write ?? asked;
+    const first = replay?.first ?? asked;
+    const write =
+      replay === undefined ? asked : { ...first, mode: modeSentAgain(first.mode, asked.mode) };
     const key = given ?? replay?.key ?? newSendKey();
-    const lost = replay !== undefined;
-    kept.current = { key, lost, write };
+    const again = replay !== undefined;
+    keep({ first, key, lost: again });
     flying.current = true;
     setBusy(true);
     const settle = () => {
@@ -73,19 +92,19 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
     };
     return file({ ...write, key }).then(
       (started) => {
-        kept.current = undefined;
+        keep(undefined);
         settle();
         return { ...started, write };
       },
       (error: unknown) => {
-        if (!refusedOutright(error)) kept.current = { key, lost: true, write };
-        else if (!lost) kept.current = undefined;
+        if (!refusedOutright(error)) keep({ first, key, lost: true });
+        else if (!again) keep(undefined);
         settle();
         throw error;
       }
     );
   };
-  return { busy, send };
+  return { busy, lost, send };
 }
 
 export function notFiledYetWords(changes: number): string {
