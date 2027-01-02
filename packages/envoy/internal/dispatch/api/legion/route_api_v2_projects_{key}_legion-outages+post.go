@@ -3,11 +3,11 @@ package legion
 import (
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Resource:   "legion-outages", Kind: routing.KindComputation,
 		Description: "Join or end the project's Legion outage. Only its own proven daemon may call this route; a bearer that proves no session is 400 ACTOR_KIND. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has. A status write of the outage's issue that the parent-status rule refuses is 409 PARENT_STATUS_CONFLICT. " +
-			"With DISPATCH_ISSUE_CREATE_SCOPE on, a join that opens the project's outage issue needs the project in DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, since the daemon's token holds no issue-create: without it the join is 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, writes nothing and releases its key, so the same join opens the issue once the project is granted. A join to an open outage issue and an end need no grant." + issuekit.IssueCloseChecksText,
+			"With DISPATCH_ISSUE_CREATE_SCOPE on, a join that opens the project's outage issue needs the project in DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, since the daemon's token holds no issue-create: without it the join is 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, writes nothing and releases its key, so the same join opens the issue once the project is granted. A join to an open outage issue and an end need no grant." + ops.IssueCloseChecksText,
 		Recovery: core.RecoverableWrite[core.OutageRecovery]{Write: (&Server{Server: s}).postLegionOutage, Replay: (&Server{Server: s}).replayOutage, KeepsAnswer: true}.On(s),
 		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: core.LegionOutageInput{}},
 		Shape: core.RouteShape{
