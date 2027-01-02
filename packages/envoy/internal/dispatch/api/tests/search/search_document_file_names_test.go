@@ -278,7 +278,9 @@ func TestEveryKindAloneAndEveryPairOfKindsAnswersAWordAndAFileName(t *testing.T)
 					}
 				} else {
 					for _, kind := range chosen {
-						want = append(want, kind+"/"+holders[kind])
+						for _, id := range holders[kind] {
+							want = append(want, hitKind(kind)+"/"+id)
+						}
 					}
 				}
 				for _, id := range want {
@@ -287,7 +289,7 @@ func TestEveryKindAloneAndEveryPairOfKindsAnswersAWordAndAFileName(t *testing.T)
 					}
 				}
 				for _, result := range body.Results {
-					if !slices.Contains(chosen, result.Kind) {
+					if !slices.ContainsFunc(chosen, func(kind string) bool { return hitKind(kind) == result.Kind }) {
 						t.Errorf("kind=%v keywords_only=%s q=%s answers %v; want no %s", chosen, mode, q, hits, result.Kind)
 					}
 				}

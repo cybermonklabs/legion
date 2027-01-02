@@ -6,17 +6,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// CommentScopes is ScopeColumn of kind "comment" and ReplyBlockScopeColumn for every comment a
-// read lists, answered in one pass over the list rather than one walk for each comment: a from
-// item of the statement that reads the list's side tables, with one row for each distinct comment
-// of the list and the columns
+// CommentScopes is ScopeColumn of kind "comment", and of the holder of the block it quotes, for
+// every comment a read lists, answered in one pass over the list rather than one walk for each
+// comment: a from item of the statement that reads the list's side tables, with one row for each
+// distinct comment of the list and the columns
 //
 //   - id, the comment's id (uuid);
 //   - replies_to_block, the node of the block it quotes, as comments holds it (text);
 //   - body_scope, the document its body resolves against for the reader whose credential param
 //     binds, ScopeColumn's value for that comment (text, null for none);
-//   - block_scope, the document the block it quotes resolves against for that reader,
-//     ReplyBlockScopeColumn's value for that comment (text, null for none).
+//   - block_scope, the document the block it quotes resolves against for that reader, the scope of
+//     the item that holds the block (ScopeColumnByKind, text, null for none).
 //
 // The listed comments are the rows the read already holds, bound as the seven arrays
 // CommentScopeArgs makes, at the placeholders from $first: the columns of comments a comment's
@@ -51,9 +51,9 @@ import (
 // (nodeKind.authorOnly): the statement reads that once and tests the reader's predicates only where
 // it holds, so a list of comments costs no read of graph_nodes for each of them.
 //
-// A block of an ask, a message or a document version resolves as ReplyBlockScopeColumn reads it,
-// one read for each comment that quotes one (sourceByKind); a block of a comment resolves as that
-// comment's body does here.
+// A block of an ask, a message or a document version resolves where its holder does
+// (ScopeColumnByKind), one read for each comment that quotes one (sourceByKind); a block of a
+// comment resolves as that comment's body does here.
 //
 // Each step up to a parent tests it with `not in` over the listed comments, and not with `not
 // exists`: Postgres answers `not in` from a hash table, and for `not exists` the plan for lists of

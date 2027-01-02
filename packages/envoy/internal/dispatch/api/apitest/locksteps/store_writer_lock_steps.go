@@ -509,44 +509,6 @@ func (r *StoreWriterRig) CommentEditForRun() apitest.StoreWriter {
 	}
 }
 
-func (r *StoreWriterRig) MessageEditForRun() apitest.StoreWriter {
-	return apitest.StoreWriter{
-		Name: "editMessage under a run",
-		Steps: []apitest.StoreStep{
-			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
-			{
-				Name: "the message's words", Order: apitest.ProjectionStep,
-				Hold: holdTableWrites(r, "messages"), At: apitest.MessageWordsStatement,
-				Takes: []apitest.TableLock{{Table: "messages", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the message's node", Order: apitest.NodeStep,
-				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
-			},
-			r.eventAppendStep(),
-			r.tupleAppendStep(),
-		},
-		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			login := r.fresh("lockmessager")
-			message := apitest.CreateIssueMessage(t, r.Handler, r.Issue, map[string]any{"body": "A message whose words the lock steps edit."}, login)
-			run, err := api.ServerRecordGoingRequestForTest(r.Direct, ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which words of the message do the lock steps hold?")
-			if err != nil {
-				t.Fatalf("record the run the message's edit is made for: %v", err)
-			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
-			body := r.fresh("The words the message's edit holds")
-			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Type: graphstore.TypeMessage, ID: message.ID},
-				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/messages/"+message.ID,
-						map[string]any{"body": body}, login, run.ID), http.StatusOK)
-				},
-			}
-		},
-	}
-}
-
 func (r *StoreWriterRig) CommentDeleteForRun() apitest.StoreWriter {
 	return apitest.StoreWriter{
 		Name: "deleteComment under a run",
@@ -582,42 +544,6 @@ func (r *StoreWriterRig) CommentDeleteForRun() apitest.StoreWriter {
 				Made: graphstore.Node{Type: graphstore.TypeComment, ID: comment},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodDelete, "/api/v1/comments/"+comment, nil, login, run.ID), http.StatusOK)
-				},
-			}
-		},
-	}
-}
-
-func (r *StoreWriterRig) MessageDeleteForRun() apitest.StoreWriter {
-	return apitest.StoreWriter{
-		Name: "deleteMessage under a run",
-		Steps: []apitest.StoreStep{
-			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
-			{
-				Name: "the message's clear", Order: apitest.ProjectionStep,
-				Hold: holdTableWrites(r, "messages"), At: apitest.MessageClearStatement,
-				Takes: []apitest.TableLock{{Table: "messages", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the message's node", Order: apitest.NodeStep,
-				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
-			},
-			r.eventAppendStep(),
-			r.tupleAppendStep(),
-		},
-		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			login := r.fresh("lockunsender")
-			message := apitest.CreateIssueMessage(t, r.Handler, r.Issue, map[string]any{"body": "A message the lock steps delete."}, login)
-			run, err := api.ServerRecordGoingRequestForTest(r.Direct, ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which message do the lock steps delete?")
-			if err != nil {
-				t.Fatalf("record the run the message's delete is made for: %v", err)
-			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
-			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Type: graphstore.TypeMessage, ID: message.ID},
-				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, login, run.ID), http.StatusOK)
 				},
 			}
 		},
@@ -805,7 +731,7 @@ func (r *StoreWriterRig) DocumentEdit() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.Document+"/edits", map[string]any{
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.Document+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": paragraph + "."}},
 				}, "alice"), http.StatusOK)
 			}}

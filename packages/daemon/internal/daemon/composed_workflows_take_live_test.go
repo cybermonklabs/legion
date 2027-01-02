@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -307,6 +308,30 @@ func (f *composedOutside) finish(starts []composedWorkerStart, receipts []report
 	composedCapture(f.t, f.name+"-complete.json", map[string]any{
 		"case": f.name, "complete": true, "starts": starts, "reports": receipts,
 	})
+}
+
+func (f *composedOutside) architectMessages() map[string]map[string]int {
+	f.t.Helper()
+	f.notices.mu.Lock()
+	defer f.notices.mu.Unlock()
+	sent := map[string]map[string]int{}
+	for _, message := range f.notices.accepted {
+		role, ok := strings.CutPrefix(message.Topic, notify.RoleTopicPrefix)
+		if !ok || !strings.HasSuffix(role, "-"+string(claim.RoleArchitect)) {
+			continue
+		}
+		var notice struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil || notice.Kind == "" {
+			notice.Kind = "role message"
+		}
+		if sent[role] == nil {
+			sent[role] = map[string]int{}
+		}
+		sent[role][notice.Kind]++
+	}
+	return sent
 }
 
 func (f *composedOutside) publishPlan(label string, team composedTeam, issue, markdown string) string {

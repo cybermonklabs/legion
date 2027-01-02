@@ -468,6 +468,57 @@ func TestEvaluatorPatchesAGiveWayRunToItsHeadsWait(t *testing.T) {
 	}
 }
 
+// A head that waits for facts beside a pull request that waits for the queue cap has a failing
+// verdict, and the fact wait is there so that no pass writes a verdict before the facts it lacks are
+// read. Where such a head replaces a confirmed give-way, the plan writes its verdict as
+// action_required, a patch of the give-way's title and summary; the failure comes when the wait
+// ends, and the control shows that it still comes then.
+//
+// Fails where a waiting head writes its failing verdict over the give-way: the plan creates a
+// failure run before the fact is read.
+func TestAWaitingHeadBesideACapWaitReplacesAGiveWayWithNoFailure(t *testing.T) {
+	t.Parallel()
+	const fact = "the merge bot's groups"
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name  string
+		waits bool
+	}{
+		{name: "while_the_fact_is_missing", waits: true},
+		{name: "control_after_the_wait", waits: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "failure", Title: notJudgedPrefix + "#1 waits for " + fact, Summary: "#1 waits for " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}, {Number: 2, Kind: WaitsForCap}}}
+			if tc.waits {
+				v.waitsFor = []string{fact}
+			}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: unreadConclusion, title: gaveWay, summary: summarySHA("before"), confirmed: true}}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			if !tc.waits {
+				if len(creates) != 1 || len(patches) != 0 || creates[0].verdict.Conclusion != "failure" {
+					t.Fatalf("after the wait the plan creates %+v and patches %+v, want one failure run", creates, patches)
+				}
+				return
+			}
+			if len(creates) != 0 || len(patches) != 1 || waiting != 0 {
+				t.Fatalf("while %q is missing the plan creates %+v, patches %+v and counts %d waiting, want one patch of the give-way", fact, creates, patches, waiting)
+			}
+			got := patches[0].verdict
+			if got.Conclusion != unreadConclusion || got.Title != v.Title {
+				t.Fatalf("while %q is missing the plan patches the give-way to %s %q, want %s %q", fact, got.Conclusion, got.Title, unreadConclusion, v.Title)
+			}
+			patched := map[string]verdictRow{v.Head: {id: 17, conclusion: got.Conclusion, title: got.Title, summary: patches[0].summary, confirmed: true}}
+			v.waitsFor = nil
+			creates, patches, _, _, _ = planPosts([]HeadVerdict{v}, patched, nil, nil)
+			if len(creates) != 1 || len(patches) != 0 || creates[0].verdict.Conclusion != "failure" {
+				t.Fatalf("once %q is read the plan creates %+v and patches %+v over the patched run, want one failure run", fact, creates, patches)
+			}
+		})
+	}
+}
+
 // A queue stay keeps the run published at its head, except a confirmed give-way, whose read date
 // a later complete read made false: as with a legacy unread success, the plan says instead that
 // the head waits for its place in the merge queue. Both are action_required, so it patches.

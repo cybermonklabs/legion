@@ -60,11 +60,13 @@ const (
 	nextLateReply orderNext = "tried again, and then a replies"
 	nextAge       orderNext = "its time runs out"
 
-	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A message has
-	// no other copy.
-	aFollows    orderReader = "a follows the thread"
-	aHoldsRoute orderReader = "a holds the issue's role"
-	noCopies    orderReader = "a message"
+	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A post of the
+	// messages route starts a thread of its own, so it has no other copy, and neither has one that an older
+	// build wrote.
+	aFollows       orderReader = "a follows the thread"
+	aHoldsRoute    orderReader = "a holds the issue's role"
+	noCopies       orderReader = "a message"
+	carriedMessage orderReader = "a message of an older build"
 
 	copiesDuring orderCopies = "copies go during the first try"
 	copiesSecond orderCopies = "copies go during the second"
@@ -94,16 +96,11 @@ func (o order) String() string {
 	return strings.Join(append(parts, string(o.read), string(o.try), string(o.then), string(o.next)), "; ")
 }
 
-func (o order) kind() string {
-	if o.reader == noCopies {
-		return "message"
-	}
-	return "comment"
-}
-
 func (o order) replies() bool { return o.next == nextReply || o.next == nextLateReply }
 
 func (o order) turns() bool { return o.next == nextTurn || o.next == nextTurnEmpty }
+
+func (o order) hasCopies() bool { return o.reader == aFollows || o.reader == aHoldsRoute }
 
 // ends is whether the first try settles the post, so that Dispatch has nothing left to try.
 func (o order) ends() bool {
@@ -121,6 +118,7 @@ type orderPart int
 
 const (
 	ofMessages orderPart = iota
+	ofCarriedMessages
 	besideFollower
 	besideFollowerLost
 	besideRoute
@@ -143,6 +141,7 @@ var orderParts = [orderPartCount]struct {
 	tries func(lost bool) bool
 }{
 	ofMessages:         {copiesNone, noCopies, func(bool) bool { return true }},
+	ofCarriedMessages:  {copiesNone, carriedMessage, func(bool) bool { return true }},
 	besideFollower:     {copiesDuring, aFollows, answerCame},
 	besideFollowerLost: {copiesDuring, aFollows, answerWasLost},
 	besideRoute:        {copiesDuring, aHoldsRoute, answerCame},
@@ -183,6 +182,19 @@ type (
 	// halfCounts is one number for each half of each orderPart.
 	halfCounts [orderPartCount][orderHalfCount]int
 )
+
+// counted is the part whose numbers p has. A message that an older build wrote has the orders and the ends of one
+// that this build writes.
+func (p orderPart) counted() orderPart {
+	if p == ofCarriedMessages {
+		return ofMessages
+	}
+	return p
+}
+
+func (c orderCounts) of(part orderPart) int { return c[part.counted()] }
+
+func (c halfCounts) of(part orderPart, half orderHalf) int { return c[part.counted()][half] }
 
 type impossibleOrder struct {
 	why    string
@@ -240,6 +252,7 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryKept, then: thenReturned, next: nextTry},
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+	{reader: carriedMessage, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: stoppedNothing, then: thenBack, next: nextTry},
@@ -308,7 +321,7 @@ var orderLimits = []struct {
 		return handsOn && (o.try == tryVanished && wrong == "a misses the comment" ||
 			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
 	}},
-	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", halfCounts{ofMessages: {16, 8}, besideFollower: {8, 0}, besideRoute: {8, 0}, beforeFollower: {15, 0}, beforeRoute: {15, 0}, endedFollower: {15, 0}, endedRoute: {15, 0}}, func(o order, wrong string) bool {
+	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", halfCounts{ofMessages: {8, 0}, besideFollower: {8, 0}, besideRoute: {8, 0}, beforeFollower: {15, 0}, beforeRoute: {15, 0}, endedFollower: {15, 0}, endedRoute: {15, 0}}, func(o order, wrong string) bool {
 		if o.fromListener {
 			return o.turns() && o.read == readsNoMode && (strings.Contains(wrong, "and 0 comments tell of it") || wrong == "nobody has the post, and f holds the role")
 		}
@@ -390,6 +403,16 @@ func TestNoOrderLosesOrRepeatsARolesMessageWhereTheHolderIsRead(t *testing.T) {
 //nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsARolesMessageWhereNoHolderIsRead(t *testing.T) {
 	playEveryOrder(t, ofMessages, readNone)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsARolesCarriedMessageWhereTheHolderIsRead(t *testing.T) {
+	playEveryOrder(t, ofCarriedMessages, readHolder)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsARolesCarriedMessageWhereNoHolderIsRead(t *testing.T) {
+	playEveryOrder(t, ofCarriedMessages, readNone)
 }
 
 //nolint:paralleltest // see above.
@@ -537,7 +560,7 @@ func playOrders(t *testing.T, part orderPart, half orderHalf, byLookup bool) {
 	const worlds = 4
 	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
-		if want := row.orders[part]; left[index] != want {
+		if want := row.orders.of(part); left[index] != want {
 			t.Errorf("%d orders are left out, want %d: %s", left[index], want, row.why)
 		}
 	}
@@ -570,12 +593,12 @@ func playOrders(t *testing.T, part orderPart, half orderHalf, byLookup bool) {
 		}
 	})
 	for _, limit := range orderLimits {
-		if want := limit.ends[part][half]; limits[limit.name] != want {
+		if want := limit.ends.of(part, half); limits[limit.name] != want {
 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)
 		}
 	}
 	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
-	if want := ordersPlayed[part][half]; ran != want {
+	if want := ordersPlayed.of(part, half); ran != want {
 		t.Errorf("ran %d orders, want %d", ran, want)
 	}
 }

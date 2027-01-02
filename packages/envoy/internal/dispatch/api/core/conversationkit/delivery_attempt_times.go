@@ -34,30 +34,10 @@ func AppendFailedCommentAttempts(failed []FailedAttempt, attempts []model.Commen
 	return failed
 }
 
-func AppendFailedMessageAttempts(failed []FailedAttempt, attempts []model.MessageDelivery) []FailedAttempt {
-	for index := range attempts {
-		if attempt := &attempts[index]; attempt.State == model.DeliveryStateFailed {
-			failed = append(failed, FailedAttempt{
-				failedAttemptKey: failedAttemptKey{postID: attempt.MessageID, attempt: attempt.Attempt},
-				firstTriedAt:     &attempt.FirstTriedAt, stoppedAt: &attempt.StoppedAt,
-			})
-		}
-	}
-	return failed
-}
-
-func TimedMessageAttempt(ctx context.Context, q core.Queryer, attempt model.MessageDelivery) (model.MessageDelivery, error) {
-	attempts := []model.MessageDelivery{attempt}
-	err := LoadMessageAttemptTimes(ctx, q, AppendFailedMessageAttempts(nil, attempts))
+func TimedCommentAttempt(ctx context.Context, q core.Queryer, attempt model.CommentDelivery) (model.CommentDelivery, error) {
+	attempts := []model.CommentDelivery{attempt}
+	err := LoadCommentAttemptTimes(ctx, q, AppendFailedCommentAttempts(nil, attempts))
 	return attempts[0], err
-}
-
-func LoadCommentAttemptTimes(ctx context.Context, q core.Queryer, failed []FailedAttempt) error {
-	return loadFailedAttemptTimes(ctx, q, failed, `target`, model.IntentPostComment)
-}
-
-func LoadMessageAttemptTimes(ctx context.Context, q core.Queryer, failed []FailedAttempt) error {
-	return loadFailedAttemptTimes(ctx, q, failed, `''`, model.IntentPostMessage, model.IntentPostBroadcast)
 }
 
 // firstTryThatSentSQL leaves out a first try that an intent's claim wrote and no send followed. The
@@ -67,7 +47,7 @@ const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_
 
 type failedAttemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
 
-func loadFailedAttemptTimes(ctx context.Context, q core.Queryer, failed []FailedAttempt, targetSQL string, postKinds ...string) error {
+func LoadCommentAttemptTimes(ctx context.Context, q core.Queryer, failed []FailedAttempt) error {
 	if len(failed) == 0 {
 		return nil
 	}
@@ -75,7 +55,7 @@ func loadFailedAttemptTimes(ctx context.Context, q core.Queryer, failed []Failed
 	for index, attempt := range failed {
 		posts[index] = attempt.postID
 	}
-	statement, arguments := failedAttemptTimesQuery(ctx, posts, targetSQL, postKinds...)
+	statement, arguments := failedAttemptTimesQuery(ctx, posts)
 	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
 		return fmt.Errorf("read when the failed delivery attempts were tried and stopped: %w", err)
@@ -93,7 +73,7 @@ func queueCommentAttemptTimes(ctx context.Context, b *pgx.Batch, comments []mode
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
-	statement, arguments := failedAttemptTimesQuery(ctx, ids, `target`, model.IntentPostComment)
+	statement, arguments := failedAttemptTimesQuery(ctx, ids)
 	var ended map[failedAttemptKey]failedAttemptTimes
 	b.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 		var err error
@@ -111,18 +91,17 @@ func failedCommentAttempts(comments []model.Comment) []FailedAttempt {
 	return failed
 }
 
-func failedAttemptTimesSQL(targetSQL string) string {
-	return `
-		select post_id::text, ` + targetSQL + `, attempt, ` + firstTryThatSentSQL + `, settled_at
+const failedAttemptTimesSQL = `
+		select post_id::text, target, attempt, min(` + firstTryThatSentSQL + `), max(settled_at)
 		from delivery_intents
 		where post_kind = any($1::text[]) and post_id = any($2::uuid[]) and state = any($3::text[])
 		  and ($4::timestamptz is null or settled_at <= $4)
+		group by post_id, target, attempt
 	`
-}
 
-func failedAttemptTimesQuery(ctx context.Context, posts []string, targetSQL string, postKinds ...string) (string, []any) {
-	return failedAttemptTimesSQL(targetSQL),
-		[]any{postKinds, posts, []string{model.IntentFailed, model.IntentRefused}, MentionCut(ctx)}
+func failedAttemptTimesQuery(ctx context.Context, posts []string) (string, []any) {
+	return failedAttemptTimesSQL,
+		[]any{model.IntentPostKinds, posts, []string{model.IntentFailed, model.IntentRefused}, MentionCut(ctx)}
 }
 
 func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]failedAttemptTimes, error) {

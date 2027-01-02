@@ -7,12 +7,12 @@ import { createContext, type ReactNode, useContext, useRef, useState } from "rea
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
+import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
+import { KeymapProvider } from "./KeymapProvider";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { PanelTrigger } from "./PanelTrigger";

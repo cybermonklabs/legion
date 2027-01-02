@@ -233,7 +233,6 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 	}{
 		{"a person's Retry is pending", []attempt{{model.IntentPostMessage, 1, model.IntentFailed, true}, {model.IntentPostMessage, 2, model.IntentPending, true}}, 1},
 		{"the first attempt waits behind a newer one", []attempt{{model.IntentPostMessage, 1, model.IntentPending, true}, {model.IntentPostMessage, 2, model.IntentPending, false}}, 1},
-		{"a later release sends the attempt", []attempt{{model.IntentPostMessage, 1, model.IntentPending, true}, {model.IntentPostComment, 1, model.IntentPending, false}}, 1},
 		{"the first attempt was sent before this batch", []attempt{{model.IntentPostMessage, 1, model.IntentSent, true}}, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -134,7 +134,7 @@ func treeTuples(
 	ctx context.Context, q store.Queryer, who model.Actor, issue, under string, after *string, responds *respondsTo,
 	kind, id string, at time.Time,
 ) ([]graphstore.Tuple, error) {
-	key, err := TreePlaceKey(ctx, q, issue, under, after, responds, kind, id, at)
+	key, err := treePlaceKey(ctx, q, issue, under, after, responds, kind, id, at)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func treeTuples(
 	return tuples, nil
 }
 
-func TreePlaceKey(
+func treePlaceKey(
 	ctx context.Context, q store.Queryer, issue, under string, after *string, responds *respondsTo, kind, id string, at time.Time,
 ) (string, error) {
 	if after != nil || responds == nil {

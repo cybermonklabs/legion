@@ -26,7 +26,7 @@ type SessionAnswerWithTrees struct {
 	Ref            *string                           `json:"ref"`
 	Href           string                            `json:"href"`
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                              `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Such a message is listed from an attempt of its own that reached the session and from its own write's delivery to the session until that delivery's receipt, or, where a Retry in another mode replaced that attempt, a later attempt's. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                              `json:"targeted,omitempty" description:"At /api/v2, and at /api/v1 with targeted_comments=true: true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command, and on each item that its own write's delivery to the session lists until that delivery's receipt or, where a Retry of a message in another mode replaced that attempt, a later attempt's. At /api/v1 without it: true on an item of kind message, which a message frame brought to the session. Omitted on every other item."`
 }
 
 type SessionAnswerAskWithTree struct {
