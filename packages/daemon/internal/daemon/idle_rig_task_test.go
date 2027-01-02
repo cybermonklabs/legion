@@ -18,11 +18,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -112,6 +113,27 @@ func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.held[issue])
+}
+
+// waitingFor gives the open launch of the role's task that Dispatch holds for a session, which is what
+// `dispatch task start` gives the agent of that session.
+func (w *idleRigTaskWork) waitingFor(issue, role, session string) []idleRigTaskStart {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var waiting []idleRigTaskStart
+	for _, given := range w.held[issue] {
+		attempt := issue + "/" + given.attempt
+		if _, reported := w.reports[attempt]; given.key != role || given.attempt == "" || reported {
+			continue
+		}
+		for _, row := range w.launches[attempt] {
+			if row.Session == session && !row.Retired {
+				waiting = append(waiting, idleRigTaskStart{Text: given.definition.Text, Launch: shimwire.LauncherTaskLaunch{
+					TaskLaunch: claim.TaskLaunch{Issue: issue, Task: role, Attempt: given.attempt, Launch: row.Number}, BindingID: row.BindingID}})
+			}
+		}
+	}
+	return waiting
 }
 
 func (w *idleRigTaskWork) currentAttempt(issue string, role claim.Role) string {

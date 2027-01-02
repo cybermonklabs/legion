@@ -7,10 +7,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -73,12 +72,4 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			}
 		})
 	}
-}
-
-func reviewStepRunner(t *testing.T, role claim.Role, publisher notify.Roles) (*outbox, *supervisor, *store.Pool) {
-	t.Helper()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	seedRoleStep(t, pool, records, role, planwords.TypeReview)
-	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
-	return runner, sup, pool
 }

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -74,20 +73,18 @@ func TestEachReviewRoundOfOneLiveAgentReadsItsOwnCommits(t *testing.T) {
 	t.Parallel()
 	reviewer := dispatch.WorkflowTask{ID: "check", BlockID: "check", Role: "reviewer"}
 	for _, tc := range []struct {
-		name      string
-		task      dispatch.WorkflowTask
-		byCommand []claim.Role
-		sameHead  bool
+		name     string
+		task     dispatch.WorkflowTask
+		sameHead bool
 	}{
-		{name: "a reviewer by command at a new head", task: reviewer, byCommand: []claim.Role{claim.RoleReviewer}},
-		{name: "a plan's review role by command at a new head", task: ofPlan("checker", stepplan.TypeReview), byCommand: []claim.Role{claim.RoleReviewer}},
-		{name: "a reviewer outside acp_roles at a new head", task: reviewer},
-		{name: "a reviewer by command at the same head", task: reviewer, byCommand: []claim.Role{claim.RoleReviewer}, sameHead: true},
+		{name: "a reviewer at a new head", task: reviewer},
+		{name: "a plan's review role at a new head", task: ofPlan("checker", stepplan.TypeReview)},
+		{name: "a reviewer at the same head", task: reviewer, sameHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.task.Repository, tc.task.Attests = "acme/widgets", []string{"build"}
-			r := newReviewRoundsRig(t, tc.task, tc.byCommand)
+			r := newReviewRoundsRig(t, tc.task)
 
 			r.round(firstReviewAttempt, r.repo.head)
 			first := lastLaunch(t, r.rt, r.worker)
@@ -108,7 +105,7 @@ func TestEachReviewRoundOfOneLiveAgentReadsItsOwnCommits(t *testing.T) {
 			r.turnEnds()
 			r.begin(prior.Generation)
 
-			text := r.text()
+			text := r.board.texts[secondReviewAttempt].Text
 			previous := regexp.MustCompile("review-read (diff [0-9a-f]{40})`").FindStringSubmatch(text)
 			if previous == nil || previous[1] != "diff "+r.repo.head {
 				t.Fatalf("the second round's text names no comparison with the reviewed head %s:\n%s", r.repo.head, text)
@@ -142,7 +139,7 @@ func TestEachReviewRoundOfOneLiveAgentReadsItsOwnCommits(t *testing.T) {
 			if got := r.starts(); starts != 2 || got != starts {
 				t.Errorf("the two rounds started %d processes and another look %d more, want 2 and none", starts, got-starts)
 			}
-			if got := len(r.board.texts) + len(r.prompts()); got != 2 {
+			if got := len(r.board.texts); got != 2 {
 				t.Errorf("the agent was given %d texts for two rounds, want one for each", got)
 			}
 		})
@@ -151,43 +148,33 @@ func TestEachReviewRoundOfOneLiveAgentReadsItsOwnCommits(t *testing.T) {
 
 type reviewRoundsRig struct {
 	*issueRig
-	t       *testing.T
-	repo    selectedReviewRange
-	board   *reviewRoundsBoard
-	w       *workflowRuntime
-	task    dispatch.WorkflowTask
-	worker  claim.Token
-	command bool
-	agents  []*fake.Conn
-	slot    dispatch.WorkflowTaskSlot
-	turnOf  string
-	legion  string
+	t      *testing.T
+	repo   selectedReviewRange
+	board  *reviewRoundsBoard
+	w      *workflowRuntime
+	task   dispatch.WorkflowTask
+	worker claim.Token
+	slot   dispatch.WorkflowTaskSlot
+	legion string
 }
 
-func newReviewRoundsRig(t *testing.T, task dispatch.WorkflowTask, byCommand []claim.Role) *reviewRoundsRig {
+func newReviewRoundsRig(t *testing.T, task dispatch.WorkflowTask) *reviewRoundsRig {
 	t.Helper()
 	st := taskCustodyTestStore(t)
-	r := &reviewRoundsRig{issueRig: newIssueRig(t), t: t, repo: newSelectedReviewRange(t, true), task: task, command: len(byCommand) != 0, legion: buildLegion(t)}
-	programs := agentPrograms(func(role claim.Role) bool { return slices.Contains(byCommand, role) }, onClaudeCode)
+	r := &reviewRoundsRig{issueRig: newIssueRig(t), t: t, repo: newSelectedReviewRange(t, true), task: task, legion: buildLegion(t)}
 	runs, pods := newTaskwayRuns(), &launcherPods{Runtime: r.rt, registry: taskway.NewRegistry(), image: []string{newWay}}
 	runs.serve(taskway.NewAgents(), pods.registry, r.sup.post, st, time.Now, quietLogger())
-	var claude []claim.Role
-	if r.command {
-		claude = claim.RolesByCommand
-	}
-	launches, roles := r.repo.builder, planRoleSpecs(t, r.project, claude, byCommand)
-	launches.project, launches.commandPrompts, launches.agentRole, launches.backendFor = r.project, roles.commandPrompts, roles.agentRole, roles.backendFor
-	launches.planRole = roles.planRole
-	launches.runtime, launches.oldPods, launches.agentRun, launches.log = pods, &sync.Map{}, runs.ordered, quietLogger()
+	launches, roles := r.repo.builder, planRoleSpecs(t, r.project, []claim.Role{claim.RoleReviewer, "checker"})
+	launches.project, launches.backendFor, launches.planRole, launches.log = r.project, roles.backendFor, roles.planRole, quietLogger()
 	r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime, r.sup.deps.Specs = st, st, pods, launches
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.AgentRun, r.sup.deps.TaskByCommand = runs.ordered, taskByCommand(programs, pods, runs)
+	r.sup.deps.AgentRun, r.sup.deps.TaskWorkerKeyReady = runs.ordered, runs.readsIssuesOf
 	if _, err := st.OpenTreeLifecycle(t.Context(), r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	r.board = &reviewRoundsBoard{t: t, snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}, texts: map[string]report.SavedTaskText{}}
 	r.w = &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), life: t.Context(), dispatch: r.board, dispatchProject: "LEGION",
-		projectID: r.project, outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: programs, taskEnds: &taskEnds{}, log: quietLogger(),
+		projectID: r.project, outbox: &outbox{supervisor: r.sup}, agentRuns: runs, taskEnds: &taskEnds{}, log: quietLogger(),
 		now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
 	return r
 }
@@ -272,9 +259,7 @@ func (r *reviewRoundsRig) round(attempt, head string) {
 
 func (r *reviewRoundsRig) begin(running uint64) {
 	r.t.Helper()
-	conn := fake.NewConn()
-	r.agents = append(r.agents, conn)
-	r.conns.Register(r.worker, conn)
+	r.conns.Register(r.worker, fake.NewConn())
 	r.rt.ScriptPodRepository(r.worker, r.task.Repository)
 	if running != 0 {
 		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -289,59 +274,22 @@ func (r *reviewRoundsRig) begin(running uint64) {
 func (r *reviewRoundsRig) turnStarts() {
 	r.t.Helper()
 	m := r.machine()
-	begun := supervise.StreamTurnStart{Claim: r.worker, Generation: m.Claim().Generation}
-	if !r.command {
-		prompts := r.agents[len(r.agents)-1].Prompts()
-		if len(prompts) != 1 {
-			r.t.Fatalf("the first round sent %d prompts, want one", len(prompts))
-		}
-		begun.DeliveryID = prompts[0].DeliveryID
-	}
-	if err := m.Handle(r.t.Context(), begun); err != nil {
+	if err := m.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, Generation: m.Claim().Generation}); err != nil {
 		r.t.Fatal(err)
 	}
-	r.turnOf = begun.DeliveryID
 }
 
 func (r *reviewRoundsRig) turnEnds() {
 	r.t.Helper()
 	m := r.machine()
-	generation := m.Claim().Generation
-	if err := m.Handle(r.t.Context(), supervise.StreamTurnEnd{Claim: r.worker, Generation: generation}); err != nil {
+	if err := m.Handle(r.t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {
 		r.t.Fatal(err)
-	}
-	if r.turnOf != "" {
-		if err := m.Handle(r.t.Context(), supervise.StreamPromptResult{Claim: r.worker, DeliveryID: r.turnOf, AgentInvoked: true, Status: "completed"}); err != nil {
-			r.t.Fatal(err)
-		}
 	}
 	testwait.Returns(r.t, "the turn to end", m.Wait)
 }
 
 func (r *reviewRoundsRig) starts() int {
 	return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume"))
-}
-
-func (r *reviewRoundsRig) prompts() []string {
-	var typed []string
-	for _, conn := range r.agents {
-		for _, prompt := range conn.Prompts() {
-			typed = append(typed, prompt.Message)
-		}
-	}
-	return typed
-}
-
-func (r *reviewRoundsRig) text() string {
-	r.t.Helper()
-	if r.command {
-		return r.board.texts[secondReviewAttempt].Text
-	}
-	typed := r.prompts()
-	if len(typed) == 0 {
-		r.t.Fatal("the agent was given no text of its task")
-	}
-	return typed[len(typed)-1]
 }
 
 func (r *reviewRoundsRig) run(args ...string) (string, error) {

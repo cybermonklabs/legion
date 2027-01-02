@@ -35,7 +35,7 @@ func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{idleRigMidTurn: {HoldsTurn: true}}, idleRigMidTurn)
+	rig := newIdleWakeRig(t, map[string]idleRigPlan{idleRigMidTurn: {StayInTurn: true}}, idleRigMidTurn)
 	issue := rig.issue(idleRigMidTurn)
 	token := rig.token(issue)
 	role := string(issue.role)
@@ -54,11 +54,11 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		return held
 	}
 	idleRigEventually(t, "the role's task to open the turn the test holds, recorded as its claim's turn", func() bool {
-		return rig.agents.heldTurns(issue.key, role) == 1 && stored().State == supervise.StateWorking && !stored().LastTurnStart.IsZero()
+		return len(rig.agents.role(issue.key, role).Turns) == 1 && len(rig.agents.tasks(issue.key, role)) == 1 && stored().State == supervise.StateWorking && !stored().LastTurnStart.IsZero()
 	})
 	turn := stored()
 	pod := rig.kube.podUIDOf(issue.pod)
-	prompts := len(rig.agents.prompts(issue.key, role))
+	turns, tasks := len(rig.agents.role(issue.key, role).Turns), len(rig.agents.tasks(issue.key, role))
 	if pod == "" {
 		t.Fatalf("the API holds no pod %s for the claim's turn", issue.pod)
 	}
@@ -77,10 +77,10 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		case now.Generation != turn.Generation:
 			t.Fatalf("after %s the claim is at generation %d, want generation %d as the turn opened it", after,
 				now.Generation, turn.Generation)
-		case len(rig.agents.prompts(issue.key, role)) != prompts:
-			t.Fatalf("after %s the role was given %d more tasks, want none", after, len(rig.agents.prompts(issue.key, role))-prompts)
-		case rig.agents.heldTurns(issue.key, role) != 1:
-			t.Fatalf("after %s the role began %d held turns, want the one", after, rig.agents.heldTurns(issue.key, role))
+		case len(rig.agents.tasks(issue.key, role)) != tasks:
+			t.Fatalf("after %s the role was given %d more tasks, want none", after, len(rig.agents.tasks(issue.key, role))-tasks)
+		case len(rig.agents.role(issue.key, role).Turns) != turns:
+			t.Fatalf("after %s the role began %d turns, want the %d from before it", after, len(rig.agents.role(issue.key, role).Turns), turns)
 		case rig.kube.podUIDOf(issue.pod) != pod:
 			t.Fatalf("after %s the pod %s is %q, want the turn's own %s", after, issue.pod, rig.kube.podUIDOf(issue.pod), pod)
 		case rig.kube.mode(issue.pod) != "Running":
@@ -106,7 +106,7 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		sameTurn(change.what)
 	}
 
-	rig.agents.releaseTurn(issue.key, role)
+	rig.agents.setPlan(issue.key, role, idleRigPlan{})
 	idleRigEventually(t, "the claim to record the end of the turn it held", func() bool {
 		now := stored()
 		return now.LastTurnEnd.After(turn.LastTurnStart) && now.State != supervise.StateWorking

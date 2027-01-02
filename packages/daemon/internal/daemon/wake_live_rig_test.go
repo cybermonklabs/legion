@@ -321,19 +321,6 @@ func pacingShare(first, second, run int) string {
 	return pacingSecond
 }
 
-func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
-	r.t.Helper()
-	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue, released: r.booted}
-	if w.queue == pacingFirst {
-		turn.first = 1
-	} else {
-		turn.second = 1
-	}
-	turn.wantQueue = pacingShare(turn.first, turn.second, 0)
-	r.letOut(turn)
-	return turn
-}
-
 func (r *pacingLive) turnOut() *pacingTurn {
 	t := r.t
 	t.Helper()

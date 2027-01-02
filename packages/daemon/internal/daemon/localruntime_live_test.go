@@ -104,9 +104,9 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
+		runtime: func(_ context.Context, _ *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository, _ func() bool) (runtime.Runtime, error) {
-			r.conns, r.stream = listener, address
+			r.stream = address
 			return rt, nil
 		},
 		listen:     heldListen,
@@ -276,7 +276,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	_, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
+	_, err = runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -298,8 +298,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 
 	standIn := r.standsIn != nil && r.standsIn(spec.Claim)
 	argv, pairs := slices.Clone(standInCommand), []string(nil)
-	if !standIn {
-	}
 	var stateHome string
 	if r.stateHome != nil {
 		stateHome = r.stateHome(r.stateDir, spec.Claim)
@@ -408,8 +406,7 @@ func (r *localRuntime) TrackTaskScope(_ context.Context, loc runtime.Locator, ge
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.conns.Conn(loc.Claim)
-	if !ok {
+	if _, ok := r.conns.Conn(loc.Claim); !ok {
 		return fmt.Errorf("no fixture worker stream for %s", loc.Claim)
 	}
 	return nil

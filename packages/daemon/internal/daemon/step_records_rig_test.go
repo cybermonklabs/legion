@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -206,48 +205,6 @@ func (r *stepRecordsRig) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
-func (r *stepRecordsRig) holdSpawns() (release func()) {
-	let := make(chan struct{})
-	release = sync.OnceFunc(func() {
-		r.spawnHold.Store(nil)
-		close(let)
-	})
-	hold := func(ctx context.Context) error {
-		select {
-		case <-let:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	r.spawnHold.Store(&hold)
-	r.t.Cleanup(release)
-	return release
-}
-
-func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
-	let := make(chan struct{})
-	release = sync.OnceFunc(func() {
-		r.resumeHold.Store(nil)
-		close(let)
-	})
-	var calls atomic.Int32
-	hold := func(ctx context.Context) error {
-		if int(calls.Add(1)) <= refused {
-			return errors.New("the runtime refused the start of the relaunch")
-		}
-		select {
-		case <-let:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	r.resumeHold.Store(&hold)
-	r.t.Cleanup(release)
-	return release
-}
-
 type switchClock struct {
 	held atomic.Pointer[supervise.Clock]
 }
@@ -323,49 +280,6 @@ func (r *stepRecordsRig) plan() {
 	r.work(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 }
 
-func (r *stepRecordsRig) implement() {
-	r.t.Helper()
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
-}
-
-func testCompletion(head string) api.HandoffCompleteRequest {
-	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
-}
-
-func (r *stepRecordsRig) test() {
-	r.t.Helper()
-	next := phase.Reviewing
-	if r.runsTogether() {
-		next = phase.Testing
-	}
-	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), next)
-}
-
-func (r *stepRecordsRig) runsTogether() bool {
-	r.t.Helper()
-	return r.runsTogetherOf(r.key)
-}
-
-func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
-	r.t.Helper()
-	ctx := context.Background()
-	var stored, retained, joined bool
-	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null, to_regclass('retained_roles') is not null`).Scan(&stored, &retained); err != nil {
-		r.t.Fatalf("read whether the store holds the steps of a plan: %v", err)
-	}
-	roles := "plan_steps"
-	if retained {
-		roles = "retained_roles"
-	} else if !stored {
-		return false
-	}
-	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from `+roles+` s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
-		issue).Scan(&joined); err != nil {
-		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
-	}
-	return joined
-}
-
 func (r *stepRecordsRig) retro() {
 	r.t.Helper()
 	rating := stepRecordsRating
@@ -398,33 +312,6 @@ func (r *stepRecordsRig) lastStepInto() phase.Phase {
 		return phase.Retro
 	}
 	return phase.Merging
-}
-
-func (r *stepRecordsRig) walkTodaysLine() {
-	r.t.Helper()
-	keepTodaysLine(r.t, r.st, r.key)
-	r.onTodaysLine(true)
-}
-
-func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
-	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
-		tag, err := st.Pool().Exec(context.Background(), `update run_retros set retro_beside_merge = false
-			where issue = $1 and generation = (select generation from issues where key = $1)`, issue)
-		if err != nil {
-			t.Fatalf("mark the run of %s as one of the release before: %v", issue, err)
-		}
-		return tag.RowsAffected() == 1
-	})
-}
-
-func (r *stepRecordsRig) onTodaysLine(before bool) {
-	r.retroBefore = before
-	for place := range r.issues {
-		if r.issues[place].key == r.key {
-			r.issues[place].retroBefore = before
-		}
-	}
 }
 
 func (r *stepRecordsRig) work(role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
@@ -479,11 +366,6 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 		return into != "" && into != phase.Accepting
 	}))
 	return into
-}
-
-func (r *stepRecordsRig) waitPhase(want phase.Phase) {
-	r.t.Helper()
-	r.waitPhaseOf(r.key, want)
 }
 
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
@@ -664,101 +546,6 @@ func personGet(client *http.Client, base, user, path string) ([]byte, error) {
 		return nil, fmt.Errorf("GET %s = %d %s", path, response.StatusCode, bytes.TrimSpace(answer))
 	}
 	return answer, nil
-}
-
-func (r *stepRecordsRig) waitSteps(what string, hold func(stepRecordsRead) error) {
-	r.t.Helper()
-	r.waitStepsOf(r.key, what, hold)
-}
-
-func (r *stepRecordsRig) waitStepsOf(issue, what string, hold func(stepRecordsRead) error) {
-	r.t.Helper()
-	waitRead(r, what, "Dispatch", time.Second, func() (stepRecordsRead, error) { return r.readStepsOf(issue) }, hold)
-}
-
-func waitRead[T any](r *stepRecordsRig, what, where string, interval time.Duration, read func() (T, error), hold func(T) error) {
-	r.t.Helper()
-	var last error
-	if !testwait.Holds(stepRecordsWait, interval, func() bool {
-		got, err := read()
-		if err != nil {
-			last = err
-			return false
-		}
-		last = hold(got)
-		return last == nil
-	}) {
-		r.t.Fatalf("%s never reached %s: %v", what, where, last)
-	}
-}
-
-func (r *stepRecordsRig) deleteNode(id string) {
-	t := r.t
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, r.dispatch.database)
-	if err != nil {
-		t.Fatalf("connect to Dispatch's database: %v", err)
-	}
-	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, "delete from workflow_tuples where from_id = $1 or to_id = $1", id)
-	if err != nil || tag.RowsAffected() == 0 {
-		t.Fatalf("delete the tuples of %s: %d rows, %v", id, tag.RowsAffected(), err)
-	}
-	if tag, err = conn.Exec(ctx, "delete from workflow_nodes where id = $1", id); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the node %s: %d rows, %v", id, tag.RowsAffected(), err)
-	}
-}
-
-func (r *stepRecordsRig) unfinishedRows(kind record.OutboxKind) int {
-	r.t.Helper()
-	var count int
-	if err := r.st.Pool().QueryRow(context.Background(),
-		"select count(*) from outbox where issue = $1 and kind = $2", r.key, string(kind)).Scan(&count); err != nil {
-		r.t.Fatalf("count the issue's %s rows in the outbox: %v", kind, err)
-	}
-	return count
-}
-
-const (
-	usedReadMessage  = "workflow: a step used a read of its agent's calls"
-	emptyReadMessage = "workflow: a read of an agent's calls gave no totals"
-)
-
-type usedRead struct {
-	Step        string    `json:"step"`
-	Issue       string    `json:"issue"`
-	Task        string    `json:"task"`
-	Kind        string    `json:"kind"`
-	Place       int       `json:"place"`
-	StartedAt   string    `json:"startedAt"`
-	Side        string    `json:"side"`
-	Claim       string    `json:"claim"`
-	Generation  uint64    `json:"generation"`
-	Read        uint64    `json:"read"`
-	Final       bool      `json:"final"`
-	SetModel    string    `json:"setModel"`
-	OutsideForm uint64    `json:"outsideForm"`
-	Overflowed  bool      `json:"overflowed"`
-	ReadAt      time.Time `json:"readAt"`
-	EndedBy     string    `json:"endedBy"`
-}
-
-type emptyRead struct {
-	Claim      string        `json:"claim"`
-	Generation uint64        `json:"generation"`
-	Reason     string        `json:"reason"`
-	Waited     time.Duration `json:"waited"`
-}
-
-func (r *stepRecordsRig) usedReads() []usedRead {
-	r.t.Helper()
-	return logLines[usedRead](r, usedReadMessage)
-}
-
-func (r *stepRecordsRig) emptyReads() []emptyRead {
-	r.t.Helper()
-	return logLines[emptyRead](r, emptyReadMessage)
 }
 
 func logLines[T any](r *stepRecordsRig, msg string) []T {
@@ -999,38 +786,6 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return &stepRecordsGitHub{t: t, url: newDoneByChecksGitHub(t).url}
 }
 
-func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.repository = repository
-}
-
-func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.repository
-}
-
-func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
-	g.t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pulls := g.repository.PullRequests()
-	at := slices.IndexFunc(pulls, func(pull githubtest.PullRequest) bool {
-		_, merged := g.servedMerges[pull.Number]
-		return pull.Head == branch && pull.State == "open" && !merged
-	})
-	if at < 0 {
-		g.t.Fatalf("GitHub merged the pull request of %s, but the served repository holds no open pull request from it", branch)
-	}
-	head := g.repository.Head(g.t, branch)
-	if g.servedMerges == nil {
-		g.servedMerges = map[int]string{}
-	}
-	g.servedMerges[pulls[at].Number] = "merge-" + head
-	return pulls[at].Number, head
-}
-
 func (g *stepRecordsGitHub) open(branch string, number int) {
 	g.openAt(branch, number, stepRecordsPullUpdated)
 }
@@ -1039,43 +794,6 @@ func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
-}
-
-func (g *stepRecordsGitHub) openIn(repo, branch string, number int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, repo: repo, updated: stepRecordsPullUpdated})
-}
-
-func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
-}
-
-func (g *stepRecordsGitHub) mergedBefore(branch string, number int, base, head, mergeSHA string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, merged: true, base: base, updated: stepRecordsPullUpdated,
-		head: head, mergeSHA: mergeSHA})
-}
-
-func (g *stepRecordsGitHub) closedUnmerged(number int) {
-	g.t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull := g.find(number)
-	if pull == nil {
-		g.t.Fatalf("GitHub closed pull request #%d, which the walk never opened", number)
-	}
-	pull.closed = true
-}
-
-func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull := g.find(number)
-	return pull != nil && (pull.repo == repo || pull.repo == "" && repo == liveRepo)
 }
 
 func (g *stepRecordsGitHub) opened(number int) bool {
@@ -1118,18 +836,6 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	answers := []string{}
-	for _, pull := range g.pulls {
-		if pull.repo == "" && !pull.closed && (!openOnly || !pull.merged) {
-			answers = append(answers, pull.answer())
-		}
-	}
-	return answers
-}
-
 func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1159,35 +865,4 @@ func (p stepRecordsPull) answer() string {
 	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
 		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
-}
-
-const closeRefusedLine = "outbox close request refused by Dispatch; its architect is told"
-
-// closeAsAPerson waits for the daemon's request of Dispatch's verified close of the issue, then,
-// where Dispatch did not close it, closes it as a person and relays the close to the daemon.
-func (r *stepRecordsRig) closeAsAPerson(issue string) {
-	t := r.t
-	t.Helper()
-	var shown struct {
-		Status string `json:"status"`
-	}
-	asked := false
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon's request of Dispatch's verified close of "+issue, func() bool {
-		for _, msg := range []string{closeRefusedLine, closeAnsweredLine} {
-			for _, line := range loggedMessages(t, r.logs.String(), msg) {
-				if line["issue"] == issue {
-					asked = true
-				}
-			}
-		}
-		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
-	})
-	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
-		t.Fatalf("read %s from Dispatch: %v", issue, err)
-	}
-	if shown.Status != record.DoneStatus {
-		var moved createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
-		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
-	}
 }

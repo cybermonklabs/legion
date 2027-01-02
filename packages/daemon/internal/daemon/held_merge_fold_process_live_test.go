@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"os/exec"
 	"reflect"
-	"runtime/debug"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -28,14 +27,6 @@ type heldMergeFoldProcessRuntime struct {
 	*composedWorkerRuntime
 	built      *built
 	beforeStop func(context.Context, runtime.Locator)
-}
-
-func (r *heldMergeCloseLive) newFoldProcessRuntime() *heldMergeFoldProcessRuntime {
-	t := r.t
-	return &heldMergeFoldProcessRuntime{
-		composedWorkerRuntime: newComposedWorkerRuntime(r.rt), built: r.built,
-		beforeStop: func(ctx context.Context, loc runtime.Locator) { r.checkFoldStop(ctx, t, loc) },
-	}
 }
 
 func (r *heldMergeFoldProcessRuntime) tune(o *overrides) {
@@ -117,72 +108,6 @@ type heldMergeFoldWorker struct {
 	ended     time.Time
 }
 
-func (r *heldMergeCloseLive) bindFoldWorker(rt *heldMergeFoldProcessRuntime, child *heldMergeChild, generation uint64) *heldMergeFoldWorker {
-	t := r.t
-	t.Helper()
-	ctx := t.Context()
-	r.requireOpenFoldGrant(child)
-	r.board.mu.Lock()
-	slot := child.fold.slot
-	r.board.mu.Unlock()
-	role := claim.Role(slot.Role)
-	agent := taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{TaskKey: slot.Key})
-	token, err := claim.AgentToken(r.project, child.key, claim.Agent(agent))
-	if err != nil || generation == 0 {
-		t.Fatalf("identify the initial worker for %s at generation %d: %v", child.key, generation, err)
-	}
-	if c, found, err := r.st.ClaimOfProject(ctx, r.project, token); err != nil || found {
-		t.Fatalf("seed a new worker for %s: existing claim %s, found %t, error %v", child.key, c.Token, found, err)
-	}
-	if rows, err := r.st.TaskLaunches(ctx, child.key, slot.Key); err != nil || len(rows) != 0 {
-		t.Fatalf("seed the first launch of %s/%s: found %d existing launches, error %v", child.key, slot.Key, len(rows), err)
-	}
-	spec := runtime.SpawnSpec{Claim: token, Project: r.project, Tree: r.key, Issue: child.key, Role: role, Generation: generation}
-	loc, err := rt.Spawn(ctx, spec)
-	if err != nil {
-		t.Fatalf("start the runtime launch for %s: %v", token, err)
-	}
-	if err := loc.Validate(); err != nil || loc.Claim != token {
-		t.Fatalf("runtime locator for %s = %+v, error %v", token, loc, err)
-	}
-	process, ticks := startFoldSubprocess(t, rt, spec)
-	session := "fold-worker-" + uuid.NewString()
-	if err := r.st.AdmitTaskClaim(ctx, supervise.Claim{
-		Token: token, Project: r.project, Tree: r.key, Issue: child.key, Role: role,
-		Generation: generation, State: supervise.StateReady, Locator: &loc, Session: session,
-		SessionFile: "/sessions/" + session + ".jsonl",
-	}); err != nil {
-		t.Fatalf("seed %s's initial live claim: %v", token, err)
-	}
-	id := claim.TaskLaunch{Issue: child.key, Task: slot.Key, Attempt: slot.Attempt, Launch: 1}
-	reserved, err := r.st.ReserveTaskLaunch(ctx, id, slot.TeamRun, token)
-	if err != nil || reserved.BindingID == "" {
-		t.Fatalf("reserve %s/%s attempt %s launch %d: binding %q, error %v",
-			id.Issue, id.Task, id.Attempt, id.Launch, reserved.BindingID, err)
-	}
-	if err := r.st.BindTaskProcess(ctx, reserved, generation); err != nil {
-		t.Fatalf("bind %s's launch to generation %d: %v", token, generation, err)
-	}
-	if err := r.st.RecordTaskSession(ctx, reserved, session); err != nil {
-		t.Fatalf("bind %s's launch to its session: %v", token, err)
-	}
-	launch, err := r.st.ReadTaskLaunch(ctx, id, slot.TeamRun)
-	if err != nil || launch.TaskLaunch != id || launch.TaskLaunchProof != reserved.TaskLaunchProof || launch.Claim != token ||
-		launch.Session != session || launch.ProcessGeneration != generation || !reflect.DeepEqual(launch.ProcessLocator, &loc) || launch.EndedAt != nil {
-		t.Fatalf("read back the initial binding for %s at generation %d and locator %+v: %+v, error %v", token, generation, loc, launch, err)
-	}
-	worker := &heldMergeFoldWorker{child: child, runtime: rt, launch: launch, process: process, ticks: ticks,
-		confirmed: dispatch.WorkflowLaunch{Number: id.Launch, Session: session, Agent: agent,
-			Placement: &report.Placement{Workspace: "issue", PlaceKey: child.key, Repository: liveRepo}}}
-	r.board.mu.Lock()
-	child.fold.worker = worker
-	r.board.mu.Unlock()
-	r.requireFoldWorkerLive(worker)
-	r.note("read back %s task %s attempt %s launch %d binding %s on pid %d, generation %d, incarnation %s",
-		id.Issue, id.Task, id.Attempt, id.Launch, launch.BindingID, process.command.Process.Pid, generation, loc.Incarnation)
-	return worker
-}
-
 func startFoldSubprocess(t *testing.T, rt *heldMergeFoldProcessRuntime, spec runtime.SpawnSpec) (*composedChild, uint64) {
 	t.Helper()
 	process, err := rt.startWorker(t.Context(), spec, exec.Command("/bin/sleep", "86400"))
@@ -219,47 +144,6 @@ func (w *heldMergeFoldWorker) running() error {
 	return nil
 }
 
-func (r *heldMergeCloseLive) checkFoldStop(ctx context.Context, t *testing.T, loc runtime.Locator) {
-	r.board.mu.Lock()
-	var worker *heldMergeFoldWorker
-	var closed bool
-	for _, child := range []*heldMergeChild{r.missedFold, r.folded} {
-		if w := child.fold.worker; w != nil && composedProcessOf(*w.launch.ProcessLocator) == composedProcessOf(loc) {
-			worker, closed = w, child.fold.slot.ClosedAt != nil
-			break
-		}
-	}
-	r.board.mu.Unlock()
-	if worker == nil {
-		return
-	}
-	select {
-	case <-worker.process.done:
-		return
-	default:
-	}
-	var custodyEnd, executionEnd *time.Time
-	launch := worker.launch
-	err := r.st.Pool().QueryRow(ctx, `select ended_at, execution_ended_at from task_agent_launches
-		where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 and binding_id = $5::uuid and team_run = $6::uuid`,
-		launch.Issue, launch.Task, launch.Attempt, launch.Launch, launch.BindingID, launch.TeamRun).Scan(&custodyEnd, &executionEnd)
-	if !closed || custodyEnd != nil || executionEnd != nil || err != nil {
-		t.Errorf("before stopping pid %d for %s: Dispatch custody closed = %t, durable custody end = %v, execution end = %v, read error = %v\n%s",
-			worker.process.command.Process.Pid, launch.Issue, closed, custodyEnd, executionEnd, err, debug.Stack())
-	}
-}
-
-func (r *heldMergeCloseLive) readFoldWorker(w *heldMergeFoldWorker) (store.SavedTaskLaunch, *time.Time) {
-	r.t.Helper()
-	ctx, want := r.t.Context(), w.launch
-	got, err := r.st.ReadTaskLaunch(ctx, want.TaskLaunch, want.TeamRun)
-	if err != nil || got.TaskLaunch != want.TaskLaunch || got.TaskLaunchProof != want.TaskLaunchProof || got.Claim != want.Claim ||
-		got.Session != want.Session || got.ProcessGeneration != want.ProcessGeneration || !reflect.DeepEqual(got.ProcessLocator, want.ProcessLocator) {
-		r.fails("fold-worker-binding", "read %+v, error %v, want original task/process binding %+v", got, err, want)
-	}
-	return got, readFoldExecutionEnd(r.t, r.st, got)
-}
-
 func readFoldExecutionEnd(t *testing.T, st *store.Store, launch store.SavedTaskLaunch) *time.Time {
 	t.Helper()
 	var executionEnded *time.Time
@@ -269,78 +153,6 @@ func readFoldExecutionEnd(t *testing.T, st *store.Store, launch store.SavedTaskL
 		t.Fatalf("read the execution end for %s attempt %s launch %d: %v", launch.Issue, launch.Attempt, launch.Launch, err)
 	}
 	return executionEnded
-}
-
-func (r *heldMergeCloseLive) requireFoldWorkerLive(w *heldMergeFoldWorker) {
-	r.t.Helper()
-	if err := w.running(); err != nil {
-		r.fails("fold-worker-alive", "%s generation %d: %v", w.launch.Claim, w.launch.ProcessGeneration, err)
-	}
-	got, executionEnded := r.readFoldWorker(w)
-	if got.EndedAt != nil || executionEnded != nil {
-		r.fails("fold-worker-no-end-credit", "the live worker of %s attempt %s launch %d has custody end %v and execution end %v",
-			got.Issue, got.Attempt, got.Launch, got.EndedAt, executionEnded)
-	}
-	ctx := r.t.Context()
-	c, found, err := r.st.ClaimOfProject(ctx, r.project, got.Claim)
-	if err != nil || !found || c.Generation != got.ProcessGeneration || c.Session != got.Session ||
-		!reflect.DeepEqual(c.Locator, got.ProcessLocator) || !c.ProcessEndedAt().IsZero() {
-		r.fails("fold-worker-live-claim", "claim %s: found %t, state %s, session %q, generation %d, locator %+v, end %s, error %v",
-			got.Claim, found, c.State, c.Session, c.Generation, c.Locator, c.ProcessEndedAt(), err)
-	}
-	seen, err := w.runtime.Probe(ctx, *got.ProcessLocator)
-	if err != nil || seen.Kind != runtime.Alive {
-		r.fails("fold-worker-probe-alive", "probe %s generation %d: %+v, error %v", got.Claim, got.ProcessGeneration, seen, err)
-	}
-}
-
-func (r *heldMergeCloseLive) requireFoldWorkerReleased(w *heldMergeFoldWorker) {
-	r.t.Helper()
-	r.requireClosedFoldGrant(w.child)
-	r.board.mu.Lock()
-	closed := *w.child.fold.slot.ClosedAt
-	r.board.mu.Unlock()
-	var got store.SavedTaskLaunch
-	var executionEnded *time.Time
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
-		got, executionEnded = r.readFoldWorker(w)
-		return got.EndedAt != nil && executionEnded != nil
-	}) {
-		r.fails("fold-worker-durable-end", "%s attempt %s launch %d has custody end %v and execution end %v after the grant closed",
-			got.Issue, got.Attempt, got.Launch, got.EndedAt, executionEnded)
-	}
-	select {
-	case <-w.process.done:
-		if w.process.command.ProcessState == nil || !w.process.killed.Load() {
-			r.fails("fold-worker-reaped", "the runtime did not signal and reap pid %d: %v", w.process.command.Process.Pid, w.process.waitErr)
-		}
-	default:
-		r.fails("fold-worker-reaped", "the launch end was credited while pid %d was still running", w.process.command.Process.Pid)
-	}
-	seen, err := w.runtime.Probe(r.t.Context(), *got.ProcessLocator)
-	if err != nil || seen.Kind != runtime.Gone {
-		r.fails("fold-worker-probe-gone", "probe %s generation %d: %+v, error %v", got.Claim, got.ProcessGeneration, seen, err)
-	}
-	if closed = closed.Truncate(time.Microsecond); got.EndedAt.Before(closed) || executionEnded.Before(closed) ||
-		!w.ended.IsZero() && !w.ended.Equal(*got.EndedAt) {
-		r.fails("fold-worker-end-after-close", "grant closed %s, custody ended %s, execution ended %s, custody end on the first read %s",
-			closed, got.EndedAt, executionEnded, w.ended)
-	}
-	w.ended = *got.EndedAt
-	r.note("read back: %s attempt %s launch %d ended after custody closed, and pid %d was reaped",
-		got.Issue, got.Attempt, got.Launch, w.process.command.Process.Pid)
-}
-
-func (r *heldMergeCloseLive) requireFoldSiblingLive(old, sibling *heldMergeFoldWorker) {
-	r.t.Helper()
-	if old.launch.Issue == sibling.launch.Issue || old.launch.Claim == sibling.launch.Claim || old.launch.TeamRun == sibling.launch.TeamRun ||
-		old.launch.Attempt == sibling.launch.Attempt || old.launch.BindingID == sibling.launch.BindingID ||
-		old.launch.ProcessGeneration == sibling.launch.ProcessGeneration || old.launch.ProcessLocator.Incarnation == sibling.launch.ProcessLocator.Incarnation ||
-		old.process.command.Process.Pid == sibling.process.command.Process.Pid {
-		r.fails("fold-sibling-distinct", "folded launch %+v and sibling launch %+v do not identify independent workers", old.launch, sibling.launch)
-	}
-	r.requireOpenFoldGrant(sibling.child)
-	r.requireFoldWorkerLive(sibling)
 }
 
 func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
@@ -416,9 +228,8 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 		session := "fold-release-" + slot.Key
 		r.conns.Register(bound.Claim, fake.NewConn())
 		for _, event := range []supervise.Event{
-			supervise.RequestRegister{Claim: bound.Claim, Generation: spec.Generation, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl"},
-			supervise.RequestReady{Claim: bound.Claim, Generation: spec.Generation, Session: session},
+			supervise.RequestRegister{Claim: bound.Claim, Generation: spec.Generation, Session: session, Launcher: true},
+			supervise.RequestReady{Claim: bound.Claim, Generation: spec.Generation, Session: session, Launcher: true},
 		} {
 			if err := m.Handle(ctx, event); err != nil {
 				t.Fatalf("handle %T for %s: %v", event, slot.Key, err)
@@ -445,19 +256,8 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("load the machine of %s: found %t, error %v", old.launch.Claim, found, err)
 	}
-	conn, registered := r.conns.Conn(old.launch.Claim)
-	oldConn, isFake := conn.(*fake.Conn)
-	if !registered || !isFake {
-		t.Fatalf("the old worker's connection is %T (registered %t), want the fake connection the test registered", conn, registered)
-	}
-	var send string
-	for _, p := range oldConn.Prompts() {
-	}
-	if send == "" {
-		t.Fatalf("the old worker's connection carried no prompt of the delivery: %+v", oldConn.Prompts())
-	}
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: old.launch.Claim},
+		supervise.StreamTurnStart{Claim: old.launch.Claim, Generation: old.launch.ProcessGeneration},
 		supervise.StreamTurnEnd{Claim: old.launch.Claim},
 	} {
 		if err := oldMachine.Handle(ctx, ev); err != nil {

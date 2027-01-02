@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -43,9 +42,6 @@ const (
 	doneByChecksOutboxSweep       = time.Second
 )
 
-const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCheck +
-	` surface="cli" when="after_merge" run="go test ./internal/widgets/"}` + "\nThe widgets report their merge once it reaches main.\n:::\n"
-
 type doneByChecksIssueSpec struct {
 	title        string
 	verification string
@@ -62,22 +58,6 @@ type doneByChecksRig struct {
 	standIn                *doneByChecksGitHub
 	controllerSession      string
 	readAfterDispatchMerge bool
-}
-
-func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
-	t := r.t
-	t.Helper()
-	r.standIn.merge(issue.number, issue.mergedAs)
-	pull, _ := r.standIn.pullRequest(issue.number)
-	row := stepRecordsPullRequest(r.key, issue.number)
-	row.HeadSHA, row.State, row.MergeSHA, row.Base, row.MergedAt = issue.head, record.PullRequestMerged, issue.mergedAs, issue.mergedBase, pull.mergedAt.UTC()
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, row)
-	}); err != nil {
-		t.Fatalf("record the merged pull request #%d of %s: %v", issue.number, r.key, err)
-	}
-	t.Logf("GitHub merged pull request #%d of %s as %s before the boot; the store holds its row merged at head %s, base %q, merged_at %s, and no merge snapshot",
-		issue.number, r.key, issue.mergedAs, issue.head, issue.mergedBase, row.MergedAt.Format(time.RFC3339Nano))
 }
 
 func (r *doneByChecksRig) registerController() {
@@ -110,19 +90,6 @@ func (r *doneByChecksRig) registerController() {
 type madeIssue struct {
 	createdIssue
 	spec string
-}
-
-func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
-	r.t.Helper()
-	created, spec := r.approvedIssue(issue.title)
-	r.documents(created.Key, issue)
-	status := "in_progress"
-	if issue.reviewing {
-		status = "needs_review"
-	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
-	return madeIssue{createdIssue: created, spec: spec}
 }
 
 func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
@@ -176,74 +143,10 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	writePrompt(t, r.cfg, reviewer)
 }
 
-func (r *doneByChecksRig) stepOf(issue string, role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
-	t := r.t
-	t.Helper()
-	c := r.workerOf(issue, role)
-	r.finishOf(issue, c, word, req, next)
-	t.Logf("the walk of %s: %s done; the daemon's state route shows it in %s", issue, role, r.d.state().Issues[issue].Phase)
-}
-
 func (r *doneByChecksRig) walk(step string, run func()) {
 	r.t.Helper()
 	run()
 	r.t.Logf("the walk: %s done; the daemon's state route shows %s in %s", step, r.key, r.d.state().Issues[r.key].Phase)
-}
-
-func (r *doneByChecksRig) walkToReview(head string) {
-	r.t.Helper()
-	r.walkPlanning()
-	r.walkImplementing(head)
-	r.walkTesting(head)
-}
-
-func (r *doneByChecksRig) walkPlanning() {
-	r.t.Helper()
-	r.walk("planning", func() {
-		r.stepOn(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	})
-}
-
-func (r *doneByChecksRig) walkImplementing(head string) {
-	r.t.Helper()
-	r.walk("implementing at "+head, func() {
-		r.stepOn(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: head}, phase.Testing)
-	})
-}
-
-func (r *doneByChecksRig) walkTesting(head string) {
-	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion(head), r.testedInto(r.key)) })
-}
-
-func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
-	r.t.Helper()
-	if r.runsTogetherOf(issue) {
-		return phase.Testing
-	}
-	return phase.Reviewing
-}
-
-func (r *doneByChecksRig) walkSignOff() {
-	r.t.Helper()
-	r.walk("the architect's sign-off", r.accept)
-}
-
-func (r *doneByChecksRig) walkRetro(head string) {
-	r.t.Helper()
-	r.walk("the retro at "+head, func() { r.stepOn(claim.RoleImplementer, "", r.retroAt(head), phase.Merging) })
-}
-
-func (r *doneByChecksRig) stepOn(role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
-	r.t.Helper()
-	c := r.worker(role)
-	r.finish(c, word, req, next)
-}
-
-func (r *doneByChecksRig) retroAt(head string) api.HandoffCompleteRequest {
-	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
-	req.Commit = head
-	return req
 }
 
 func (r *doneByChecksRig) relaunched(c *stepClaimant) {
@@ -252,25 +155,6 @@ func (r *doneByChecksRig) relaunched(c *stepClaimant) {
 	launch := lastLaunch(t, r.rt, c.token)
 	c.attach(launch)
 	t.Logf("the daemon launched %s again (%q resumed); its pane comes up in session %s", c.token, launch.ResumeSessionFile, c.session)
-}
-
-func (r *doneByChecksRig) awaitDispatchMerge(number int, commit string) {
-	t := r.t
-	t.Helper()
-	conn, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatalf("connect to Dispatch's database: %v", err)
-	}
-	defer conn.Close(context.Background())
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("Dispatch to record the merge of #%d as %s", number, commit), func() bool {
-		var recorded bool
-		if err := conn.QueryRow(t.Context(), `select exists (
-			select 1 from pull_request_heads where repo = $1 and number = $2 and state = 'merged' and merge_commit_sha = $3
-		)`, liveRepo, number, commit).Scan(&recorded); err != nil {
-			t.Fatalf("read Dispatch's merge of #%d: %v", number, err)
-		}
-		return recorded
-	})
 }
 
 func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
@@ -322,457 +206,9 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	return recorded.Result.ID
 }
 
-type doneByChecksAnswer struct {
-	PassStands struct {
-		Answer   string                       `json:"answer"`
-		Reason   string                       `json:"reason"`
-		Results  []string                     `json:"results"`
-		Commit   string                       `json:"commit"`
-		Subjects []dispatch.PassStandsSubject `json:"subjects"`
-	} `json:"pass_stands"`
-	ComparedWith []struct {
-		Kind        string `json:"kind"`
-		Repo        string `json:"repo"`
-		Branch      string `json:"branch"`
-		MergeCommit string `json:"merge_commit"`
-	} `json:"compared_with"`
-	raw struct {
-		PassStands      json.RawMessage `json:"pass_stands"`
-		ComparedWith    json.RawMessage `json:"compared_with"`
-		ComparedNothing string          `json:"compared_nothing"`
-	}
-}
-
-func (a doneByChecksAnswer) String() string {
-	shown := fmt.Sprintf("pass_stands %s compared_with %s", a.raw.PassStands, a.raw.ComparedWith)
-	if a.raw.ComparedNothing != "" {
-		shown += " compared_nothing " + a.raw.ComparedNothing
-	}
-	return shown
-}
-
-func (r *doneByChecksRig) answerOf(check string) (doneByChecksAnswer, error) {
-	var read struct {
-		Checks []json.RawMessage `json:"checks"`
-	}
-	if err := r.personRead("/api/v1/issues/"+r.key+"/results", &read); err != nil {
-		return doneByChecksAnswer{}, err
-	}
-	for _, raw := range read.Checks {
-		var block struct {
-			BlockID string `json:"block_id"`
-		}
-		if err := json.Unmarshal(raw, &block); err != nil {
-			return doneByChecksAnswer{}, err
-		}
-		if block.BlockID != check {
-			continue
-		}
-		var answer doneByChecksAnswer
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return doneByChecksAnswer{}, err
-		}
-		if err := json.Unmarshal(raw, &answer.raw); err != nil {
-			return doneByChecksAnswer{}, err
-		}
-		return answer, nil
-	}
-	return doneByChecksAnswer{}, fmt.Errorf("the results of %s hold no check %s", r.key, check)
-}
-
-func (r *doneByChecksRig) awaitAnswer(what string, hold func(doneByChecksAnswer) error) {
-	r.t.Helper()
-	r.awaitAnswerOf(doneByChecksCheck, what, hold)
-}
-
-func (r *doneByChecksRig) awaitAnswerOf(check, what string, hold func(doneByChecksAnswer) error) {
-	r.t.Helper()
-	var last doneByChecksAnswer
-	var why error
-	held := testwait.Holds(stepRecordsWait, time.Second, func() bool {
-		answer, err := r.answerOf(check)
-		if err != nil {
-			why = err
-			return false
-		}
-		last, why = answer, hold(answer)
-		return why == nil
-	})
-	r.t.Logf("Dispatch's answer for %s after %s: %s", check, what, last)
-	if !held {
-		r.t.Errorf("Dispatch's answer for %s after %s does not hold within %s: %v", check, what, stepRecordsWait, why)
-	}
-}
-
-func (r *doneByChecksRig) awaitAttribution() {
-	t := r.t
-	t.Helper()
-	type attribution struct {
-		Seq     int    `json:"seq"`
-		Type    string `json:"type"`
-		Payload struct {
-			Repo   string  `json:"repo"`
-			Number int     `json:"number"`
-			From   *string `json:"from"`
-			To     *string `json:"to"`
-			Source string  `json:"source"`
-		} `json:"payload"`
-	}
-	var found attribution
-	var why error
-	held := testwait.Holds(stepRecordsWait, time.Second, func() bool {
-		const page = 200
-		for after := 0; ; {
-			var events []attribution
-			if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", r.key, after, page), &events); err != nil {
-				why = err
-				return false
-			}
-			for _, event := range events {
-				after = event.Seq
-				if event.Type == "issue.pull_request_attribution_changed" && event.Payload.Repo == liveRepo &&
-					event.Payload.Number == r.number && event.Payload.To != nil && *event.Payload.To == r.key {
-					found = event
-					return true
-				}
-			}
-			if len(events) < page {
-				why = fmt.Errorf("the events of %s up to seq %d hold no attribution of #%d to it", r.key, after, r.number)
-				return false
-			}
-		}
-	})
-	if !held {
-		t.Errorf("Dispatch attributed pull request #%d to %s nowhere in its events within %s: %v", r.number, r.key, stepRecordsWait, why)
-		return
-	}
-	from := "nobody"
-	if found.Payload.From != nil {
-		from = *found.Payload.From
-	}
-	t.Logf("the pull request attributed: %s event %d of %s moves %s#%d from %s to %s, source %s",
-		found.Type, found.Seq, r.key, found.Payload.Repo, found.Payload.Number, from, *found.Payload.To, found.Payload.Source)
-}
-
-type doneByChecksEvent struct {
-	ID      int64           `json:"id"`
-	Seq     int64           `json:"seq"`
-	Type    string          `json:"type"`
-	Payload json.RawMessage `json:"payload"`
-}
-
-func (e doneByChecksEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
-
-func resultRecorded(result string) func(doneByChecksEvent) bool {
-	return func(event doneByChecksEvent) bool {
-		var payload struct {
-			ResultID string `json:"result_id"`
-		}
-		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
-	}
-}
-
-func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bool) (doneByChecksEvent, bool, error) {
-	const page = 200
-	var after int64
-	for {
-		var events []doneByChecksEvent
-		if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events); err != nil {
-			return doneByChecksEvent{}, false, err
-		}
-		for _, event := range events {
-			after = event.Seq
-			if match(event) {
-				return event, true, nil
-			}
-		}
-		if len(events) < page {
-			return doneByChecksEvent{}, false, nil
-		}
-	}
-}
-
-func (r *doneByChecksRig) awaitApplied(what, issue string, match func(doneByChecksEvent) bool) time.Time {
-	t := r.t
-	t.Helper()
-	var event doneByChecksEvent
-	var processedAt time.Time
-	var why error
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		if event.ID == 0 {
-			found, held, err := r.eventOf(issue, match)
-			if err != nil || !held {
-				why = fmt.Errorf("Dispatch's log of %s holds no such event yet: %v", issue, err)
-				return false
-			}
-			event = found
-		}
-		err := r.st.Pool().QueryRow(context.Background(),
-			"select processed_at from processed_events where source = 'dispatch' and event_id = $1", event.factID()).Scan(&processedAt)
-		if err != nil {
-			why = fmt.Errorf("no processed_events row of %s (%s, seq %d): %v", event.factID(), event.Type, event.Seq, err)
-			return false
-		}
-		return true
-	}) {
-		t.Fatalf("the daemon applied no event of %s for %s within %s: %v", issue, what, stepRecordsWait, why)
-	}
-	t.Logf("%s applied: processed_events row (source dispatch, event_id %s, processed_at %s) of %s event %d of %s, payload %s",
-		what, event.factID(), processedAt.UTC().Format(time.RFC3339Nano), event.Type, event.Seq, issue, event.Payload)
-	return processedAt
-}
-
-func (r *doneByChecksRig) awaitResultFact(result string) time.Time {
-	r.t.Helper()
-	return r.awaitApplied("the DispatchResultChanged fact of result "+result, r.key, resultRecorded(result))
-}
-
-type doneByChecksRead struct {
-	issue      string
-	generation uint64
-	readAt     time.Time
-	recordedAt time.Time
-	answer     record.CheckReadAnswer
-}
-
-func (read doneByChecksRead) check(id string) (dispatch.CheckBlock, bool) {
-	for _, block := range read.answer.Results.Checks {
-		if block.BlockID == id {
-			return block, true
-		}
-	}
-	return dispatch.CheckBlock{}, false
-}
-
-func (read doneByChecksRead) child(key string) (dispatch.IssueChild, bool) {
-	for _, child := range read.answer.Children {
-		if child.Key == key {
-			return child, true
-		}
-	}
-	return dispatch.IssueChild{}, false
-}
-
-func (read doneByChecksRead) String() string {
-	var text strings.Builder
-	fmt.Fprintf(&text, "read of %s at generation %d, read_at %s, recorded_at %s:", read.issue, read.generation,
-		read.readAt.UTC().Format(time.RFC3339Nano), read.recordedAt.UTC().Format(time.RFC3339Nano))
-	for _, block := range read.answer.Results.Checks {
-		fmt.Fprintf(&text, " %s (%s) %s", block.BlockID, block.When, strings.Trim(block.PassStands.Answer+"/"+block.PassStands.Reason, "/"))
-		if merge := mainMergeCommit(block); merge != "" {
-			fmt.Fprintf(&text, " main merge_commit %s", merge)
-		}
-		for _, subject := range block.PassStands.Subjects {
-			fmt.Fprintf(&text, " subject %s %s", subject.Basis.Commit, strings.Trim(subject.Answer+"/"+subject.Reason, "/"))
-		}
-		text.WriteString(";")
-	}
-	for _, child := range read.answer.Children {
-		fmt.Fprintf(&text, " child %s %s;", child.Key, child.Status)
-	}
-	return text.String()
-}
-
-func mainMergeCommit(block dispatch.CheckBlock) string {
-	for _, basis := range block.ComparedWith {
-		if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
-			return basis.MergeCommit
-		}
-	}
-	return ""
-}
-
-func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
-	r.t.Helper()
-	return r.awaitCloseReadSince(issue, what, "read_at", "began", after, hold)
-}
-
-func (r *doneByChecksRig) awaitCloseReadApplied(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
-	r.t.Helper()
-	return r.awaitCloseReadSince(issue, what, "recorded_at", "applied", after, hold)
-}
-
-func (r *doneByChecksRig) awaitCloseReadSince(issue, what, column, since string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
-	t := r.t
-	t.Helper()
-	var read doneByChecksRead
-	var why error
-	if !testwait.Holds(doneByChecksReadWait, 20*time.Millisecond, func() bool {
-		var answer []byte
-		var generation int64
-		got := doneByChecksRead{issue: issue}
-		err := r.st.Pool().QueryRow(context.Background(),
-			"select generation, read_at, recorded_at, answer from close_reads where issue = $1 and failure = '' and "+column+" > $2",
-			issue, after).Scan(&generation, &got.readAt, &got.recordedAt, &answer)
-		if err != nil {
-			why = fmt.Errorf("no read of %s that answered %s after %s: %v", issue, since, after.UTC().Format(time.RFC3339Nano), err)
-			return false
-		}
-		got.generation = uint64(generation)
-		if err := json.Unmarshal(answer, &got.answer); err != nil {
-			why = fmt.Errorf("decode the read of %s: %v", issue, err)
-			return false
-		}
-		read, why = got, hold(got)
-		return why == nil
-	}) {
-		t.Fatalf("the daemon made no read of %s's checks after %s that holds within %s: %v; the last read: %s", issue, what, doneByChecksReadWait, why, read)
-	}
-	t.Logf("the CloseChecksRead row after %s: %s", what, read)
-	return read
-}
-
-func (r *doneByChecksRig) awaitIssue(issue, what string, hold func(api.Issue) error) api.Issue {
-	t := r.t
-	t.Helper()
-	var got api.Issue
-	var why error
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
-		shown, ok := s.Issues[issue]
-		if !ok {
-			why = fmt.Errorf("the state shows no %s", issue)
-			return false
-		}
-		got, why = shown, hold(shown)
-		return why == nil
-	})) {
-		t.Fatalf("%s at %s does not hold within %s: %v; the state shows %s", issue, what, stepRecordsWait, why, stateOf(got))
-	}
-	t.Logf("the state route at %s: %s", what, stateOf(got))
-	return got
-}
-
-func stateOf(issue api.Issue) string {
-	slot := "none"
-	if issue.Slot != nil {
-		slot = "held"
-	}
-	return fmt.Sprintf("%s in %s, status %s, generation %d, slot %s", issue.Key, issue.Phase, issue.Status, issue.Generation, slot)
-}
-
 func (r *doneByChecksRig) issueRow(issue string) record.Issue {
 	r.t.Helper()
 	return recordOf(r.t, r.st.Pool(), r.records, issue)
-}
-
-func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
-	r.t.Helper()
-	var wait record.StoredWait
-	if row := r.issueRow(issue); len(row.CloseWait) > 0 {
-		if err := json.Unmarshal(row.CloseWait, &wait); err != nil {
-			r.t.Fatalf("decode the stored wait of %s: %v", issue, err)
-		}
-	}
-	return wait
-}
-
-func (r *doneByChecksRig) reportRefused(c *stepClaimant, opened time.Time, look int, verdict string) string {
-	t := r.t
-	t.Helper()
-	status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened})
-	if status != http.StatusConflict || !strings.Contains(body, `"CHECK_NOT_OPEN"`) {
-		t.Fatalf("the report of %s on look %d of %s's production check = %d %s, want 409 CHECK_NOT_OPEN", verdict, look, r.key, status, body)
-	}
-	return fmt.Sprintf("%d %s", status, body)
-}
-
-func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, error) {
-	var artifacts []struct {
-		ID       string `json:"id"`
-		Slug     string `json:"slug"`
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
-	}
-	if err := r.personRead("/api/v1/issues/"+issue+"/artifacts", &artifacts); err != nil {
-		return "", nil, err
-	}
-	for _, artifact := range artifacts {
-		if artifact.Slug != slug {
-			continue
-		}
-		numbers := make([]int, 0, len(artifact.Versions))
-		for _, version := range artifact.Versions {
-			numbers = append(numbers, version.Number)
-		}
-		slices.Sort(numbers)
-		return artifact.ID, numbers, nil
-	}
-	return "", nil, nil
-}
-
-func (r *doneByChecksRig) versionMarkdown(id string, number int) (string, error) {
-	var version struct {
-		Markdown string `json:"markdown"`
-	}
-	if err := r.personRead(fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", id, number), &version); err != nil {
-		return "", err
-	}
-	return version.Markdown, nil
-}
-
-func (r *doneByChecksRig) awaitCloseWaitDocument(issue, what string, values ...string) []string {
-	t := r.t
-	t.Helper()
-	var versions []string
-	var why error
-	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
-		id, numbers, err := r.documentListing(issue, record.CloseWaitDocumentSlug)
-		if err != nil {
-			why = err
-			return false
-		}
-		if len(numbers) == 0 {
-			why = fmt.Errorf("Dispatch holds no close-wait.md of %s", issue)
-			return false
-		}
-		newest, err := r.versionMarkdown(id, numbers[len(numbers)-1])
-		if err != nil {
-			why = err
-			return false
-		}
-		for _, value := range values {
-			if !strings.Contains(newest, value) {
-				why = fmt.Errorf("version %d of %s's close-wait.md names no %q:\n%s", len(numbers), issue, value, newest)
-				return false
-			}
-		}
-		texts := make([]string, 0, len(numbers))
-		for _, number := range numbers[:len(numbers)-1] {
-			text, err := r.versionMarkdown(id, number)
-			if err != nil {
-				why = err
-				return false
-			}
-			texts = append(texts, text)
-		}
-		versions = append(texts, newest)
-		return true
-	}) {
-		t.Fatalf("close-wait.md of %s at %s: %v", issue, what, why)
-	}
-	t.Logf("close-wait.md of %s at %s, version %d:\n%s", issue, what, len(versions), versions[len(versions)-1])
-	return versions
-}
-
-func (r *doneByChecksRig) daemonNotices(issue string) ([]string, error) {
-	var comments []struct {
-		Author struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-		} `json:"author"`
-		Body string `json:"body"`
-	}
-	if err := r.personRead("/api/v1/issues/"+issue+"/comments", &comments); err != nil {
-		return nil, fmt.Errorf("read the comments of %s: %w", issue, err)
-	}
-	var bodies []string
-	for _, comment := range comments {
-		if comment.Author.Kind == "session" && strings.HasPrefix(comment.Author.ID, dispatch.DaemonSessionPrefix) {
-			bodies = append(bodies, comment.Body)
-		}
-	}
-	return bodies, nil
 }
 
 func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
@@ -840,17 +276,6 @@ type doneByChecksPullRequest struct {
 
 type doneByChecksPullProse struct {
 	title, body string
-}
-
-func (g *doneByChecksGitHub) setPullProse(number int, title, body string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		g.t.Fatalf("set the prose of missing pull request #%d", number)
-	}
-	pull.prose = &doneByChecksPullProse{title: title, body: body}
-	pull.updatedAt = time.Now().UTC()
 }
 
 type doneByChecksRemoval struct {
@@ -921,20 +346,6 @@ func (a *doneByChecksStatus) WriteHeader(status int) {
 	a.ResponseWriter.WriteHeader(status)
 }
 
-func (g *doneByChecksGitHub) logRequests() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.requests == nil {
-		return
-	}
-	if len(g.requests.unserved) == 0 {
-		g.t.Logf("github stand-in: %d requests, each answered by a route", g.requests.served)
-		return
-	}
-	g.t.Logf("github stand-in: %d requests, %d answered by a route, %d with no route, each answered 404: %s",
-		g.requests.served+len(g.requests.unserved), g.requests.served, len(g.requests.unserved), strings.Join(g.requests.unserved, "; "))
-}
-
 func (g *doneByChecksGitHub) requestsSince(from int) ([]string, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1000,14 +411,6 @@ func (g *doneByChecksGitHub) commitOnMain(commit string) string {
 	return commit
 }
 
-func (g *doneByChecksGitHub) commitOnBranch(branch, commit string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.parents[commit] = []string{g.refs[branch]}
-	g.refs[branch] = commit
-	return commit
-}
-
 func (g *doneByChecksGitHub) pullRequest(number int) (doneByChecksPullRequest, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1022,21 +425,6 @@ func (g *doneByChecksGitHub) head(branch string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.refs[branch]
-}
-
-func (g *doneByChecksGitHub) refWritesOf(branch string) []doneByChecksRefWrite {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.requests == nil {
-		return nil
-	}
-	var writes []doneByChecksRefWrite
-	for _, write := range g.requests.refWrites {
-		if write.branch == branch {
-			writes = append(writes, write)
-		}
-	}
-	return writes
 }
 
 func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRequest, bool) {
@@ -1136,16 +524,6 @@ func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
-}
-
-func (g *doneByChecksGitHub) addRemoval(number int, head string, at time.Time) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		g.t.Fatalf("GitHub holds no pull request #%d for the merge queue removal", number)
-	}
-	pull.removals = append(pull.removals, doneByChecksRemoval{at: at, head: head})
 }
 
 func (g *doneByChecksGitHub) timeline(w http.ResponseWriter, r *http.Request) {

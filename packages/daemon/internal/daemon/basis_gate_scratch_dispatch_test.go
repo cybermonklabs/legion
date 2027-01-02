@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus int, wantCode string) string {
@@ -49,15 +48,6 @@ func (h *outboxHold) releaseKind(issue string, kind record.OutboxKind) {
 	delete(h.held[issue], kind)
 }
 
-func (h *outboxHold) releaseRow(id int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.released == nil {
-		h.released = map[int64]bool{}
-	}
-	h.released[id] = true
-}
-
 func (h *outboxHold) holds(row record.OutboxRow) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -66,18 +56,4 @@ func (h *outboxHold) holds(row record.OutboxRow) bool {
 
 func insertAtEnd(markdown string) map[string]string {
 	return map[string]string{"op": "insert", "after": "end", "markdown": markdown}
-}
-
-func (r *personHandoverRig) dispatchRowsDone(key string) {
-	t := r.t
-	t.Helper()
-	testwait.Eventually(t, "the outbox to finish its Dispatch rows of "+key, func() bool {
-		var rows int
-		if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = any($2)`, key,
-			[]string{string(record.OutboxKindDispatchStatus), string(record.OutboxKindDispatchMessage), string(record.OutboxKindDesignGatesPublish),
-				string(record.OutboxKindGateSeed), string(record.OutboxKindPendingBasisSeed), string(record.OutboxKindReparentSeed)}).Scan(&rows); err != nil {
-			t.Fatalf("count the Dispatch rows of %s: %v", key, err)
-		}
-		return rows == 0
-	})
 }

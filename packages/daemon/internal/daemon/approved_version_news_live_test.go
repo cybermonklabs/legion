@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,26 +26,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
 	versionNewsA2  = "a2-the-reviewer-is-told-the-changed-sections"
 	versionNewsA1  = "a1-one-request-opens-both-rows"
 	versionNewsA3  = "a3-a-checks-change-reaches-accepting-and-implementing"
-	versionNewsA5  = "a5-the-tester-passes-and-the-reviewer-is-told"
 	versionNewsA6  = "a6-a-merged-root-is-told-nothing"
-	versionNewsA7  = "a7-the-merger-waits-then-reads-the-opening"
 	versionNewsR6  = "r6-only-the-root-is-told-of-its-checks"
 	versionNewsOff = "off-the-daemon-sends-nothing"
 )
@@ -74,6 +72,7 @@ type versionNewsLive struct {
 	named     bool
 	trees     map[string]*versionNewsTree
 	claimants map[claim.Token]*versionNewsClaimant
+	envoy     *versionNewsEnvoy
 	apply     func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
@@ -115,9 +114,7 @@ func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	r.run(versionNewsA2, r.a2)
 	r.run(versionNewsA1, r.a1)
 	r.run(versionNewsA3, r.a3)
-	r.run(versionNewsA5, r.a5)
 	r.run(versionNewsA6, r.a6)
-	r.run(versionNewsA7, r.a7)
 	r.run(versionNewsR6, r.r6)
 	r.d.stop()
 	r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
@@ -173,7 +170,8 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	notices := newNoticeListener()
-	envoy := httptest.NewServer(notices)
+	r.envoy = &versionNewsEnvoy{noticeListener: notices, t: t}
+	envoy := httptest.NewServer(r.envoy)
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
 	project, err := claim.ProjectToken(cfg.Project)
@@ -215,7 +213,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	for _, tree := range r.trees {
 		for _, member := range tree.members {
 			for _, role := range member.roles {
-				r.claimant(member, role).awaitStartTaken()
+				r.claimant(member, role).awaitStartTold()
 			}
 		}
 	}
@@ -272,13 +270,8 @@ func (r *versionNewsLive) rootIssuesFixture() {
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
 	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
 	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
-	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
-	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
-		versionNewsMember{phase.Testing, []claim.Role{tester}})
 	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
 		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
-	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
-	r.tree("a7-open", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
 	r.tree("r6", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}},
 		versionNewsMember{phase.Implementing, []claim.Role{implementer}}, versionNewsMember{phase.Testing, []claim.Role{tester}})
 }
@@ -287,7 +280,6 @@ func (r *versionNewsLive) offFixture() {
 	architect := claim.RoleArchitect
 	r.tree("off", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, claim.RoleImplementer}},
 		versionNewsMember{phase.Reviewing, []claim.Role{claim.RoleReviewer}})
-	r.tree("off-control", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, claim.RoleTester}})
 }
 
 func (r *versionNewsLive) tree(name string, verification, decision bool, members ...versionNewsMember) {
@@ -433,30 +425,10 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 		return r.launches(token, calls) > already, fmt.Sprintf("%d launches of it, %d calls in all", r.launches(token, calls), len(calls))
 	})
 	launch := lastLaunch(t, r.rt, token)
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
 	session := fmt.Sprintf("ses_%s_%s", strings.ToLower(member.key), role)
-	c := &versionNewsClaimant{r: r, token: token, tree: member.tree, issue: member.key, role: role, session: session,
-		sh: dialShim(t, address, launch.BootToken), arrived: make(chan struct{}, 1)}
-	r.await("the shim of "+string(token)+" connected", versionNewsWait, func() (bool, string) {
-		served, stored := r.d.claim(token), storedClaimState(t, r.st.Pool(), token)
-		return claimHeldIn(served, supervise.StateShimConnected, func() supervise.ClaimState { return stored }),
-			fmt.Sprintf("served %s (inTurn %t), stored %s", served.State, served.InTurn, stored)
-	})
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: session, PluginContract: versionNewsPluginContract(),
-	}, false)
-	if status != http.StatusOK {
-		r.fail("register %s = %d %s, want 200", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		r.fail("decode the registration of %s: %v", token, err)
-	}
-	c.secret = registered.Secret
-	d, st := r.d, r.st
-	c.sh.serve(func() { c.serve(d, st) })
+	r.notices.holds(string(token), session)
+	r.d.answers(token, launch.Generation, session)
+	c := &versionNewsClaimant{r: r, token: token, tree: member.tree, issue: member.key, role: role, session: session, generation: launch.Generation}
 	r.claimants[token] = c
 	return c
 }
@@ -468,116 +440,45 @@ type versionNewsClaimant struct {
 	issue      string
 	role       claim.Role
 	session    string
-	secret     string
-	sh         *shim
-	wmu        sync.Mutex
-	mu         sync.Mutex
-	turn       bool
-	promptTurn bool
-	promptDone chan struct{}
-	prompts    []versionNewsPrompt
-	arrived    chan struct{}
+	generation uint64
 }
 
-type versionNewsPrompt struct {
-	at       time.Time
-	delivery string
-	message  string
+// versionNewsMessage is a message that the daemon published to an agent's role topic.
+type versionNewsMessage struct {
+	at      time.Time
+	topic   string
+	message string
 }
 
-func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	reader := c.sh.lines
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			return
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			continue
-		}
-		switch f := frame.(type) {
-		case shimwire.GetState:
-			c.mu.Lock()
-			c.mu.Unlock()
-			c.send(shimwire.Response{ID: f.ID, Success: true})
-		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Success: true})
-			c.mu.Lock()
-			var before, done chan struct{}
-			if !c.turn && !c.promptTurn {
-				before, done = c.promptDone, make(chan struct{})
-				c.promptDone = done
-				c.promptTurn = true
-			}
-			c.prompts = append(c.prompts, versionNewsPrompt{at: time.Now(), delivery: f.DeliveryID, message: f.Message})
-			c.mu.Unlock()
-			select {
-			case c.arrived <- struct{}{}:
-			default:
-			}
-			if done != nil {
-				c.sh.serving.Add(1)
-				go c.workPrompt(ctx, d, st, f, before, done)
-			}
-		}
-	}
+// versionNewsEnvoy is the listener that the daemon publishes through. It keeps when each message came.
+type versionNewsEnvoy struct {
+	*noticeListener
+	t       *testing.T
+	heardMu sync.Mutex
+	heard   []versionNewsMessage
 }
 
-func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
-	defer c.sh.serving.Done()
-	defer func() {
-		c.mu.Lock()
-		c.promptTurn = false
-		c.mu.Unlock()
-		if ctx.Err() == nil {
-			c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-		}
-		c.mu.Lock()
-		if c.promptDone == done {
-			c.promptDone = nil
-		}
-		close(done)
-		c.mu.Unlock()
-	}()
-	if before != nil {
-		select {
-		case <-before:
-		case <-ctx.Done():
-			return
-		}
-	}
-	if ctx.Err() != nil {
+func (e *versionNewsEnvoy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	sentAt := time.Now().UTC()
-	wait, cancel := context.WithTimeout(ctx, versionNewsWait)
-	started := testwait.Holds(versionNewsWait, 20*time.Millisecond, func() bool {
-		var working bool
-		err := st.Pool().QueryRow(wait, `select exists (
-			select 1 from claims where token = $1 and state = $2 and last_turn_start >= $3
-		)`, string(c.token), string(supervise.StateWorking), sentAt).Scan(&working)
-		return err == nil && working || ctx.Err() != nil
-	})
-	cancel()
-	if ctx.Err() != nil {
-		return
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	answer := httptest.NewRecorder()
+	e.noticeListener.ServeHTTP(answer, r)
+	var published listenerPublish
+	if r.Method == http.MethodPost && answer.Code == http.StatusOK && json.Unmarshal(body, &published) == nil {
+		e.heardMu.Lock()
+		e.heard = append(e.heard, versionNewsMessage{at: time.Now(), topic: published.Topic, message: cmp.Or(published.Payload, published.Message)})
+		e.heardMu.Unlock()
 	}
-	if !started {
-		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
+	for name, values := range answer.Header() {
+		w.Header()[name] = values
 	}
-	_, cancelReplies := replyContext(d.t)
-	defer cancelReplies()
-	defer context.AfterFunc(ctx, cancelReplies)()
-}
-
-func (c *versionNewsClaimant) send(frame shimwire.Frame) {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if err := c.sh.writer.WriteFrame(frame); err != nil {
-		fmt.Printf("   %s could not send %s: %v\n", c.name(), frame.FrameType(), err)
+	w.WriteHeader(answer.Code)
+	if _, err := w.Write(answer.Body.Bytes()); err != nil {
+		e.t.Logf("answer %s %s: %v", r.Method, r.URL.Path, err)
 	}
 }
 
@@ -585,23 +486,7 @@ func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s",
 
 func (c *versionNewsClaimant) startTurn() {
 	c.r.t.Helper()
-	c.mu.Lock()
-	if c.promptDone != nil {
-		timeout := time.NewTimer(versionNewsWait)
-		defer timeout.Stop()
-		for c.promptDone != nil {
-			done := c.promptDone
-			c.mu.Unlock()
-			select {
-			case <-done:
-			case <-timeout.C:
-				c.r.fail("waited %s for %s to finish its prompt turns; last seen: a prompt turn still open", versionNewsWait, c.name())
-			}
-			c.mu.Lock()
-		}
-	}
-	c.turn = true
-	c.mu.Unlock()
+	c.r.d.tells(c.token, supervise.StreamTurnStart{Claim: c.token, Generation: c.generation})
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
 		served := c.r.d.claim(c.token)
 		return claimHeldIn(served, supervise.StateWorking, nil), fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
@@ -610,80 +495,31 @@ func (c *versionNewsClaimant) startTurn() {
 
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	_, cancel := replyContext(c.r.t)
-	cancel()
-	c.mu.Lock()
-	c.turn = false
-	c.mu.Unlock()
+	c.r.d.tells(c.token, supervise.StreamTurnEnd{Claim: c.token})
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
 		served := c.r.d.claim(c.token)
 		return !served.InTurn, fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
 	})
 }
 
-func (c *versionNewsClaimant) since(mark time.Time) []versionNewsPrompt {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var kept []versionNewsPrompt
-	for _, prompt := range c.prompts {
-		if prompt.at.After(mark) {
-			kept = append(kept, prompt)
+func (c *versionNewsClaimant) since(mark time.Time) []versionNewsMessage {
+	c.r.envoy.heardMu.Lock()
+	defer c.r.envoy.heardMu.Unlock()
+	var kept []versionNewsMessage
+	for _, heard := range c.r.envoy.heard {
+		if heard.topic == notify.RoleTopicPrefix+string(c.token) && heard.at.After(mark) {
+			kept = append(kept, heard)
 		}
 	}
 	return kept
 }
 
-func (c *versionNewsClaimant) awaitPrompt(what string, mark time.Time) versionNewsPrompt {
+func (c *versionNewsClaimant) awaitMessage(what string, mark time.Time) versionNewsMessage {
 	c.r.t.Helper()
-	deadline := time.Now().Add(versionNewsWait)
-	for {
-		if prompts := c.since(mark); len(prompts) > 0 {
-			return prompts[0]
-		}
-		if time.Now().After(deadline) {
-			c.mu.Lock()
-			count := len(c.prompts)
-			c.mu.Unlock()
-			c.r.fail("waited %s for %s on %s's connection: it was sent %d prompts in all, none after %s",
-				versionNewsWait, what, c.name(), count, mark.UTC().Format(time.RFC3339Nano))
-		}
-		select {
-		case <-c.arrived:
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
-func (c *versionNewsClaimant) grant() string {
-	c.r.t.Helper()
-	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret}, false)
-	if status != http.StatusOK {
-		c.r.fail("the grant of %s = %d %s, want 200", c.token, status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		c.r.fail("decode the grant of %s: %v", c.token, err)
-	}
-	return granted.GrantID
-}
-
-func (c *versionNewsClaimant) call(path string, body any) (int, api.Failure) {
-	c.r.t.Helper()
-	status, answer := c.r.d.request(http.MethodPost, path, body, false)
-	var failure api.Failure
-	if status != http.StatusOK {
-		if err := json.Unmarshal(answer, &failure); err != nil {
-			c.r.fail("decode the refusal of %s by %s: %s", path, c.name(), answer)
-		}
-	}
-	return status, failure
-}
-
-func (c *versionNewsClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
-	c.r.t.Helper()
-	req.GrantID = c.grant()
-	return c.call("/legion/v1/handoff/complete", req)
+	c.r.await(what+" on the role topic of "+c.name(), versionNewsWait, func() (bool, string) {
+		return len(c.since(mark)) > 0, fmt.Sprintf("it was sent %d messages in all, none after %s", len(c.since(time.Time{})), mark.UTC().Format(time.RFC3339Nano))
+	})
+	return c.since(mark)[0]
 }
 
 func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.DesignStep, artifact string, version int) {

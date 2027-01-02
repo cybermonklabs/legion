@@ -1,157 +1,101 @@
 package daemon
 
 import (
-	"bufio"
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/signal"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/sessiontiming"
-
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
-
-const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
-
+// idleRigRole is what the agents of one role of a pod did, over all launchers and generations of it.
 type idleRigRole struct {
-	Claim         string
+	Session string
+	// Secret is the boot token of the last start. The controller signs in to the daemon with it.
 	Secret        string
-	Session       string
-	SessionFile   string
 	Registered    int
 	RegisteredAt  time.Time
-	Stopping      int
-	Resumes       []string
-	Turns         []idleRigMessage
-	Prompts       []idleRigMessage
-	WirePrompts   []idleRigMessage
-	Messages      []idleRigMessage
-	Reads         []idleRigMessage
 	Registrations []idleRigRegistration
-	stopGate      chan struct{}
+	// Turns are the turns that the agent began.
+	Turns []idleRigMessage
+	// Tasks are the launches that the agent started, as `dispatch task start` does in a turn.
+	Tasks []idleRigTaskStart
+	// Messages are what Envoy delivered to the agent's session.
+	Messages []idleRigMessage
+	// Reads are the orders that read the workspace.
+	Reads []string
+	// Connections are the connections that the daemon acknowledged, by the generation that ran then.
+	Connections map[uint64]int
+	// Exits are the generations whose agent ended by itself.
+	Exits []uint64
 }
 
 type idleRigRegistration struct {
 	Generation uint64
-	Contract   int
-	Agent      []string
+	Session    string
+	Order      shimwire.LauncherStart
 }
 
 type idleRigMessage struct {
-	ID         string
-	Delivery   string
+	ID      string
+	Text    string
+	At      time.Time
+	Session string
+}
+
+type idleRigTaskStart struct {
+	Launch     shimwire.LauncherTaskLaunch
+	Generation uint64
 	Text       string
 	At         time.Time
-	Session    string
-	DuringTurn string
 }
 
+// idleRigPlan is how an agent of the rig behaves. The zero plan is an agent that ends each turn soon.
 type idleRigPlan struct {
-	HoldsTurn                   bool     `json:"holdsTurn"`
-	TakeTurn                    bool     `json:"takeTurn"`
-	Topics                      []string `json:"topics"`
-	Background                  []string `json:"background"`
-	HoldsStop                   bool     `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	HoldTurn                    bool     `json:"holdTurn"`
-	WorkspaceChanged            bool     `json:"workspaceChanged"`
-	ExitBeforeReady             bool     `json:"exitBeforeReady"`
-	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
-	WithholdRole                bool     `json:"withholdRole,omitempty"`
-}
-
-type idleRigWorkspaceAnswer struct {
-	Dir   string   `json:"dir"`
-	Issue string   `json:"issue"`
-	Env   []string `json:"env"`
+	// Background are the kinds of the jobs that run in the agent's background.
+	Background []string
+	// StayInTurn keeps an open turn open until another plan comes.
+	StayInTurn bool
+	// WithholdRole keeps the agent from taking its role's name at the listener.
+	WithholdRole bool
 }
 
 var idleRigReleaseAsk = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
 
 type idleRigAgents struct {
-	t    *testing.T
-	url  string
-	pool *store.Pool
+	t *testing.T
+	// waiting are the open launches of a session at Dispatch, with the work of each.
+	waiting func(pod, role, session string) []idleRigTaskStart
+	// unlisted says that the rig runs no Envoy listener, so the agents register nowhere.
+	unlisted bool
 
-	mu        sync.Mutex
-	private   map[string]string
-	roles     map[string]*idleRigRole
-	plans     map[string]idleRigPlan
-	turns     map[string]chan struct{}
-	held      map[string]int
-	plan      idleRigPlan
-	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
+	mu    sync.Mutex
+	roles map[string]*idleRigRole
+	plans map[string]idleRigPlan
+	ends  map[string]uint64
+	exits map[string]uint64
 }
 
-func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
+func newIdleRigAgents(t *testing.T) *idleRigAgents {
 	t.Helper()
-	a := &idleRigAgents{t: t, pool: pool, private: map[string]string{}, roles: map[string]*idleRigRole{},
-		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}, turns: map[string]chan struct{}{}, held: map[string]int{}}
-	server := httptest.NewServer(a)
-	t.Cleanup(server.Close)
-	a.url = server.URL
-	return a
+	return &idleRigAgents{t: t, roles: map[string]*idleRigRole{}, plans: map[string]idleRigPlan{}, ends: map[string]uint64{}, exits: map[string]uint64{}}
 }
 
 func idleRigKey(pod, role string) string { return pod + "/" + role }
 
-func (a *idleRigAgents) setPrivate(pod, role, dir string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.private[idleRigKey(pod, role)] = dir
-}
-
 func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := idleRigKey(pod, role)
-	a.plans[key] = plan
-	if seen := a.roles[key]; !plan.HoldsStop && seen != nil && seen.stopGate != nil {
-		close(seen.stopGate)
-		seen.stopGate = nil
-	}
+	a.plans[idleRigKey(pod, role)] = plan
 }
 
 func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	plan, ok := a.plans[idleRigKey(pod, role)]
-	if !ok {
-		plan = a.plan
-	}
-	return plan
-}
-
-func (a *idleRigAgents) setWorkspaces(lookup func(pod string) (idleRigWorkspaceAnswer, bool)) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.workspace = lookup
+	return a.plans[idleRigKey(pod, role)]
 }
 
 func (a *idleRigAgents) role(pod, role string) idleRigRole {
@@ -162,17 +106,20 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 		return idleRigRole{}
 	}
 	copied := *seen
-	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
-	copied.WirePrompts = slices.Clone(seen.WirePrompts)
-	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
-	copied.Reads = slices.Clone(seen.Reads)
-	copied.Resumes = slices.Clone(seen.Resumes)
-	copied.Turns = slices.Clone(seen.Turns)
 	copied.Registrations = slices.Clone(seen.Registrations)
+	copied.Turns = slices.Clone(seen.Turns)
+	copied.Tasks = slices.Clone(seen.Tasks)
+	copied.Messages = slices.Clone(seen.Messages)
+	copied.Reads = slices.Clone(seen.Reads)
+	copied.Exits = slices.Clone(seen.Exits)
+	copied.Connections = make(map[uint64]int, len(seen.Connections))
+	for generation, count := range seen.Connections {
+		copied.Connections[generation] = count
+	}
 	return copied
 }
 
-func (a *idleRigAgents) prompts(pod, role string) []idleRigMessage { return a.role(pod, role).Prompts }
+func (a *idleRigAgents) tasks(pod, role string) []idleRigTaskStart { return a.role(pod, role).Tasks }
 
 func (a *idleRigAgents) messages(pod, role string) []idleRigMessage {
 	return a.role(pod, role).Messages
@@ -188,989 +135,45 @@ func idleRigCount(messages []idleRigMessage, want string) int {
 	return count
 }
 
-func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/agent/boot-token":
-		a.bootToken(w, r)
-	case "/agent/registering":
-		a.registering(w, r)
-	case "/agent/registered":
-		a.registered(w, r)
-	case "/agent/record":
-		a.record(w, r)
-	case "/agent/plan":
-		a.servePlan(w, r)
-	case "/agent/workspace":
-		a.serveWorkspace(w, r)
-	case "/agent/stopping":
-		a.stopping(w, r)
-	case "/agent/turn":
-		a.turn(w, r)
-	default:
-		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
-	}
-}
-
-func (a *idleRigAgents) serveWorkspace(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	lookup := a.workspace
-	a.mu.Unlock()
-	if lookup == nil {
-		http.Error(w, "the rig's pods have no workspace", http.StatusNotFound)
-		return
-	}
-	answer, ok := lookup(r.URL.Query().Get("pod"))
-	if !ok {
-		http.Error(w, "the pod "+r.URL.Query().Get("pod")+" runs no workspace", http.StatusNotFound)
-		return
-	}
-	writeIdleRigJSON(w, answer)
-}
-
-func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Pod, Role  string
-		Generation uint64
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.mu.Lock()
-	dir := a.private[idleRigKey(request.Pod, request.Role)]
-	a.mu.Unlock()
-	if dir == "" {
-		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
-		return
-	}
-	path := filepath.Join(dir, shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
-	token, err := os.ReadFile(path)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	writeIdleRigJSON(w, map[string]string{"token": strings.TrimSpace(string(token))})
-}
-
-func (a *idleRigAgents) registering(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Pod, Role  string
-		Generation uint64
-		Contract   int
-		Agent      []string
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.mu.Lock()
-	key := idleRigKey(request.Pod, request.Role)
-	seen, ok := a.roles[key]
-	if !ok {
-		seen = &idleRigRole{}
-		a.roles[key] = seen
-	}
-	seen.Registrations = append(seen.Registrations, idleRigRegistration{Generation: request.Generation, Contract: request.Contract, Agent: request.Agent})
-	a.mu.Unlock()
-	writeIdleRigJSON(w, map[string]string{})
-}
-
-func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Claim, Secret, Session, SessionFile, Resume string }
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if _, err := a.pool.Exec(r.Context(),
-		`insert into omp_session_files (path, mtime_ms) values ($1, $2)
-		 on conflict (path) do update set mtime_ms = excluded.mtime_ms`,
-		request.SessionFile, time.Now().UnixMilli()); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.mu.Lock()
-	key := idleRigKey(request.Pod, request.Role)
-	seen, ok := a.roles[key]
-	if !ok {
-		seen = &idleRigRole{}
-		a.roles[key] = seen
-	}
-	seen.Claim, seen.Secret, seen.Session, seen.SessionFile = request.Claim, request.Secret, request.Session, request.SessionFile
-	seen.Registered++
-	seen.RegisteredAt = time.Now().UTC()
-	seen.Resumes = append(seen.Resumes, request.Resume)
-	a.mu.Unlock()
-	writeIdleRigJSON(w, map[string]string{})
-}
-
-func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.mu.Lock()
-	key := idleRigKey(request.Pod, request.Role)
-	seen, ok := a.roles[key]
-	if !ok {
-		seen = &idleRigRole{}
-		a.roles[key] = seen
-	}
-	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(),
-		Session: seen.Session, DuringTurn: request.DuringTurn}
-	switch request.Kind {
-	case "wire_prompt":
-		seen.WirePrompts = append(seen.WirePrompts, message)
-	case "prompt":
-		seen.Prompts = append(seen.Prompts, message)
-	case "turn_start", "turn_end":
-		message.Text = request.Kind
-		seen.Turns = append(seen.Turns, message)
-	case "workspace_read":
-		seen.Reads = append(seen.Reads, message)
-	default:
-		seen.Messages = append(seen.Messages, message)
-	}
-	a.mu.Unlock()
-	writeIdleRigJSON(w, map[string]string{})
-}
-
-func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role string }
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.mu.Lock()
-	key := idleRigKey(request.Pod, request.Role)
-	seen, ok := a.roles[key]
-	if !ok {
-		seen = &idleRigRole{}
-		a.roles[key] = seen
-	}
-	seen.Stopping++
-	var gate <-chan struct{}
-	if a.plans[key].HoldsStop {
-		if seen.stopGate == nil {
-			seen.stopGate = make(chan struct{})
-		}
-		gate = seen.stopGate
-	}
-	a.mu.Unlock()
-	if gate != nil {
-		select {
-		case <-gate:
-		case <-a.t.Context().Done():
-			return
-		case <-r.Context().Done():
-			return
+func idleRigTasksWith(tasks []idleRigTaskStart, work string) int {
+	count := 0
+	for _, task := range tasks {
+		if strings.Contains(task.Text, work) {
+			count++
 		}
 	}
-	writeIdleRigJSON(w, map[string]string{})
+	return count
 }
 
-func (a *idleRigAgents) turn(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role string }
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.mu.Lock()
-	key := idleRigKey(request.Pod, request.Role)
-	release := a.turnRelease(key)
-	a.held[key]++
-	a.mu.Unlock()
-	select {
-	case <-release:
-	case <-r.Context().Done():
-		return
-	}
-	writeIdleRigJSON(w, map[string]string{})
-}
-
-func (a *idleRigAgents) turnRelease(key string) chan struct{} {
-	release, ok := a.turns[key]
-	if !ok {
-		release = make(chan struct{})
-		a.turns[key] = release
-	}
-	return release
-}
-
-func (a *idleRigAgents) heldTurns(pod, role string) int {
+func (a *idleRigAgents) saw(pod, role string, record func(*idleRigRole)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.held[idleRigKey(pod, role)]
+	key := idleRigKey(pod, role)
+	seen, ok := a.roles[key]
+	if !ok {
+		seen = &idleRigRole{Connections: map[uint64]int{}}
+		a.roles[key] = seen
+	}
+	record(seen)
 }
 
-func (a *idleRigAgents) releaseTurn(pod, role string) {
+// nextEnd counts the ends of a session's turns, which go on from one generation to the next.
+func (a *idleRigAgents) nextEnd(session string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	release := a.turnRelease(idleRigKey(pod, role))
-	select {
-	case <-release:
-	default:
-		close(release)
-	}
+	a.ends[session]++
+	return a.ends[session]
 }
 
-func (a *idleRigAgents) servePlan(w http.ResponseWriter, r *http.Request) {
-	writeIdleRigJSON(w, a.planOf(r.URL.Query().Get("pod"), r.URL.Query().Get("role")))
+// exit has the agent of a generation end by itself, as a program that crashes does.
+func (a *idleRigAgents) exit(pod, role string, generation uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.exits[idleRigKey(pod, role)] = generation
 }
 
-func writeIdleRigJSON(w http.ResponseWriter, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body)
-}
-
-//nolint:paralleltest // it is the idle rig role process and exits the test binary.
-func TestIdleRigRoleProcess(t *testing.T) {
-	rig := os.Getenv(idleRigURLVariable)
-	if rig == "" {
-		return
-	}
-	process, err := newIdleRigRoleProcess(rig, os.Args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
-		os.Exit(1)
-	}
-	if err := process.run(); err != nil {
-		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
-const (
-	idleRigDeliverSubjectPrefix = "notifications.envoy.deliver."
-	idleRigAgentSubjectPrefix   = "notifications.agent."
-	idleRigStreamSeqHeader      = "Envoy-Stream-Seq"
-	idleRigProbeHeader          = "Envoy-Probe"
-	idleRigRelayReceived        = "received"
-	idleRigRelayDone            = "done"
-	idleRigDeliveryConsumer     = "consumer"
-)
-
-const idleRigRegistrationRefresh = 5 * time.Second
-
-type idleRigEnvelope struct {
-	EventID        string `json:"event_id"`
-	PayloadSummary string `json:"payload_summary"`
-	Payload        string `json:"payload"`
-}
-
-func (e idleRigEnvelope) text() string {
-	if e.Payload != "" {
-		return e.Payload
-	}
-	return e.PayloadSummary
-}
-
-type idleRigRoleProcess struct {
-	rig            string
-	pod            string
-	role           string
-	generation     uint64
-	daemon         string
-	envoy          string
-	natsURLs       string
-	connect        string
-	tokenFile      string
-	resume         string
-	daemonDeadline time.Time
-	agent          []string
-
-	boot        string
-	connMu      sync.Mutex
-	connChanged *sync.Cond
-	conn        net.Conn
-	dialling    net.Conn
-	dialled     int
-	hungUp      bool
-	lines       *bufio.Reader
-	writeMu     sync.Mutex
-	writer      *shimwire.Writer
-	inTurn      atomic.Bool
-	turnMu      sync.Mutex
-	turnPrompt  string
-
-	turnDeliveryMu sync.Mutex
-	turnDelivery   string
-
-	claimToken     claim.Token
-	secret         string
-	session        string
-	sessionFile    string
-	epoch          string
-	bus            *nats.Conn
-	client         *http.Client
-	unregisterOnce sync.Once
-
-	recordedMu sync.Mutex
-	recorded   map[uint64]bool
-
-	reportMu       sync.Mutex
-	reported       []string
-	taken          bool
-	turnReportsDue int
-	roleHeld       bool
-
-	refreshMu sync.Mutex
-	stopped   bool
-}
-
-func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, error) {
-	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
-	p.connChanged = sync.NewCond(&p.connMu)
-	p.writer = shimwire.NewWriter(idleRigStream{p})
-	p.pod = os.Getenv("LEGION_SANDBOX")
-	if p.pod == "" {
-		p.pod = os.Getenv("LEGION_ISSUE")
-	}
-	if p.pod == "" && os.Getenv("LEGION_CONTROLLER") == "1" {
-		p.pod = idleRigControllerPod
-	}
-	p.role = os.Getenv("LEGION_ROLE")
-	p.daemon = os.Getenv("LEGION_DAEMON_URL")
-	p.envoy = os.Getenv("ENVOY_URL")
-	p.natsURLs = os.Getenv("ENVOY_NATS_URL")
-	generation, err := strconv.ParseUint(os.Getenv("LEGION_GENERATION"), 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("LEGION_GENERATION %q: %w", os.Getenv("LEGION_GENERATION"), err)
-	}
-	p.generation = generation
-	if deadline := os.Getenv(idleRigDeadlineVariable); deadline != "" {
-		if p.daemonDeadline, err = time.Parse(time.RFC3339Nano, deadline); err != nil {
-			return nil, fmt.Errorf("%s %q: %w", idleRigDeadlineVariable, deadline, err)
-		}
-	}
-	for i, arg := range argv {
-		if strings.HasPrefix(arg, "--resume=") {
-			p.resume = strings.TrimPrefix(arg, "--resume=")
-			continue
-		}
-		if i+1 >= len(argv) {
-			break
-		}
-		switch arg {
-		case "--connect":
-			p.connect = strings.TrimPrefix(argv[i+1], "tcp://")
-		case "--boot-token-file":
-			p.tokenFile = argv[i+1]
-		case "--resume":
-			p.resume = argv[i+1]
-		}
-	}
-	if at := slices.Index(argv, "--"); at >= 0 {
-		p.agent = argv[at+1:]
-	}
-	switch {
-	case p.pod == "" || p.role == "":
-		return nil, fmt.Errorf("no pod (%q) or role (%q) in the environment", p.pod, p.role)
-	case p.connect == "":
-		return nil, fmt.Errorf("no --connect in %v", argv)
-	case p.daemon == "" || p.envoy == "":
-		return nil, fmt.Errorf("no daemon (%q) or Envoy (%q) URL in the environment", p.daemon, p.envoy)
-	case p.natsURLs == "":
-		return nil, fmt.Errorf("no ENVOY_NATS_URL in the environment: the session's messages come from its own consumer, over NATS")
-	}
-	if p.resume != "" {
-		p.sessionFile = p.resume
-		p.session = strings.TrimSuffix(filepath.Base(p.sessionFile), ".jsonl")
-	} else {
-		p.session = fmt.Sprintf("ses-%s-%s-%d", p.pod, p.role, time.Now().UnixNano())
-		p.sessionFile = idleRigSessionFile(p.session)
-	}
-	p.epoch = fmt.Sprintf("idle-rig-%d-%d", os.Getpid(), time.Now().UnixNano())
-	return p, nil
-}
-
-func (p *idleRigRoleProcess) run() error {
-	stopping, serving := make(chan os.Signal, 1), make(chan struct{})
-	stopped := make(chan struct{})
-	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(stopping)
-	go func() {
-		<-stopping
-		select {
-		case <-serving:
-			close(stopped)
-		default:
-			os.Exit(0)
-		}
-	}()
-	bootToken, err := p.bootToken()
-	if err != nil {
-		return err
-	}
-	p.boot = bootToken
-	return errors.New("the stand-in of an agent is not ported to the orders of the launcher")
-}
-
-func (p *idleRigRoleProcess) holdStop() {
-	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
-	} else if err := p.post(p.rig+"/agent/stopping", map[string]any{"pod": p.pod, "role": p.role}, nil); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: tell the rig that %s is stopping: %v\n", p.session, err)
-	}
-}
-
-func (p *idleRigRoleProcess) write(frame shimwire.Frame) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	return p.writer.WriteFrame(frame)
-}
-
-func (p *idleRigRoleProcess) refreshRegistration(topics []string) {
-	ticker := time.NewTicker(idleRigRegistrationRefresh)
-	defer ticker.Stop()
-	for range ticker.C {
-		p.refreshMu.Lock()
-		if p.stopped {
-			p.refreshMu.Unlock()
-			return
-		}
-		if err := p.subscribe(topics); err != nil {
-			fmt.Fprintf(os.Stderr, "idle rig role process: refresh the registration of %s: %v\n", p.session, err)
-		}
-		p.refreshMu.Unlock()
-	}
-}
-
-func (p *idleRigRoleProcess) stopRefreshing() {
-	p.refreshMu.Lock()
-	defer p.refreshMu.Unlock()
-	p.stopped = true
-}
-
-func (p *idleRigRoleProcess) unregister() {
-	p.unregisterOnce.Do(func() {
-		_ = p.delete(p.envoy + "/v1/sessions/" + p.session)
-	})
-}
-
-func (p *idleRigRoleProcess) delete(url string) error {
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, url, nil)
-	if err != nil {
-		return err
-	}
-	return p.do(request, nil)
-}
-
-func (p *idleRigRoleProcess) bootToken() (string, error) {
-	var answer struct{ Token string }
-	if err := p.post(p.rig+"/agent/boot-token",
-		map[string]any{"pod": p.pod, "role": p.role, "generation": p.generation}, &answer); err != nil {
-		return "", err
-	}
-	if answer.Token == "" {
-		return "", fmt.Errorf("the rig handed no boot token for %s/%s generation %d (%s)", p.pod, p.role, p.generation, p.tokenFile)
-	}
-	return answer.Token, nil
-}
-
-func (p *idleRigRoleProcess) dial(ctx context.Context) error {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", p.connect)
-	if err != nil {
-		return fmt.Errorf("dial the worker stream %s: %w", p.connect, err)
-	}
-	p.connMu.Lock()
-	hungUp := p.hungUp
-	if !hungUp {
-		p.dialling = conn
-	}
-	p.connMu.Unlock()
-	if hungUp {
-		_ = conn.Close()
-		return net.ErrClosed
-	}
-	p.lines = bufio.NewReader(conn)
-	for err == nil {
-	}
-	p.connMu.Lock()
-	defer p.connMu.Unlock()
-	p.dialling = nil
-	if err == nil && p.hungUp {
-		err = net.ErrClosed
-	}
-	if err != nil {
-		_ = conn.Close()
-		return err
-	}
-	if p.conn != nil {
-		_ = p.conn.Close()
-	}
-	p.conn = conn
-	p.dialled++
-	p.connChanged.Broadcast()
-	return nil
-}
-
-func (p *idleRigRoleProcess) redial(ctx context.Context) bool {
-	for failures := 0; ctx.Err() == nil; failures++ {
-		if failures > 0 {
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(min(200*time.Millisecond<<min(failures-1, 5), 5*time.Second)):
-			}
-		}
-		err := p.dial(ctx)
-		if err == nil {
-			return true
-		}
-		if ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "idle rig role process: redial the worker stream of %s: %v\n", p.session, err)
-		}
-	}
-	return false
-}
-
-func (p *idleRigRoleProcess) hangUp() {
-	p.connMu.Lock()
-	defer p.connMu.Unlock()
-	p.hungUp = true
-	for _, conn := range []net.Conn{p.conn, p.dialling} {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}
-	p.connChanged.Broadcast()
-}
-
-type idleRigStream struct{ p *idleRigRoleProcess }
-
-func (s idleRigStream) Write(b []byte) (int, error) {
-	p := s.p
-	p.connMu.Lock()
-	defer p.connMu.Unlock()
-	for {
-		conn, dialled := p.conn, p.dialled
-		p.connMu.Unlock()
-		n, err := conn.Write(b)
-		p.connMu.Lock()
-		if err == nil {
-			return n, err
-		}
-		for p.dialled == dialled && !p.hungUp {
-			p.connChanged.Wait()
-		}
-		if p.hungUp {
-			return n, err
-		}
-	}
-}
-
-func (p *idleRigRoleProcess) openDelivery() error {
-	bus, err := nats.Connect(p.natsURLs, nats.Name("idle-rig-"+p.session), nats.MaxReconnects(-1))
-	if err != nil {
-		return fmt.Errorf("connect %s: %w", p.natsURLs, err)
-	}
-	p.bus = bus
-	if _, err := bus.Subscribe(idleRigDeliverSubjectPrefix+p.session, p.relayed); err != nil {
-		return fmt.Errorf("subscribe to the relay subject of %s: %w", p.session, err)
-	}
-	if err := bus.Flush(); err != nil {
-		return fmt.Errorf("flush the subscriptions of %s: %w", p.session, err)
-	}
-	return nil
-}
-
-func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
-	if msg.Header.Get(idleRigProbeHeader) == "1" {
-		if msg.Reply != "" {
-			p.reply(msg, idleRigRelayDone)
-		}
-		return
-	}
-	var item idleRigEnvelope
-	if err := json.Unmarshal(msg.Data, &item); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: decode a frame for %s: %v\n", p.session, err)
-		return
-	}
-	sequence, err := strconv.ParseUint(msg.Header.Get(idleRigStreamSeqHeader), 10, 64)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: a frame for %s carries stream sequence %q: %v\n",
-			p.session, msg.Header.Get(idleRigStreamSeqHeader), err)
-		return
-	}
-	if msg.Reply == "" {
-		fmt.Fprintf(os.Stderr, "idle rig role process: a frame for %s carries no reply subject\n", p.session)
-		return
-	}
-	p.reply(msg, idleRigRelayReceived)
-	if p.firstSighting(sequence) {
-		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
-		}, nil); err != nil {
-			p.forget(sequence)
-			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
-			return
-		}
-	}
-	p.reply(msg, idleRigRelayDone)
-}
-
-func (p *idleRigRoleProcess) workspace() (idleRigWorkspaceAnswer, bool, error) {
-	var answer idleRigWorkspaceAnswer
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, p.rig+"/agent/workspace?pod="+p.pod, nil)
-	if err != nil {
-		return answer, false, err
-	}
-	response, err := p.client.Do(request)
-	if err != nil {
-		return answer, false, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return answer, false, nil
-	}
-	if response.StatusCode != http.StatusOK {
-		read, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-		return answer, false, fmt.Errorf("GET /agent/workspace = %d %s", response.StatusCode, read)
-	}
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return answer, false, err
-	}
-	for _, entry := range answer.Env {
-		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
-			if err := os.Setenv("PATH", path); err != nil {
-				return answer, false, err
-			}
-		}
-	}
-	return answer, true, nil
-}
-
-func (p *idleRigRoleProcess) firstSighting(sequence uint64) bool {
-	p.recordedMu.Lock()
-	defer p.recordedMu.Unlock()
-	if p.recorded[sequence] {
-		return false
-	}
-	p.recorded[sequence] = true
-	return true
-}
-
-func (p *idleRigRoleProcess) forget(sequence uint64) {
-	p.recordedMu.Lock()
-	defer p.recordedMu.Unlock()
-	delete(p.recorded, sequence)
-}
-
-func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
-	if err := p.bus.Publish(msg.Reply, []byte(word)); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: reply %s to a frame for %s: %v\n", word, p.session, err)
-		return
-	}
-	if err := p.bus.Flush(); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: flush the reply %s for %s: %v\n", word, p.session, err)
-	}
-}
-
-func (p *idleRigRoleProcess) register(bootToken string) error {
-	if err := p.post(p.rig+"/agent/registering", map[string]any{
-		"pod": p.pod, "role": p.role, "generation": p.generation, "contract": api.DaemonAPIVersion, "agent": p.agent,
-	}, nil); err != nil {
-		return err
-	}
-	sessionFile := p.sessionFile
-	var answer claim.RegisterResponse
-	if err := p.postDaemon(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: p.session, OmpSessionFile: sessionFile,
-		AgentID: "idle-rig-agent", PluginContract: api.DaemonAPIVersion,
-	}, &answer); err != nil {
-		return fmt.Errorf("register: %w", err)
-	}
-	p.claimToken, p.secret = answer.ClaimToken, answer.Secret
-	return p.post(p.rig+"/agent/registered", map[string]any{
-		"pod": p.pod, "role": p.role, "claim": string(p.claimToken), "secret": p.secret,
-		"session": p.session, "sessionFile": sessionFile, "resume": p.resume,
-	}, nil)
-}
-
-func (p *idleRigRoleProcess) plan() (idleRigPlan, error) {
-	var plan idleRigPlan
-	err := p.get(p.rig+"/agent/plan?pod="+p.pod+"&role="+p.role, &plan)
-	return plan, err
-}
-
-func (p *idleRigRoleProcess) subscribe(topics []string) error {
-	if topics == nil {
-		topics = []string{}
-	}
-	var answer struct {
-		Delivery *struct {
-			Mode    string `json:"mode"`
-			Subject string `json:"subject"`
-			Reason  string `json:"reason"`
-		} `json:"delivery"`
-	}
-	if err := p.postListener(p.envoy+"/v1/interests/subscribe", map[string]any{
-		"session_id": p.session, "dir": "/legion/workspaces/" + p.pod, "topics": topics,
-		"host": "127.0.0.1", "title": p.role, "self_subscribed": true,
-		"capabilities": []string{"prompt_async"}, "plugin": "idle-rig", "plugin_version": "0",
-		"delivery": map[string]any{"consumer": true, "epoch": p.epoch},
-	}, &answer); err != nil {
-		return err
-	}
-	switch {
-	case answer.Delivery == nil || answer.Delivery.Mode != idleRigDeliveryConsumer:
-		return fmt.Errorf("the listener registered %s on delivery %+v, want its own consumer's", p.session, answer.Delivery)
-	case answer.Delivery.Subject != idleRigDeliverSubjectPrefix+p.session:
-		return fmt.Errorf("the listener relays %s on %q, not the %q this process reads",
-			p.session, answer.Delivery.Subject, idleRigDeliverSubjectPrefix+p.session)
-	}
-	return nil
-}
-
-func (p *idleRigRoleProcess) claimRole() error {
-	return p.postListener(p.envoy+"/v1/roles/set", map[string]any{
-		"role": string(p.claimToken), "session_id": p.session,
-	}, nil)
-}
-
-const idleRigActivityPeriod = time.Second
-
-func (p *idleRigRoleProcess) watchActivity() {
-	ticker := time.NewTicker(idleRigActivityPeriod)
-	defer ticker.Stop()
-	for range ticker.C {
-		p.reportMu.Lock()
-		plan, planErr := p.plan()
-		ended := false
-		var endErr error
-		if planErr == nil && !plan.StayInTurn {
-			if ended, endErr = p.endTurn(); endErr != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: end the turn of %s: %v\n", p.session, endErr)
-			}
-		}
-		if planErr == nil && endErr == nil && (ended || p.turnReportsDue > 0 || !p.taken || !slices.Equal(plan.Background, p.reported)) {
-			p.turnReportsDue = max(p.turnReportsDue-1, 0)
-		}
-		if planErr == nil && !plan.WithholdRole && !p.roleHeld {
-			if err := p.claimRole(); err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: take the role topic of %s: %v\n", p.session, err)
-			} else {
-				p.roleHeld = true
-			}
-		}
-		p.reportMu.Unlock()
-	}
-}
-
-func (p *idleRigRoleProcess) endTurn() (bool, error) {
-	p.turnMu.Lock()
-	defer p.turnMu.Unlock()
-	if p.turnPrompt == "" {
-		return false, nil
-	}
-	id := p.turnPrompt
-	p.turnPrompt = ""
-	p.inTurn.Store(false)
-	for _, frame := range []shimwire.Frame{shimwire.PromptResult{ID: id, AgentInvoked: true}} {
-		if err := p.write(frame); err != nil {
-			return true, err
-		}
-	}
-	return true, nil
-}
-
-func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
-	var mu sync.Mutex
-	ready := sync.NewCond(&mu)
-	var frames []shimwire.Frame
-	var readErr error
-	ended := false
-	go func() {
-		defer close(readDone)
-		defer func() {
-			mu.Lock()
-			ended = true
-			ready.Broadcast()
-			mu.Unlock()
-		}()
-		for {
-			frame, err := p.next()
-			if err != nil {
-				if p.redial(ctx) {
-					continue
-				}
-				return
-			}
-			if prompt, ok := frame.(shimwire.Prompt); ok {
-				p.turnDeliveryMu.Lock()
-				turn := p.turnDelivery
-				p.turnDeliveryMu.Unlock()
-				if err := p.postUnder(ctx, p.rig+"/agent/record", map[string]any{
-					"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": prompt.ID,
-					"delivery": prompt.DeliveryID, "text": prompt.Message, "duringTurn": turn,
-				}, nil); err != nil {
-					mu.Lock()
-					readErr = err
-					mu.Unlock()
-					return
-				}
-			}
-			mu.Lock()
-			frames = append(frames, frame)
-			ready.Signal()
-			mu.Unlock()
-		}
-	}()
-	head := 0
-	for {
-		mu.Lock()
-		for head == len(frames) && !ended {
-			ready.Wait()
-		}
-		if head == len(frames) {
-			err := readErr
-			mu.Unlock()
-			return err
-		}
-		frame := frames[head]
-		frames[head] = nil
-		head++
-		if head == len(frames) {
-			frames, head = frames[:0], 0
-		}
-		mu.Unlock()
-		switch f := frame.(type) {
-		case shimwire.GetState:
-			_ = p.inTurn.Load()
-			if err := p.write(shimwire.Response{ID: f.ID, Success: true}); err != nil {
-				return err
-			}
-		case shimwire.Prompt:
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
-	line, err := p.lines.ReadBytes('\n')
-	if err != nil {
-		return nil, err
-	}
-	return shimwire.Decode(line)
-}
-
-func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
-	end := p.giveUpAt()
-	ctx, cancel := context.WithDeadline(context.Background(), end)
-	defer cancel()
-	for {
-		err := p.postUnder(ctx, url, body, answer)
-		var refused *idleRigStatusError
-		switch {
-		case err == nil:
-			return nil
-		case errors.As(err, &refused) && refused.status >= http.StatusInternalServerError:
-		case errors.As(err, new(idleRigUnanswered)):
-		default:
-			return err
-		}
-		wait := sessiontiming.CallRetryDelay
-		if refused != nil && refused.retryAfter > 0 {
-			wait = refused.retryAfter
-		}
-		fmt.Fprintf(os.Stderr, "idle rig role process: %v; calling again in %s\n", err, wait)
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the listener had not taken the call by %s: %w", end.Format(time.RFC3339Nano), err)
-		case <-time.After(wait):
-		}
-	}
-}
-
-func (p *idleRigRoleProcess) giveUpAt() time.Time {
-	if p.daemonDeadline.IsZero() {
-		return time.Now().Add(testwait.DefaultSpan + replySpare())
-	}
-	return p.daemonDeadline
-}
-
-type idleRigStatusError struct {
-	method, path string
-	status       int
-	body         []byte
-	retryAfter   time.Duration
-}
-
-func (e *idleRigStatusError) Error() string {
-	return fmt.Sprintf("%s %s = %d %s", e.method, e.path, e.status, e.body)
-}
-
-type idleRigUnanswered struct{ err error }
-
-func (e idleRigUnanswered) Error() string { return e.err.Error() }
-
-func (e idleRigUnanswered) Unwrap() error { return e.err }
-
-func (p *idleRigRoleProcess) post(url string, body, answer any) error {
-	return p.postUnder(context.Background(), url, body, answer)
-}
-
-func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
-	end := time.Now().Add(testwait.DefaultSpan + replySpare())
-	if !p.daemonDeadline.IsZero() && p.daemonDeadline.Before(end) {
-		end = p.daemonDeadline
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
-	defer cancel()
-	return p.postUnder(ctx, url, body, answer)
-}
-
-func (p *idleRigRoleProcess) postUnder(ctx context.Context, url string, body, answer any) error {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	return p.do(request, answer)
-}
-
-func (p *idleRigRoleProcess) get(url string, answer any) error {
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	return p.do(request, answer)
-}
-
-func (p *idleRigRoleProcess) do(request *http.Request, answer any) error {
-	response, err := p.client.Do(request)
-	if err != nil {
-		return idleRigUnanswered{err}
-	}
-	defer response.Body.Close()
-	read, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return idleRigUnanswered{err}
-	}
-	if response.StatusCode >= 300 {
-		refused := &idleRigStatusError{method: request.Method, path: request.URL.Path, status: response.StatusCode, body: read}
-		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
-			refused.retryAfter = time.Duration(seconds) * time.Second
-		}
-		return refused
-	}
-	if answer == nil || len(bytes.TrimSpace(read)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(read, answer)
+func (a *idleRigAgents) exitOf(pod, role string) uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.exits[idleRigKey(pod, role)]
 }

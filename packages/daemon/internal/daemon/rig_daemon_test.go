@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -142,13 +141,6 @@ func (r *rigDaemon) restart() {
 	r.awaitProcessed("daemon", fmt.Sprintf("boot:%s:%d", r.cfg.Project, bootID))
 }
 
-func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
-	r.t.Helper()
-	if got := r.issueRow(r.key).Phase; got != want {
-		r.t.Fatalf("after %s, %s stands in %q, want %q", action, r.key, got, want)
-	}
-}
-
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
@@ -239,25 +231,6 @@ func (r *rigDaemon) registerAs(bootToken, session string) (int, string) {
 		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	return status, string(body)
-}
-
-func (r *rigDaemon) awaitNewLaunch(token claim.Token, before int, old string) fake.Call {
-	r.t.Helper()
-	var launches []fake.Call
-	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "a new launch of "+string(token), func() bool {
-		launches = launchesSince(r.rt, token, 0)
-		return len(launches) > before
-	})
-	launched := launches[before:]
-	if len(launched) != 1 || launched[0].Method != "Spawn" || launched[0].Spec.BootToken == "" || launched[0].Spec.BootToken == old {
-		methods := make([]string, len(launched))
-		for place, call := range launched {
-			methods[place] = fmt.Sprintf("%s (boot token %q)", call.Method, call.Spec.BootToken)
-		}
-		r.t.Fatalf("after the fresh session the fake runtime holds the new launches %v of %s, want one Spawn with a boot token other than %q",
-			methods, token, old)
-	}
-	return launched[0]
 }
 
 func (r *rigDaemon) registerController() {

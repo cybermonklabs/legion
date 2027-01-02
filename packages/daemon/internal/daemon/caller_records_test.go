@@ -452,8 +452,7 @@ var registerTestAuthProvider = sync.OnceValue(func() error {
 
 type testAuthProviderPlugin struct{}
 
-func (testAuthProviderPlugin) WrapTransport(rt http.RoundTripper) http.RoundTripper { return rt }
-func (testAuthProviderPlugin) Login() error                                         { return nil }
+func (testAuthProviderPlugin) Login() error { return nil }
 
 // unreachableCluster is the lines of a kubeconfig cluster whose https server no request reaches.
 const unreachableCluster = "    server: https://127.0.0.1:1\n"
@@ -534,3 +533,5 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 		t.Errorf("callerRecordsClient of the same kubeconfig whose user has a token = a client %t, error %v; want a client and no error", kube != nil, err)
 	}
 }
+
+func (testAuthProviderPlugin) WrapTransport(rt http.RoundTripper) http.RoundTripper { return rt }

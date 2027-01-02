@@ -6,13 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,14 +60,6 @@ type archWorld struct {
 	routes              map[claim.Token]string
 }
 
-func (w *archWorld) repoNames() []string {
-	names := make([]string, 0, len(w.repos))
-	for _, repo := range w.repos {
-		names = append(names, repo.full())
-	}
-	return names
-}
-
 func (w *archWorld) repo(name string) *archRepo {
 	for _, repo := range w.repos {
 		if repo.name == name {
@@ -81,57 +68,6 @@ func (w *archWorld) repo(name string) *archRepo {
 	}
 	w.t.Fatalf("the world has no repository %s", name)
 	return nil
-}
-
-func (w *archWorld) setupRepositories() {
-	t := w.t
-	var config strings.Builder
-	config.WriteString("[user]\n\tname = Scratch agent\n\temail = agent@scratch.invalid\n")
-	for _, spec := range w.opts.repos {
-		repo := &archRepo{name: spec.name, git: githubtest.GitRepository(t, archOwner, spec.name, "main")}
-		repo.git.Commit(t, "main", spec.files, "The repository's first state")
-		w.repos = append(w.repos, repo)
-		bare := "file://" + repo.git.Dir()
-		fmt.Fprintf(&config, "[url %q]\n\tinsteadOf = https://github.com/%s/%s.git\n\tinsteadOf = https://github.com/%s/%s\n\tinsteadOf = git@github.com:%s/%s.git\n",
-			bare, archOwner, spec.name, archOwner, spec.name, archOwner, spec.name)
-	}
-	writeProofFile(t, filepath.Join(w.home, ".gitconfig"), config.String())
-	w.github = githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, req *http.Request) {
-		path := req.URL.Path
-		for _, repo := range w.repos {
-			prefix := "/repos/" + repo.full()
-			if req.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/contents/") {
-				w.serveContents(rw, req, repo, strings.TrimPrefix(path, prefix+"/contents/"))
-				return
-			}
-			if repo.git.Handler(rw, req) {
-				return
-			}
-		}
-		rw.Header().Set("Content-Type", "application/json")
-		if req.Method == http.MethodPost && path == "/graphql" {
-			_, _ = io.WriteString(rw, `{"data":{"repository":{"pullRequest":null}}}`)
-			return
-		}
-		rw.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(rw, `{"message":"Not Found"}`)
-	}})
-}
-
-func (w *archWorld) serveContents(rw http.ResponseWriter, req *http.Request, repo *archRepo, file string) {
-	ref := req.URL.Query().Get("ref")
-	if ref == "" {
-		ref = "main"
-	}
-	out, err := repoShow(repo, ref, file)
-	if err != nil {
-		rw.Header().Set("Content-Type", "application/json")
-		rw.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(rw, `{"message":"Not Found"}`)
-		return
-	}
-	rw.Header().Set("Content-Type", "application/vnd.github.raw")
-	_, _ = rw.Write(out)
 }
 
 func (w *archWorld) clone(repo *archRepo, dir string) {
@@ -150,118 +86,6 @@ func (w *archWorld) clone(repo *archRepo, dir string) {
 	if _, err := exec.LookPath("jj"); err == nil {
 		run("jj", "git", "init", "--colocate", dir)
 	}
-}
-
-func (w *archWorld) setupDispatch(work string) {
-	t := w.t
-	w.cli = filepath.Join(work, "pi-envoy", "bin", "dispatch")
-	if _, err := os.Stat(w.cli); err != nil {
-		t.Fatalf("the packed pi-envoy of this checkout has no dispatch command at %s: %v", w.cli, err)
-	}
-	secret := strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
-	client := "architect-checks-dispatch"
-	w.scratch = startScratchDispatchOn(t, scratchDispatchOptions{
-		natsURL: w.nats.dispatchURL, natsSetupURL: w.nats.fixtureURL, root: proofCheckoutRoot(t),
-		// This daemon registers a task-form plan only with each task's role, so the deployment it
-		// runs in must create a plan task's role, agent, model, fixes_defect and attests. The live
-		// arms show that deployment, so this Dispatch gets the setting that creates the five.
-		// Its machine id is the one the pinned grants admit, as in startRig: under another, the
-		// server refuses the outbox's inbox and Dispatch publishes no event.
-		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on",
-			"ENVOY_MACHINE_ID=" + w.nats.grants.outboxMachine()},
-		addressed: func(base string) []string {
-			w.issuer = w.startIssuer(client, secret, base+"/auth/callback")
-			return []string{
-				"DISPATCH_IDENTITY=cookie", "DISPATCH_IDENTITY_HEADER_TRUSTED=", "DISPATCH_INSECURE_COOKIE=1",
-				"DISPATCH_SIGNIN_ISSUER=" + w.issuer, "DISPATCH_SIGNIN_CLIENT_ID=" + client,
-				"DISPATCH_SIGNIN_CLIENT_SECRET=" + secret, "DISPATCH_SIGNIN_GROUP=" + archPersonGroup,
-			}
-		},
-	})
-	tokenFile := filepath.Join(work, "dispatch-token")
-	writeProofFile(t, tokenFile, w.scratch.token+"\n")
-	w.rt.dispatchURL, w.rt.dispatchTokenFile = w.scratch.base, tokenFile
-	writeProofFile(t, w.cfg.DispatchTokenFile, w.scratch.token+"\n")
-	w.cfg.DispatchURL = w.scratch.base
-	w.rt.environment = append(w.rt.environment, "PATH="+workerbin.Path(filepath.Dir(w.cli)+string(os.PathListSeparator)+os.Getenv("PATH"), w.cfg.StateDir))
-	w.signIn()
-	w.person(http.MethodPost, "/api/v1/projects", map[string]any{"key": w.cfg.Project, "name": "Architect checks " + w.cfg.Project}, http.StatusCreated, nil)
-	w.person(http.MethodPut, "/api/v1/projects/"+w.cfg.Project+"/default-repository", map[string]any{"repo": w.repos[0].full()}, http.StatusOK, nil)
-	w.cfg.InstructionsPath = filepath.Join(work, "deployment-instructions.md")
-	var repos strings.Builder
-	for _, repo := range w.repos {
-		fmt.Fprintf(&repos, "- `%s`: its git remote is the bare repository `file://%s`, which git also reaches at its GitHub address.\n",
-			repo.full(), repo.git.Dir())
-	}
-	writeProofFile(t, w.cfg.InstructionsPath, "# This deployment\n\nThis is a scratch deployment. Its repositories:\n\n"+repos.String()+
-		"\nIts GitHub is GitHub's REST API v3 at "+w.github+", which takes no token. No `gh` command reaches it: call it with curl.\n"+
-		"An issue's working directory is a clone of its repository. Push a branch with `git push origin <branch>`.\n")
-}
-
-func (w *archWorld) startIssuer(client, secret, callback string) string {
-	t := w.t
-	binary := testbuild.EnvoyBinary(t, "./cmd/dev-oidc-issuer")
-	dir := t.TempDir()
-	file := filepath.Join(dir, client+".secret")
-	writeProofFile(t, file, secret)
-	command := exec.Command(binary, "--code-flow", client+"="+file+"="+callback, "--sign-in-as", archPersonEmail, "--sign-in-group", archPersonGroup)
-	command.Dir, command.Env = dir, []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
-	output := &syncBuffer{}
-	command.Stdout, command.Stderr = output, output
-	if err := command.Start(); err != nil {
-		t.Fatalf("start dev-oidc-issuer: %v", err)
-	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
-	listening := regexp.MustCompile(`issuer listening url=(\S+)`)
-	var match []string
-	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
-		match = listening.FindStringSubmatch(output.String())
-		return match != nil
-	}) {
-		t.Fatalf("dev-oidc-issuer named no URL within a minute:\n%s", output.String())
-	}
-	return match[1]
-}
-
-func (w *archWorld) signIn() {
-	t := w.t
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	browser := &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	get := func(target string) *http.Response {
-		response, err := browser.Get(target)
-		if err != nil {
-			t.Fatalf("sign-in: GET %s: %v", target, err)
-		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		return response
-	}
-	var start *http.Response
-	if !testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
-		start = get(w.scratch.base + "/auth/start")
-		return start.StatusCode != http.StatusServiceUnavailable
-	}) || start.StatusCode != http.StatusFound {
-		t.Fatalf("sign-in: GET /auth/start = %d, want 302 to the issuer", start.StatusCode)
-	}
-	authorized := get(start.Header.Get("Location"))
-	if authorized.StatusCode != http.StatusFound {
-		t.Fatalf("sign-in: the issuer's authorization = %d, want 302 to the callback", authorized.StatusCode)
-	}
-	called := get(authorized.Header.Get("Location"))
-	for _, cookie := range called.Cookies() {
-		if cookie.Name == "dsession" && cookie.Value != "" && cookie.MaxAge >= 0 {
-			w.cookie = cookie
-		}
-	}
-	if w.cookie == nil {
-		t.Fatalf("sign-in: the callback answered %d and set no session cookie", called.StatusCode)
-	}
-	var me map[string]any
-	w.person(http.MethodGet, "/api/v1/whoami", nil, http.StatusOK, &me)
-	w.note("the person signed in through dev-oidc-issuer: whoami %v", me)
 }
 
 func (w *archWorld) person(method, path string, body any, want int, into any) {
@@ -351,13 +175,6 @@ func (w *archWorld) keepJSON(name string, value any) {
 	writeProofFile(w.t, path, string(encoded)+"\n")
 }
 
-func archPaneAPI(pane string) string {
-	if pane == "worker" {
-		return archWorkerAPI
-	}
-	return "arch-" + pane
-}
-
 func (w *archWorld) worker(token claim.Token) { w.route(token, "worker") }
 
 func (w *archWorld) route(token claim.Token, pane string) {
@@ -401,10 +218,6 @@ func (w *archWorld) promptOf(token claim.Token) string {
 	}
 	w.fails("prompt", "%s's command line names no %s: %q", token, promptWord, args)
 	return ""
-}
-
-func (w *archWorld) stopPanes() {
-	w.rt.killEverything()
 }
 
 type archSession struct {
@@ -462,8 +275,4 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 	}); err != nil {
 		w.t.Errorf("keep the subagents' transcripts of %s from %s: %v", token, dir, err)
 	}
-}
-
-func repoShow(repo *archRepo, ref, file string) ([]byte, error) {
-	return exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file).Output()
 }

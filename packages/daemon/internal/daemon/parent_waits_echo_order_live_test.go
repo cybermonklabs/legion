@@ -24,7 +24,7 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
 	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
@@ -126,7 +126,7 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
 	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {

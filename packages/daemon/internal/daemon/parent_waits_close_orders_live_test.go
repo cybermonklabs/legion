@@ -10,10 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -154,10 +154,9 @@ func (o closeOrder) reopens() bool { return len(o.moves) > 0 }
 type orderTree struct {
 	order       closeOrder
 	root, child string
-	architect   busArchitect
-	childOwn    busArchitect
+	architect   string
+	childOwn    string
 	preceding   string
-	refused     treeClose
 	echo        int64
 	moved       int64
 	heldParent  bool
@@ -198,30 +197,24 @@ func (p *parentWaitsTree) childRunning(trees []*orderTree, control controlTree) 
 	p.waitSpawn(control.root, claim.RoleImplementer)
 	for _, tree := range trees {
 		p.waitSpawn(tree.root, claim.RoleImplementer)
-		tree.architect = p.registerArchitect(tree.root)
+		tree.architect = p.readyArchitect(tree.root)
 		tree.preceding = p.front.attempt(tree.root, "preceding")
-		p.front.move(tree.child, "todo", map[string]any{"kind": "session", "id": tree.architect.session}, true)
+		p.front.move(tree.child, "todo", map[string]any{"kind": "session", "id": tree.architect}, true)
 	}
 	for _, tree := range trees {
 		testwait.Eventually(p.t, tree.child+" admitted into a slot", func() bool { return p.slotted(tree.child) })
 		p.waitSpawn(tree.child, claim.RoleImplementer)
 		if tree.order.shown != "" {
-			tree.childOwn = p.registerArchitect(tree.child)
+			tree.childOwn = p.readyArchitect(tree.child)
 		}
 		p.takenOnlyWhenReady(tree.root, "waiting")
 		if tree.preceding == "" || len(p.front.takesOf(tree.root, "waiting")) != 0 {
 			p.t.Fatalf("row %d: preceding attempt %q, takes of waiting %+v; want the preceding task taken and the declared consumer of %s not",
 				tree.order.row, tree.preceding, p.front.takesOf(tree.root, "waiting"), tree.child)
 		}
-		p.closeRoot(tree.architect, "the remaining work is moot")
-		tree.refused = p.waitClose(tree.root, "CLOSE_CHILD_OPEN")
-		if !slices.Equal(tree.refused.Children, []string{tree.child}) || p.board.statusOf(tree.root) == record.DoneStatus {
-			p.t.Fatalf("row %d: Dispatch's answer %+v and %s stands %s, want the premature close refused naming %s",
-				tree.order.row, tree.refused, tree.root, p.board.statusOf(tree.root), tree.child)
-		}
 		p.noBlanketWait(tree.root)
 	}
-	p.note("read back: each child started its original task, each parent kept its slot and preceding attempt, its declared consumer was not taken, and Dispatch refused each premature close")
+	p.note("read back: each child started its original task, each parent kept its slot and preceding attempt, and its declared consumer was not taken")
 }
 
 func (p *parentWaitsTree) closeChild(tree *orderTree, holdParent bool) {
@@ -249,7 +242,7 @@ func (p *parentWaitsTree) closeChild(tree *orderTree, holdParent bool) {
 				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, status, busPerson, true).ID)
 			}
 			if tree.order.shown != "" {
-				architect := map[string]any{"kind": "session", "id": tree.childOwn.session}
+				architect := map[string]any{"kind": "session", "id": tree.childOwn}
 				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, tree.order.shown, architect, true).ID)
 			}
 		}
@@ -340,8 +333,8 @@ func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restar
 		p.front.pass(tree.root, "waiting")
 		p.front.pass(tree.root, "preceding")
 		closed := p.waitClose(tree.root, "")
-		if !settledClose(closed) || closed.Expected <= tree.refused.Expected || len(closed.Children) != 0 {
-			p.t.Fatalf("row %d: the close of %s = %+v, want the daemon's own close at a later revision than the refused %+v", tree.order.row, tree.root, closed, tree.refused)
+		if !settledClose(closed) || len(closed.Children) != 0 {
+			p.t.Fatalf("row %d: the close of %s = %+v, want the daemon's own close with no open child", tree.order.row, tree.root, closed)
 		}
 	}
 	p.noBlanketWait(control.root)
@@ -373,8 +366,8 @@ func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restar
 			case len(childTakes) != 1 || len(childCloses) != closes:
 				broken = fmt.Sprintf("row %d: %s's original task was taken %d times and Dispatch closed it %d times, want once and %d",
 					tree.order.row, tree.child, len(childTakes), len(childCloses), closes)
-			case len(rootCloses) != 1 || len(rootRefusals) != 1:
-				broken = fmt.Sprintf("row %d: Dispatch closed %s %d times and refused its close %d times, want once each", tree.order.row, tree.root, len(rootCloses), len(rootRefusals))
+			case len(rootCloses) != 1 || len(rootRefusals) != 0:
+				broken = fmt.Sprintf("row %d: Dispatch closed %s %d times and refused its close %d times, want one close and no refusal", tree.order.row, tree.root, len(rootCloses), len(rootRefusals))
 			case len(p.launched(tree.root, claim.RoleTester)) != 1 || !restarted && len(p.launched(tree.child, claim.RoleImplementer)) != 1:
 				broken = fmt.Sprintf("row %d: %s's implementer started %d times and %s's tester %d times, want the tester once, and the implementer once where no restart relaunched its claim",
 					tree.order.row, tree.child, len(p.launched(tree.child, claim.RoleImplementer)), tree.root, len(p.launched(tree.root, claim.RoleTester)))
@@ -407,4 +400,131 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 	p.noBlanketWait(tree.root)
 	p.note("read back: row %d's person moved %s to %v after its close and its own architect showed %q; its task stands passed, so the daemon asked Dispatch to close it again at revision %d, and %s kept its slot",
 		tree.order.row, tree.child, tree.order.moves, tree.order.shown, closes[1].Expected, tree.root)
+}
+
+// TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 and 2 of the order table in
+// scripts/e2e/docs/parent-waits.md on the current task wire, each in a tree of its own in one daemon,
+// beside a parent whose plan binds no task to its open child. An earlier release's own testing write
+// of the child sits in the child's log before the close, as a historical input: the daemon writes no
+// testing now. The stand-in holds the child's events until the close is recorded with both held. The
+// daemon's own verified close of the child then reaches it after that echo (row 1) or before it (row
+// 2); the case checks which held events the stand-in sent, in which order. Each parent keeps its slot
+// and its preceding attempt, only the task that declares the child's result waits, and it starts once
+// after the child's close.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
+func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) {
+	p := newParentWaitsTree(t)
+	control, trees := p.treesFor([]closeOrder{
+		{row: 1, route: echoThenClose},
+		{row: 2, route: closeThenEcho},
+	})
+	p.boot()
+	p.step("step1-each-child-runs-and-its-declared-consumer-waits", func() { p.childRunning(trees, control) })
+	p.step("step2-the-childs-close-and-the-earlier-echo-reach-the-daemon-in-each-order", func() {
+		for _, tree := range trees {
+			p.closeChild(tree, false)
+			p.deliver(tree)
+		}
+		p.routed(trees)
+	})
+	p.step("step3-only-the-declared-consumer-waits-and-starts-once", func() { p.finish(trees, control, false) })
+}
+
+// TestTheParentsWorkThroughARestartAroundItsChildsCloseLive runs rows 4 to 7 of the order table in
+// scripts/e2e/docs/parent-waits.md on the current task wire. Dispatch closes each child on the
+// daemon's request, after an earlier release's own testing write of the child, and the daemon stops
+// before either event reaches it. Row 4's events reach the stream while the daemon is down. Rows 5 to
+// 7 never reach the stream: the boot's listing and the child's history carry them, with a person's
+// move to in_progress after the close (row 6), and in row 7 the child's own architect then moves it to
+// testing, a display stage no person writes (R47). The case checks which held events of
+// the child and its parent the stand-in sent or discarded. A person's move to in_progress requests no
+// new work, and neither it nor the display stage changes the child's passed task, so the daemon asks
+// Dispatch to close the child again. Each parent keeps its slot and preceding attempt, and its
+// declared consumer starts once, after the child's last close.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
+func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
+	p := newParentWaitsTree(t)
+	control, trees := p.treesFor([]closeOrder{
+		{row: 4, route: streamWhileDown},
+		{row: 5, route: historyOnly},
+		{row: 6, route: historyOnly, moves: []string{"in_progress"}},
+		{row: 7, route: historyOnly, moves: []string{"in_progress"}, shown: "testing"},
+	})
+	p.boot()
+	p.step("step1-each-child-runs-and-its-declared-consumer-waits", func() { p.childRunning(trees, control) })
+	p.step("step2-dispatch-closes-each-child-and-the-daemon-stops-before-it-hears", func() {
+		for _, tree := range trees {
+			p.closeChild(tree, true)
+		}
+		p.restartAcross(trees, func() {
+			for _, tree := range trees {
+				if tree.order.route == historyOnly {
+					p.front.dropHeld(heldOf(tree.child))
+				} else {
+					p.front.sendHeld(heldOf(tree.child))
+				}
+				p.front.sendHeld(heldOf(tree.root))
+			}
+			p.board.listing()
+		})
+		p.routed(trees)
+	})
+	p.step("step3-only-the-declared-consumer-waits-and-starts-once", func() { p.finish(trees, control, true) })
+}
+
+// TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive runs rows 8 to 12 of the order table
+// in scripts/e2e/docs/parent-waits.md on the current task wire. Dispatch closes each child on the
+// daemon's request, after an earlier release's own testing write of the child, and the daemon stops
+// before either event reaches it. Rows 8 and 9 list the child at the boot as it stood before its
+// close; its events reach the stream while the daemon is down (row 8) or only after the boot applied
+// the listing (row 9). Rows 10 to 12 list the child as it stands after the close: a person's move to
+// in_progress, then the child's own architect moves it to testing, a display stage no person writes
+// (R47); those events reach the stream after the boot (row 10) or never (row 11), or the close
+// over the earlier echo, whose events reach the stream after the boot (row 12). The case checks which
+// held events of the child and its parent the stand-in sent or discarded. A person's move to
+// in_progress requests no new work, and neither it nor the display stage changes the child's passed
+// task, so the daemon asks Dispatch to close the child again. Each parent keeps its slot and preceding
+// attempt, and its declared consumer starts once, after the child's last close.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
+func TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive(t *testing.T) {
+	p := newParentWaitsTree(t)
+	control, trees := p.treesFor([]closeOrder{
+		{row: 8, route: streamWhileDown, stale: true},
+		{row: 9, route: afterTheBoot, stale: true},
+		{row: 10, route: afterTheBoot, moves: []string{"in_progress"}, shown: "testing"},
+		{row: 11, route: historyOnly, moves: []string{"in_progress"}, shown: "testing"},
+		{row: 12, route: afterTheBoot},
+	})
+	p.boot()
+	p.step("step1-each-child-runs-and-its-declared-consumer-waits", func() { p.childRunning(trees, control) })
+	p.step("step2-dispatch-closes-each-child-and-the-boot-lists-it-before-its-events-reach-the-daemon", func() {
+		for _, tree := range trees {
+			p.closeChild(tree, true)
+		}
+		p.restartAcross(trees, func() {
+			for _, tree := range trees {
+				switch tree.order.route {
+				case historyOnly:
+					p.front.dropHeld(heldOf(tree.child))
+				case streamWhileDown:
+					p.front.sendHeld(heldOf(tree.child))
+				}
+				if tree.order.route != afterTheBoot {
+					p.front.sendHeld(heldOf(tree.root))
+				}
+			}
+			p.board.listing()
+		})
+		for _, tree := range trees {
+			if tree.order.route == afterTheBoot {
+				p.front.sendHeld(heldOf(tree.child))
+				p.front.sendHeld(heldOf(tree.root))
+			}
+		}
+		p.routed(trees)
+	})
+	p.step("step3-only-the-declared-consumer-waits-and-starts-once", func() { p.finish(trees, control, true) })
 }

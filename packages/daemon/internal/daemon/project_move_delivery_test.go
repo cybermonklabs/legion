@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -121,7 +121,7 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)
 		return false
 	})
-	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
+	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{})
 	m.awaitMovedRole(t, r.token(m.clean))
 	m.deliveryHeld.Store(nil)
 }

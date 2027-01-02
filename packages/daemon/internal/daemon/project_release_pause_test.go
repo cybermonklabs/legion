@@ -65,7 +65,7 @@ var stoppedByAPause = string(api.ClaimQueued)
 func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "E17"
-	turn := &idleRigPlan{TakeTurn: true}
+	turn := &idleRigPlan{}
 	implementer := []claim.Role{claim.RoleImplementer}
 	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: implementer, plan: turn},
@@ -152,7 +152,6 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)
@@ -161,27 +160,23 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		releaseTiming: projectReleaseTiming{reread: idleRigTick},
 		Clock:         supervise.RealClock{},
 	},
-		idleRigSeed{name: "waiting", roles: implementer, plan: &answers},
-		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
+		idleRigSeed{name: "waiting", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
+		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{}})
 	legion := buildLegion(t)
 	rig.launchIssues(rig.issues...)
 	waiting := rig.issue("waiting")
 	token := rig.token(waiting)
 	clean := rig.issue("clean")
-	idleRigEventually(t, "both roles' first turns to end", func() bool {
-		return rig.api.claim(token).LastTurnEnd != nil && rig.api.claim(rig.token(clean)).LastTurnEnd != nil
+	idleRigEventually(t, "the turn that holds the release, and the end of the other role's first turn", func() bool {
+		return claimHeldIn(rig.api.claim(token), supervise.StateWorking, nil) && rig.api.claim(rig.token(clean)).LastTurnEnd != nil
 	})
-	working := answers
-	working.Background = []string{"async-job"}
-	rig.agents.setPlan(waiting.key, string(waiting.role), working)
-	rig.awaitReported(token, "async-job")
 
-	rig.awaitReportsSinceLastTurn()
+	rig.awaitTurnsEnded()
 	rig.reportRunningTasks()
 	args := rig.releaseArgs("--bound", "40s")
 	done := make(chan idleRigCommand, 1)
 	go func() { done <- legionRun(legion, args...) }()
-	idleRigEventually(t, "the release holding "+waiting.pod+" for its background work, with "+clean.pod+" deleted", func() bool {
+	idleRigEventually(t, "the release holding "+waiting.pod+" for its turn, with "+clean.pod+" deleted", func() bool {
 		running, ok := rig.releaseNow()
 		if !ok || running.FinishedAt != nil {
 			return false
@@ -192,7 +187,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()
-	t.Logf("%s: release %d holds %s for its background work and has deleted %s; each role's state before the pause: %v", check, running.ID, waiting.pod, clean.pod, before)
+	t.Logf("%s: release %d holds %s for its turn and has deleted %s; each role's state before the pause: %v", check, running.ID, waiting.pod, clean.pod, before)
 
 	const reason = "E18: a pause while the release runs"
 	refusedPause := rig.operatorCommand(check, legion, "project", "pause", "--reason", reason)
@@ -222,8 +217,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		t.FailNow()
 	}
 
-	rig.agents.setPlan(waiting.key, string(waiting.role), answers)
-	rig.awaitReported(token, "")
+	rig.agents.setPlan(waiting.key, string(waiting.role), idleRigPlan{})
 	ran, finished := awaitReleaseCommand(t, done)
 	if finished.FinishedAt == nil || finished.ID != running.ID {
 		t.Fatalf("legion project release exited %d printing %q (stderr %q), want release %d finished", ran.code, ran.stdout, ran.stderr, running.ID)
@@ -264,7 +258,7 @@ func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "R13 after the release"
 	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
-		idleRigSeed{name: "alpha", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{TakeTurn: true}})
+		idleRigSeed{name: "alpha", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{}})
 	legion := buildLegion(t)
 	rig.launchAll()
 	alpha := rig.issue("alpha")

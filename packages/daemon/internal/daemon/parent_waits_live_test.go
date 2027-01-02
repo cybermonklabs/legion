@@ -70,7 +70,7 @@ type parentWaitsLive struct {
 // root a plan whose tasks name no role, as it serves an imported plan, and admission judges the root's
 // waits on its open children as without the task workflow (Admission.usesLegacyChildWaits). The
 // architect's release of a child moves the implementing root to awaiting_children, and its worker and
-// architect are told; the implementer's completion after the release is refused and changes nothing;
+// architect are told; the end of the implementer's turn after the release changes nothing;
 // and a second root that already waits on its open child keeps that wait.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
@@ -81,7 +81,7 @@ func TestParentWaitsOnTheOlderWireLive(t *testing.T) {
 		r.rootHoldsASlot()
 	})
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
-	r.step("step3-the-implementers-completion-after-the-release-is-refused-and-changes-nothing", r.completionRefused)
+	r.step("step3-the-end-of-the-implementers-turn-after-the-release-changes-nothing", r.turnEndKeepsTheWait)
 	r.step("step4-a-wait-that-stood-before-the-conversion-still-stands", r.standingWaitKept)
 }
 
@@ -236,7 +236,7 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 	r.arch.ready()
 	r.note("the architect is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	r.note("the implementer is registered and ready on the launch this boot made, and began a turn of its own on its implementing phase")
 	state := r.waitForState(r.key+" implementing in its slot with its implementer registered", func(state api.State) bool {
 		root := state.Issues[r.key]
@@ -330,25 +330,16 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-func (r *parentWaitsLive) completionRefused() {
+func (r *parentWaitsLive) turnEndKeepsTheWait() {
 	t := r.t
-	// The claim serves no imported launch, so the route refuses its completion whatever its phase
-	// (api/handoff.go); this step checks that the refusal leaves the parent in awaiting_children.
-	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" || !strings.Contains(failure.Error, "does not serve an imported launch") {
-		t.Fatalf("the implementer's completion at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
-			parentWaitsHead, status, failure.Code, failure.Error)
-	}
-	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
-		parentWaitsHead, status, failure.Code, failure.Error)
 	r.imp.endTurn()
-	r.note("drove the implementer's agent_end: its claim is idle")
+	r.note("drove the end of the implementer's turn: its claim is idle")
 	var root api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		root = r.issue(r.key)
 		return root.Phase != phase.AwaitingChildren || root.Slot != nil
 	}) {
-		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+		t.Fatalf("%s is %s holding slot %s within %s of the end of the turn, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)

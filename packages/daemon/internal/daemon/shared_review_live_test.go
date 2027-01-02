@@ -14,10 +14,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -29,8 +27,6 @@ import (
 
 const sharedReviewLiveIssue = "REVIEW-1"
 const sharedReviewLiveWait = 30 * time.Minute
-
-const sharedReviewUnsupportedIssue = "REVIEW-2"
 
 const (
 	realOmpVariable     = "LEGION_E2E_REAL_OMP"
@@ -210,33 +206,6 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 	}
 }
 
-func (l *liveRoots) spawnRoot(rt *sandbox.Runtime, issue string) *corev1.Pod {
-	l.t.Helper()
-	token, err := claim.NewToken(l.project, issue, claim.RoleArchitect)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	bootToken := "boot-" + string(token)
-	l.mu.Lock()
-	l.boots[bootToken] = token
-	l.mu.Unlock()
-	loc, err := rt.Spawn(l.ctx, liveRootSpec(l.project, issue, token, bootToken, l.prompt, l.repo, l.defaultBranch))
-	if err != nil {
-		l.t.Fatalf("Spawn %s: %v", token, err)
-	}
-	pods, err := l.clients.CoreV1().Pods(l.namespace).List(l.ctx, metav1.ListOptions{})
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	for i := range pods.Items {
-		if string(pods.Items[i].UID) == loc.Sandbox.PodUID {
-			return &pods.Items[i]
-		}
-	}
-	l.t.Fatalf("no pod in %s has the launched uid %s", l.namespace, loc.Sandbox.PodUID)
-	return nil
-}
-
 func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Logger, addr string) (*stream.Listener, <-chan struct{}) {
 	l.t.Helper()
 	_ = func(presented string) (claim.Token, uint64, bool, bool, error) {
@@ -287,15 +256,6 @@ func (l *liveRoots) handshake(dir, name, line string) {
 	l.t.Helper()
 	writeSharedReviewLiveFile(l.t, filepath.Join(dir, name), line)
 	awaitLiveFile(l.ctx, l.t, filepath.Join(dir, name+".done"), sharedReviewLiveWait, "its observation of "+name)
-}
-
-func imageByAnotherReference(t *testing.T, image string) string {
-	t.Helper()
-	name, digest, ok := strings.Cut(image, "@sha256:")
-	if !ok || strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
-		t.Fatalf("the worker image %q is not a reference by digest alone", image)
-	}
-	return name + ":c53-resume-in-cwd@sha256:" + digest
 }
 
 func writeSharedReviewLiveFile(t *testing.T, path, line string) {

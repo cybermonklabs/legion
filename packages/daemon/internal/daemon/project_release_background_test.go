@@ -11,7 +11,7 @@ import (
 func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	const check = "E19"
-	answers := idleRigPlan{TakeTurn: true}
+	answers := idleRigPlan{}
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": answers, "ended": answers}, "background", "ended")
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
@@ -30,11 +30,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 	job.Background = []string{"async-job"}
 	rig.agents.setPlan(background.key, string(background.role), subagent)
 	rig.agents.setPlan(ended.key, string(ended.role), job)
-	rig.awaitReported(rig.token(background), "subagent")
-	rig.awaitReported(rig.token(ended), "async-job")
 	rig.agents.setPlan(ended.key, string(ended.role), answers)
-	rig.awaitReported(rig.token(ended), "")
-	t.Logf("%s: %s's %s reports a running subagent; %s's %s reported an async job, then that nothing runs",
+	t.Logf("%s: %s's %s has a running subagent; %s's %s had an async job, and now nothing runs",
 		check, background.pod, background.role, ended.pod, ended.role)
 
 	ran, dry := rig.projectRelease(legion, "--dry-run")
@@ -54,7 +51,7 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 		t.Fatalf("the Sandboxes %s and %s stand with the uids %q and %q before the release, want both", background.pod, ended.pod,
 			backgroundUID, endedUID)
 	}
-	rig.awaitReportsSinceLastTurn()
+	rig.awaitTurnsEnded()
 	args := rig.releaseArgs("--bound", "90s")
 	done := make(chan idleRigCommand, 1)
 	go func() { done <- legionRun(legion, args...) }()
@@ -124,8 +121,6 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 
 		rig.agents.setPlan(background.key, string(background.role), answers)
 		reportEnded = time.Now()
-		rig.awaitReported(rig.token(background), "")
-		reported := time.Now()
 		var deleted time.Time
 		idleRigEventually(t, background.pod+"'s Sandbox deleted once its role reports nothing running", func() bool {
 			if sandboxUID(rig.kube.sandbox(background.pod)) == backgroundUID {
@@ -134,9 +129,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 			deleted = time.Now()
 			return true
 		})
-		t.Logf("%s: the subagent of %s's %s ended at %s, its report that nothing runs was stored %s later, and %s was deleted %s after the subagent ended",
-			check, background.pod, background.role, reportEnded.UTC().Format(time.RFC3339Nano), reported.Sub(reportEnded).Round(time.Millisecond),
-			background.pod, deleted.Sub(reportEnded).Round(time.Millisecond))
+		t.Logf("%s: the subagent of %s's %s ended at %s, and %s was deleted %s after that",
+			check, background.pod, background.role, reportEnded.UTC().Format(time.RFC3339Nano), background.pod, deleted.Sub(reportEnded).Round(time.Millisecond))
 
 		release := finish(t)
 		if !deleted.Before(release.BoundAt) {

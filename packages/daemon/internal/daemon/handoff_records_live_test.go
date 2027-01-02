@@ -18,65 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const handoffRecordsUser = "legion-e2e"
-
-func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue string, pull handoffRecordsPull) {
-	t := d.t
-	t.Helper()
-	db, err := pgx.Connect(ctx, d.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(ctx)
-	if _, err := db.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
-		values ($1, $2, 3570) on conflict (project, repo) do nothing`, project, liveRepo); err != nil {
-		t.Fatalf("record the scratch GitHub repository identity: %v", err)
-	}
-	tag, err := db.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
-		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
-		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id,
-		 verified_repository_pull_repository_id, verified_repository_pull_request_id)
-		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
-		 $1, $3, now(), 3570, $9, 3570, $9)
-		on conflict (repo, number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at,
-		 checked_at = excluded.checked_at, verified_repository_head_sha = excluded.verified_repository_head_sha,
-		 verified_repository_event_at = excluded.verified_repository_event_at,
-		 verified_repository_pull_repository_id = excluded.verified_repository_pull_repository_id,
-		 verified_repository_pull_request_id = excluded.verified_repository_pull_request_id
-		where pull_request_heads.issue_key = excluded.issue_key`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
-		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record the scratch GitHub pull request #%d at %s: %d rows, %v", pull.number, pull.head, tag.RowsAffected(), err)
-	}
-	if _, err := db.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
-		t.Fatalf("queue the check projection of the scratch GitHub head: %v", err)
-	}
-}
-
-func (d *handoffDispatch) approveTesterCheck(issue, check string) {
-	d.t.Helper()
-	var created struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	d.user(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
-		"name": "verification.md",
-		"content": ":::check{#" + check + " when=\"before_merge\" surface=\"cli\" run=\"check implementation\"}\n" +
-			"The implementation passes its independent check.\n:::\n",
-	}, http.StatusCreated, &created)
-	d.user(http.MethodPost, "/api/v2/artifacts/"+created.Artifact.ID+"/reviews",
-		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, nil)
-}
 
 type cliOutput struct {
 	stdout, stderr []byte
@@ -126,18 +73,6 @@ func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput
 		s.t.Fatalf("the shell runs %s under bun: %v", program, err)
 	}
 	return s.run(extra, bun, append([]string{program}, args...)...)
-}
-
-func (s cliShell) recordTesterCheck(root, issue, check, head, verdict string) {
-	s.t.Helper()
-	out, code := s.bun(nil, dispatchCLI(root), "result", "--issue", issue, "--check", check,
-		"--verdict", verdict, "--commit", head, "--surface", "cli", "--run", "check implementation",
-		"--observed", "The implementation check returned "+verdict+".",
-		"--negative-control", "The implementation with the original defect fails the check.")
-	if code != 0 {
-		s.t.Fatalf("record %s for %s's check %s at %s from %s: exit %d: %s%s",
-			verdict, issue, check, head, s.session, code, out.stdout, out.stderr)
-	}
 }
 
 func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, int) {
@@ -207,21 +142,9 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func handoffSessionFile(session string) string {
-	return "/sessions/" + session + ".jsonl"
-}
-
 type handoffDispatch struct {
 	*scratchDispatch
 	client *http.Client
-}
-
-func startHandoffDispatchOn(t *testing.T, options scratchDispatchOptions) *handoffDispatch {
-	t.Helper()
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
-	}
-	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 }
 
 func (d *handoffDispatch) user(method, path string, body any, want int, into any) {
@@ -309,10 +232,6 @@ type handoffRecord struct {
 	} `json:"author"`
 }
 
-func writtenForStep(kind, author, stepSession, key, session string) bool {
-	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
-}
-
 func (d *handoffDispatch) handoffs(key string) []handoffRecord {
 	d.t.Helper()
 	path := "/api/v2/issues/" + key + "/handoffs"
@@ -338,9 +257,4 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 		d.t.Fatalf("GET %s: received %+v, want one handoff of %s in phase %s", path, page.Items, key, word)
 	}
 	return page.Items[0]
-}
-
-type handoffRecordsPull struct {
-	number             int
-	branch, head, base string
 }

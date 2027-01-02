@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/fixtureenv"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -1159,15 +1158,6 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	if !maps.Equal(spec.Env, held) {
 		t.Errorf("the worker's Env with no identity = %v, want the five stall limits the daemon holds, %v", spec.Env, held)
 	}
-}
-
-func withSession(c supervise.Claim, session string) supervise.Claim {
-	c.Session = session
-	return c
-}
-
-func withContract(c supervise.Claim, contract int) supervise.Claim {
-	return c
 }
 
 func TestAHostLaunchProvisionsItsWorkspaceFirst(t *testing.T) {

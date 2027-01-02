@@ -7,14 +7,13 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,16 +60,6 @@ type liveStatusReplyHold struct {
 	release chan struct{}
 }
 
-func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchEvent, func()) {
-	hold := &liveStatusReplyHold{written: make(chan liveDispatchEvent, 1), release: make(chan struct{})}
-	b.mu.Lock()
-	b.replyHolds[key+"/"+status] = hold
-	b.mu.Unlock()
-	release := sync.OnceFunc(func() { close(hold.release) })
-	b.t.Cleanup(release)
-	return hold.written, release
-}
-
 // liveCloseRefusal is one refusal the stand-in gives the next close request of an issue, as
 // Dispatch's verified close refuses a close its own basis blocks.
 type liveCloseRefusal struct {
@@ -91,14 +80,6 @@ func (b *liveDispatch) closeRequestsOf(key string) []dispatch.CloseRequest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.closeAsks[key])
-}
-
-// askedClose says whether the daemon has asked Dispatch's verified close for the issue. That ask
-// is what the daemon's own close reaches Dispatch as: the daemon writes no done of its own.
-func (b *liveDispatch) askedClose(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.closeAsks[key]) > 0
 }
 
 // takeCloseRequest answers POST /api/v2/issues/{key}/close, Dispatch's verified close. It refuses
