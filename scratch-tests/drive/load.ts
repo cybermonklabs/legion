@@ -1,11 +1,13 @@
 import { say, type Server, sql } from "./rig";
 
-type Text = { id: string; issue?: string; doc?: string; body: string; old?: string[] };
+type Text = { id: string; issue?: string; doc?: string; body: string; old?: string[]; by?: string; session?: string };
 export const pool = {
   issues: [] as string[],
   comments: [] as Text[],
   docComments: [] as Text[],
   messages: [] as Text[],
+  direct: [] as Text[],
+  messageLinks: false,
   asks: [] as (Text & { labels: string[] })[],
   docs: [] as { id: string; project: boolean; address: string; lines?: string[] }[],
   cut: 0,
@@ -32,6 +34,10 @@ export function link(): string {
   if (ask?.issue) return `dispatch://${ask.issue}/ask/${ask.id}${random() < 0.5 ? "#b-b1" : ""}`;
   const doc = pool.docs.length > 0 && at < 0.65 ? pick(pool.docs) : undefined;
   if (doc) return `dispatch://${doc.address}`;
+  if (pool.messageLinks && pool.messages.length > 0 && at < 0.8) {
+    const message = pick(pool.messages);
+    return `dispatch://${message.issue}/message/${message.id}`;
+  }
   return `dispatch://${issue}`;
 }
 export function paragraph() {
@@ -144,19 +150,34 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     const words = body();
     const answer = await timed(phase, server, op, "POST", `/api/v1/issues/${issue}/messages`, { body: words });
     const id = answer.json?.id ?? answer.json?.message?.id;
-    if (id) pool.messages.push({ id, issue, body: words });
+    if (id) pool.messages.push({ id, issue, body: words, by: server.name });
   }],
   [3, "message.edit", async (phase, server, op) => {
-    const text = pick(pool.messages);
+    const text = pick(pool.messages.filter(({ by }) => server.name !== "old" || by === "old"));
     if (text) await timed(phase, server, op, "PATCH", `/api/v1/messages/${text.id}`, { body: (text.body = edited(text.body)) });
   }],
   [1, "message.delete", async (phase, server, op) => {
     if (pool.messages.length < 20) return;
-    const [text] = pool.messages.splice(int(pool.messages.length), 1);
+    const at = pool.messages.findIndex(({ by }) => server.name !== "old" || by === "old");
+    if (at < 0) return;
+    const [text] = pool.messages.splice(at, 1);
     await timed(phase, server, op, "DELETE", `/api/v1/messages/${(text as Text).id}`);
   }],
   [2, "direct.create", async (phase, server, op) => {
-    await timed(phase, server, op, "POST", `/api/v1/agents/${crypto.randomUUID()}/messages`, { body: body(2), delivery: "steer" });
+    const session = crypto.randomUUID();
+    const words = body(2);
+    const answer = await timed(phase, server, op, "POST", `/api/v1/agents/${session}/messages`, { body: words, delivery: "steer" });
+    const id = answer.json?.id ?? answer.json?.message?.id;
+    if (id) pool.direct.push({ id, session, body: words, by: server.name });
+  }],
+  [1, "direct.reply", async (phase, server, op) => {
+    const text = pick(pool.direct.filter(({ by }) => server.name !== "old" || by === "old"));
+    if (text) await timed(phase, server, op, "POST", `/api/v1/agents/${text.session}/messages`, { body: body(2), delivery: "steer", in_reply_to: text.id });
+  }],
+  [2, "moved.edit", async (phase, server, op) => {
+    if (server.name === "old") return;
+    const text = pick(pool.messages);
+    if (text) await timed(phase, server, op, "PATCH", `/api/v1/comments/${text.id}`, { body: (text.body = edited(text.body)) });
   }],
   [3, "doc.create", async (phase, server, op) => {
     const issue = pick(pool.issues);
@@ -189,11 +210,9 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     const answer = await timed(phase, server, gone ? "doc.line.delete" : op, "POST", `/api/v1/artifacts/${doc.id}/edits`, { ops: [gone ? { op: "delete", find: line } : { op: "replace", find: line, with: next }] });
     if (!gone && answer.status < 300) doc.lines?.push(next);
   }],
-  [1, "doc.delete", async (phase, server, op) => {
-    if (pool.docs.length < 25) return;
-    const [doc] = pool.docs.splice(int(pool.docs.length), 1) as [(typeof pool.docs)[number]];
-    pool.docComments = pool.docComments.filter((text) => text.doc !== doc.id);
-    await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${doc.id}`);
+  [2, "doc.delete", async (phase, server, op) => {
+    const answer = await server.call("POST", `/api/v1/issues/${pick(pool.issues)}/artifacts`, { name: `gone-${crypto.randomUUID().slice(0, 8)}.md`, content: "# Gone\n" }).catch(() => undefined);
+    if (answer?.json?.artifact?.id) await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${answer.json.artifact.id}`);
   }],
   [3, "ask.close", async (phase, server, op) => {
     if (pool.asks.length < 10) return;
@@ -285,4 +304,17 @@ export function watchLocks(from: typeof sql = sql, into: typeof waits = waits) {
     stop = true;
     await running;
   };
+}
+
+// A refusal that Dispatch gives by its own rules when two writers of this load meet.
+const usual = new Set(["ask.resolve ASK_ANSWERED", "ask.answer ASK_EDITED", "ask.answer ASK_ANSWERED", "ask.close ASK_ANSWERED", "ask.edit ASK_ANSWERED", "doc.line.delete TARGET_NOT_FOUND", "doc.line.change TARGET_NOT_FOUND", "doc.delete ARTIFACT_NOT_UNTOUCHED"]);
+export function refusals(of: Sample[]) {
+  const counts: { unusual: Record<string, number>; usual: Record<string, number> } = { unusual: {}, usual: {} };
+  for (const { op, build, status, code } of of) {
+    if (status < 400 || status >= 500) continue;
+    const into = usual.has(`${op} ${code}`) ? counts.usual : counts.unusual;
+    const name = `${op} ${build} ${status} ${code.slice(0, 120)}`;
+    into[name] = (into[name] ?? 0) + 1;
+  }
+  return counts;
 }

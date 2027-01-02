@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
-import { copies, editionsDiff, linksDiff, openRows } from "./compare";
+import { copies, editionsDiff, linksDiff, movedDiff, openRows } from "./compare";
 import { buildAgain, seedLost } from "./lost";
-import { body, burst, load, pool, samples, summary, waits, watchLocks } from "./load";
+import { body, burst, load, pool, refusals, samples, summary, waits, watchLocks } from "./load";
 import { oracle } from "./oracle";
 import { check, failures, say, Server, sleep, sql, startBus, work } from "./rig";
 
@@ -14,6 +14,9 @@ const limitSeconds = Number(process.env.LIMIT_SECONDS ?? "900");
 await startBus(`${B}/natsd`, 13713);
 const base = new Server("base", `${B}/dispatch-base`, 13711);
 const head = new Server("head", `${B}/dispatch-head`, 13712);
+// Release 102.6.0, which still writes messages. The build before makes a comment of each.
+const old = process.env.OLD ? new Server("old", `${B}/dispatch-old`, 13710) : undefined;
+const first = old ?? base;
 
 const waitFor = async (what: string, seconds: number, ready: () => Promise<boolean>) => {
   const began = Date.now();
@@ -25,7 +28,7 @@ const waitFor = async (what: string, seconds: number, ready: () => Promise<boole
 };
 const indexSettled = () =>
   waitFor("the block index", limitSeconds, async () => {
-    const [row] = await sql`select (select count(*) from comment_block_state where owed_at is not null)::int + (select count(*) from message_block_state where owed_at is not null)::int as owed`;
+    const [row] = await sql`select (select count(*) from comment_block_state where owed_at is not null)::int + (select count(*) from message_block_state where owed_at is not null and ${!old || old.up})::int as owed`;
     return row.owed === 0;
   });
 async function sqlEqual(when: string, ignoreOpen: boolean) {
@@ -48,16 +51,49 @@ async function ownComparison(when: string) {
   return open;
 }
 
-await base.start();
-for (const key of ["AAA", "BBB"]) await base.must("POST", "/api/v2/projects", { key, name: key, default_assignee: "alice@example.com" });
+await first.start();
+for (const key of ["AAA", "BBB"]) await first.must("POST", "/api/v2/projects", { key, name: key, default_assignee: "alice@example.com" });
 for (let n = 0; n < 10; n++) {
-  const issue = await base.must("POST", "/api/v2/issues", { project: n % 2 ? "AAA" : "BBB", title: `Issue ${n}`, spec: `# Issue ${n}\n\nA line.\n`, force: true });
+  const issue = await first.must("POST", "/api/v2/issues", { project: n % 2 ? "AAA" : "BBB", title: `Issue ${n}`, spec: `# Issue ${n}\n\nA line.\n`, force: true });
   pool.issues.push(issue.key);
 }
-const hot = await base.must("POST", `/api/v1/issues/${pool.issues[0]}/comments`, { body: "A comment that many edit at one time." });
+const hot = await first.must("POST", `/api/v1/issues/${pool.issues[0]}/comments`, { body: "A comment that many edit at one time." });
 pool.hot = { id: hot.id, issue: pool.issues[0], body: "" };
 say("seed: the first writes");
-await burst("seed", [base], Math.round(600 * scale), workers);
+await burst("seed", [first], Math.round(600 * scale), workers);
+const movedClean = async (when: string) => {
+  if (!old) return;
+  const { count, links, editions } = await movedDiff();
+  check(`${when}: each message is a comment with its links and its edition`, count.messages > 0 && count.no_comment === 0 && links.length === 0 && editions.length === 0, `${JSON.stringify(count)} links missing ${links.length} ${JSON.stringify(links.slice(0, 3))} editions wrong ${editions.length} ${JSON.stringify(editions.slice(0, 3))}`);
+};
+if (old) {
+  say("== the build before moves the messages while release 102.6.0 saves");
+  let next = 0;
+  const messages = Number(process.env.MESSAGES ?? "1500");
+  await Promise.all(Array.from({ length: 12 }, async () => {
+    while (next < messages) {
+      const at = next++;
+      const issue = pool.issues[at % pool.issues.length];
+      let words = at % 300 === 0 ? Array.from({ length: 300 }, () => body(1)).join("\n\n") : body();
+      const id = (await old.must("POST", `/api/v1/issues/${issue}/messages`, { body: words })).id;
+      for (let edit = 0; edit < [0, 0, 0, 1, 3][at % 5]; edit++) await old.must("PATCH", `/api/v1/messages/${id}`, { body: (words = `${body(1)}\n\n${words}`) });
+      if (at % 31 === 0) await old.must("DELETE", `/api/v1/messages/${id}`);
+      else pool.messages.push({ id, issue, body: words, by: "old" });
+    }
+  }));
+  await indexSettled();
+  let over = false;
+  const beside = load(() => "seed-moves", () => [old, base], workers, () => over);
+  const took = await base.migrate();
+  say(`its migrate took ${took.ended - took.began} ms: ${took.log.split("\n").filter((line) => /moved posts/.test(line)).map((line) => line.slice(0, 300)).join(" | ")}`);
+  await base.start();
+  await sleep(loadSeconds * 300);
+  over = true;
+  await beside;
+  await indexSettled();
+  await old.stop();
+  summary(["seed-moves"]);
+}
 const many = Array.from({ length: 2600 }, (_, n) => `dispatch://${pool.issues[0]}/artifact/gone-${n}`);
 const large = [
   await base.must("POST", `/api/v1/issues/${pool.issues[1]}/comments`, { body: Array.from({ length: 26 }, (_, n) => many.slice(n * 100, n * 100 + 100).join(" ")).join("\n\n") }),
@@ -70,6 +106,10 @@ for (let n = 0; n < Math.round(30 * Math.max(1, scale)); n++)
 say(`wide comment ${wide.id}`);
 await seedLost(base, pool.issues[3]);
 await indexSettled();
+if (process.env.DRY) {
+  say(`DRY refusals ${JSON.stringify(refusals(samples))}`);
+  process.exit(0);
+}
 summary(["seed"]);
 
 say("== the build before alone, under load");
@@ -132,6 +172,7 @@ await indexSettled();
 await waitFor("no open text", limitSeconds, async () => (await openRows()).filter(({ why }) => why !== "differs").length === 0).catch((error) => check("the open texts are done", false, String(error)));
 await ownComparison("after the change-over");
 await sqlEqual("after the change-over", false);
+await movedClean("after the change-over");
 await oracle("after the change-over", base, head);
 await buildAgain("after the change-over", [base, head]);
 await indexSettled();
@@ -162,6 +203,7 @@ await sqlEqual("after the return", false);
 await buildAgain("after the return");
 await ownComparison("after the last build");
 await sqlEqual("after the last build", false);
+await movedClean("after the last build");
 summary(["both-again"]);
 await unwatch();
 waits.sort((a, b) => b.ms - a.ms);
@@ -174,15 +216,13 @@ if (process.env.CONTROLS !== "0") {
   await controls(base, head, { ownComparison, sqlEqual, forceComparison, indexSettled, waitFor });
 }
 
-const writes = samples.filter(({ phase }) => phase !== "seed");
+const writes = samples.filter(({ phase }) => !phase.startsWith("seed"));
 const longest = (names: string[]) => Math.round(Math.max(0, ...writes.filter(({ phase }) => names.includes(phase)).map(({ ms }) => ms)));
 say(`longest save: ${longest(["base-alone"])} ms with the build before alone, ${longest(["head-migrates", "migrated-alone", "head-starts", "both-copying", "both-copied", "both-again"])} ms with both, ${longest(["base-after"])} ms with the build before alone after`);
 const broken = writes.filter(({ status }) => status === 0 || status >= 500);
 check("no save failed", broken.length === 0, `${writes.length} saves, ${broken.length} failed ${JSON.stringify(broken.slice(0, 5))}`);
-const refused = writes.filter(({ status, op, code }) => status >= 400 && status < 500 && !(op === "ask.resolve" && code === "ASK_ANSWERED"));
-const codes: Record<string, number> = {};
-for (const { op, build, status, code } of refused) codes[`${op} ${build} ${status} ${code.slice(0, 120)}`] = (codes[`${op} ${build} ${status} ${code.slice(0, 120)}`] ?? 0) + 1;
-check("no save is refused, but the closing of an answered question", refused.length === 0, `${refused.length} of ${writes.length} ${JSON.stringify(codes)}; ${pool.cut} saves were cut off by the kill of their server`);
+const refused = refusals(writes);
+check("no save is refused, but by Dispatch's rules for two writers that meet", Object.keys(refused.unusual).length === 0, `unusual ${JSON.stringify(refused.unusual)}; usual ${JSON.stringify(refused.usual)}; ${pool.cut} saves were cut off by the kill of their server`);
 const ended: Record<string, number> = {};
 for (const { op, status, build } of writes) if (status > 0 && status < 300) ended[`${op} ${build}`] = (ended[`${op} ${build}`] ?? 0) + 1;
 say(`saves that went through: ${JSON.stringify(ended)}`);

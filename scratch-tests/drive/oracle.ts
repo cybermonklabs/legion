@@ -10,9 +10,9 @@ export async function oracle(when: string, base: Server, head: Server | undefine
       select 'comment' as kind, c.id, 'dispatch://' || coalesce(c.issue_key, a.issue_key, a.project_key || '') || case when c.issue_key is null and a.id is not null then '/artifact/' || a.slug else '' end || '/comment/' || c.id as ref, c.deleted_at is not null as gone
         from comments c left join artifacts a on a.id = c.artifact_id
       union all select 'ask', k.id, 'dispatch://' || coalesce(k.issue_key, a.issue_key, a.project_key) || case when k.issue_key is null then '/artifact/' || a.slug else '' end || '/ask/' || k.id, false from asks k left join artifacts a on a.id = k.artifact_id
-      union all select 'message', m.id, 'dispatch://' || m.issue_key || '/message/' || m.id, m.deleted_at is not null from messages m where m.issue_key is not null
+      union all select 'message', m.id, 'dispatch://' || m.issue_key || '/message/' || m.id, m.deleted_at is not null from messages m where m.issue_key is not null and ${!process.env.OLD}
       union all select 'artifact', a.id, 'dispatch://' || coalesce(a.issue_key, a.project_key) || '/artifact/' || a.slug, false from artifacts a where a.slug is not null and a.kind = 'doc'
-    ) t where not exists (select from table_copy_open o where o.kind = t.kind and o.id = t.id::text) order by md5(t.id::text || ${when}) limit ${most}`) as any[];
+    ) t where t.ref is not null and not exists (select from table_copy_open o where o.kind = t.kind and o.id = t.id::text) order by md5(t.id::text || ${when}) limit ${most}`) as any[];
   const unequal: any[] = [];
   let edges = 0;
   let parts = 0;

@@ -14,7 +14,11 @@ if [ -n "${MAIN:-}" ]; then
   mkdir -p /work/tmp/main && git archive "$MAIN" | tar -x -C /work/tmp/main
   go -C /work/tmp/main/packages/envoy build -tags testhooks -ldflags "-X main.buildCommit=$MAIN" -o "$BINS/dispatch-main" ./cmd/dispatch
 fi
-echo "built $head and $base"
+if [ -n "${OLD:-}" ]; then
+  mkdir -p /work/tmp/old && git archive "$OLD" | tar -x -C /work/tmp/old
+  go -C /work/tmp/old/packages/envoy build -tags testhooks -ldflags "-X main.buildCommit=$OLD" -o "$BINS/dispatch-old" ./cmd/dispatch
+fi
+echo "built $head and $base, and the release that still writes messages: ${OLD:-none}"
 psql "$DISPATCH_TEST_DATABASE_URL" -qAtc "create extension if not exists vector" -c "drop database if exists t10504" -c "create database t10504"
 url=$(printf '%s' "$DISPATCH_TEST_DATABASE_URL" | sed -E 's#/[^/?]*(\?|$)#/t10504\1#')
 psql "$url" -qAtc "create extension if not exists vector" -c "show fsync" -c "show synchronous_commit" -c "show shared_buffers"

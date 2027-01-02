@@ -45,7 +45,7 @@ export async function buildAgain(when: string, edit?: Server[]) {
   const [{ n: first }] = await sql`select count(*)::int as n from text_editions e cross join lateral unnest(e.part_ids, e.part_made, e.part_from) as p (id, made, place)
     where e.comment_id in (select unnest(${sql.array(made.map(({ id }) => id), "uuid")})) and e.words_in = 'lost' and e.number > 1 and p.made = e.number and p.place is null`;
   check(`${when}: there are parts first made in an edition without kept words`, first >= made.length, `${first} parts in ${made.length} comments`);
-  const [{ lost, event }] = await sql`select count(*) filter (where words_in = 'lost')::int as lost, count(*) filter (where words_in = 'event' and number = 1)::int as event from text_editions`;
+  const [{ lost, event }] = await sql`select count(*) filter (where words_in = 'lost')::int as lost, count(*) filter (where words_in = 'event' and number = 1)::int as event from text_editions e where not exists (select from messages m where m.id = e.comment_id)`;
   const gone = made.reduce((sum, { shape }) => sum + shapes[shape].lose.filter((index) => index > 0).length, 0);
   const inEvent = made.filter(({ shape }) => shapes[shape].lose.includes(0)).length;
   check(`${when}: no edition but these is lost, and a first wording comes from its event`, lost === gone && event >= inEvent, `${lost} lost, want ${gone}; ${event} in an event, want ${inEvent} or more`);

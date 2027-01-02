@@ -25,19 +25,27 @@ const done = async (what: string, ready: () => Promise<boolean>, seconds = 180) 
 const settled = () => done("the block index", async () => (await sql`select count(*)::int as n from comment_block_state where owed_at is not null`)[0].n === 0);
 const quiet = () => done("no open text", async () => (await openRows()).filter(({ copy, why }) => copy === "text_editions" && why !== "differs").length === 0);
 const keys = ["project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties"];
-const held = (row: string) => `jsonb_build_array(${keys.map((key) => `${row}.${key}`).join(", ")})`;
+const columns = new Map<string, string[]>();
+const shared = async (table: string) => {
+  if (!columns.has(table)) columns.set(table, ((await sql`select attname from pg_attribute where attrelid = ${table}::regclass and attnum > 0 and not attisdropped`) as any[]).map(({ attname }) => attname as string).filter((name) => keys.includes(name)).sort());
+  return columns.get(table) as string[];
+};
+const held = (row: string, names: string[]) => `jsonb_build_array(${names.map((key) => `to_jsonb(${row}.${key})`).join(", ")})`;
+let said = false;
 const same = async (when: string) => {
   const [{ n, none, kinds }] = (await sql.unsafe(`select count(*)::int as n, count(*) filter (where project_key is null and owner is null)::int as none,
     (select jsonb_object_agg(k, c) from (select coalesce(project_key, split_part(owner, ':', 1)) as k, count(*) as c from text_editions group by 1) x where k is not null) as kinds from text_editions`)) as any[];
-  const apart = (await sql.unsafe(`
-    select 'comment' as kind, e.comment_id::text as id, e.place, ${held("e")} as edition, ${held("c")} as item from text_editions e join comments c on c.id = e.comment_id
-      where (e.project_key, e.owner, e.parties) is distinct from (c.project_key, c.owner, c.parties)
-    union all select 'question', e.ask_id::text, e.place, ${held("e")}, jsonb_build_array(a.project_key) from text_editions e join asks a on a.id = e.ask_id
-      where (e.project_key, e.owner, e.parties) is distinct from (a.project_key, null::text, null::text[])
-    union all select 'part of a comment', e.comment_id::text, e.place, ${held("e")}, ${held("t")} from text_editions e
-      join lateral (select * from comment_block_texts t where t.comment_id = e.comment_id limit 1) t on true where ${held("e")} is distinct from ${held("t")}
-    union all select 'part of a question', e.ask_id::text, e.place, ${held("e")}, ${held("t")} from text_editions e
-      join lateral (select * from ask_block_texts t where t.ask_id = e.ask_id limit 1) t on true where ${held("e")} is distinct from ${held("t")}`)) as any[];
+  const apart: any[] = [];
+  const compared: string[] = [];
+  for (const [kind, table, id, item] of [["comment", "comments", "id", "comment_id"], ["question", "asks", "id", "ask_id"], ["part of a comment", "comment_block_texts", "comment_id", "comment_id"], ["part of a question", "ask_block_texts", "ask_id", "ask_id"]]) {
+    const own = (await shared("text_editions")).filter((name) => !name.startsWith("copied_"));
+    const names = (await shared(table)).filter((name) => own.includes(name) && (id !== "id" || ["project_key", "owner", "parties"].includes(name)));
+    compared.push(`${table}: ${names.join(" ")}`);
+    apart.push(...((await sql.unsafe(`select '${kind}' as kind, e.${item}::text as id, e.place, ${held("e", names)} as edition, ${held("o", names)} as item from text_editions e
+      join lateral (select * from ${table} t where t.${id} = e.${item} limit 1) o on true where ${held("e", names)} is distinct from ${held("o", names)}`)) as any[]));
+  }
+  if (!said) say(`compared ${JSON.stringify(compared)}`);
+  said = true;
   check(`${when}: each edition has the keys of its text`, n > 0 && apart.length === 0, `${n} editions, ${none} with no key, ${JSON.stringify(kinds)}, ${apart.length} apart ${JSON.stringify(apart.slice(0, 3))}`);
   return apart.length;
 };
@@ -60,24 +68,24 @@ await settled();
 await quiet();
 await same("after saves of both builds");
 
-await tried("a private conversation", async () => {
+await tried("a conversation with an agent", async () => {
   const session = crypto.randomUUID();
   await sql`insert into agent_sessions (id, project_key, placed_by_broker, person) values (${session}, 'BBB', true, 'bob')`;
-  const [source] = await sql`select e.comment_id::text as id from text_editions e join comments c on c.id = e.comment_id where c.deleted_at is null and c.artifact_id is null group by 1 having count(*) >= 2 limit 1`;
-  const id = crypto.randomUUID();
-  await sql.begin(async (tx) => {
-    await tx`insert into comments (id, direct_session_id, author, body) select ${id}::uuid, ${session}, author, body from comments where id = ${source.id}::uuid`;
-    for (const table of ["comment_block_state", "comment_blocks", "comment_block_texts"]) {
-      const names = ((await tx`select attname from pg_attribute where attrelid = ${table}::regclass and attnum > 0 and not attisdropped and attgenerated = '' order by attnum`) as any[]).map(({ attname }) => attname as string).filter((name) => !keys.includes(name) && !/owner|parties|project/.test(name));
-      const values = names.map((name) => (name === "comment_id" ? `'${id}'::uuid` : name === "node_id" ? `'comment/${id}#' || t.block_id` : `t.${name}`));
-      await tx.unsafe(`insert into ${table} (${names.join(", ")}) overriding system value select ${values.join(", ")} from ${table} t where t.comment_id = '${source.id}'`);
-    }
-  });
-  await sql`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', ${id}, 'to_build', 'the tester asks for it') on conflict (copy, kind, id) do nothing`;
+  for (const server of [base, head]) {
+    const post = await server.must("POST", `/api/v1/agents/${session}/messages`, { body: `A direct post that names dispatch://${pool.issues[1]}.\n\nA second part.`, delivery: "steer" });
+    await settled();
+    await server.must("PATCH", `/api/v1/comments/${post.id}`, { body: `An edited direct post that names dispatch://${pool.issues[2]}.` }).catch((error) => say(`the edit of a direct post: ${String(error).slice(0, 200)}`));
+  }
+  await settled();
+  const direct = (await sql`select id::text as id, owner, parties, project_key from comments where direct_session_id is not null`) as any[];
+  say(`direct posts: ${direct.length}, keys ${JSON.stringify([...new Set(direct.map(({ owner, parties, project_key }) => JSON.stringify([project_key, owner?.split(":")[0], parties])))].slice(0, 6))}`);
+  const count = async () => (await sql`select count(*)::int as n, count(*) filter (where e.owner is not null and e.project_key is null)::int as owned from text_editions e join comments c on c.id = e.comment_id where c.direct_session_id is not null`)[0];
+  const followed = await count();
+  await sql`insert into table_copy_open (copy, kind, id, why, detail) select 'text_editions', 'comment', id::text, 'to_build', 'the tester asks for it' from comments where direct_session_id is not null on conflict (copy, kind, id) do nothing`;
   await quiet();
-  const [row] = await sql`select count(*)::int as n, min(owner) as owner, min(array_to_string(parties, ' ')) as parties, min(project_key) as project from text_editions where comment_id = ${id}::uuid`;
-  check("a comment of a conversation with an agent has its editions, with an owner and no project", row.n > 0 && row.owner !== null && row.project === null, JSON.stringify(row));
-  await same("with a conversation of one person");
+  const built = await count();
+  check("the editions of direct posts have an owner and no project, from the triggers and from the job", direct.length > 0 && followed.n >= direct.length && followed.owned === followed.n && built.n === followed.n && built.owned === built.n, JSON.stringify({ direct: direct.length, followed, built }));
+  await same("with the direct posts");
 });
 
 await tried("another project", async () => {
@@ -99,17 +107,18 @@ await tried("who reads", async () => {
   const [{ may }] = await sql`select has_any_column_privilege('dispatch_app', 'text_editions', 'select') as may`;
   say(`dispatch_app may read columns of text_editions: ${may}`);
   await sql`grant select on text_editions to dispatch_app`;
-  for (const [name, sees, person, session] of [["reads AAA alone", "AAA", "carol", ""], ["reads nothing", "", "carol", ""], ["bob, who has the conversation", "", "bob", ""], ["reads both", "AAA,BBB", "alice", ""]]) {
+  for (const [name, sees, person, session] of [["reads AAA alone", "AAA", "carol", ""], ["reads nothing", "", "carol", ""], ["bob, whose session has a conversation", "", "bob", ""], ["reads both", "AAA,BBB", "alice", ""]]) {
     const row = await sql.begin(async (tx) => {
       await tx`select set_config('dispatch.viewer_sees', ${sees}, true), set_config('dispatch.viewer_person', ${person}, true), set_config('dispatch.viewer_session', ${session}, true), set_config('dispatch.viewer_project', '', true), set_config('dispatch.viewer_open', 'false', true),
         set_config('role', set_config('dispatch.request_role', 'dispatch_app', true), true)`;
       const [seen] = await tx`select current_user as role, count(*)::int as editions, count(*) filter (where project_key = 'BBB')::int as private, count(*) filter (where owner is not null and project_key is null)::int as conversations,
         count(*) filter (where (comment_id is not null and not exists (select from comments c where c.id = comment_id)) or (ask_id is not null and not exists (select from asks a where a.id = ask_id)))::int as too_many from text_editions`;
+      const [few] = await tx`select (select count(*)::int from comments c where exists (select from comment_block_state s where s.comment_id = c.id and s.revision > 0) and not exists (select from text_editions e where e.comment_id = c.id)) + (select count(*)::int from asks a where not exists (select from text_editions e where e.ask_id = a.id)) as too_few`;
       const [parts] = await tx`select count(distinct comment_id)::int as of_parts from comment_block_texts`;
       const [own] = await tx`select count(distinct comment_id)::int as of_editions from text_editions where comment_id is not null`;
-      return { ...seen, ...parts, ...own };
+      return { ...seen, ...parts, ...own, ...few };
     });
-    check(`who ${name} sees no edition of a comment that they may not read`, row.role === "dispatch_app" && row.too_many === 0 && (sees.includes("BBB") || row.private === 0), JSON.stringify(row));
+    check(`who ${name} sees the editions of each text that they may read, and no other`, row.role === "dispatch_app" && row.too_many === 0 && row.too_few === 0 && (sees.includes("BBB") || row.private === 0), JSON.stringify(row));
   }
 });
 
