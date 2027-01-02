@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -54,7 +55,7 @@ func setInterval(t *testing.T, interval *time.Duration, value time.Duration) {
 // the real clock where clk is nil.
 func instanceHolding(t *testing.T, commit, setting string, clk clock.Clock) Instance {
 	t.Helper()
-	return Instance{Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
+	return Instance{SchemaVersion: 25, Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
 }
 
 // registerInstance registers instance and deregisters it when the test ends, unless the test has.
@@ -313,7 +314,7 @@ func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
 		}
 		return false, nil
 	}
-	r, err := Register(ctx, db.Pool, Instance{DashboardBuild: "candidate", SigningKeys: fingerprints(t, "K0")}, check)
+	r, err := Register(ctx, db.Pool, Instance{SchemaVersion: 25, DashboardBuild: "candidate", SigningKeys: fingerprints(t, "K0")}, check)
 	if r != nil {
 		t.Cleanup(func() { _ = r.Deregister(context.Background()) })
 	}
@@ -365,7 +366,7 @@ func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			r, err := Register(ctx, db.Pool, Instance{DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
+			r, err := Register(ctx, db.Pool, Instance{SchemaVersion: 25, DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
 			done <- result{r, err}
 		}()
 	}
@@ -425,7 +426,7 @@ func dashboardStarts(t *testing.T, db *store.Store, build string) (first, last t
 
 func registerDashboard(t *testing.T, db *store.Store, build string) *Registration {
 	t.Helper()
-	r, err := Register(t.Context(), db.Pool, Instance{Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
+	r, err := Register(t.Context(), db.Pool, Instance{SchemaVersion: 25, Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +461,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	seedEarlierDashboard(t, database, "build-c1")
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
-		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true, Clock: fake,
+		SchemaVersion: 28, SchemaCreatable: 27, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true, Clock: fake,
 	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -468,10 +469,10 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 	want := func(what string, got Process) {
 		t.Helper()
-		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
+		if got.SchemaVersion != 28 || got.SchemaCreatable != 27 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
 			!got.FileStore || !got.ExcerptsOwedByDocument || got.PredatesFleetColumns() ||
 			!got.SearchUpkeep {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document and search upkeep", what, got)
+			t.Errorf("%s = %+v, want schema version 28, creatable 27, the Azure identity, a file store, excerpts owed by document and search upkeep", what, got)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
@@ -496,7 +497,7 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
-		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3, Clock: fake,
+		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 28, SchemaCreatable: 28, Clock: fake,
 	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -509,26 +510,26 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 		}
 	}
 
-	if err := registration.RefreshSchema(ctx, func() (int, int) { return 4, 3 }); err != nil {
+	if err := registration.RefreshSchema(ctx, func() (int, int) { return 29, 28 }); err != nil {
 		t.Fatalf("refresh the schema numbers: %v", err)
 	}
-	numbers("the row after a refresh to version 4", 4, 3)
+	numbers("the row after a refresh to version 29", 29, 28)
 
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
 	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a process whose row was pruned after a refresh")
-	numbers("the row written again after a prune", 4, 3)
+	numbers("the row written again after a prune", 29, 28)
 
 	// A refresh to the numbers it last wrote writes nothing, so a row changed behind the
 	// registration keeps what it was changed to.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
-		if _, err := tx.Exec(ctx, `update server_processes set schema_version = 9 where instance = $1`, registration.ID); err != nil {
+		if _, err := tx.Exec(ctx, `update server_processes set schema_version = 34 where instance = $1`, registration.ID); err != nil {
 			t.Fatalf("change the row behind the registration: %v", err)
 		}
 	})
-	if err := registration.RefreshSchema(ctx, func() (int, int) { return 4, 3 }); err != nil {
+	if err := registration.RefreshSchema(ctx, func() (int, int) { return 29, 28 }); err != nil {
 		t.Fatalf("refresh the schema numbers again: %v", err)
 	}
-	numbers("the row a refresh to the numbers it last wrote leaves alone", 9, 3)
+	numbers("the row a refresh to the numbers it last wrote leaves alone", 34, 28)
 }
 
 // A row written by a build that predates the fleet columns carries none of them, so each holds its
@@ -538,13 +539,10 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
+	id := uuid.NewString()
+	storetest.PastTheTriggersWithoutTimeout(t, database, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, $2)
-		returning instance::text`, fingerprints(t, "K0"), store.OwnerLockProtocol).Scan(&id); err != nil {
-		t.Fatalf("insert a row as a build that predates the fleet columns writes it: %v", err)
-	}
+		values ($1, 'c0', 'build-c0', $2, $3)`, id, fingerprints(t, "K0"), store.OwnerLockProtocol)
 	got := liveProcess(t, database, id)
 	if !got.PredatesFleetColumns() || got.SchemaVersion != 0 || got.SchemaCreatable != 0 || got.EmbedderIdentity != "" || got.FileStore ||
 		got.ExcerptsOwedByDocument {
@@ -564,7 +562,7 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
-		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
+		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 28, SchemaCreatable: 28,
 	}, nil)
 	if err != nil {
 		t.Fatalf("register a process of this build: %v", err)
@@ -806,8 +804,8 @@ func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-			values (gen_random_uuid(), 'c1', 'build-c1', $1, $2, now() - make_interval(secs => $3))
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at, schema_version)
+			values (gen_random_uuid(), 'c1', 'build-c1', $1, $2, now() - make_interval(secs => $3), 25)
 			returning instance::text`,
 			fingerprints(t, "K0"), store.OwnerLockProtocol, age.Seconds()).Scan(&id); err != nil {
 			t.Fatalf("insert %s: %v", what, err)
@@ -1178,7 +1176,7 @@ func TestRegistersWaitEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Register(ctx, database.Pool, Instance{Commit: "c2", SigningKeys: fingerprints(t, "K0")}, nil)
+	_, err := Register(ctx, database.Pool, Instance{SchemaVersion: 25, Commit: "c2", SigningKeys: fingerprints(t, "K0")}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Register beside a refusing peer, its context ended, returned %v; want the context's error", err)
 	}
@@ -1286,8 +1284,8 @@ func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	t.Helper()
 	var id string
 	if err := tx.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2, 25)
 		returning instance::text`, fingerprints(t, setting), store.OwnerLockProtocol).Scan(&id); err != nil {
 		t.Fatalf("add a live peer holding %q: %v", setting, err)
 	}
@@ -1527,7 +1525,7 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 		refreshed <- registration.RefreshSchema(ctx, func() (int, int) {
 			close(reading)
 			<-release
-			return 7, 7
+			return 32, 32
 		})
 	}()
 	select {
@@ -1574,8 +1572,8 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 				run.name, time.Since(started))
 		}
 	}
-	if got := liveProcess(t, database, registration.ID); got.SchemaVersion != 7 || got.SchemaCreatable != 7 {
-		t.Errorf("the row after both ran holds schema version %d and creatable %d, want 7 and 7", got.SchemaVersion, got.SchemaCreatable)
+	if got := liveProcess(t, database, registration.ID); got.SchemaVersion != 32 || got.SchemaCreatable != 32 {
+		t.Errorf("the row after both ran holds schema version %d and creatable %d, want 32 and 32", got.SchemaVersion, got.SchemaCreatable)
 	}
 }
 
@@ -1632,8 +1630,8 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	// table, so its process has no row in server_process_version_forms.
 	var earlierID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 25)
 		returning instance::text`, fingerprints(t, "K0")).Scan(&earlierID); err != nil {
 		t.Fatalf("insert an earlier build's process row: %v", err)
 	}
@@ -1671,8 +1669,8 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 	// registration row.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 25)
 		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
 		t.Fatalf("insert a row as the build before this one writes it: %v", err)
 	}
@@ -1721,7 +1719,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	}
 	shape(0)
 	keys := []string{"shared-key"}
-	inactive, err := registerInstance(t, database, Instance{SigningKeys: keys, Clock: clocktest.Held()})
+	inactive, err := registerInstance(t, database, Instance{SchemaVersion: 25, SigningKeys: keys, Clock: clocktest.Held()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1734,8 +1732,8 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	insert := func(capability int, lapsed bool) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into server_processes (instance, signing_keys, owner_lock_protocol, going_run_shape, heartbeat_at)
-			values (gen_random_uuid(), $1, $2, $3, now() + case when $4 then interval '-1 hour' else interval '1 hour' end)
+			insert into server_processes (instance, signing_keys, owner_lock_protocol, going_run_shape, heartbeat_at, schema_version)
+			values (gen_random_uuid(), $1, $2, $3, now() + case when $4 then interval '-1 hour' else interval '1 hour' end, 25)
 		`, keys, store.OwnerLockProtocol, capability, lapsed); err != nil {
 			t.Fatal(err)
 		}
@@ -1756,7 +1754,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatal(err)
 	}
-	instance := Instance{SigningKeys: keys, GoingRunShape: newer + 1}
+	instance := Instance{SchemaVersion: 25, SigningKeys: keys, GoingRunShape: newer + 1}
 	const gateInstance = "00000000-0000-0000-0000-000000000001"
 	if refusal, err := admit(ctx, gate, gateInstance, instance); refusal != nil || err != nil {
 		t.Fatalf("register a capable process under the gate: %v, %v", refusal, err)
@@ -1811,7 +1809,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	}
 
 	registration, err := registerInstance(t, database, Instance{
-		SigningKeys: keys, GoingRunShape: instance.GoingRunShape + 1, Clock: clocktest.Held(),
+		SchemaVersion: 25, SigningKeys: keys, GoingRunShape: instance.GoingRunShape + 1, Clock: clocktest.Held(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1856,7 +1854,7 @@ func TestTheProcessRegistryPreservesBarrierStorageWithoutWritingACutoff(t *testi
 		t.Fatal(err)
 	}
 	registration, err := Register(t.Context(), database.Pool, Instance{
-		Commit: "readiness-sweep", SigningKeys: []string{"shared-test-key"},
+		SchemaVersion: 25, Commit: "readiness-sweep", SigningKeys: []string{"shared-test-key"},
 		Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {

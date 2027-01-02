@@ -280,8 +280,8 @@ func insertEarlierBuild(ctx context.Context, q interface {
 }, id string) error {
 	_, err := q.Exec(ctx, `
 		with registered as (
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-			values ($1, 'c0', 'build-c0', '{k0}', 1, 1)
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
+			values ($1, 'c0', 'build-c0', '{k0}', 1, 1, 25)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), keywords as (

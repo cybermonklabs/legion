@@ -224,8 +224,8 @@ func TestAServerThatExitsOneStillLeavesItsRateScopes(t *testing.T) {
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		with gone as (delete from server_processes)
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, 25)`,
 		store.OwnerLockProtocol); err != nil {
 		t.Fatalf("replace the process's registration with a live peer that does not share its keys: %v", err)
 	}

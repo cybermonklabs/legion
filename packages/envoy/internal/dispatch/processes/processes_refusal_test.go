@@ -28,7 +28,7 @@ func TestARegistrationAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(t.Context(), row.sql, row.instance, "earlier", "build-earlier",
-				fingerprints(t, "K0"), 1, 1, "", false)
+				fingerprints(t, "K0"), 25, 25, "", false)
 			if err == nil {
 				t.Fatalf("registration without owner_lock_protocol succeeded; want SQLSTATE %s and %q", pgerrcode.CheckViolation, refusal)
 			}

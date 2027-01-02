@@ -585,7 +585,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
 	refusing := func(code apicode.Code) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "another write was first")
+			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "the write did not land")
 		}
 	}
 	for name, failure := range map[string]struct {
@@ -594,11 +594,12 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		status         int
 		code, waitsFor string
 	}{
-		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
-		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"found the document service down":        {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
+		"answers nothing":                                  {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write":                            {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed":           {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to a change of the issue's checks":           {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down":                  {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
+		"found the document service down after one landed": {refusing(apicode.DocServiceUnavailable), 1, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -648,6 +649,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 					if strings.Contains(refusal, "nothing was applied") || !strings.Contains(refusal, second) || strings.Contains(refusal, first) {
 						t.Errorf("the refusal has to name %s, which stays reversed, and not %s: %s", second, first, refusal)
 					}
+					if said := strings.Contains(refusal, "the write did not land"); said != (failure.code == "DOC_SERVICE_UNAVAILABLE") {
+						t.Errorf("the refusal gives the route's own sentence = %t: %s", said, refusal)
+					}
 				}
 			}
 			again := send()
@@ -658,6 +662,53 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 			apitest.E4IssueTitle(t, w.Alice, second, "", "Second chart")
 		})
 	}
+}
+
+func TestAReversalWhoseSecondRowMeetsAnOpenWriteKeepsTheFirstReversed(t *testing.T) {
+	t.Parallel()
+	apitest.ExpectConflict(t)
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Charts")
+	moved := w.FileIssue(t, "Moved chart")
+	below := w.NewChild(t, "A series of the moved chart", moved)
+	renamed := w.NewChild(t, "Second chart", parent)
+	path, client := w.Propose(t, "Place one chart and publish the other", agentwire.PlanChange{
+		Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{"issue": moved, "parent": parent}),
+	}, apitest.E4Rename(t, renamed, "Second public chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve both rows",
+		w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+	requireParent := func(want int64) {
+		t.Helper()
+		if got := apitest.CountRows(t, w.Db, `select count(*) from issues where key = $1 and parent_key = $2`, moved, parent); got != want {
+			t.Errorf("%s has the parent %s = %d, want %d", moved, parent, got, want)
+		}
+	}
+	requireParent(1)
+
+	writer, err := w.Db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(t.Context()) }()
+	if _, err := writer.Exec(t.Context(), `select from issues where key = $1 for no key update`, below); err != nil {
+		t.Fatal(err)
+	}
+	refusal := apitest.ReverseCommand(w.Alice, path)
+	apitest.RequireCommandStatus(t, "the reversal whose second row met an open write", refusal, http.StatusServiceUnavailable)
+	if code, message := testserver.RefusalOf(t, refusal); code != apicode.WriteConflict.Name() || !strings.Contains(message, renamed) || strings.Contains(message, moved) {
+		t.Errorf("the reversal is refused as %s %q, want %s naming %s, which stays reversed, and not %s", code, message, apicode.WriteConflict.Name(), renamed, moved)
+	}
+	apitest.E4IssueTitle(t, w.Alice, renamed, "", "Second chart")
+	requireParent(1)
+
+	if err := writer.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	apitest.RequireCommandStatus(t, "the same reversal once the write ended", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	apitest.E4IssueTitle(t, w.Alice, renamed, "", "Second chart")
+	requireParent(0)
 }
 
 func TestAReversalThatLostToAnotherWriteShowsNoRowThatItLeftAloneOrHides(t *testing.T) {
