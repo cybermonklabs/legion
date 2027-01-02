@@ -118,13 +118,13 @@ func (g *ciEventsRows) failureFromLane() {
 	g.requireCopies(head, delivered, "copies-on-lane", "check_run", "workflow_run", "check_suite")
 	g.requireLaneOnly(head, from, no)
 
-	reads := g.reads(issue, "routes-read-fail")
-	g.requireReads(reads, head, "routes-read-fail", ciEventsWant{
+	check := g.reads(issue, "routes-read-fail")
+	g.requireReads(check, head, "routes-read-fail", ciEventsWant{
 		state: "fail", ciCase: "failure", result: "ci-run:" + strconv.FormatInt(run.id, 10),
 		detail: []string{fmt.Sprintf("CI run %s concluded failure at %s", statesCIJob, head)},
 		answer: "no", reason: "fail",
 	})
-	g.requireDerived(reads, head, run, "fail", "conclusion: failure\n"+statesFailedTitle+"\n"+runPage(head, run), "routes-read-fail")
+	g.requireDerived(check, head, run, "fail", "conclusion: failure\n"+statesFailedTitle+"\n"+runPage(head, run), "routes-read-fail")
 	g.noSettlerRequests(from)
 }
 
@@ -203,11 +203,11 @@ func (g *ciEventsRows) lateSuite() {
 	}
 	g.requireLaneOrRepairOnly(head, from, yes)
 	g.requireCopies(head, suitePosted, "copies-on-lane", "workflow_run", "check_suite")
-	reads := g.reads(issue, "routes-read-pass")
-	g.requireReads(reads, head, "routes-read-pass", ciEventsWant{
+	check := g.reads(issue, "routes-read-pass")
+	g.requireReads(check, head, "routes-read-pass", ciEventsWant{
 		state: "pass", ciCase: "success", result: "ci-run:" + strconv.FormatInt(run.id, 10), answer: "yes",
 	})
-	g.requireDerived(reads, head, run, "pass", "conclusion: success\n"+runPage(head, run), "routes-read-pass")
+	g.requireDerived(check, head, run, "pass", "conclusion: success\n"+runPage(head, run), "routes-read-pass")
 	g.listener.start()
 	listenerDown = false
 	g.note("started the listener again")
@@ -406,13 +406,13 @@ func (g *ciEventsRows) repairedThroughLane() {
 	g.requireLaneOrRepairOnly(head, from, no)
 	g.requireNeverYes(issue, head, from, "no-from-repair")
 
-	reads := g.reads(issue, "routes-read-fail")
-	g.requireReads(reads, head, "routes-read-fail", ciEventsWant{
+	check := g.reads(issue, "routes-read-fail")
+	g.requireReads(check, head, "routes-read-fail", ciEventsWant{
 		state: "fail", ciCase: "failure", result: "ci-run:" + strconv.FormatInt(done.id, 10),
 		detail: []string{fmt.Sprintf("CI run %s concluded failure at %s", statesCIJob, head)},
 		answer: "no", reason: "fail",
 	})
-	g.requireDerived(reads, head, done, "fail", "conclusion: failure\n"+runPage(head, done), "routes-read-fail")
+	g.requireDerived(check, head, done, "fail", "conclusion: failure\n"+runPage(head, done), "routes-read-fail")
 	g.noSettlerRequests(from)
 }
 

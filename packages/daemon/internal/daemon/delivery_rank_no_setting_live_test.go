@@ -45,10 +45,10 @@ func (p *deliveryRankProof) noSettingReader() {
 	earlier := p.earlierDaemon()
 	p.startEarlierDaemon(a)
 	a.legionSetting(a.d.base)
-	if _, err := board.pool.Exec(p.t.Context(), `update project_rank_orders set rank_order = 'priority_first' where project_key = $1`, a.cfg.Project); err != nil {
+	if _, err := board.pool.Exec(p.t.Context(), `insert into project_rank_orders (project_key, rank_order) values ($1, 'priority_first')`, a.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	board.note("set %s's row of project_rank_orders to priority_first by SQL, as a project of the release before ranks", a.cfg.Project)
+	board.note("stored %s's row of project_rank_orders as priority_first by SQL, as a project of the release before ranks", a.cfg.Project)
 	roots := a.newRoots()
 	p.stillHeld(a.line(roots.n2, roots.n1), roots.holder)
 	p.cliLineOf(earlier.legion, a, roots.n2, roots.n1)

@@ -109,8 +109,10 @@ func (c cvSeed) spec() string {
 func (c cvSeed) message(author, body string, at time.Time, inReplyTo string) string {
 	c.t.Helper()
 	id := uuid.NewString()
-	apitest.SeedExec(c.t, c.database, "a message", `insert into messages (id, issue_key, author, body, created_at, in_reply_to)
-		values ($1::uuid, $2, $3::jsonb, $4, $5, nullif($6, '')::uuid)`, id, c.issue, author, body, at, inReplyTo)
+	apitest.SeedExec(c.t, c.database, "a message", `
+		insert into comments (id, issue_key, author, body, created_at, reply_to, answers, moved)
+		select $1::uuid, $2, $3::jsonb, $4, $5, coalesce((select reply_to from comments where id = answered.id), answered.id), answered.id, true
+		from (select nullif($6, '')::uuid as id) answered`, id, c.issue, author, body, at, inReplyTo)
 	return id
 }
 
@@ -133,9 +135,9 @@ func (c cvSeed) ask(question string, at time.Time, labels ...string) model.Ask {
 	return ask
 }
 
-func (c cvSeed) deletePost(table, id, by string) {
+func (c cvSeed) deletePost(id, by string) {
 	c.t.Helper()
-	apitest.SeedExec(c.t, c.database, "delete a post", `update `+table+` set deleted_at = statement_timestamp(), deleted_by = $2::jsonb, body = ''
+	apitest.SeedExec(c.t, c.database, "delete a post", `update comments set deleted_at = statement_timestamp(), deleted_by = $2::jsonb, body = ''
 		where id = $1::uuid`, id, by)
 }
 
@@ -355,7 +357,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 	ids["d1-r1"] = c.comment(cvPerson, "This reply stays after its parent is deleted.", cvAt(17), ids["d1"])
 	ids["r6"] = c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: ids["d1"], at: cvAt(18),
 		text: "A deleted post leaves its requirements in place.", rank: "a0"})
-	c.deletePost("comments", ids["d1"], cvPerson)
+	c.deletePost(ids["d1"], cvPerson)
 	ids["r1"] = c.node(cvNode{kind: "requirement", parentKind: "ask", parentID: storage.ID, at: cvAt(20),
 		text: "Exports go to object storage.", rank: "a0"})
 	ids["r2"] = c.node(cvNode{kind: "requirement", parentKind: "ask", parentID: storage.ID, at: cvAt(21),
@@ -601,7 +603,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	if last := first.Nodes[199]; last.Parent == nil || last.Parent.ID != first.Nodes[198].ID {
 		t.Fatalf("the first page ends with %s under %+v, want a reply to the root before it", last.ID, last.Parent)
 	}
-	c.deletePost("comments", first.Nodes[198].ID, cvPerson)
+	c.deletePost(first.Nodes[198].ID, cvPerson)
 	second := c.read("alice", *first.Cursor, false)
 	if len(second.Nodes) != 200 || second.Cursor == nil || second.Remaining == nil || *second.Remaining != 52 {
 		t.Fatalf("second page: %d nodes, cursor %v, remaining %v; want 200, a cursor and 52", len(second.Nodes), second.Cursor, second.Remaining)
@@ -620,7 +622,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 		t.Fatalf("the pages read %d nodes, want %d", len(got), len(expected))
 	}
 
-	c.deletePost("comments", first.Nodes[199].ID, cvPerson)
+	c.deletePost(first.Nodes[199].ID, cvPerson)
 	if back := c.request(*first.Cursor, asReader("alice", false)); back.Code != http.StatusBadRequest ||
 		!strings.Contains(back.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a post deleted with nothing under it: status=%d body=%s, want 400", back.Code, back.Body.String())
@@ -972,12 +974,12 @@ func TestConversationKeepsADeletedPostWhileWordsStandUnderIt(t *testing.T) {
 		t.Fatalf("before the deletes alice reads %v, want %v", cvNames(ids, got), before)
 	}
 
-	c.deletePost("comments", ids["agent"], cvAgent)
-	c.deletePost("comments", ids["own"], cvPerson)
-	c.deletePost("comments", ids["bare"], cvAgent)
-	c.deletePost("comments", ids["chain-r"], cvAgent)
-	c.deletePost("comments", ids["chain"], cvPerson)
-	c.deletePost("messages", ids["message"], cvPerson)
+	c.deletePost(ids["agent"], cvAgent)
+	c.deletePost(ids["own"], cvPerson)
+	c.deletePost(ids["bare"], cvAgent)
+	c.deletePost(ids["chain-r"], cvAgent)
+	c.deletePost(ids["chain"], cvPerson)
+	c.deletePost(ids["message"], cvPerson)
 	page := c.read("alice", "", false)
 	order := []string{"agent", "agent-r", "own", "own-agent", "own-person", "message", "message-r"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
@@ -1437,7 +1439,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	ids["d"] = c.comment(cvPerson, "A post its author deleted.", cvAt(14), "")
 	c.place(graphstore.KindComment, ids["d"], graphstore.KindIssue, c.issue)
 	ask("a-d", "An ask under the deleted post?", 15, graphstore.KindComment, ids["d"])
-	c.deletePost("comments", ids["d"], cvPerson)
+	c.deletePost(ids["d"], cvPerson)
 	ask("moved", "An ask moved from the issue to the post?", 16, graphstore.KindIssue, c.issue)
 	apitest.SeedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
@@ -1694,7 +1696,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 	inform("dropped", false, 20)
 	c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: graphstore.KindComment,
 		ToID: ids[graphstore.KindMessage], At: cvAt(21), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
-	c.deletePost("comments", ids["deleted"], cvPerson)
+	c.deletePost(ids["deleted"], cvPerson)
 	addresses := func(names ...string) []string {
 		out := make([]string, len(names))
 		for i, name := range names {
@@ -1804,7 +1806,7 @@ func TestConversationCarriesTheNewestFailedAttemptOfEachMentionOfAComment(t *tes
 	root("deleted", "A post its author took back. [@Marlin](dispatch://agent/marlin-session)", 8)
 	c.attempt(ids["deleted"], marlin, 1, model.DeliveryStateFailed, refused)
 	ids["under-deleted"] = c.comment(cvPerson, "A reply that keeps the deleted post listed.", cvAt(9), ids["deleted"])
-	c.deletePost("comments", ids["deleted"], cvPerson)
+	c.deletePost(ids["deleted"], cvPerson)
 	const marlinActor = `{"kind":"session","id":"marlin-session"}`
 	root("answered", "Is the index built? [@Marlin](dispatch://agent/marlin-session)", 10)
 	c.attempt(ids["answered"], marlin, 1, model.DeliveryStateFailed, refused)

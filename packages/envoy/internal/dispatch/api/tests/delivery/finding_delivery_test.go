@@ -24,6 +24,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// TestAFindingGoesToTheFixersOwnConversation: a new finding of a CI fix goes to its fixer as an aside, which
+// the fixer's own model reads at its next request without its turn ending. As a side question (btw), only a
+// copy of the conversation would read it, and the fixer would never see the finding.
+func TestAFindingGoesToTheFixersOwnConversation(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewHeldFinding(t)
+	var mention string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select delivery from comment_mentions where comment_id::text = $1 and target = $2`,
+		f.Intent.PostID, f.Intent.Target).Scan(&mention); err != nil {
+		t.Fatalf("read the mention of the finding %s: %v", f.Intent.PostID, err)
+	}
+	if f.Intent.Delivery != "aside" || mention != "aside" {
+		t.Fatalf("the finding goes to its fixer with the intent's delivery %q and the mention's %q, want aside for both", f.Intent.Delivery, mention)
+	}
+}
+
 // TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn: a finding reached its fixer, and a person
 // sends it again in its mode and in another. Each Retry goes out, under its own key, so the listener
 // drops neither as a repeat of the first send. Once the fix is finished, a Retry is refused.

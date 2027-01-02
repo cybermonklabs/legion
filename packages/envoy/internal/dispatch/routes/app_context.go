@@ -266,7 +266,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		data, err := json.Marshal(struct {
 			RUMConfig
 			Proxy string `json:"proxy"`
-		}{RUMConfig: *opts.RUM, Proxy: rumForwardPath})
+		}{RUMConfig: *opts.RUM, Proxy: api.RUMForward.Pattern})
 		if err != nil {
 			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
 		}

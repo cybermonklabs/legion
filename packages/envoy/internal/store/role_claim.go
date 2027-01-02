@@ -152,6 +152,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			answered    bool
 			disposition bus.WriteDisposition
 		)
+		// arch: sends id=listener-dispatch-role-holder in="Envoy listener" to="Dispatch server" via="NATS (JetStream key-value)" crosses="Current role holders and their live session registrations"
 		revision, answered, disposition, err = bus.BoundedWriteOn(tries, roles, func(sends context.Context) (uint64, error) {
 			if writeRev == 0 {
 				return r.createRoleClaim(sends, roles, req.Role, data)

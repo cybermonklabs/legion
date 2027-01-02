@@ -201,7 +201,7 @@ func TestAGoneBlockKeepsTheTypeThatANewerBuildStored(t *testing.T) {
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	document := newParentDocument(t, database, "NEWER", "newer-md")
-	const typed, other, newerType = "n-typed", "b", "newer_type"
+	const typed, other, newerType = "n-typed", "b", "invented_newer_type"
 
 	index := func(number int, doc blockDoc) {
 		t.Helper()

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A root architect's goal context now reaches a turn that starts while Oh My Pi writes a handoff
+  compaction in the background, as a turn that an Envoy message starts can. Before, that turn's
+  request went without it and the goal came one request late; now each turn that starts during
+  the handoff reads it on its first request, and the first request after the handoff lands reads
+  it again.
+time: 2027-01-02T06:47:04Z
+custom:
+  Issue: INFRA-9410

@@ -766,7 +766,7 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 }
 
 func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-	return intakeKey(msg, nil, nil)
+	return intakeKey(msg, nil)
 }
 
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
@@ -937,7 +937,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if tc.windowOff {
 				repos = nil
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos, nil)
+			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos)
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -980,7 +980,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil, nil); wanted {
+		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil); wanted {
 			keys[key]++
 		}
 	}

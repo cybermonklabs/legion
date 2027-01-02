@@ -488,10 +488,10 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 		}
 		read, err := board.readSteps()
 		got := read.find(step.Kind, step.Place, 1)
-		if err != nil || read.Issue != issue.Key || got.ID != run.Kept.ID || got.Agent != string(planner) ||
+		if err != nil || got.Issue != issue.Key || got.ID != run.Kept.ID || got.Agent != string(planner) ||
 			got.Generation != issue.Generation || got.StartedAt == nil || got.EndedAt == nil || got.Result != "passed" || got.Answers != nil {
 			t.Fatalf("published step after the sweep = %+v on %s, error %v, want the completed step %s on %s with unknown answers",
-				got, read.Issue, err, run.Kept.ID, issue.Key)
+				got, got.Issue, err, run.Kept.ID, issue.Key)
 		}
 		expiry := 0
 		for line := range strings.SplitSeq(walk.logs.String(), "\n") {

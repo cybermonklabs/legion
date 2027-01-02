@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index f75e24a1e6b84ede00c54bdb950a2137719359cc..aa14658f818fcea5464a44a507a462dc1fe24381 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -5812,7 +5812,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
+   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
+ 
+-- A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
++- A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/block_indexing.go`) writes its table, `document_block_texts`.
+   That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
+   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
+   A server that asks the view reads each text right on both sides of that migration; one that asks the table takes a block with such a text for removed.

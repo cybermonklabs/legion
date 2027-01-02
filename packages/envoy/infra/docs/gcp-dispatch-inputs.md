@@ -65,10 +65,6 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
-`mergeWindowRunningHolderLimits` maps each configured repository to a duration of at least `1m`, such as `90m`. The default is empty, which disables running holders.
-A higher-ranked pull request that waits only for its current head's CI can hold lower work that would conflict with it. The limit starts at the first required check's recorded start. The bot does not take the running holder until it is ready.
-The component sets `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` as comma-separated `owner/name=<limit>` entries in repository name order. It rejects duplicate or unconfigured repositories and rejects the map with `clusterOnly`.
-
 `mergeWindowCIGateRepos` lists the repositories where Dispatch writes the `merge-window:held` label to match its verdict. It defaults to empty, so Dispatch writes no labels.
 The component renders the names in input order as a comma-separated `DISPATCH_MERGE_WINDOW_CI_GATE` value. Each name must be a unique member of `mergeWindowRepos`, ignoring case. The component rejects this setting with `clusterOnly`.
 Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each listed repository at startup, and waits, not ready, while the broker does not answer. If an operator removes a repository from the list, Dispatch clears the labels it last added to its open pull requests.
@@ -1096,7 +1092,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 `deletionProtection` protects the key against deletion or replacement by default.
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect '<urn>'` for the key resource and then `pulumi up --replace '<urn>'` to generate a new key.
 With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
@@ -1579,21 +1575,6 @@ listener's verdict App ID from `aws:WebhookListener`'s `verdictAppId`, or `revie
 listener uses that setting for verdicts. Where Dispatch and the listener consume `tester` and
 `architect` checks as verdicts, they use this App identity to decide which checks to accept.
 
-`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
-Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
-The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
-The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
-As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The component renders the three cancel App variables when it has the cancel App's inputs.
-The four cancel App inputs are set all four or none, and a list needs them.
-The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
-The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
-Two refusals of the list are the component's own, since each element of Pulumi's list is one entry: a lone blank element, which the boot reads as no list (it refuses a blank entry beside others), and an element holding a comma, which the boot splits at its commas.
-The cancel App's key is never parsed here; Dispatch parses it at boot whenever the cancel App's three variables are set, with or without a list.
-So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Secret must still exist and its key must still parse, or Dispatch does not start.
-The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
-`clusterOnly` refuses each of the five.
-
 ### Azure embeddings and Legion state
 
 The Azure embedder's inputs are another optional group, which takes no secret value either, and
@@ -1812,8 +1793,6 @@ Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` o
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
 Secret's key, a `verdictAppId` without a primary App or broker-backed GitHub reader, or a value
 outside 1 through 9223372036854775807, blank, nonnumeric or with a leading zero,
-a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
-a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path, which the inputs of
 "Broker-backed GitHub reads" narrow to https, or http on a loopback host, along with the other
 refusals that section lists; and,

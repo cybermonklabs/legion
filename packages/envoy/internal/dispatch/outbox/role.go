@@ -563,6 +563,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
 	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: f.keptFor, Attempt: max(1, f.keepAttempt)}
+	// arch: sends id=dispatch-kept-role-mail in="Dispatch server" to="Envoy listener" via="NATS (JetStream)" crosses="Role messages held until a session can take them"
 	f.busAnswer = sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, identity.LogicalID(), identity)
 	refusal, stored := refusedAtOnce(f.busAnswer)
 	if refusal != nil {

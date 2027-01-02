@@ -759,8 +759,8 @@ func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 		apitest.SeedAskOpenedEvent(t, f.database, f.issue, ask)
 		message := f.bind(apitest.ChosenID("d7292001", nth), fmt.Sprintf("PREFIX_MESSAGE_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous message", `
-			insert into messages (id, issue_key, author, body)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3)
+			insert into comments (id, issue_key, author, body, moved)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, true)
 		`, message, f.issue, fmt.Sprintf("Message candidate %d.", nth))
 		document := f.bind(apitest.ChosenID("f7292002", nth), fmt.Sprintf("PREFIX_DOCUMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous document", `

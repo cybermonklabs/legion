@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch --help` now says the job of each command. The line of `artifact-restore`, `delivery-rank`, `message`, `plans`, `related`, `resolve-comment` and `review` has new words, and so does the help of each of these commands. What the commands do is the same.
+time: 2027-01-01T04:18:16Z
+custom:
+    Issue: INFRA-10502

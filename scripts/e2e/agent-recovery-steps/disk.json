@@ -1,0 +1,48 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": "mkdir -p agent-recovery && echo ${ISSUE} >agent-recovery/${ISSUE}.txt && git add agent-recovery && git -c user.name=agent -c user.email=agent@example.com commit -q -m 'agent-recovery of ${ISSUE}' && git log -1 --oneline"
+    },
+    {
+      "bash": "echo \"agent-recovery-commit $(git rev-parse HEAD)\""
+    },
+    {
+      "bash": ": agent-recovery-call; for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 10
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps of the issue are done.\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "reviewer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps ran in their order.\\\", \\\"verdict\\\": \\\"pass\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ]
+}

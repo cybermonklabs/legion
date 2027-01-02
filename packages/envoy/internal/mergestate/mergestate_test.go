@@ -177,14 +177,18 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 			now = now.Add(wait)
 		}
 	}
-	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait}
+	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait, LadderWait}
 	for range 20 {
-		ladder = append(ladder, LadderWait)
+		ladder = append(ladder, UnknownWait)
 	}
 	r.Owe("main")
 	answerUnknown("a trigger", ladder...)
-	r.Owe("main")
-	answerUnknown("a second trigger", ladder[:2]...)
+	r.oweAt("main", now)
+	answerUnknown("another event at the same head and base", UnknownWait, UnknownWait)
+	r.owePushedBase(now)
+	answerUnknown("a push to the base", ladder[:UnknownRereads+2]...)
+	r.oweAt("release", now)
+	answerUnknown("a new base", ladder[:2]...)
 	r.Take(now)
 	r.Fail(now, LadderWait)
 	now = now.Add(LadderWait)

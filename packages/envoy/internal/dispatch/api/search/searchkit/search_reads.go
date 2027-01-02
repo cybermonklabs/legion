@@ -78,12 +78,12 @@ func (r searchReads) queueBound(batch *pgx.Batch) error {
 	return nil
 }
 
-func (s *Server) openSnapshot(ctx context.Context, reads searchReads) (searchReads, model.Viewer, error) {
+func (s *Server) openSnapshot(ctx context.Context, reads searchReads, scan ...string) (searchReads, model.Viewer, error) {
 	left := reads.left()
 	if left < time.Millisecond {
 		return reads, model.Viewer{}, ErrSearchDeadlinePassed
 	}
-	tx, err := s.BeginSearchScan(ctx, nil, left)
+	tx, err := s.BeginSearchScan(ctx, scan, left)
 	if err != nil {
 		return reads, model.Viewer{}, err
 	}

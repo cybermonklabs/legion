@@ -1321,7 +1321,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`, TREE_WORDS.menu.copy]);
   });
 });
 
@@ -1765,14 +1765,18 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
+    );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
+    );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -1796,6 +1800,45 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("Copy reference in a row's menu copies the row's reference, gives the row the focus and says Copied; a copy the browser refuses says Copy failed on the row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    for (const [id, reference] of [
+      [R1, R1_ADDRESS],
+      [POST, `dispatch://${KEY}/comment/${IDS.post}`],
+    ] as const) {
+      await user.click(button(row(id), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(reference));
+      await waitFor(() => expect(document.activeElement).toBe(row(id)));
+      await waitFor(() =>
+        expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+          TREE_WORDS.notes.copied
+        )
+      );
+    }
+
+    const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    const execCommand = spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      await user.click(button(row(R1), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(() =>
+        expect(row(R1).querySelector("[data-tree-copy-note]")?.textContent).toBe(
+          TREE_WORDS.notes.copyFailed
+        )
+      );
+      expect(row(R1).querySelector("[data-tree-refusal]")).toBeNull();
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+        TREE_WORDS.notes.copyFailed
+      );
+    } finally {
+      writeText.mockRestore();
+      execCommand.mockRestore();
+    }
   });
 });
 
@@ -3036,6 +3079,63 @@ test("f reaches a link in the description of an option of an answered question, 
     await pick(user, question);
     await user.keyboard("f");
     expect(document.activeElement).toBe(link);
+  });
+});
+
+test("f comes back from a link in an option of a question the reader can answer, and the tree's keys still act from that link", async () => {
+  const given = server(
+    conversationPage(
+      sampleNodes().map((node) =>
+        node.id === IDS.q2
+          ? {
+              ...node,
+              text: "See [the body guide](https://example.com/body).",
+              text_tree: undefined,
+            }
+          : node
+      )
+    )
+  );
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2
+      ? {
+          ...ask,
+          options: [
+            {
+              description:
+                "See [the option guide](https://example.com/option) and [its source](https://example.com/source).",
+              label: "Narrow",
+            },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q2}`);
+    await pick(user, question);
+    const body = await linkIn(question, `a[href="https://example.com/body"]`);
+    const option = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/option"]`
+    );
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(body);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(option);
+    const source = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/source"]`
+    );
+    await user.keyboard("{Tab}");
+    expect(document.activeElement, "Tab goes on in the answer's form").toBe(source);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement, "Shift+Tab goes back in the answer's form").toBe(option);
+    expect(given.sent, "Tab in the answer's form moved the question").toEqual([]);
+    await user.keyboard("ff");
+    expect(document.activeElement, "after the option's last link f comes back").toBe(body);
+    await user.keyboard("f");
+    await user.keyboard("j");
+    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("false"));
   });
 });
 

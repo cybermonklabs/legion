@@ -614,15 +614,14 @@ func (a *armBuilder) notActor(conditions []string, column string) []string {
 	return append(conditions, column+" <> "+a.text(a.event.ActorID))
 }
 
-// EventThread is the comment thread an event of eventType with payload p is in, for the read of
-// who left it (Leaves): a reply's ReplyTo, else the event's own comment, ID, for its edit, delete,
-// resolution or reopening. An event in an ask's thread (AskID) names none, since an ask's thread
-// is its followers', and so does a new comment that heads a thread, which nobody can have left
-// yet.
+// EventThread is the thread an event of eventType with payload p is in, for the read of who left it
+// (Leaves): the ask (AskID) of a comment in an ask's thread, a reply's ReplyTo, else the event's own
+// comment, ID, for its edit, delete, resolution or reopening. A new comment that heads a thread names
+// none, which nobody can have left yet.
 func EventThread(eventType string, p Payload) string {
 	switch {
 	case p.AskID != "":
-		return ""
+		return p.AskID
 	case p.ReplyTo != "":
 		return p.ReplyTo
 	}

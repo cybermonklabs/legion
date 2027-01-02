@@ -164,7 +164,7 @@ func (r record) change(ctx context.Context, edit func(entries) (bool, error)) er
 // found is the command's line about server, which showed a wrong message where another showed the right one.
 func (r record) found(server string) string {
 	if r.client == nil {
-		return server + " showed a wrong message where another server shows the right one: repair its store, then run the command again"
+		return server + " showed a wrong message where another server shows the right one: repair its store once two runs in a row say so, then run the command again"
 	}
 	return fmt.Sprintf("%s: the entry %s%s names a server that showed a wrong message", r, wrongEntry, server)
 }

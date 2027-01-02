@@ -68,7 +68,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		t.Helper()
 		admin := adminDatabaseURL(t)
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
-		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
+		database := storeWithPool(t, isolatedDatabase(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
 			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
@@ -114,8 +114,10 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			migrations := slices.DeleteFunc(slices.Concat(shippedMigrations(t), later), func(migration pgmigrate.Migration) bool {
-				return migration.Version == run.without
+			set := slices.Concat(shippedMigrations(t), later)
+			covering := pgmigrate.BaselinesCovering(set, run.without)
+			migrations := slices.DeleteFunc(set, func(migration pgmigrate.Migration) bool {
+				return migration.Version == run.without || slices.Contains(covering, migration.Name)
 			})
 			*calls = roleCalls{}
 			if _, err := database.applyPending(t.Context(), migrations, pgmigrate.Through(latestVersion)); err != nil {

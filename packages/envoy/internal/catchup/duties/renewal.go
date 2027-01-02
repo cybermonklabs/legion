@@ -18,6 +18,7 @@ import (
 const (
 	passEvery      = 5 * time.Minute
 	stepLimit      = 10 * time.Second
+	orderFor       = LoginStands / 4
 	atOnce         = 16
 	logTriesAtMost = 64
 
@@ -86,7 +87,7 @@ func renewal(c clock.Clock, k renewer, seen lists.Seen) Work {
 				if replacing, err = recorded(ctx, c, store, "replaced"); err != nil {
 					return err
 				}
-				sessions = inLogOrder(ctx, sessions, func(session string) uint64 { return copyNumber(ctx, c, store, session) })
+				sessions = inLogOrder(ctx, c, sessions, func(ctx context.Context, session string) uint64 { return copyNumber(ctx, c, store, session) })
 				if ctx.Err() != nil {
 					return nil
 				}
@@ -209,13 +210,22 @@ func copyNumber(ctx context.Context, c clock.Clock, store *stores.Store, session
 	return 0
 }
 
-func inLogOrder(ctx context.Context, sessions []string, number func(session string) uint64) []string {
+// inLogOrder reads the numbers for no longer than orderFor, and the sessions whose number it does not have by then go
+// last. The order only spares the server work. But the numbers are lost when a new login ends the work, so without the
+// limit a store that answers slowly would keep the work on the lists from ever beginning. The comparison sorts twice,
+// and with a quarter of the time of a login for each it has half of it left for the lists.
+func inLogOrder(ctx context.Context, c clock.Clock, sessions []string, number func(ctx context.Context, session string) uint64) []string {
 	type numbered struct {
 		session string
 		seq     uint64
 	}
 	all := make([]numbered, len(sessions))
-	each(ctx, len(sessions), func(i int) { all[i] = numbered{sessions[i], number(sessions[i])} })
+	for i, session := range sessions {
+		all[i].session = session
+	}
+	ctx, cancel := clock.WithShownTimeout(c, ctx, orderFor)
+	defer cancel()
+	each(ctx, len(all), func(i int) { all[i].seq = number(ctx, all[i].session) })
 	slices.SortStableFunc(all, func(a, b numbered) int { return cmp.Compare(a.seq-1, b.seq-1) })
 	sorted := make([]string, len(all))
 	for i, next := range all {

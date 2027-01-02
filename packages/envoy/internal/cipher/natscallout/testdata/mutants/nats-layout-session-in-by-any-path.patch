@@ -3,12 +3,12 @@
 # must fail: TestASetLetsInTheSessionsOfItsPathsAlone
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -35,7 +35,7 @@
+@@ -42,7 +42,7 @@
  }
  
  func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
 -	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
 +	if told := pathTold(valid.answer); deps.LetsIn != nil && told != sessionpath.Native && !slices.Contains(deps.LetsIn, told) {
- 		return Decision{}, pathNotHere(valid.answer.Session, told)
- 	}
- 	var admission sessionpath.Admission
+ 		if err := storedHere(ctx, deps, valid.answer, told); err != nil {
+ 			return Decision{}, err
+ 		}

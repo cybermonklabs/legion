@@ -8,10 +8,14 @@ import {
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
+import { outage } from "@legion/contracts/http-status";
 import {
+  AirlockTunnelRefusedError,
   type AskOwner,
   answeredByOlderBuild,
   type DispatchClient,
+  DispatchServiceError,
+  type PlannedAskUpload,
   queryKeyUnknown,
 } from "../dispatch-http";
 import { printable } from "../runner-log";
@@ -26,18 +30,38 @@ export interface RepeatedAsk {
 
 export type SaidOfComparison = Pick<CreateAskInput, "comparison" | "force" | "unread">;
 
+// Of a comparison the command did not read, `unheard` holds the error. `older` marks a server that
+// takes no dry run of a create.
 export type AskComparison =
   | RepeatedAsk
   | {
       readonly kind: "ask";
       readonly input: SaidOfComparison;
       readonly notMade?: string | undefined;
+      readonly older?: true;
+      readonly unheard?: { readonly error: unknown };
     };
 
+// Every 4xx answer to the create's dry run is a refusal that the create would meet too, whoever
+// gave it: Dispatch, a proxy or gateway on the way, or the airlock proxy that refuses the
+// connection itself, and 401 as well. 408 and 429 say to try again later, so they count, as a 5xx
+// or no answer does, as a comparison the command did not read.
+function createDryRunRefused(error: unknown): boolean {
+  const status =
+    error instanceof DispatchServiceError || error instanceof AirlockTunnelRefusedError
+      ? error.status
+      : 0;
+  return status >= 400 && status < 500 && !outage(status);
+}
+
+// The dry run of a create checks the ask, and the uploads it plans, as the create and the uploads
+// would, then compares the question with answered ones. Its refusal (createDryRunRefused) is the
+// create's own, so it ends the command before anything is uploaded or written; compareAsk throws
+// nothing else.
 export async function compareAsk(
   client: DispatchClient,
   target: AskOwner,
-  input: CreateAskInput,
+  input: CreateAskInput & { readonly uploads?: readonly PlannedAskUpload[] },
   sleep: Sleep
 ): Promise<AskComparison> {
   const comparison = crypto.randomUUID();
@@ -58,10 +82,16 @@ export async function compareAsk(
     const { id, would_go_to: wouldGoTo, matches } = verdict;
     return { kind: "repeat", id, wouldGoTo, matches };
   } catch (error) {
-    const older = answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run");
-    return older
-      ? { kind: "ask", input: {} }
-      : { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };
+    if (answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run")) {
+      return { kind: "ask", input: {}, older: true };
+    }
+    if (createDryRunRefused(error)) throw error;
+    return {
+      kind: "ask",
+      input: { comparison, unread: true },
+      notMade: "unread",
+      unheard: { error },
+    };
   } finally {
     ended.abort();
   }

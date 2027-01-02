@@ -493,7 +493,8 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var created createdIssue
-			r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+			r.person(http.MethodPost, "/api/v2/issues", map[string]any{
+				"force":   true,
 				"project": r.cfg.Project, "title": tc.name, "parent": r.key,
 			}, http.StatusCreated, &created)
 			child := created.Key
@@ -544,7 +545,7 @@ func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
 	r := &stepRecordsRig{liveProof: liveProof{t: t, cfg: cfg, project: project}, dispatch: board}
 	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Historical step records"}, http.StatusCreated, nil)
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
 	r.walkIssue = walkIssue{key: created.Key, title: "Older step records"}
 	return r
 }
@@ -627,7 +628,7 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	parent := r.key
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -165,6 +165,13 @@ func (g *pidGuard) record(cmd *exec.Cmd, kind *map[int]bool) (int, error) {
 	}
 	g.pids[pid] = true
 	_, _, _, g.began[pid], _, _ = readStat("/proc", pid)
+	if err := auxiliarySession(pid); err != nil {
+		delete(g.pids, pid)
+		delete(g.began, pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return 0, fmt.Errorf("register the launcher's process %d: %w", pid, err)
+	}
 	if kind != nil {
 		if *kind == nil {
 			*kind = map[int]bool{}
@@ -297,11 +304,46 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if active.process == nil {
 		return nil
 	}
+	if active.isolated {
+		return signalGroup(active.pid, sig)
+	}
 	if !m.namespaced && !m.cfg.ReapOrphans {
 		return m.signalling()(active.pid, sig)
 	}
 	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
+	}
+	return nil
+}
+
+// signalGroup signals the process group that pid leads, and never the PID 1 broadcast of
+// signalGeneration: an isolated controller's stop reaches its shim's group and not the launcher's
+// auxiliaries.
+func signalGroup(pid int, sig syscall.Signal) error {
+	if pid <= 1 {
+		return fmt.Errorf("signal role processes: process %d leads no generation's process group", pid)
+	}
+	if f := fault.ProcKillError(syscall.Kill(-pid, sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role processes: %w", f.Err)
+	}
+	return nil
+}
+
+// isolateShim puts a reporting controller's shim in a user namespace of its generation. Outside a
+// microVM the shim also starts a POSIX session of its own, and only the container's first process,
+// which drains its own PID namespace, runs one.
+func (m *manager) isolateShim(attr *syscall.SysProcAttr) error {
+	if m.cfg.isolateShim != nil {
+		return m.cfg.isolateShim(attr)
+	}
+	if !m.cfg.MicroVM {
+		if !m.cfg.firstProcess() {
+			return errors.New("isolate the controller's shim: outside a microVM only the container's first process starts a reporting controller")
+		}
+		attr.Setsid, attr.Setpgid = true, false
+	}
+	if err := isolateControllerShim(attr, os.Getuid(), os.Getgid()); err != nil {
+		return fmt.Errorf("isolate the controller's shim: %w", err)
 	}
 	return nil
 }
