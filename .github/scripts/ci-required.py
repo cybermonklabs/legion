@@ -1933,7 +1933,7 @@ def select(base, head, mode='required'):
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         shards = {label for label in labels if public_test(label) in guarded and not named_by(others, label)}
-        labels.difference_update(guarded, shards)
+        labels.difference_update((guarded | shards) - (restored or set()))
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

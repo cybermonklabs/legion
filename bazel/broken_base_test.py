@@ -315,17 +315,23 @@ class RequiredSelectorCase(BazelRepositoryTest):
             "BUILD.bazel": LOADS_DEFS + f'fixture_test(name = "{SELECTOR["GAZELLE_TEST"][3:]}", size = "small")\n',
         }
 
-    def assert_required_recovery(self, base, head, labels):
+    def select(self, base, head, **env):
         trusted = self.work / "trusted"
-        git("worktree", "add", "--quiet", "--detach", str(trusted), base)
-        marker = self.work / "required-recovery"
-        env = os.environ | {"GITHUB_WORKSPACE": str(trusted), "LEGION_REQUIRED_RECOVERY_FILE": str(marker)}
+        if not trusted.exists():
+            git("worktree", "add", "--quiet", "--detach", str(trusted), base)
+        inherited = {name: value for name, value in os.environ.items() if name != "LEGION_REQUIRED_RECOVERY_FILE"}
         result = subprocess.run([sys.executable, "-I", str(trusted / ".github/scripts/ci-required.py"),
-                                 base, head, "required"], env=env, text=True, capture_output=True)
+                                 base, head, "required"], env=inherited | {"GITHUB_WORKSPACE": str(trusted)} | env,
+                                text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), sorted({*labels, *SELECTOR["ALWAYS_REQUIRED"]}))
-        self.assertEqual(marker.read_text(), f"{base} {head}\n")
         self.assertEqual(git("-C", str(trusted), "status", "--porcelain"), "")
+        return result.stdout.splitlines()
+
+    def assert_required_recovery(self, base, head, labels):
+        marker = self.work / "required-recovery"
+        selected = self.select(base, head, LEGION_REQUIRED_RECOVERY_FILE=str(marker))
+        self.assertEqual(selected, sorted({*labels, *SELECTOR["ALWAYS_REQUIRED"]}))
+        self.assertEqual(marker.read_text(), f"{base} {head}\n")
 
 
 class RequiredSelectorTest(RequiredSelectorCase):
@@ -361,6 +367,33 @@ class RequiredLoaderTest(RequiredSelectorCase):
         })
         head = commit({"shared.bzl": DEFS})
         self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], "//loader:restored_test"])
+
+
+class RequiredRelatedTest(RequiredSelectorCase):
+    def test_required_selector_keeps_a_restored_related_test_of_a_repaired_bzl_file(self):
+        self.base_with("")
+        lock_classes = SELECTOR["LOCK_CLASSES"]
+        base = commit({
+            **self.selector_files(),
+            "shared.bzl": "invalid syntax )\n",
+            f"{lock_classes}/BUILD.bazel": 'load("//:shared.bzl", "fixture_test")\n'
+            'fixture_test(name = "lockorder_test", size = "small")\n',
+        })
+        head = commit({"shared.bzl": DEFS})
+        self.assertIn("lockorder_test", SELECTOR["RELATED_TESTS"][lock_classes])
+        self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], f"//{lock_classes}:lockorder_test"])
+
+
+class RequiredHealthyTest(RequiredSelectorCase):
+    def test_required_selector_on_a_base_that_loads_is_the_same_with_the_recovery_file(self):
+        self.base_with(HEALTHY)
+        base = commit(self.selector_files())
+        head = commit({"defs.bzl": DEFS + "\nfixture_library = rule(implementation = _pass)\n"})
+        marker = self.work / "required-recovery"
+        selected = self.select(base, head)
+        self.assertIn(SELECTOR["GAZELLE_TEST"], selected)
+        self.assertEqual(self.select(base, head, LEGION_REQUIRED_RECOVERY_FILE=str(marker)), selected)
+        self.assertFalse(marker.exists())
 
 
 class TouchedPackagesTest(RepositoryTest):

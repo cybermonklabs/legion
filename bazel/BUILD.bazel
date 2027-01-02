@@ -217,6 +217,26 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "broken_base_healthy_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredHealthyTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "broken_base_loader_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -243,6 +263,26 @@ tool_harness_test(
     args = [
         "bazel",
         "broken_base_test.ProbeServerStopTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_related_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredRelatedTest",
     ],
     data = _BROKEN_BASE_TEST_FILES,
     tags = [
