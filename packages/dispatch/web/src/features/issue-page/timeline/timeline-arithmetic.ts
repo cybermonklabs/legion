@@ -172,7 +172,7 @@ export function childRuns(
 }
 
 export interface CountedRuns {
-  /** The tasks, those of the issues under it without runs, then a task of its own for each run of an issue under it and for each folded span. */
+  /** The tasks, those of the issues under it without runs or outputs (their rows draw those), then a task of its own for each run of an issue under it and for each folded span. */
   readonly tasks: readonly TimelineTask[];
   /** The read left runs out: past a child's newest, past the folded spans' limit, a folded run with no end, or every child's runs. */
   readonly leftOut: boolean;
@@ -199,7 +199,7 @@ export function countedRuns(read: IssueTimeline, tasks = timelineTasks(read)): C
       children.some((child) => (child.omitted_runs ?? 0) > 0) ||
       (children.length > 0 && read.folded_agent_spans === null),
     tasks: [
-      ...tasks.map((task) => (isChild(task) ? { ...task, runs: [] } : task)),
+      ...tasks.map((task) => (isChild(task) ? { ...task, outputs: [], runs: [] } : task)),
       ...children.flatMap((child) =>
         childRuns(child, tasks).map((run, index) =>
           alone(

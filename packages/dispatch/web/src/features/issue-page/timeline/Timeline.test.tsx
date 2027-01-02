@@ -4287,6 +4287,33 @@ test("the forecast counts the runs of the issues under it as the read sends them
   ]);
 });
 
+test("the key names the outputs of the rows it draws: a started child's, not those of a finished child in its shut fold", () => {
+  const keyOf = (child: TimelineChildIssue) => {
+    const view = renderTimeline(
+      timelineRead(
+        [
+          timelineTask("a", { runs: [timelineRun("implement", -3, -2)] }),
+          timelineTask("a1", { issue_key: child.key, outputs: [timelineDocument("a.md", -2)] }),
+        ],
+        { child_issues: [child] }
+      )
+    );
+    try {
+      return [...view.container.querySelectorAll("[data-timeline-key] li")].map(
+        (entry) => entry.textContent
+      );
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(
+    keyOf(childIssue("A-1", "in_progress", { spans: [statusSpan("in_progress", -6, null)] }))
+  ).toContain(TIMELINE_WORDS.document_key);
+  expect(
+    keyOf(childIssue("A-1", "done", { closed_at: hoursFromNow(-1), omitted_runs: 0 }))
+  ).not.toContain(TIMELINE_WORDS.document_key);
+});
+
 test("an open issue past its due day with no task, output or issue under it says the red Late and draws no chart", () => {
   const yesterday = TIMELINE_NOW - 24 * HOUR;
   const seen = (tasks: readonly TimelineTask[], extra: Partial<IssueTimeline> = {}) => {

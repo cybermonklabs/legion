@@ -891,7 +891,7 @@ function TimelineChart({
     return built;
   };
   const key = keyOf(
-    stripTasks,
+    [...stripTasks, ...childRows.values()],
     outputs,
     columns,
     own.some((task) => planned.has(task.key)),
