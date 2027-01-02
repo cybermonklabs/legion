@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
+const askBlockNodeSQL = `case when exists (select 1 from (select k.block_artifact_id as artifact_id, k.block_id as block_id offset 0) d_key join document_blocks d on d.artifact_id = d_key.artifact_id and d.block_id = d_key.block_id) then k.block_id end`
 
 var searchOwnKeyScoreSQL = fmt.Sprintf(`%g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))`, searchOwnKeyLead)
 
@@ -44,8 +44,8 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
       when 'document' then coalesce(
         (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1), -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
         (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
-      when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
-      when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
+      when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from ` + store.RowByKey("comments", "c", "id", "r.id::uuid") + `)
+      when 'ask' then (select k.found_text from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.FoundText), "k", "id", "r.id::uuid") + `)
     end as text
   offset 0) txt on true
 `
@@ -145,12 +145,14 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
-          when 'ask' then (select x.text from ask_block_texts x
-                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
+          when 'comment' then (select newest.text from `+store.KeyOf("x", store.Key{Column: "comment_id", Value: "r.id::uuid"})+`
+                                 cross join lateral (select x.text from comment_block_texts x
+                                   where x.comment_id = x_key.comment_id and x.block_id = covered.block_id
+                                   order by x.revision desc limit 1) newest)
+          when 'ask' then (select newest.text from `+store.KeyOf("x", store.Key{Column: "ask_id", Value: "r.id::uuid"})+`
+                                 cross join lateral (select x.text from ask_block_texts x
+                                   where x.ask_id = x_key.ask_id and x.block_id = covered.block_id
+                                   order by x.revision desc limit 1) newest)
         end as text
       ) block
      where %[2]s

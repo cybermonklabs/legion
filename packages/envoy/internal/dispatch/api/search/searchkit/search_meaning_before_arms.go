@@ -121,11 +121,12 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
+         a_key.id as owner_artifact_id, e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Author, askrows.CreatedAt, askrows.EditedAt)+` k where k.id = `+windowItemUUID+` limit 1) k on true
+    join lateral (select k.* from `+store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Author, askrows.CreatedAt, askrows.EditedAt), "k", "id", windowItemUUID)+` limit 1) k on true
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join lateral `+store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"})+` on true
+    left join artifacts a on a.id = a_key.id
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+searchMeaningPostLabel(scope)+`
@@ -159,7 +160,7 @@ var searchMeaningOwnedAskProjection = `meaning_ask as (
 
 var searchMeaningAskOwnerRule = `
      and (owner_project is not null or issue_key is not null or ` +
-	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
+	access.ItemOwnerClause("issue_key", "owner_artifact_id", searchViewer) + `)`
 
 var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
@@ -172,9 +173,10 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Kind, askrows.State, askrows.AnswerText)+` k on k.id = `+windowItemUUID+`
+    cross join lateral `+store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Kind, askrows.State, askrows.AnswerText), "k", "id", windowItemUUID)+`
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join lateral `+store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"})+` on true
+    left join artifacts a on a.id = a_key.id
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and k.state = '`+asks.StateAnswered+`'
      and btrim(coalesce(k.answer_text, '')) <> ''
