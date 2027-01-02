@@ -34,7 +34,7 @@ import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
+import { type KeyedWriteResult, useKeyedWrite, useSubjectWrites } from "./useKeyedWrite";
 import { writesOf } from "./useWrites";
 import { defineWriteKind, plainWrite } from "./write-kind";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
@@ -1267,6 +1267,78 @@ test("a surface drawn for the same subject is told via onKeptSuccess when anothe
   }
 });
 
+test("another surface's landed press tells the onKeptSuccess of the told surface's newest render, by the owns of that render", async () => {
+  const client = signedInClient();
+  const answerAsk = answerAskAnswers().mockResolvedValue({
+    id: "ask-1",
+    state: "answered",
+  } as never);
+  const landed: unknown[] = [];
+  const told: string[] = [];
+  const pressing = renderHook(
+    () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onSuccess: (data) => landed.push(data) }),
+    { wrapper: providerOf(client) }
+  );
+  const other = renderHook(
+    ({ owned, page }: { owned: boolean; page: string }) =>
+      useSubjectWrites({
+        drawnFor: "answer:ask-1",
+        onKeptSuccess: () => told.push(page),
+        own: { lateName: "", lateOf: () => undefined, owns: () => owned },
+      }),
+    { initialProps: { owned: true, page: "first" }, wrapper: providerOf(client) }
+  );
+
+  try {
+    other.rerender({ owned: false, page: "newest" });
+    act(() => pressing.result.current.mutate());
+    await waitFor(() => expect(landed).toEqual([{ id: "ask-1", state: "answered" }]));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(told).toEqual(["newest"]);
+  } finally {
+    pressing.unmount();
+    other.unmount();
+    writesOf(client).clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a kept write's Retry that Dispatch refuses tells the onKeptRefusal of the surface's newest render", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const decided = new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" });
+    const told: string[] = [];
+    const saying = renderHook(
+      ({ page }: { page: string }) =>
+        useKeyedWrite({ ...ANSWER_OF_ASK_1, onKeptRefusal: () => told.push(page) }),
+      { initialProps: { page: "first" }, wrapper: providerOf(client) }
+    );
+    try {
+      await waitFor(() => expect(saying.result.current.kept).toBeDefined());
+      saying.rerender({ page: "newest" });
+      const refused = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => refused.promise);
+      act(() => saying.result.current.kept?.retry?.());
+      await tick(0);
+      await act(async () => {
+        refused.reject(decided);
+      });
+      await tick(0);
+      expect(told).toEqual(["newest"]);
+    } finally {
+      saying.unmount();
+      writes.clear();
+    }
+  } finally {
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
 test("a surface is told of a kept write of its subject that a reload made again on its own and that landed", async () => {
   jest.useFakeTimers();
   const writes = writesOf(signedInClient());
@@ -1550,6 +1622,44 @@ test("a final refusal of a Retry in Pending changes is the page's answer too, an
     expect(keysOf(answerAsk)).toEqual(["A", "A", "B", "C"]);
     expect(hook.result.current.error).toBeNull();
     expect(writes.rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a press that a Retry in Pending changes lands tells the onEndedElsewhere of the page's newest render", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockResolvedValue({ id: "ask-1" } as Ask);
+  const client = signedInClient();
+  const ended: string[] = [];
+  const hook = renderHook(
+    ({ page }: { page: string }) =>
+      useKeyedWrite({
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        onEndedElsewhere: (choice: string, refusal) =>
+          ended.push(`${page}: ${choice}${refusal === undefined ? "" : " refused"}`),
+        request: (choice: string) =>
+          answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    { initialProps: { page: "first" }, wrapper: providerOf(client) }
+  );
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(0);
+    expect(writes.rows()).toMatchObject([{ status: "refused" }]);
+    hook.rerender({ page: "newest" });
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(0);
+    expect(ended).toEqual(["newest: Ship"]);
   } finally {
     hook.unmount();
     writes.clear();
