@@ -28,7 +28,7 @@ func IssueListIncludesOf(named []string) IssueListIncludes {
 }
 
 func (include IssueListIncludes) InSnapshot() bool {
-	return include.Steps || include.PlanFacts || include.CheckIn
+	return include.Steps || include.PlanFacts || include.CheckIn || include.BillingOwner
 }
 
 func IssuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*legionkit.PlanFactsRead, error) {

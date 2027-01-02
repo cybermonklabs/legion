@@ -439,7 +439,7 @@ type v2IssueListRead struct {
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
 	_, atCut := asof.CutFrom(r.Context())
 	emptyProjectPage := r.PathValue("key") != "" && read.filters.Key && len(read.keys) == 0
-	if !atCut && !read.include.InSnapshot() && !read.filters.ChangedAfter && read.routeStatus == "" && !emptyProjectPage {
+	if !atCut && !read.include.InSnapshot() && !read.filters.ChangedAfter && read.routeStatus == "" && !emptyProjectPage && read.restrictAdvances == nil {
 		return r.Context(), model.Viewer{}, nil
 	}
 	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)

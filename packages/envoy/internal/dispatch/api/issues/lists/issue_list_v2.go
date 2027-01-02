@@ -62,12 +62,6 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 //carry:part issue_list_v2_changed_after.go
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include apiissues.IssueListIncludes, link string) {
-	if include.BillingOwner && !include.InSnapshot() {
-		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	for index := range page.Items {
 		core.WithholdPriorities(r.Context(), &page.Items[index].Advances, &page.Items[index].AdvancesRevision)
 	}

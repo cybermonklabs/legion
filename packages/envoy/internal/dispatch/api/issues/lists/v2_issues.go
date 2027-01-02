@@ -367,14 +367,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 	routeStatus := filters.RouteStatus
 	var restrictAdvances func([]any)
-	if atCut || routeStatus != "" || filters.ChangedAfter != nil {
+	if len(filters.Advances) != 0 {
 		restrictAdvances = func(common []any) {
 			const advancesSlot = 10
 			common[advancesSlot] = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
 			common[advancesSlot+1], common[advancesSlot+2] = false, false
 		}
-	} else if !viewer.Open {
-		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own), false, false
 	}
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
@@ -498,7 +496,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
-	if routeStatus == "" && !include.InSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if routeStatus == "" && !include.InSnapshot() && restrictAdvances == nil && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
