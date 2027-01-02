@@ -268,32 +268,87 @@ func TestAKeyFillGrowsAgainAfterAHardBlock(t *testing.T) {
 	requireCrowdedBlockFilledOnce(t, database, 1100)
 }
 
+// TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble: a batch of the walk has one second, half of the
+// deadlock_timeout of 2 s that the walk sets, and each block of the table holds one row, which takes
+// 0.23 of it. So each step of four blocks or more runs out of time, and a step of two full blocks
+// commits after more than a third of its limit and is not doubled. The first try of two full blocks
+// after such a commit takes as long as four blocks, as a try on a busy machine can, and the walk halves
+// it. The committed batches cover each block of the table once, in order. The test counts no batches:
+// how many tries run out on a busy machine is not what it tests.
 func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 	database := openTestStore(t)
-	limit := keyFillDeadlockTimeout(t, database) / 2
+	deadlock := 2 * time.Second
+	limit := deadlock / 2
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
 	changeRow(t, database, `create table steady_blocks (id int, padding text);
 		alter table steady_blocks alter column padding set storage plain;
 		insert into steady_blocks select n, repeat('p', 5000) from generate_series(1, 12) n`)
+	var tableBlocks int64
+	if err := database.Pool.QueryRow(t.Context(), `select pg_relation_size('steady_blocks') / current_setting('block_size')::bigint`).Scan(&tableBlocks); err != nil {
+		t.Fatal(err)
+	}
+	type span struct{ first, past [2]int64 }
+	blocks := func(s span) int64 {
+		if s.first[1] != 0 || s.past[1] != 0 {
+			return 0
+		}
+		return s.past[0] - s.first[0]
+	}
+	full := func(s span) bool { return blocks(s) == 2 && s.past[0] <= tableBlocks }
 	var place blockPlace
-	var batches, committed int
+	var spans []span
+	var kept []bool
+	slow, twoKept := -1, false
 	err := database.walkBlocks(testwait.Context(t), blockWalk{
-		over:      "steady_blocks",
-		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
-		committed: func(reached blockPlace) { place = reached; committed++ },
+		over:     "steady_blocks",
+		settings: fmt.Sprintf(`; set local deadlock_timeout = %d`, deadlock.Milliseconds()),
+		load:     func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
+		committed: func(reached blockPlace) {
+			place, kept[len(kept)-1] = reached, true
+			twoKept = twoKept || full(spans[len(spans)-1])
+		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
-			batches++
-			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.23, first, past)
+			var s span
+			if _, err := fmt.Sscanf(first+past, "(%d,%d)(%d,%d)", &s.first[0], &s.first[1], &s.past[0], &s.past[1]); err != nil {
+				return 0, err
+			}
+			share := 0.23
+			if slow < 0 && twoKept && full(s) {
+				slow, share = len(spans), 0.46
+			}
+			spans, kept = append(spans, s), append(kept, false)
+			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*share, first, past)
 			return 0, err
 		},
 	})
 	if err != nil {
 		t.Fatalf("walk blocks that each take the same time: %v", err)
 	}
-	if committed != 6 || batches != 11 {
-		t.Errorf("the walk committed %d of %d batches, want 6 of two blocks each after the steps of 64, 32, 16, 8 and 4 ran out of time", committed, batches)
+	covered := [2]int64{0, 1}
+	for i, s := range spans {
+		if blocks(s) > 2 && kept[i] {
+			t.Fatalf("the walk committed %v of the batches %v, want each step of more than two blocks to run out of time", kept, spans)
+		}
+		if !kept[i] {
+			continue
+		}
+		if from := [2]int64{s.first[0], max(s.first[1], 1)}; from != covered {
+			t.Fatalf("the walk committed %v of the batches %v, want the committed batches to cover each block of the table once, in order: batch %d begins at %v, and the committed batches before it end at %v", kept, spans, i, from, covered)
+		}
+		covered = [2]int64{s.past[0], max(s.past[1], 1)}
+	}
+	if covered[0] < tableBlocks {
+		t.Fatalf("the walk committed %v of the batches %v, want the committed batches to reach the end of the table's %d blocks, not %v", kept, spans, tableBlocks, covered)
+	}
+	if slow < 0 || kept[slow] || slow+1 >= len(spans) || blocks(spans[slow+1]) > 1 {
+		t.Errorf("the walk committed %v of the batches %v, want the slow try at %d, the first of two full blocks after such a step committed, to run out and the next try to span at most one block", kept, spans, slow)
+	}
+	for i, s := range spans[:len(spans)-1] {
+		if full(s) && kept[i] && blocks(spans[i+1]) > 2 {
+			t.Errorf("the walk committed %v of the batches %v, want no committed step of two full blocks to double", kept, spans)
+		}
 	}
 }
 
