@@ -2397,6 +2397,9 @@ func TestAnImplementerRelaunchKeepsItsWorktreeAtTheCurrentPullHead(t *testing.T)
 	second.BindingID, second.Revision = uuid.NewString(), apitest.LifecycleNextHead
 	apitest.WantStatus(t, "do not start a second launch before the first ends", confirm(two, second), http.StatusConflict)
 	apitest.WantStatus(t, "retire the predecessor", rig.Call(t, http.MethodDelete, one, rig.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "do not refresh a retired launch whose end is unrecorded", confirm(two, second), http.StatusConflict)
+	apitest.WantStatus(t, "record the predecessor's end", rig.Call(t, http.MethodPut, one+"/execution", rig.Daemon,
+		report.LaunchExecution{TeamRun: team, BindingID: first.BindingID, EndedAt: new(time.Now().UTC())}), http.StatusOK)
 	stale := second
 	stale.Revision = apitest.HeadCommit
 	apitest.WantStatus(t, "reject the predecessor's old checkout", confirm(two, stale), http.StatusConflict)
