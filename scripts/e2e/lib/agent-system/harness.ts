@@ -286,7 +286,6 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
       modelsFile,
       "--agents-dir",
       paths.agents,
-      ...(settings.operators ?? []).flatMap((email) => ["--operator", email]),
     ];
     const env = { ...childEnv(bin, paths), [ownerVariable]: owner };
     const base = {
@@ -368,13 +367,22 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
         hide,
         readyFile
       );
-      const enrollment = enrolmentId(
-        await readFile(readyFile, "utf8"),
-        await readFile(join(paths.enrollment, "enrollment"), "utf8").catch((error) => {
+      // During a re-enrolment the ready file and the keeper's file can differ for a moment, so a
+      // difference is read again before it counts.
+      let enrollment = "";
+      for (let attempt = 1; !enrollment; attempt++) {
+        const ready = await readFile(readyFile, "utf8");
+        const file = await readFile(join(paths.enrollment, "enrollment"), "utf8").catch((error) => {
           if (error.code !== "ENOENT") throw error;
           return undefined;
-        })
-      );
+        });
+        try {
+          enrollment = enrolmentId(ready, file);
+        } catch (error) {
+          if (attempt >= 10) throw error;
+          await Bun.sleep(200);
+        }
+      }
       const roles = children[children.length - 1];
       readiness = async () => {
         if (lost.length) return;
@@ -408,6 +416,7 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
       ...shared,
       "--caller",
       `${actor}=${tokenFile}`,
+      ...(settings.operators ?? []).flatMap((email) => ["--operator", email]),
       "--agent",
       agent,
       "--record-dir",
