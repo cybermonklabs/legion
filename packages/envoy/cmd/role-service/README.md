@@ -339,15 +339,20 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
+  To such a send it answers `200` without a holder, and never `202`, where the message is stored and no session is known to have it.
+  That answer does not tell a repeat from a first send.
+  A daemon without its own sign-in does not hear that such a message ended unread, and does not tell the decisions in it again.
 
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
+  A role whose lease this service cannot read stays with the session that the listener's last list has for it.
 
-- The stamp of a message that the listener delivers itself names its sender's roles of both sides.
+- The stamp of a message that the listener delivers itself or passes on names its sender's title and its roles of both sides.
   Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
   No send waits for a list.
-  A message to a role of this service goes out from here, and its stamp is the sender's session id alone.
+  This service keeps a stamp only where a listener states it for the session whose message it passes on.
+  A message that a session sends here itself names the session's id alone.
 
 The listener's `/metrics` say how it reads:
 
@@ -606,7 +611,10 @@ Such a caller is served as when it calls itself, but for these points:
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
   This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
-  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  It asks as itself, and hears of public projects alone.
+  A holder whose claim names private projects alone reads as no holder, so the answer is `404`, as it is for a role of the listener.
+  Where this service names the holder and its registration at the listener hides it, the answer is `503`, to try again.
+  So such a sender can learn that a role has a holder whom it may not see, and never who that is or since when.
   A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
   The service knows a repeat by the sender, the role and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id is refused with `key_taken`, also if it comes from another of them.
