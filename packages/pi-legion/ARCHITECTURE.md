@@ -1,7 +1,7 @@
 # Pi Legion architecture
 
 `@sjawhar/pi-legion` is the Oh My Pi plugin of the session that a person starts as a Legion project's controller, loaded beside `@sjawhar/pi-envoy`.
-It claims the session as the controller, gives it the controller's skills and task agents, and serves the `legion` tool.
+It claims the session as the controller, gives it the controller's skills and task agents, and, outside Legion's launcher, serves the `legion` tool.
 Outside that session it gives a session only Legion's own skills.
 It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 `AGENTS.md` has the rules, and `README.md` the install and the release.
@@ -20,8 +20,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The entry refuses to run when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: the controller claims through pi-envoy.
 
-- The `legion` tool is the controller's only agent-facing route to the daemon; operations that need a daemon grant mint it in-process.
+- Outside Legion's launcher, the `legion` tool is the controller's only agent-facing route to the daemon; operations that need a daemon grant mint it in-process.
   It answers only for the claimed controller, so a `task` subagent cannot use it.
+
+- A process that Legion's launcher runs, which `ENVOY_LAUNCHER_SOCKET` marks, gets no `legion` tool.
+  Its agent reaches the daemon through the `dispatch` and `legion controller` commands.
 
 - A session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 

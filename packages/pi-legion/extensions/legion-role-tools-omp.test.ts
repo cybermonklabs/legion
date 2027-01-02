@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile, symlink } from "node:fs/promises";
 import * as path from "node:path";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import {
   type Cleanup,
   call,
@@ -14,6 +15,7 @@ import {
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { ToolListSchema } from "../test/controller-start-omp-support";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -40,7 +42,8 @@ afterEach(async () => {
 
 async function toolsPane(
   run: { readonly binary: string; readonly nats: string },
-  replies: readonly Reply[]
+  replies: readonly Reply[],
+  env: Readonly<Record<string, string>> = {}
 ): Promise<LegionPane> {
   return runLegionPane(
     run.binary,
@@ -52,6 +55,7 @@ async function toolsPane(
       env: {
         JJ_USER: "Legion Test",
         JJ_EMAIL: "legion-test@example.invalid",
+        ...env,
       },
       prepare: async ({ workspace, bin }) => {
         const scratch = path.dirname(workspace);
@@ -110,4 +114,37 @@ test.skipIf(skip)(
     expect(cgroup?.text).toMatch(/^\d+:.*:/m);
   },
   COLD_PANE_GUARD_MS
+);
+
+const PANE_ROW_GUARD_MS = 60_000;
+
+async function firstTurnTools(env: Readonly<Record<string, string>>): Promise<string[]> {
+  const started = await toolsPane(setup(), [[{ type: "text", text: "Done." }]], env);
+  const [first] = started.turns();
+  if (first === undefined) throw new Error("the controller pane sent no model request");
+  return ToolListSchema.parse(first.body).tools.map(({ name }) => name);
+}
+
+test.skipIf(skip)(
+  "beside the launcher, a controller that a person starts is offered no legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const tools = await firstTurnTools({
+      [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+    });
+    expect(tools).toContain("bash");
+    expect(tools).not.toContain("legion");
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "control: with no launcher, the same controller is offered the legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const tools = await firstTurnTools({});
+    expect(tools).toContain("bash");
+    expect(tools).toContain("legion");
+  },
+  60_000
 );

@@ -332,7 +332,9 @@ test.skipIf(skip)(
     );
     expect(prompt).toMatchObject({ role: "user" });
     expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
+    const offered = ToolListSchema.parse(start.request.body).tools.map(({ name }) => name);
+    expect(offered).toContain("ask");
+    expect(offered).toContain("legion");
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
 

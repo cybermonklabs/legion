@@ -20,7 +20,7 @@ import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import { classifySession, requiredEnvironment } from "../src/classify";
+import { classifySession, launcherRunsProcess, requiredEnvironment } from "../src/classify";
 import { createControllerSession } from "../src/controller-session";
 import { createModelFallback } from "../src/model-fallback";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -93,6 +93,7 @@ export default function legionExtension(pi: PiApi): void {
   }
 
   const checkSubagentSession = subagentSessionCheck();
+  const launcherRuns = launcherRunsProcess(process.env);
 
   const modelFallbackSession = async (context: SessionContext): Promise<boolean> =>
     !(await checkSubagentSession(context)) &&
@@ -154,8 +155,7 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    registerLegionTool();
-    await activateLegionTool();
+    await offerLegionTool();
     await controllerSession.handleSessionStart(context);
   });
 
@@ -192,6 +192,12 @@ export default function legionExtension(pi: PiApi): void {
     return undefined;
   });
 
+  const offerLegionTool = async (): Promise<void> => {
+    if (launcherRuns) return;
+    registerLegionTool();
+    await activateLegionTool();
+  };
+
   const activateLegionTool = async (): Promise<void> => {
     const activeTools = pi.getActiveTools();
     if (activeTools.includes("legion")) return;
@@ -226,8 +232,7 @@ export default function legionExtension(pi: PiApi): void {
       const refusal = envoyPluginRefusal();
       if (refusal !== undefined) throw new Error(refusal);
       await controllerSession.claim(context);
-      registerLegionTool();
-      await activateLegionTool();
+      await offerLegionTool();
     },
   });
 
