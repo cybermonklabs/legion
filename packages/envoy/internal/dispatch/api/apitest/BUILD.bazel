@@ -392,6 +392,7 @@ go_library(
         "parent_approval.go",
         "parent_status_rule.go",
         "parent_status_writers.go",
+        "part_kinds.go",
         "person_identity.go",
         "plan_dependency_graph.go",
         "plan_recorded.go",
