@@ -43,10 +43,10 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
 }
 
 /** Oh My Pi's program behind its RPC, with its journal in a file. */
-function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession & { readonly host: PiHost; readonly goesOnIn: (session: string) => Promise<number> } {
+function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>, tools?: readonly string[]): NativeSession & { readonly host: PiHost; readonly goesOnIn: (session: string) => Promise<number> } {
   servicesOf(scenarios);
   const { rig, relay, model, door } = scenarios;
-  const host = scenarios.pi(dir, environment === undefined ? undefined : { environment });
+  const host = scenarios.pi(dir, environment === undefined ? undefined : { environment, ...(tools === undefined ? {} : { tools }) });
   let now = host.id;
   const earlier: string[] = [];
   const log = (): string => host.programLog().slice(-3_000);
@@ -155,6 +155,7 @@ export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<voi
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
 export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED));
+export const piMovesThreeTimes = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED, ["envoy_publish"]), () => piNative(scenarios, join(dir, "partner"), UNHURRIED));
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
 export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });
 export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => quietCardsOnNative(session, then));

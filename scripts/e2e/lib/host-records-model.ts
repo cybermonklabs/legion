@@ -156,7 +156,7 @@ export class Model {
         const isSilent = this.silent.has(marker);
         if (this.working.has(marker)) this.worked.add(marker);
         const tools: Json[] = input.tools ?? [];
-        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):(\S+)/.exec(asked);
+        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE|TELL):(\S+)/.exec(asked);
         const { tool: wanted, args } = envoyCall(setup?.[1], setup?.[2] ?? "");
         const isWanted = (name = ""): boolean => name === wanted || name.endsWith(`__${wanted}`);
         const result = isToolResult(last);

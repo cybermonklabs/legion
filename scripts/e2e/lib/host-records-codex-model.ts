@@ -24,7 +24,7 @@ function listed(items: unknown, namespace?: string): Tool[] {
 }
 
 function plan(latest: string): { tool: string; key: string; args: Json } | undefined {
-  const asked = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE|SEND):([^\s"\\]+)/.exec(latest);
+  const asked = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE|SEND|TELL):([^\s"\\]+)/.exec(latest);
   if (asked) return { key: `${asked[1]}_${asked[2]}`, ...envoyCall(asked[1], asked[2] ?? "") };
   const shell = /HOST-RECORDS-TOOL:([0-9a-f-]{36}):(\d+)/.exec(latest);
   if (shell)
