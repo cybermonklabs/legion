@@ -1,7 +1,12 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 # gazelle:build_tags natslive
-# gazelle:exclude two_sets_live_test.go
+
+_PROGRAMS = [
+    "catchup",
+    "cipherd",
+    "fanout",
+]
 
 go_test(
     name = "driver_test",
@@ -12,76 +17,10 @@ go_test(
         "login_live_test.go",
         "rig_live_test.go",
         "testmain_test.go",
-    ],
-    data = ["//packages/envoy/cmd/cipherd"],  # keep
-    deadline = 60,  # keep
-    embed = [":driver_lib"],
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "cipherd",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/cipherd)",
-            }],
-        }),
-    },  # keep
-    services = ["postgres"],  # keep
-    shards = 3,  # keep
-    tagged = "natslive",  # keep
-    target_compatible_with = ["@platforms//os:linux"],  # keep
-    deps = [
-        "//packages/envoy/clock",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/catchup",
-        "//packages/envoy/internal/catchup/listentry",
-        "//packages/envoy/internal/catchup/stores",
-        "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/fanouttest",
-        "//packages/envoy/internal/fanout/fanouttest/driver",
-        "//packages/envoy/internal/fanout/look",
-        "//packages/envoy/internal/fanout/service",
-        "//packages/envoy/internal/id",
-        "//packages/envoy/internal/kvpublish",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/natsversion",
-        "//packages/envoy/topology",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_jwt_v2//:jwt",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nkeys//:nkeys",
-    ],
-)
-
-_PROGRAMS = ["cipherd", "fanout", "catchup"]
-
-# keep
-go_test(
-    name = "two_sets_live_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "driver_live_test.go",
-        "login_live_test.go",
-        "rig_live_test.go",
-        "testmain_test.go",
         "two_sets_live_test.go",
     ],
-    args = [
-        "-test.run",
-        "OfTwoSets",
-    ],
-    data = ["//packages/envoy/infra/core:testdata/authorization-native.golden"] + ["//packages/envoy/cmd/" + program for program in _PROGRAMS],
-    deadline = 60,
+    data = ["//packages/envoy/infra/core:testdata/authorization-native.golden"] + ["//packages/envoy/cmd/" + program for program in _PROGRAMS],  # keep
+    deadline = 60,  # keep
     embed = [":driver_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
@@ -94,10 +33,11 @@ go_test(
             }
             for program in _PROGRAMS
         ]),
-    },
-    services = ["postgres"],
-    tagged = "natslive",
-    target_compatible_with = ["@platforms//os:linux"],
+    },  # keep
+    services = ["postgres"],  # keep
+    shards = 3,  # keep
+    tagged = "natslive",  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
