@@ -506,7 +506,7 @@ func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	second := "[" + issue + "](1) waits for a spare part."
-	writer := &streamedDrafts{drafts: []string{"[" + issue + "](1) waits for 9 spare parts.", second}}
+	writer := &streamedDrafts{drafts: []string{"[" + issue + "](1) waits for 9 spare parts. It waits in the frost.", second}}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
 		func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
 			api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer
