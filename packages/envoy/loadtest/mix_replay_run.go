@@ -347,7 +347,7 @@ func mixWindowAgent(markerNonce string) string {
 }
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, plain: req.plain, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch
 	if req.conditional {
