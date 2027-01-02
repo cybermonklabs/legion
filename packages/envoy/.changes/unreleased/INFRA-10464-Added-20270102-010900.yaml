@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v2/artifacts lists documents, files and images, the oldest first. A request names exactly one of issue=, project=, agent= and ids= (up to 256 ids). include=text,blocks adds the text and the blocks of each document, and as_of= reads the list as it stood at a past time. Each page names the next one in next, which is sent as it stands and is null on the last page; the list takes no offset.
+time: 2027-01-02T01:09:00Z
+custom:
+  Issue: INFRA-10464
