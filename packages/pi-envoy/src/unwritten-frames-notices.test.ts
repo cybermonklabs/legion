@@ -39,6 +39,7 @@ function createHost(overrides: Partial<UnwrittenFramesHost> = {}): UnwrittenFram
     written: async () => ({ kind: "passed-over" as const, shown: false, reason: "test" }),
     takesCardsBack: () => false,
     cardTag: () => undefined,
+    keepWholeCard: () => undefined,
     withdraw: () => "gone",
     linesUnder: () => [],
     turnWithdrawn: () => {},

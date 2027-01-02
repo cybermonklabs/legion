@@ -209,17 +209,15 @@ const (
 	FanoutReadinessKey        = "readiness"
 )
 
-// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
-// on: a message published to a role topic with no live holder, a message sent to the agent
-// subject of a session that is gone, a message published on a topic a gone session follows, and
-// the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
-// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
-// under notifications.legion.>, which the stream already carries, so it is retained with no stream
-// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
-// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
-// released claim of its own project. The listener's publish route refuses each wake subject to its
-// callers (IsLegionWakeSubject).
+// LegionWakeTopic is the shared topic that wakes of released Legion issue pods are reported on. The
+// role service reports a role that has mail and no live holder; fan-out reports a session that has
+// mail and does not run, and that a session is ready. The wakes of a known project are also on that
+// project's wake subject, notifications.legion.<token>.wake (contracts.LegionWakeSubject). A
+// private project's wakes, and what says that a session of a known project is ready, are there
+// alone. Each is a leaf under notifications.legion.>, which the stream already carries. The
+// reporters do not know which daemon owns a session: every Legion daemon consumes the topic on a
+// durable of its own and acts only on a released claim of its own project. The listener's publish
+// route refuses each wake subject to its callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, a project's,
@@ -353,7 +351,8 @@ func listenerName(prefix, machineID string) string {
 	return b.String()
 }
 
-// CheckListenerMachineID refuses a machine id whose listener names collide with another id's or a reserved durable, or whose fixed durable exceeds NATS's 255-byte consumer-name limit.
+// CheckListenerMachineID refuses a machine id whose listener names collide with another id's or a
+// reserved durable, or whose fixed durable exceeds NATS's 255-byte consumer-name limit.
 func CheckListenerMachineID(machineID string) error {
 	durable := ListenerDurable(machineID)
 	if err := checkMachineIDNames(machineID, durable); err != nil {

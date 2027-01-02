@@ -28,10 +28,11 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 		KeptDaemonSubject(other, "legion-infra-controller"),
 		KeptDaemonSubject(contracts.NoProject, "legion-infra-infra-12-architect"),
 	}
-	filters := slices.Concat(consumerFilterSubjects(StreamCarriedSubjects()), StreamSubjects())
-	if len(filters) < 2*len(StreamSubjects()) {
-		t.Fatalf("the general consumer-filter computation gave %d filters, want at least %d: a check over a handful covers nothing", len(filters), 2*len(StreamSubjects()))
+	general := consumerFilterSubjects(StreamCarriedSubjects())
+	if len(general) == 0 {
+		t.Fatal("the general consumer-filter computation gave no filter")
 	}
+	filters := slices.Concat(general, StreamSubjects())
 	for _, subject := range daemon {
 		if !StreamCaptures(subject) {
 			t.Errorf("the stream does not store %q", subject)

@@ -135,7 +135,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused.
-  The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects`.
+  The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers`.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
   It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
@@ -709,6 +709,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
   Above it, each subject has a package under `api` for its handlers and route declarations.
   `issues/lists` holds the routes that list issues, above `issues`.
+  `issues/plans` holds the routes of an issue's role holders and parent approvals, beside `issues`: neither imports the other.
   `issues/nodes` holds most of the routes of an issue's nodes, references and decisions, beside `issues`: neither imports the other.
   `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
@@ -865,9 +866,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The newest link to a session decides: it is asserted where the session follows, and not where it left.
   A comment that the session writes in the thread after it left ends that leave: the session gets replies again, and its newest link still says that it left.
   A session that only wrote in the thread has no link.
-  A follow and a leave are still stored in `comment_thread_follows` alone, and the trigger `comment_thread_follows_link` gives each write of that table its link before the commit, because the release before reads only the table.
-  The link takes its actor from the event `thread.follower_added` or `thread.follower_removed` of the same transaction, so a write of the table without that event fails.
+  A follow and a leave each append the event `thread.follower_added` or `thread.follower_removed`, and then write that link with the event as its cause (`internal/dispatch/api/conversations/thread_followers.go`).
+  They write no row of `comment_thread_follows`, and no command and no answer reads that table.
+  An earlier release that runs beside this one writes the table alone, so the trigger `comment_thread_follows_link` gives each row that is written there its link before the commit.
+  It takes the actor from the same event, and a row without that event fails.
   A link to a follower does not change the revision of a comment, and changes that of an ask.
+
+- An answer that lists who follows a question or a comment's thread leaves out each session that its reader may not see, by the rule of the agents' titles (`core.Server.SessionHidden`).
+  Delivery reads the followers without that rule, so a reply reaches a follower that its writer does not see in the list.
+  The answer to a follow names the session of that follow to whoever gave the command, without the title of one that they may not see.
 
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
@@ -1507,6 +1514,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts.
   Where a person made such a "change", the next version names the people who then had the document open for writing in that process: where the update puts in text or a block, or changed the text of that process's own document.
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
+  Such an update is judged whole, though it is stored in two parts, what it puts in and what it takes out, and a removal that already waits counts for nobody when a page sends it again.
   An update that only sets attributes, as a page does by itself for a heading's id, names nobody.
 
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
@@ -2250,6 +2258,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
   Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
+  Each route that runs the near-copy check also declares `store.OwnerReadsNearCopies`, because the check reads its candidates from `search_items` and `search_items_queue` in the caller's snapshot; its statements hold each candidate to what the caller sees, so a near copy that the caller may not see stays unnamed.
 
 - Each route that answers the state of a check, records or carries a result, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
   A carried pass repeats the words of the pass that it was carried from, so the lists of results leave it out for a reader who does not see those words there (`core.SeenResults`).
@@ -2517,6 +2526,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The version pass of the `worker` role later turns older versions into deltas, each against a later version, and leaves some of them whole, so that no version is more than 15 steps from a whole text.
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+  The view `document_block_history` is the one exception: its function `public.document_block_history_text` follows one block's text through the stored deltas itself, checks the length and the SHA-256 of that text, and calls `artifact_version_text` where it cannot follow or that check fails.
+  A change of how a delta is stored changes both functions.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
@@ -2896,6 +2907,21 @@ The six share one module, which pins their dependency versions, and one image; t
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
   That write locks the events' state rows alone, in id order as a settlement does, names the session among the event's destinations, and schedules nothing again.
 
+- The process that has the outbox's publisher hold computes the delivery order of each project and publishes it after the write that can move it has committed (`internal/dispatch/api/issues/rank_order.go`).
+  A close, or any other write of an issue, therefore reads no order, and its time does not grow with the project.
+  A write that changes an input of the order stages a row for each project whose order it can move, in `delivery_rank_order_wakes`, and its commit raises those projects' revisions, so two different orders never share a revision.
+  It stages no project whose order holds none of the issues that it affects, because a new revision there would tell the project's readers that an issue hidden from them changed.
+  It finds these projects with the rights of the tables' owner (`store.OwnerFindsMovedRankOrders`): with the writer's own rights it would pass over a project that the writer cannot see, and that project's order would stay old without an error.
+  Of an issue's status the order sees only four groups, so a step within one group stages nothing (`deliveryrank.StatusMoves`), and an issue is judged by a blocker's close and parent alone, and with planned blocker delivery on by that blocker's own blockers too (`deliveryrank.AffectedProjects`): a change of what `rankInputs` reads is a change of those two functions and of the writes that stage.
+  With planned blocker delivery on, the triggers on pull requests, workflow tasks and the other inputs of that delivery stage projects too (`delivery_rank_queue_inputs`).
+  They find them with the database's `delivery_rank_order_projects`, which leaves out no project whose order cannot move, so such a project can get an event for an order that did not change.
+  A change of what `rankInputs` reads is a change of that function too.
+  The publisher reads the order in a snapshot without the project's lock, so no write waits for it, and then deletes only the rows that the snapshot held.
+  It stores an order only where those rows still waited, since a server of an earlier build that took them read the order later, and only above the revision of the last published one.
+  An order that was read before a reread is not stored after it either: after a reread the daemon takes any order, and nothing later would correct an old one.
+  It never compares the keys: an order can go away and come back, and a daemon that read it in between needs the event.
+  It takes the project's lock and the row in `projects` in its opening, so a save of the project never waits behind a publisher that waits for that row.
+
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
   The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
   The publisher hold's holder makes that read beside its sends, in one read-only snapshot under one deadline, and a scrape of `/metrics` reads only its last answer.
@@ -3271,7 +3297,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   The lock of a project's board comes last in that order: a create and a board move only try it, and when another write holds it, they give every lock back, wait for it alone and then only try the others.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
-  A write takes the rows of all projects in which it writes events in one statement, in the order of their keys, before its first write.
+  A write takes the rows of all projects in which it writes events in one statement, in the order of their keys, before its first write; the event of a delivery order is not the write's.
   It takes them in its opening, unless work on a document follows: during that work, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
   A write with such work takes them directly before its first write, and waits for them in Postgres, with its connection and its locks.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
@@ -3279,8 +3305,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
   One step has no such limit: `meaning-vector-attach`.
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
-  It holds the project, once, and no issue.
+  The attach holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
+  `architecture-sync` and the steps that run once (`graph-backfill`, `project-owners` and `references-rebuild`) have no such limit either.
   The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
@@ -3323,12 +3350,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both copies keep the logical message id that the three-token agent subject gives them, so the stream drops a copy that another release or another setting stores again on that subject.
   The merge-state form has `_` where a GitHub subject has its owner and repository, and names them after the session, so that no follow of a repository covers a copy.
   Dispatch's form preserves a direct Send's first-handling proof for its named session, with the same enrollment checks and separate authenticated origin record as the agent subject; the other forms do not qualify as a direct Send.
-  `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
+
+- `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
   The caller hands in the reader's rights, the copy with its trusted origin, what it knows of the private projects (the whole list, a part of it, that none was ever written, or nothing yet), and whether it knows the projects that neither the subjects nor the text show (`Copy.ProjectsKnown`).
   `visible.CopyOf` makes a copy only of a frame that `copyrules.ReadStoredFrame` has checked, and one that the check refused is withheld from every session (`forged_topic`).
   Where something that the caller does not know could change the answer, the answer is `NotNow`, without a text, and the caller asks again.
   A message of Slack, by its origin or its topic, waits so until the list of private projects is whole.
   The text of every other answer is ready for the session: `visible.Judge` also takes out of it what a Dispatch event holds for the servers alone.
+  It also leaves a limited member's session nothing of a message's sender but the id, since the sender's title, folder, machine and roles can name a project that the member does not see.
   A copy whose subject or origin is a private name goes only to a session whose rights name the project of that name, whatever the list of private projects says, and one whose text is not the event of its name goes to nobody.
 
 - A copy that fan-out stores is judged two times by `internal/visible`: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
@@ -3477,7 +3506,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists and sends.
   The listener reads the list through `internal/privatelist`; an incomplete or unread list permits no act for a project that the caller's token does not name.
 
-- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
+- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records`, `envoy_transfers` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
   Where two steps make the store at the same time, the identity of the first stands.
   Where two give one to a store that has none, the later write stands.
@@ -3503,8 +3532,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   When its list is complete, and how it reads a key, is in `cmd/cipherd/README.md`.
 
 - The listener holds requests to the private projects their broker token names on `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/sessions`, `/v1/registry/{session_id}` (stopped sessions included) and `/v1/messages/send`.
-  Whether a list, a send or a role check shows a session goes by the rights in that session's last list entry, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
+  Whether a list, a send or a role check shows a session goes by the rights in that session's last list entry (a send to an agent without one by the project of its entry in Legion's registry), and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
+  A session that the caller may not see gets the answer of an id that never was, in the lookup, by `ids` and on a send, also while a read fails: to say that an id has no list takes the log's count of its subjects, so `looksLikeNone` asks for it for a hidden session too.
+  A send also asks Legion's registry for both (`sendsToNone`): an agent without a list is seen by its entry's project, and an entry that cannot be read refuses the send of either id.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics and public roles allow none.
@@ -3998,7 +4029,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
+  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the block text compaction pass, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A late delete in NATS can remove an intake's durable, so the intake's hold records the position from which the next holder creates it again.
   A NATS server that sees no leader answers from its own copy, so an end of the stream before a message that an intake was handed moves no position until a stored message shows that the stream lost messages.
@@ -4096,10 +4127,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A program that follows topics has the name that `program.Name` makes from the account and the issuer of its token, and the rights of `program.Rights`, which are the same for every program but for that name.
   So its sign-in and the program itself work out both from one token, and no setting, store or question holds them.
   The name stands where a session has its id, and the read service and fan-out treat it as one.
-  An account that several programs can run as gets no name, since they would share one list of topics.
+  So no session signs in whose id begins as a program's name does: it could read and confirm that program's mail.
+  An account that several programs or Google's own services can run as gets no name, since they would share one list of topics.
 
 - `natsgrant.Program` is what `natsgrant.NativeSession` holds for the read service, from one helper, and no more: a program sends no message, reaches no role and calls no store.
-  The auth service gives it to nobody yet.
+  The auth service gives it at the new servers alone, and only where its settings let programs in (`natscallout.Settings.Programs`), which `cipherd` never does.
+  Those settings name the Google Cloud projects whose accounts may sign in, since Google signs a token for an account of anybody's project, and the accounts that agents' pods run as or get a token of Google for, which may not.
+  The service does not start with programs let in and no list of those accounts, or an entry in it that it cannot read, since each agent of such a pod could sign in as one program.
+  Nor does it start so where it cannot read which pods and accounts have ended, or has no key for the labels by which the operator finds a connection to end.
   The call `read` brings the full text of a message that came for the program, and also stored messages of a topic that it does not follow, since NATS sees one subject for both; the read service judges each message by the stated rights.
 
 - A stack's program records are one JSON file that says what each program may follow and publish and which topics it may read with a consumer of its own, and what Dispatch's login holds (`natsgrant.ParseProgramRecords`).
@@ -4755,7 +4790,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The write keeps the first refusal of that check (`core.FenceRefusal`), and each writer of a refusal then answers `STALE_EPOCH` in place of its own, so code that drops the error of a refused transaction cannot hide it.
   Those writers do not see a `2xx`, so the settlement and the read of the checks that come before a close ask for that refusal, and the close ends there.
   The refusal of a credential that has ended stands (`core.ForgetEndedCaller`), and names no project and no fence.
-  A record that follows the write's outcome takes the check too, and its refusal does not change the answer.
   The record of a rate limit that GitHub answered takes the check too; outside a close, its refusal alone does not change a `2xx`.
   The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline, each with the second in which a take already sent still gets its answer, but no request values, and its renewal and release stay independent of a refused daemon write.
@@ -4986,12 +5020,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
-- A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
-  That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
-  The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
-  A server that asks the view reads each text right on both sides of that migration; one that asks the table takes a block with such a text for removed.
-  That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
+- A document block's text at a version is read only through the view `document_block_history`; the block index (`internal/dispatch/refs/blocks.go`) writes whole texts, and the pass (`internal/dispatch/refs/block_text_compaction.go`) replaces eligible past texts with ranges in `document_block_texts`.
+  Saves name the plain view `document_block_text_store`, with the text in `kept_text`, so the release before the column rename keeps saving and reading.
+  The table keeps its name and the column `kept_text` holds only whole texts.
+  A long past untyped text or plan task stands only in its version: its row holds the byte range, SHA-256, opening and version number instead.
+  The view cuts that range without building the version and refuses a read whose SHA-256 differs; damage elsewhere in the version does not stop it.
+  Every write of `kept_text`, a removal included, clears the mark in the same transaction, so a save or second indexing can replace a shortened text.
+  The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old, so a copy that takes one table after another within twelve hours holds each text whole.
+  Every six hours it reads only the documents with a block text written after the last such pass began, less those twelve hours and one more for a write that was still open: a text becomes past when a later version arrives, when its own version turns old enough, or when an indexing writes a text at a version that is old already, and each of the three follows a write.
+  Each indexing that writes a text, and each new version, records the time in `document_block_versions.texts_written_at`, so a new writer of block texts goes through `BlockIndexing.Queue` or records it too.
+  Every seven days it reads the whole table, which finds the texts of a writer that records no such time and tries again what it skipped.
+  A save waits only for the update of a batch, which stays under a second and checks the key to `artifact_versions` itself, since no statement limit bounds a commit that waits for it; a batch of one version has five seconds to rebuild that version, since no smaller batch could shorten its texts.
+  The pass goes past a version that it cannot rebuild, for want of time or because its stored form is damaged, and past a single text whose row another transaction holds; each stays whole, and every other error stops the pass at its place until the next try.
+  The whole-table pass gives way to a due short pass between two batches, so its length does not delay a text that just became past.
+  After a short pass ends, the next waits an hour at least, so the whole-table pass goes on where each short pass takes six hours or longer.
+  `document_block_text_compaction` holds the pause, when each kind of pass is due and the place of each unfinished pass, which each batch writes in its own fenced transaction, so another process goes on where one stopped.
+  The place of the six-hourly pass is a document.
+  The next such pass counts from the time when this one first began, so it reads again each document that changed behind that place.
+  A read takes `text` only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
+  For a shortened text it also reads the text's document version, and any later versions that this one is stored against, with the caller's rights, and raises an error where a row policy hides one of them.
+  So all versions of a document need the same project, owner and parties.
+  The server alone keeps that true, and no constraint does: an agent's conversation, where each version of a file follows its own writer, holds files and images and no document (`agentOwnsFilesOnly`).
 
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).

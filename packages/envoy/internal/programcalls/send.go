@@ -353,11 +353,10 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 		}
 		sender.tokenSession = s.source
 	}
-	last, err := s.listOf(ctx, s.recipient)
-	if err != nil {
-		return listenerwire.SendResponse{}, err
+	if !native.ValidNativeSessionID(s.recipient) {
+		return listenerwire.SendResponse{}, unknownSession(s.target)
 	}
-	hidden, err := s.hold.over(s.recipient).hides(last.rights())
+	hidden, err := s.sendsToNone(ctx, s.recipient)
 	if err != nil {
 		return listenerwire.SendResponse{}, err
 	}
@@ -368,11 +367,15 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 		}
 		hidden = !named
 	}
-	if hidden || !native.ValidNativeSessionID(s.recipient) {
+	if hidden {
 		return listenerwire.SendResponse{}, unknownSession(s.target)
 	}
+	last, err := s.listOf(ctx, s.recipient)
+	if err != nil {
+		return listenerwire.SendResponse{}, err
+	}
 	stamped := make(chan *contracts.EnvelopeSender, 1)
-	go func() { stamped <- s.stamp(ctx, s.sender, last.rights().projects) }()
+	go func() { stamped <- s.stamp(ctx, s.sender, s.rightsOf(ctx, s.recipient, last).projects) }()
 	var repeat *keyedRepeat
 	if s.keyed {
 		if repeat, err = s.repeatOf(ctx, s.item, s.target, s.msgID); err != nil {

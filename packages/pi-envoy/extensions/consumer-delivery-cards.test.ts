@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
-import { until } from "@legion/test-fixtures/wait";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { decode } from "@toon-format/toon";
+import { KEPT_CARDS_PER_SESSION } from "../src/card-room";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { AGENT, bootSession, peer, SESSION } from "../test/consumer-delivery-session";
 import {
@@ -119,8 +125,247 @@ describe("the messages of a session", () => {
     })
   );
 
+  describe("answers during a card burst", () => {
+    const endOfStub = "the last line of the oversized GitHub event";
+
+    const burst = async (label: string) => {
+      const stubId = `evt-${label}-stub`;
+      let savedAtHandoff: string | undefined;
+      const session = await bootSession(label, {
+        turn: "streaming",
+        refuseCard: (message) => {
+          if (message.details?.event_id !== stubId) return false;
+          const { envoy } = decode(message.content) as { envoy: { note?: string } };
+          const path = /the whole card is in (.+)\]$/.exec(envoy.note ?? "")?.[1];
+          if (path !== undefined) savedAtHandoff = readFileSync(path, "utf8");
+          return false;
+        },
+      });
+      const cards = [
+        { name: "stub", source: "github", body: `${"a".repeat(70_000)}\n${endOfStub}` },
+        { name: "mail-a", source: "agent", body: "b".repeat(65_000) },
+        { name: "mail-b", source: "agent", body: "c".repeat(65_000) },
+        { name: "waiting-a", source: "github", body: "d".repeat(8_000) },
+        { name: "waiting-b", source: "github", body: "e".repeat(8_000) },
+        { name: "barrier", source: "agent", body: "last message in the burst" },
+      ].map(({ name, source, body }, n) => {
+        const key = `${label}-${name}`;
+        const sequence = n + 1;
+        const given = session.give(
+          sequence,
+          JSON.stringify({
+            ...JSON.parse(peer(key)),
+            source,
+            ...(source === "github" && { source_session: undefined }),
+            payload: JSON.stringify(body),
+          })
+        );
+        return { id: `evt-${key}`, sequence, given };
+      });
+      const [stub, mailA, mailB, firstWaiting, secondWaiting, barrier] = cards;
+      if (!stub || !mailA || !mailB || !firstWaiting || !secondWaiting || !barrier) {
+        throw new Error("the burst requires six messages");
+      }
+      await until(
+        "the last message to pass the budget-held cards",
+        rowProbe(() => session.cards(barrier.id).length > 0)
+      );
+      expect(session.cards(stub.id)).toHaveLength(1);
+      expect(Buffer.byteLength(session.cards(stub.id)[0]?.content ?? "")).toBeLessThanOrEqual(
+        2_048
+      );
+      for (const mail of [mailA, mailB]) {
+        expect(Buffer.byteLength(session.cards(mail.id)[0]?.content ?? "")).toBeGreaterThan(65_000);
+      }
+      const handovers = session
+        .entries()
+        .map((entry) => JSON.stringify(entry))
+        .filter((entry) => entry.includes('"kind":"hand-over"'));
+      for (const waiting of [firstWaiting, secondWaiting]) {
+        expect(session.cards(waiting.id)).toHaveLength(0);
+        expect(handovers.some((entry) => entry.includes(JSON.stringify(waiting.id)))).toBe(true);
+      }
+      expect(cards.map(({ given }) => given.word)).toEqual(cards.map(() => undefined));
+      expect(session.events.filter((event) => event.startsWith("written "))).toEqual([]);
+      return { session, cards, stub, firstWaiting, secondWaiting, savedAtHandoff };
+    };
+
+    test(
+      "a stub's full text exists at handoff while its answer and those of the budget-held cards wait",
+      inRow(async () => {
+        const { session, stub, savedAtHandoff } = await burst("answers-held");
+        try {
+          expect(savedAtHandoff).toContain(endOfStub);
+          expect(session.cards(stub.id)[0]?.content).not.toContain(endOfStub);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
+      "a stub and a deferred card are each handled once, after the card's own write",
+      inRow(async () => {
+        const { session, stub, firstWaiting, secondWaiting } = await burst("answers-written");
+        try {
+          await session.take();
+          await until(
+            "the word on the stub",
+            rowProbe(() => stub.given.word !== undefined)
+          );
+          expect(stub.given.word).toBe("handled");
+          await until(
+            "both deferred cards to reach the host",
+            rowProbe(() =>
+              [firstWaiting, secondWaiting].every(({ id }) => session.cards(id).length > 0)
+            )
+          );
+          for (const card of [firstWaiting, secondWaiting]) {
+            expect(card.given.word).toBeUndefined();
+            expect(session.events).not.toContain(`written ${card.id}`);
+          }
+          await session.take();
+          await until(
+            "the words on both deferred cards",
+            rowProbe(() =>
+              [firstWaiting, secondWaiting].every(({ given }) => given.word !== undefined)
+            )
+          );
+          for (const { id, sequence } of [stub, firstWaiting, secondWaiting]) {
+            expect(session.cards(id)).toHaveLength(1);
+            expect(
+              session.events.filter(
+                (event) => event === `written ${id}` || event.endsWith(` ${sequence}`)
+              )
+            ).toEqual([`written ${id}`, `handled ${sequence}`]);
+          }
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
+      "the end of the session puts off unwritten stubs and budget-held cards",
+      inRow(async () => {
+        const { session, cards } = await burst("answers-shutdown");
+        await session.stop();
+        await until(
+          "the word on each message",
+          rowProbe(() => cards.every(({ given }) => given.word !== undefined))
+        );
+        for (const { id, given } of cards) {
+          expect(given.word).toBe("not-now");
+          expect(session.events).not.toContain(`written ${id}`);
+        }
+      })
+    );
+  });
+
+  describe("the whole-card store", () => {
+    const scratch = temporaryDirectories("whole-cards");
+
+    async function spill(
+      session: Awaited<ReturnType<typeof bootSession>>,
+      sequence: number,
+      label: string,
+      source: "agent" | "github"
+    ): Promise<{ readonly note: string; readonly content: string }> {
+      const id = `evt-${label}`;
+      const given = session.give(
+        sequence,
+        JSON.stringify({
+          ...JSON.parse(peer(label)),
+          source,
+          ...(source === "github" && { source_session: undefined }),
+          payload: JSON.stringify(`${"x".repeat(70_000)}\nthe end of ${label}`),
+        })
+      );
+      await until(
+        `the word on ${id}`,
+        rowProbe(() => given.word !== undefined)
+      );
+      expect(given.word).toBe("handled");
+      const content = session.cards(id)[0]?.content;
+      if (content === undefined) throw new Error(`the session did not show ${id}`);
+      const { envoy } = decode(content) as { envoy: { note: string } };
+      return { note: envoy.note, content };
+    }
+
+    function keptPath(note: string): string {
+      const path = /the whole card is in (.+)\]$/.exec(note)?.[1];
+      if (path === undefined) throw new Error(`no path in the stub note: ${note}`);
+      return path;
+    }
+
+    test(
+      "a stub names the full store when its whole card cannot be saved",
+      inRow(async () => {
+        const restore = captureEnvironment(["TMPDIR"]);
+        process.env.TMPDIR = scratch();
+        try {
+          const session = await bootSession("whole-store-full");
+          try {
+            const seed = await spill(session, 1, "store-seed", "github");
+            truncateSync(keptPath(seed.note), 256 * 1024 * 1024);
+            const stub = await spill(session, 2, "store-failure", "github");
+            expect(Buffer.byteLength(stub.content)).toBeLessThanOrEqual(2_048);
+            expect(stub.note).toContain(
+              "the whole card of event evt-store-failure was not saved because the Envoy card store of this session is full"
+            );
+          } finally {
+            await session.stop();
+          }
+        } finally {
+          restore();
+        }
+      })
+    );
+
+    test(
+      "an agent's whole text stays while GitHub spill files are pruned",
+      inRow(async () => {
+        const restore = captureEnvironment(["TMPDIR"]);
+        process.env.TMPDIR = scratch();
+        try {
+          const session = await bootSession("agent-spill-retention");
+          try {
+            const agent = await spill(session, 1, "agent-long-message", "agent");
+            expect(Buffer.byteLength(agent.content)).toBeLessThanOrEqual(2_048);
+            expect(decode(agent.content)).toMatchObject({ envoy: { from: "ses_peer" } });
+            const agentFile = keptPath(agent.note);
+            const whole = readFileSync(agentFile, "utf8");
+            expect(whole).toContain("the end of agent-long-message");
+            const day = 24 * 60 * 60_000;
+            const older = new Date(Date.now() - 3 * day);
+            utimesSync(agentFile, older, older);
+            const directory = dirname(agentFile);
+            for (let n = 0; n < KEPT_CARDS_PER_SESSION - 1; n++) {
+              const file = join(directory, `github-${n}.txt`);
+              const at = new Date(older.getTime() + day + n);
+              writeFileSync(file, "an older GitHub event");
+              utimesSync(file, at, at);
+            }
+            const event = await spill(session, 2, "new-github-event", "github");
+            expect(existsSync(agentFile)).toBe(true);
+            expect(readFileSync(agentFile, "utf8")).toBe(whole);
+            expect(existsSync(join(directory, "github-0.txt"))).toBe(false);
+            expect(readFileSync(keptPath(event.note), "utf8")).toContain(
+              "the end of new-github-event"
+            );
+          } finally {
+            await session.stop();
+          }
+        } finally {
+          restore();
+        }
+      })
+    );
+  });
+
+  // If this test fails because it is brittle, delete it.
   test(
-    "a message whose payload is nested 9,999 deep is shown as its text, taken, and logged once with its id",
+    "a message whose payload is nested 9,999 deep is shown as its text in a stub, taken, and logged once with its id",
     inRow(async () => {
       const warnings: { readonly message: string; readonly context?: unknown }[] = [];
       const stopSink = rowLogSink((entry) => {
@@ -138,9 +383,23 @@ describe("the messages of a session", () => {
           await clock.hold("the word on the message", () => given.word !== undefined);
 
           expect(given.word).toBe("handled");
-          expect(session.cards("evt-deep").map((card) => card.content)).toEqual([
-            expect.stringContaining(`\n  message: ${JSON.stringify(nested)}`),
-          ]);
+          const shown = session.cards("evt-deep");
+          expect(shown).toHaveLength(1);
+          const stub = String(shown[0]?.content);
+          expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+          const { envoy } = decode(stub) as {
+            envoy: { id: string; topic: string; preview: string; note: string };
+          };
+          expect(envoy).toMatchObject({
+            id: "evt-deep",
+            topic: AGENT,
+            preview: expect.stringContaining(`\n  message: "{\\"a\\":{\\"a\\":`),
+          });
+          const kept = /the whole card is in (.+)\]$/.exec(envoy.note)?.[1];
+          expect(kept).toBeDefined();
+          expect(readFileSync(kept ?? "", "utf8")).toContain(
+            `\n  message: ${JSON.stringify(nested)}`
+          );
           expect(warnings.filter(({ message }) => message.includes("shown as its text"))).toEqual([
             {
               message:
@@ -453,6 +712,274 @@ describe("the messages of a session", () => {
       if (card === undefined) throw new Error("no card was delivered for the cut comment");
       return card;
     }
+
+    test(
+      "a person's Dispatch card bypasses a full card budget while an agent's Dispatch event waits",
+      inRow(async () => {
+        const session = await bootSession("dispatch-actor-budget", { turn: "streaming" });
+        try {
+          await session.follow(CUT_TOPIC);
+          await settle();
+          const makeComment = (
+            n: number,
+            eventId: string,
+            kind: "session" | "user",
+            tail: string
+          ) => {
+            const actor = { kind, id: kind === "user" ? "reader" : "ses_author" };
+            const envelope = JSON.parse(cutCommentEnvelope(CUT_SUBJECT, false));
+            const event = JSON.parse(envelope.payload);
+            return JSON.stringify({
+              ...envelope,
+              event_id: eventId,
+              source_event_id: String(n),
+              dedupe_key: eventId,
+              payload: JSON.stringify({
+                ...event,
+                id: n,
+                seq: n,
+                actor,
+                payload: {
+                  ...commentPayload(false),
+                  author: actor,
+                  body: `${"x".repeat(70_000)}\n${tail}`,
+                  body_truncated: false,
+                },
+              }),
+            });
+          };
+          for (const n of [1, 2]) {
+            session.give(
+              n,
+              JSON.stringify({
+                ...JSON.parse(peer(`actor-budget-${n}`)),
+                payload: JSON.stringify("b".repeat(65_000)),
+              })
+            );
+          }
+          const agent = session.give(
+            3,
+            makeComment(3, "dispatch-agent-event", "session", "the agent comment ending"),
+            { subject: CUT_SUBJECT }
+          );
+          session.give(
+            4,
+            makeComment(4, "dispatch-person-card", "user", "the person comment ending"),
+            { subject: CUT_SUBJECT }
+          );
+          session.give(5, peer("actor-budget-last"));
+          await until(
+            "the last message to reach the host",
+            rowProbe(() => session.cards("evt-actor-budget-last").length > 0)
+          );
+          expect(session.cards("dispatch-agent-event")).toHaveLength(0);
+          const person = session.cards("dispatch-person-card").map(({ content }) => content);
+          expect(person).toEqual([expect.stringContaining("the person comment ending")]);
+          expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+          expect(agent.word).toBeUndefined();
+          await session.take();
+          await until(
+            "the agent's card to reach the host",
+            rowProbe(() => session.cards("dispatch-agent-event").length > 0)
+          );
+          const stub = session.cards("dispatch-agent-event")[0]?.content ?? "";
+          expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+          expect(decode(stub)).toMatchObject({ envoy: { id: "dispatch-agent-event" } });
+          expect(agent.word).toBeUndefined();
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    function targetedComment(
+      n: number,
+      label: string,
+      actor: { readonly kind: string; readonly id: string }
+    ): string {
+      const comment = `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
+      return JSON.stringify({
+        event_id: label,
+        source: "dispatch",
+        source_event_id: String(n),
+        topic: "notifications.agent.ses_delivery",
+        dedupe_key: label,
+        issued_at: 1,
+        payload_summary: `Comment ${label}`,
+        trace_id: label,
+        payload: JSON.stringify({
+          event: {
+            id: n,
+            seq: n,
+            actor,
+            issue_key: "CORE-1",
+            type: "comment.created",
+            payload: {
+              artifact_id: null,
+              artifact_name: "spec.md",
+              artifact_slug: "spec",
+              author: actor,
+              body: `${"x".repeat(71_000)}\nend of ${label}`,
+              created_at: "2026-09-12T00:00:00Z",
+              deliveries: [],
+              mentions: [],
+              id: comment,
+              issue_key: "CORE-1",
+              project_key: "CORE",
+              reply_to: null,
+              ask_id: null,
+            },
+          },
+          delivery: {
+            attempt: 1,
+            mode: "aside",
+            comment_id: comment,
+            target: "session:ses_delivery",
+          },
+        }),
+      });
+    }
+
+    test(
+      "targeted Dispatch comments from agents are cut or wait while a targeted person's comment goes whole",
+      inRow(async () => {
+        const session = await bootSession("dispatch-targeted-actor", { turn: "streaming" });
+        try {
+          for (const n of [1, 2, 3, 4]) {
+            const kind = n === 4 ? "user" : "session";
+            const actor = { kind, id: kind === "user" ? "reader" : "ses_writer" };
+            session.give(n, targetedComment(n, `dispatch-targeted-${kind}-${n}`, actor));
+          }
+          await until(
+            "the person's comment",
+            rowProbe(() => session.cards("dispatch-targeted-user-4").length > 0)
+          );
+          await settle();
+          const bytesOf = (label: string) =>
+            session
+              .cards(label)
+              .reduce((total, { content }) => total + Buffer.byteLength(content), 0);
+          for (const n of [1, 2, 3]) {
+            expect(bytesOf(`dispatch-targeted-session-${n}`)).toBeLessThanOrEqual(2_048);
+          }
+          const person = session.cards("dispatch-targeted-user-4").map(({ content }) => content);
+          expect(person).toEqual([expect.stringContaining("end of dispatch-targeted-user-4")]);
+          expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
+      "a Dispatch card whose actor cannot be read goes whole past a full card budget",
+      inRow(async () => {
+        const session = await bootSession("dispatch-unread-actor", { turn: "streaming" });
+        try {
+          for (const n of [1, 2]) {
+            session.give(
+              n,
+              JSON.stringify({
+                ...JSON.parse(peer(`unread-actor-${n}`)),
+                payload: JSON.stringify("b".repeat(65_000)),
+              })
+            );
+          }
+          const label = "dispatch-unread-actor";
+          session.give(
+            3,
+            JSON.stringify({
+              event_id: label,
+              source: "dispatch",
+              source_event_id: "3",
+              topic: "notifications.agent.ses_delivery",
+              dedupe_key: label,
+              issued_at: 1,
+              payload_summary: `${"x".repeat(71_000)}\nend of ${label}`,
+              trace_id: label,
+            })
+          );
+          await until(
+            "the Dispatch card",
+            rowProbe(() => session.cards(label).length > 0)
+          );
+          await settle();
+          const card = session.cards(label).map(({ content }) => content);
+          expect(card).toEqual([expect.stringContaining(`end of ${label}`)]);
+          expect(Buffer.byteLength(card[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
+      "node.changed notices from agents are cut or wait while a person's notice goes whole",
+      inRow(async () => {
+        const nodeSubject = legacyDispatchIssueSubject("CORE-1", "node.changed");
+        const nodeFrame = (n: number, actor: { readonly kind: string; readonly id: string }) => {
+          const label = `node-changed-${n}`;
+          const nodes = Array.from({ length: 4 }, (_, index) => ({
+            address: `dispatch://CORE-1/requirement/11111111-1111-4111-8111-${String(n * 10 + index).padStart(12, "0")}`,
+            kind: "requirement",
+            text: "界".repeat(7_000),
+            act: "proposed",
+            state_before: null,
+            state_after: "proposed",
+            author: actor,
+          }));
+          return JSON.stringify({
+            event_id: label,
+            dedupe_key: label,
+            topic: nodeSubject,
+            source: "dispatch",
+            source_event_id: String(n),
+            trace_id: label,
+            issued_at: 1,
+            payload_summary: "spec changed",
+            payload: JSON.stringify({
+              id: n,
+              seq: n,
+              issue_key: "CORE-1",
+              type: "node.changed",
+              actor,
+              notify: true,
+              created_at: "2026-11-02T00:00:00Z",
+              payload: { nodes, by_person: actor.kind === "user" },
+            }),
+          });
+        };
+        const session = await bootSession("dispatch-node-changed", { turn: "streaming" });
+        try {
+          await session.follow(nodeSubject);
+          await settle();
+          const agent = { kind: "session", id: "ses_node_writer" };
+          for (const n of [1, 2, 3, 4]) {
+            session.give(n, nodeFrame(n, agent), { subject: nodeSubject });
+          }
+          session.give(5, nodeFrame(5, { kind: "user", id: "reader_person" }), {
+            subject: nodeSubject,
+          });
+          await until(
+            "the person's notice",
+            rowProbe(() => session.cards("On CORE-1, reader_person proposed").length > 0)
+          );
+          await settle();
+          const agentCards = session
+            .cards("On CORE-1, ses_node_writer proposed")
+            .map(({ content }) => Buffer.byteLength(content));
+          expect(agentCards.length).toBeGreaterThan(0);
+          for (const bytes of agentCards) expect(bytes).toBeLessThanOrEqual(2_048);
+          const person = session
+            .cards("On CORE-1, reader_person proposed")
+            .map(({ content }) => content);
+          expect(person).toHaveLength(1);
+          expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
 
     test(
       "is prompted with the body the comment route answers",

@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// TransferReads is the API for the reads of the records of sessions' moves (native.TransfersBucket). The
-// server answers each on an address under TransferReplyPrefix.
+// TransferReads is the API for the reads of the records of sessions' moves (native.TransfersBucket) and of the
+// entries of Legion's agents (LegionAgentBucket). The server answers each on an address under
+// TransferReplyPrefix.
 func TransferReads(client *Client) JetStreamAPI {
 	return JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client}}}
 }

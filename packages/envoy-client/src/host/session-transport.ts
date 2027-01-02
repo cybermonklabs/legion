@@ -124,7 +124,7 @@ export interface NativeSession {
   takeRole(role: RoleName): Promise<void>;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
-  unsettled(): number;
+  unsettled(except?: (identity: HandledIdentity) => boolean): number;
   hasRights(): boolean;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
@@ -305,7 +305,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     tellGrant: (role, text) => mail.tellGrant(role, text),
     claimUnderWay: (role) => mail.claimUnderWay(role),
-    unsettled: () => mail.unsettled(),
+    unsettled: (except) => mail.unsettled(except),
     releaseRole(role, mode) {
       mail.releaseRole(role);
       return session.release(role, mode);

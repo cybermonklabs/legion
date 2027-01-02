@@ -157,7 +157,7 @@ func (p *projects) still(ctx context.Context, synced uint64) error {
 
 func (p *projects) value(ctx context.Context, key string) (bus.StreamValue, error) {
 	return atLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
-		return bus.LastValue(ctx, bus.JetStreamAPI{Requests: onConn{p.list.conn}}, p.list.stream(), "$KV."+p.list.kv.Bucket()+"."+key, unreadableWriter)
+		return bus.LastValue(ctx, bus.JetStreamAPI{Requests: onConn{p.list.conn}}, p.list.stream(), "$KV."+p.list.kv.Bucket()+"."+key)
 	})
 }
 

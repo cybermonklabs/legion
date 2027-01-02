@@ -360,6 +360,14 @@ import {
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
+  CardStoreFullError,
+  cardStoreRoot,
+  dispatchByPerson,
+  isEventCardIdentity,
+  STUB_BYTES,
+  saveWholeCard,
+} from "../src/card-room";
+import {
   CardWake,
   cardWakeRecord,
   type EnvoyCardMarker,
@@ -390,6 +398,7 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
+import { appendOrHold, type HeldEntries, writeHeldEntries } from "../src/held-entries";
 import {
   cardIdentity,
   type HandledOutcome,
@@ -1030,6 +1039,7 @@ interface EnvoyExtensionState {
   settledDuringCheck: AskSettle | undefined;
   askCheckAbort: AbortController | undefined;
   legionManagedTranscript: boolean;
+  heldEntries: HeldEntries;
   stopDirectRosterWatch: (() => void) | undefined;
   hasRelayedSubagentTopics: boolean;
   openingRecords: RecordRuntime | undefined;
@@ -1074,6 +1084,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     settledDuringCheck: undefined,
     askCheckAbort: undefined,
     legionManagedTranscript: false,
+    heldEntries: new Map(),
     stopDirectRosterWatch: undefined,
     hasRelayedSubagentTopics: false,
     openingRecords: undefined,
@@ -1732,7 +1743,13 @@ function installMarkLegionManaged(
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
     if (vars.legionManagedTranscript || vars.shuttingDown) return;
     vars.legionManagedTranscript = true;
-    pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
+    appendOrHold(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      targetSessionID,
+      LEGION_MANAGED_ENTRY,
+      { session_id: targetSessionID }
+    );
   };
 
   const legionRoles = new Map<string, string>();
@@ -2110,6 +2127,35 @@ function installDispatchReply(
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
 
+function keepWholeCard(
+  logger: EnvoyExtensionSetup["logger"],
+  sessionID: string,
+  identity: HandledIdentity,
+  text: string
+): string | undefined {
+  try {
+    const file = saveWholeCard(
+      cardStoreRoot(),
+      sessionID,
+      identity.eventId ?? createHash("sha256").update(text).digest("hex"),
+      text,
+      undefined,
+      isEventCardIdentity(identity) ? "event" : "message"
+    );
+    return Buffer.byteLength(JSON.stringify(file)) <= STUB_BYTES / 2
+      ? file
+      : `${basename(dirname(dirname(file)))}/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
+  } catch (error) {
+    if (error instanceof CardStoreFullError) throw error;
+    logger.warn("envoy: a cut card could not be saved whole", {
+      sessionID,
+      eventID: identity.eventId,
+      error: messageFor(error),
+    });
+    return undefined;
+  }
+}
+
 function installCards(
   scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState,
@@ -2161,7 +2207,7 @@ function installCards(
     identity: HandledIdentity,
     dispatchMessageId: string | undefined,
     tag: string | undefined
-  ): void => {
+  ): void | Promise<void> => {
     const known = {
       ...ledgerIdentity({
         event_id: identity.eventId,
@@ -2190,12 +2236,7 @@ function installCards(
       details: { ...known, ...details },
       ...(tag === undefined ? {} : { tag }),
     };
-    void Promise.resolve(pi.sendMessage(message, options)).catch((error: unknown) =>
-      logger.warn("envoy: Oh My Pi refused an Envoy card after it took it", {
-        eventID: identity.eventId,
-        error: messageFor(error),
-      })
-    );
+    return pi.sendMessage(message, options);
   };
 
   const hostSettled = (): boolean => {
@@ -2260,15 +2301,15 @@ function installUnwrittenFrames(
     later.hostSessionID(...args);
   const unwritten = new UnwrittenFrames({
     sessionID: () => vars.sessionID,
-    hostIsOn: (card) => hostSessionID() === card,
+    hostIsOn: (card) => !vars.shuttingDown && hostSessionID() === card,
     settled: hostSettled,
     scheduleHandBack: (run) => {
       const context = vars.activeSessionContext;
       if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
       return countedInterval(context, run, envoy.heartbeatMs);
     },
-    admitsTurns: () => !scope.admission.closed,
-    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
+    admitsTurns: () => !vars.shuttingDown && !scope.admission.closed,
+    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() === true,
     handCard,
     cardNotShown,
     handNotice: (notice) =>
@@ -2295,15 +2336,16 @@ function installUnwrittenFrames(
     },
     takesCardsBack: () => takesCardsBack(vars),
     cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    keepWholeCard: (session, identity, text) => keepWholeCard(logger, session, identity, text),
     withdraw: (tag, forStop) => {
       const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
       if (asked?.taken.includes(tag) === true) return "taken";
       return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
     },
-    linesUnder: (tag) =>
-      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
-        (entry) => storedTag(entry) === tag
-      ),
+    linesUnder: (tag) => {
+      const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+      return tag === undefined ? entries : entries.filter((entry) => storedTag(entry) === tag);
+    },
     handBackFailed: (identity, error) => {
       logger.warn("envoy: a waiting message could not be taken back or handed again", {
         eventID: identity.eventId,
@@ -4803,6 +4845,23 @@ function installAgentStream(
   const eventSessionID = (context: SessionContext | undefined): string =>
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
+  pi.on("before_provider_request", async (_event, context) => {
+    unwritten.requestSent(eventSessionID(context));
+  });
+
+  pi.on("session_clear", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (vars.subagentID !== "" && session === vars.subagentID) {
+      later.subagentInbox.contextCleared();
+      return;
+    }
+    const reset = context?.sessionManager
+      .getEntries()
+      .findLast((entry) => stringField(entry, "type") === "reset_boundary");
+    const resetAtMs = Date.parse(stringField(reset, "timestamp") ?? "");
+    unwritten.contextCleared(session, Number.isNaN(resetAtMs) ? undefined : resetAtMs);
+  });
+
   pi.on("message_start", async (event, context) => {
     transcriptSources.grew();
     const shown = typedPictures.started(event.message);
@@ -5071,17 +5130,25 @@ function installRegistration(
       newest?.role === role &&
       newest.session_id === claimedFor &&
       newest.client_instance_id === clientInstanceID;
-    if (!recorded) {
+    if (recorded) {
+      vars.heldEntries.delete(ROLE_CLAIM_ENTRY);
+    } else {
       const movedOffLaunch =
         sessionRole !== undefined &&
         claimedFor === sessionRoleSession &&
         listenerRoleKey(role) !== listenerRoleKey(sessionRole);
-      pi.appendEntry(ROLE_CLAIM_ENTRY, {
-        role,
-        session_id: claimedFor,
-        client_instance_id: clientInstanceID,
-        ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
-      });
+      appendOrHold(
+        (customType, data) => pi.appendEntry(customType, data),
+        vars.heldEntries,
+        claimedFor,
+        ROLE_CLAIM_ENTRY,
+        {
+          role,
+          session_id: claimedFor,
+          client_instance_id: clientInstanceID,
+          ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
+        }
+      );
     }
     if (vars.activeSessionContext !== undefined) ensureHeartbeat(vars.activeSessionContext);
   };
@@ -7664,9 +7731,15 @@ function installSubagentRelays(
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
+    keepWhole: (identity, text) => keepWholeCard(logger, identity.sessionId, identity, text),
     send: (content, details) =>
       pi.sendMessage(
-        { customType: ENVOY_MESSAGE, content, display: true, details },
+        {
+          customType: ENVOY_MESSAGE,
+          content,
+          display: true,
+          details,
+        },
         { deliverAs: "aside", triggerTurn: true }
       ),
     notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
@@ -7686,7 +7759,9 @@ function installSubagentRelays(
         await subagentInbox.deliver(
           identity,
           rendered.content,
-          direct && { mayBeRepeat: direct.mayBeRepeat === true }
+          direct && { mayBeRepeat: direct.mayBeRepeat === true },
+          frame.subject,
+          dispatchByPerson(rendered)
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
@@ -8006,6 +8081,16 @@ function installSessionLifecycle(
       void later.admission.started(context, true);
       return;
     }
+    writeHeldEntries(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      context.sessionManager.getSessionId(),
+      (customType, error) =>
+        logger.warn("envoy: a held session entry could not be written", {
+          customType,
+          error: messageFor(error),
+        })
+    );
     void later.admission.started(context, false);
     cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
       exitOnly: true,
@@ -8766,14 +8851,16 @@ function installAdmissionSocket(
     );
   };
 
-  // Work Envoy holds that the host does not count: frames taken and not yet settled, cards and
-  // turns waiting to be written, an ask self-check, and turn starts waiting for open.
-  const envoyBusy = (): boolean =>
-    heldSessions.size > 0 ||
-    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
-    unwritten.waiting() > 0 ||
-    askCheckBusy() ||
-    admission.waiting > 0;
+  const envoyBusy = (): boolean => {
+    const forRequest = new Set(unwritten.waitingForRequest());
+    return (
+      heldSessions.size > 0 ||
+      (nativeOf(vars)?.session.unsettled((identity) => forRequest.has(identity)) ?? 0) > 0 ||
+      unwritten.waiting() > forRequest.size ||
+      askCheckBusy() ||
+      admission.waiting > 0
+    );
+  };
 
   const status = async (): Promise<AdmissionStatus | undefined> => {
     const context = root;

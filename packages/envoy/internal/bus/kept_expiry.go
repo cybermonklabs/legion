@@ -59,16 +59,16 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For         time.Duration
-	Key         string
-	Since       time.Time
-	Receipts    bool
-	Keyed       bool
-	Receipt     KeptReceipt
-	Origin      string
-	Copy        *KeptCopyIdentity
-	CopyInvalid bool
-	WriterCopy  *KeptCopyIdentity
+	For           time.Duration
+	Key           string
+	Since         time.Time
+	Receipts      bool
+	Keyed         bool
+	Receipt       KeptReceipt
+	Origin        string
+	Copy          *KeptCopyIdentity
+	CopyInvalid   bool
+	WriterCopy    *KeptCopyIdentity
 	OriginDropped func(contracts.Envelope)
 }
 
@@ -84,7 +84,7 @@ const (
 
 type KeptReceipt struct {
 	ID, Key, Role string
-	Project string
+	Project       string
 }
 
 func KeepFor(keepFor time.Duration, key string) Keep {

@@ -23,9 +23,8 @@ import (
 const KeptValues = 3
 
 const (
-	unreadableWriter = "role_service"
-	wakeKey          = "wake-key"
-	wakeKeyBytes     = 32
+	wakeKey      = "wake-key"
+	wakeKeyBytes = 32
 )
 
 // Bucket is a roleservice.Bucket on a KV bucket.
@@ -140,7 +139,7 @@ func (b *Bucket) ours(key string, value []byte) bool {
 
 func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error) {
 	return bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: onConn{b.conn}},
-		b.stream(), "$KV."+b.kv.Bucket()+"."+key, unreadableWriter)
+		b.stream(), "$KV."+b.kv.Bucket()+"."+key)
 }
 
 func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,24 +74,22 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 				run  func(api JetStreamAPI, wrote *int) error
 			}{
 				{"create", func(api JetStreamAPI, wrote *int) error {
-					_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(context.Context, uint64) (struct{}, error) {
+					_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(context.Context, uint64) (struct{}, error) {
 						*wrote++
 						return struct{}{}, nil
 					})
 					return err
 				}},
 				{"read", func(api JetStreamAPI, _ *int) error {
-					read, err := ReadSubject(testwait.Context(t), api, stream, subject, guardWriter)
+					read, err := ReadSubject(testwait.Context(t), api, stream, subject)
 					if err == nil {
 						return fmt.Errorf("read k1 as %+v", read)
 					}
 					return err
 				}},
 			} {
-				registry := metrics.New()
 				answers := &leaderAnswers{infos: arm.infos, get: arm.get}
-				api := JetStreamAPI{Requests: answers, Unreadable: RegisterUnreadableSubjects(registry)}
-				api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
+				api := JetStreamAPI{Requests: answers}
 				wrote := 0
 				err := ask.run(api, &wrote)
 				if wrote > 0 {
@@ -103,9 +100,6 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 				}
 				if !slices.Equal(answers.sent, arm.sent) {
 					t.Errorf("%s sent %v, want %v", ask.name, answers.sent, arm.sent)
-				}
-				if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-					t.Errorf("%s left envoy_unreadable_subject_total{stream=%q,writer=%q} at %d, want 0", ask.name, stream, guardWriter, got)
 				}
 			}
 		})

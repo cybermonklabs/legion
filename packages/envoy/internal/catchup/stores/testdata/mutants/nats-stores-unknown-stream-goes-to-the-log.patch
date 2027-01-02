@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/stores/conns.go
 +++ b/packages/envoy/internal/catchup/stores/conns.go
 @@ -24,7 +24,7 @@
- func (c Conns) to(stream string) (*nats.Conn, error) {
+ func (c Conns) To(stream string) (*nats.Conn, error) {
  	side, err := topology.ServersOf(stream)
  	if err != nil {
 -		return nil, err

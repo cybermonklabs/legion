@@ -26,6 +26,7 @@ func TestAListenersLoginReachesWhatItKeepsAndNothingOfTheOldDelivery(t *testing.
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.reader",
 		"$JS.API.DIRECT.GET.KV_envoy_presence",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+		"$JS.API.STREAM.MSG.GET.KV_legion_agents",
 		"$KV.legion_agents.example",
 	}
 	owned := []string{

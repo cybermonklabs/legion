@@ -18,7 +18,7 @@ func (f *Front) onRecord(ctx context.Context, sessionID string) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(f.clock, ctx, sessionReadTimeout)
 	defer cancel()
 	const bucket = native.TransfersBucket
-	stored, err := bus.LastValue(ctx, bus.TransferReads(f.client), "KV_"+bucket, "$KV."+bucket+"."+sessionID, "session-path")
+	stored, err := bus.LastValue(ctx, bus.TransferReads(f.client), "KV_"+bucket, "$KV."+bucket+"."+sessionID)
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound):
 		return false, nil

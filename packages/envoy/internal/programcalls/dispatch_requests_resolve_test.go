@@ -56,6 +56,7 @@ func TestDispatchLearnsWhereItsMessageToASessionGoes(t *testing.T) {
 	h.runs("ses_run", "the reader", "steer")
 	h.follows("ses_stop", []string{"CORE"})
 	h.replaces("ses_replaced", "ses_run", "CORE")
+	h.legionAgents(map[string]string{"ses_asleep": "CORE-1"})
 	h.open()
 	const unknown = "no live session ses_nobody; this listener does not know when it last registered"
 	vault := fields{"project": "VAULT"}
@@ -68,6 +69,7 @@ func TestDispatchLearnsWhereItsMessageToASessionGoes(t *testing.T) {
 		{"a session that stopped", toSend("ses_stop", dispatchPost("ses_stop", "")), listenerwire.SendsResolveAnswer{Outcome: "stopped"}},
 		{"one that stopped, for connected ones alone", toSend("ses_stop", dispatchPost("ses_stop", ""), fields{"connected_only": true}), listenerwire.SendsResolveAnswer{Outcome: "stopped"}},
 		{"a session whose successor runs", toSend("ses_replaced", dispatchPost("ses_replaced", "")), listenerwire.SendsResolveAnswer{Outcome: "connected"}},
+		{"a sleeping Legion agent that has no list", toSend("ses_asleep", dispatchPost("ses_asleep", "")), listenerwire.SendsResolveAnswer{Outcome: "stopped"}},
 		{"nobody", toSend("ses_nobody", dispatchPost("ses_nobody", "")), listenerwire.SendsResolveAnswer{Outcome: "unknown", Error: unknown}},
 		{"an id that no session has", toSend("ses nobody", dispatchPost("ses_nobody", "")), listenerwire.SendsResolveAnswer{Outcome: "unknown", Error: "no live session ses nobody"}},
 		{"a private project that the session reads", toSend("ses_run", dispatchPost("ses_run", vaultPost), vault), listenerwire.SendsResolveAnswer{Outcome: "connected"}},

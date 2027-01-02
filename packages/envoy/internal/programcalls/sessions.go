@@ -49,12 +49,18 @@ type call struct {
 	caller Caller
 	hold   *hold
 
-	mu    sync.Mutex
-	lists map[string]*listEntry
+	mu     sync.Mutex
+	lists  map[string]*listEntry
+	agents map[string]agentRead
+}
+
+func (f *Front) emptyCall() *call {
+	return &call{Front: f, lists: map[string]*listEntry{}, agents: map[string]agentRead{}}
 }
 
 func (f *Front) newCall(r *http.Request) *call {
-	c := &call{Front: f, caller: f.callerOf(r), lists: map[string]*listEntry{}}
+	c := f.emptyCall()
+	c.caller = f.callerOf(r)
 	if !c.caller.Broker {
 		c.caller.Token = ciphertoken.Caller{}
 	}
@@ -73,6 +79,8 @@ type listEntry struct {
 	at    time.Time
 	scope native.CanonicalScope
 }
+
+func (e *listEntry) ended() bool { return e != nil && e.Kind() == listentry.MoveEnd }
 
 func (e *listEntry) rights() rights {
 	if e == nil {
@@ -107,16 +115,20 @@ func (c *call) listOf(ctx context.Context, sessionID string) (*listEntry, error)
 	defer cancel()
 	last, err := readList(ctx, c.client, sessionID)
 	if err != nil {
-		c.logger.Warn("listener could not read the last list of a session", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		if errors.Is(err, errMalformedList) {
-			return nil, errMalformedList
-		}
-		return nil, errListUnread
+		return nil, c.listUnread(sessionID, err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lists[sessionID] = last
 	return last, nil
+}
+
+func (c *call) listUnread(sessionID string, err error) error {
+	c.logger.Warn("listener could not read the last list of a session", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	if errors.Is(err, errMalformedList) {
+		return errMalformedList
+	}
+	return errListUnread
 }
 
 func readList(ctx context.Context, client *bus.Client, sessionID string) (*listEntry, error) {
@@ -314,6 +326,7 @@ func tmuxPlace(place *native.TmuxPlace) *listenerwire.TmuxPlace {
 
 type recipient struct {
 	last         *listEntry
+	registered   bool
 	onRecord     bool
 	unread       error
 	state        listenerwire.SessionState
@@ -327,7 +340,11 @@ func (r recipient) runs() bool { return r.state == listenerwire.SessionLive }
 
 func (r recipient) absence(sessionID string) error {
 	switch {
-	case r.last != nil && r.last.Kind() == listentry.MoveEnd:
+	case r.registered:
+		return nil
+	case r.last.ended() && r.unread != nil:
+		return r.unread
+	case r.last.ended():
 		return unknownSession(sessionID)
 	case r.last != nil, r.state != listenerwire.SessionGone, r.onRecord:
 		return nil
@@ -339,9 +356,18 @@ func (r recipient) absence(sessionID string) error {
 
 func (c *call) recipientOf(ctx context.Context, sessionID string, last *listEntry) recipient {
 	found := c.presentRecipient(ctx, sessionID, last)
-	if last == nil && found.state == listenerwire.SessionGone {
+	if !last.ended() && (last != nil || found.state != listenerwire.SessionGone) {
+		return found
+	}
+	agent := c.agentOf(ctx, sessionID)
+	if agent.entry != nil {
+		found.registered = true
+		return found
+	}
+	if last == nil {
 		found.onRecord, found.unread = c.onRecord(ctx, sessionID)
 	}
+	found.unread = cmp.Or(found.unread, agent.err)
 	return found
 }
 

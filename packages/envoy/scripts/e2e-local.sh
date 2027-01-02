@@ -537,7 +537,7 @@ count_github_envelopes() {
 }
 
 github_deadline=$((SECONDS + 20))
-while (($(count_github_envelopes) < 20 && SECONDS < github_deadline)); do
+while (($(count_github_envelopes) < 23 && SECONDS < github_deadline)); do
   sleep 0.25
 done
 
@@ -548,10 +548,12 @@ jq -es --arg session_id "$session_id" --arg message "$direct_message" \
   (map(select(.topic == "notifications.agent." + $session_id)) | length == 3 and .[0].payload == $message)
   and ([.[] | select(.payload_summary == $no_reply_false or .payload_summary == $no_reply_none)]
        | length == 2 and all(.expects_reply == false))
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 20
+  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 23
+  and ([.[].topic | select(contains(".pr_workflow."))] | sort) == (["42.ci_yml", "43.experiment-tests_yaml", "43.grade-tests_yaml"]
+       | map("notifications.github.example-org.example-repo.pr_workflow." + . + ".completed"))
   and (map(select(.topic | startswith("notifications.legion."))) | length) == 0
 ' "$envelopes_file" >/dev/null || {
-  printf 'ERR: the listener did not publish the 20 GitHub envelopes and the three direct messages carrying one expects_reply vocabulary, or it published something for the refused wake.\n' >&2
+  printf 'ERR: the listener did not publish the 23 GitHub envelopes, one of them for each pull request run of a workflow, and the three direct messages carrying one expects_reply vocabulary, or it published something for the refused wake.\n' >&2
   exit 1
 }
 

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const lossWriter = "fanout_loss"
-
 // ReadSign reads the slice's note of a loss sign from the bucket leader and returns its revision.
 func (s *State) ReadSign(ctx context.Context, slice int) (native.FanoutSign, uint64, error) {
 	key, err := native.FanoutSignKey(slice)
@@ -76,7 +74,7 @@ func (s *State) WriteLoss(ctx context.Context, store string, loss native.FanoutL
 	}
 	var answer Answer
 	api := bus.JetStreamAPI{Requests: s.js.Conn(), Prefix: s.js.Options().APIPrefix}
-	_, err = bus.CreateIfAbsent(ctx, api, "KV_"+s.kv.Bucket(), s.subject(key), lossWriter, func(ctx context.Context, expected uint64) (Answer, error) {
+	_, err = bus.CreateIfAbsent(ctx, api, "KV_"+s.kv.Bucket(), s.subject(key), func(ctx context.Context, expected uint64) (Answer, error) {
 		w.revision = expected
 		var err error
 		answer, err = s.send(ctx, w)

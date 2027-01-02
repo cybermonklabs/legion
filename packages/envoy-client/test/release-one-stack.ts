@@ -33,6 +33,7 @@ import {
   writeStandinProfile,
 } from "../../pi-shared/test/omp-harness";
 import { hasErrnoCode } from "../src/errors";
+import { projectRecords } from "../src/host/records";
 import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 import type { EnvoyStack } from "./envoy-stack";
 import { pathGrant } from "./native/native-modules";
@@ -803,6 +804,7 @@ export interface ClaudeSession {
   readonly sid: string;
   readonly root: string;
   turn(message: string): void;
+  hasSavedCard(post: string): Promise<boolean>;
   end(): Promise<void>;
 }
 
@@ -911,6 +913,17 @@ export async function startClaudeSession(
     sid,
     root,
     turn,
+    hasSavedCard: async (post) => {
+      const file = path.join(config, `envoy-host-records-${sid}.ndjson`);
+      const lines = (await readFile(file, "utf8")).match(/[^\n]+\n/g) ?? [];
+      const view = projectRecords({ sessionId: sid, journalId: sid }, lines);
+      return (
+        view.kind === "found" &&
+        view.value.completions.some(
+          ({ identity, shown }) => shown === true && identity.person?.id === post
+        )
+      );
+    },
     end: async () => {
       child.stdin.end();
       await child.exited;

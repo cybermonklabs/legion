@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -121,6 +123,23 @@ func (h *hub) moves(session string, record []byte) {
 	h.t.Helper()
 	_, err := h.js.Publish("$KV."+native.TransfersBucket+"."+session, record)
 	require.NoError(h.t, err)
+}
+
+func (h *hub) legionAgents(issues map[string]string) {
+	h.t.Helper()
+	agents, err := legionagents.Open(testwait.Context(h.t), h.admin)
+	require.NoError(h.t, err)
+	for session, issue := range issues {
+		project, _ := contracts.IssueProject(issue)
+		token, err := listenerwire.LegionProjectToken(project)
+		require.NoError(h.t, err)
+		_, err = agents.Put(testwait.Context(h.t), legionagents.Entry{
+			SessionID: session, LegionProject: token, Issue: issue, Role: "implementer",
+			RoleToken: "legion-" + token + "-" + strings.ToLower(issue) + "-implementer", Title: "an agent", Harness: "omp",
+			StartedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		require.NoError(h.t, err)
+	}
 }
 
 func (h *hub) privateProjects(projects ...string) {

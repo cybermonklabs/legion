@@ -145,7 +145,7 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 	revision, held := at.Value.Seq, false
 	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
 	if revision == 0 && !absent {
-		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
+		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key)
 		if err != nil {
 			return RecordWrite{}, err
 		}
