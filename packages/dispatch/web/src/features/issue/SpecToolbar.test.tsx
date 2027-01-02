@@ -98,13 +98,16 @@ function unlistedToolbar(versionCount: number): DocumentToolbar {
 function versionPage(total: number, offset: number) {
   const length = Math.min(50, total - offset);
   return {
-    items: Array.from({ length }, (_, index): Version => ({
-      authors: [{ id: "alice", kind: "user" }],
-      created_at: "2026-09-10T00:00:00Z",
-      named: false,
-      number: total - offset - index,
-      summary: null,
-    })),
+    items: Array.from(
+      { length },
+      (_, index): Version => ({
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-10T00:00:00Z",
+        named: false,
+        number: total - offset - index,
+        summary: null,
+      })
+    ),
     limit: 50,
     offset,
     total,
@@ -382,6 +385,7 @@ test("a version that the address names is shown, and named in the menu's button,
     number: 3,
   });
   const { runtime } = fakeDocumentRuntime({ text: "The live document" });
+  const unlisted = { ...artifact, version_count: 250, versions: null };
 
   function NamedVersion() {
     const [toolbar, setToolbar] = useState<DocumentToolbar>();
@@ -389,7 +393,7 @@ test("a version that the address names is shown, and named in the menu's button,
       <>
         {toolbar === undefined ? null : toolbarView(toolbar, false, 3)}
         <ProofDocument
-          artifact={{ ...artifact, version_count: 250, versions: null }}
+          artifact={unlisted}
           highlight={undefined}
           isClosed={false}
           onToolbarChange={setToolbar}

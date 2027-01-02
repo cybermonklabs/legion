@@ -4,6 +4,7 @@ import type {
   IssueSummary,
   UserStateStaleError,
 } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -175,6 +176,25 @@ function openAsksOf(world: World, key: string): IssueAskRow[] {
     .filter((row) => row.state === "open");
 }
 
+function openAsksV2(world: World, issue: Issue, state: IssueState): AskV2[] {
+  return openAsksOf(world, issue.key).map(
+    (row) =>
+      ({
+        ...row,
+        document: null,
+        issue: {
+          assignee: world.signedInAs.login,
+          key: issue.key,
+          status: state.status,
+          title: issue.title,
+        },
+        opened_event_id: 1,
+        priority: null,
+        ref: `dispatch://${issue.key}/ask/${row.id}`,
+      }) as AskV2
+  );
+}
+
 function statusPlace(status: string): number {
   return (ISSUE_STATUSES as readonly string[]).indexOf(status);
 }
@@ -301,7 +321,7 @@ const issueParts: Endpoint = getEndpoint(
       artifacts: spec === undefined ? [] : [specRow(spec)],
       children: [],
       conversation_nodes: state.conversationNodes,
-      open_asks: openAsksOf(world, issue.key),
+      open_asks: openAsksV2(world, issue, state),
       progress: progressOf(issue),
       reach: { ...unrouted, holder_state: null, last_seen: null, takeable_at: null },
     };

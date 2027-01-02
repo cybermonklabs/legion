@@ -300,7 +300,9 @@ for (const { after, before, crossTab, outcome, state } of cases) {
             { headers: await userHeaders("bob"), method: "DELETE" }
           );
           expect(removed.status).toBe(200);
-          expect((await alice.request.get(new URL(issueReadPath(issue.key), baseUrl).href)).status()).toBe(404);
+          expect(
+            (await alice.request.get(new URL(issueReadPath(issue.key), baseUrl).href)).status()
+          ).toBe(404);
           captureIssueResponse = true;
         } finally {
           reconnect.resolve();

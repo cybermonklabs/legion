@@ -118,28 +118,31 @@ const PAGE_PARTS =
 test.each([
   ["CORE-12", 1],
   ["CORE-41", 0],
-])("the page's read of %s holds each part, and a row names its newest version", async (key, documents) => {
-  const running = documentPanelFake();
-  const before = await readIssue(running, key);
-  const read = await call(running, "GET", `/api/v2/issues/${key}${PAGE_PARTS}`);
+])(
+  "the page's read of %s holds each part, and a row names its newest version",
+  async (key, documents) => {
+    const running = documentPanelFake();
+    const before = await readIssue(running, key);
+    const read = await call(running, "GET", `/api/v2/issues/${key}${PAGE_PARTS}`);
 
-  expect(read.status).toBe(200);
-  const issue = read.body as Result<"/api/v2/issues/{key}", "get">;
-  expect(issue).toMatchObject({
-    approval_gate: before.approval_gate,
-    children: [],
-    conversation_nodes: before.conversation_nodes,
-    open_asks: before.open_asks,
-    progress: before.progress,
-    reach: { holder_state: null, route_holder: null, takeable_at: null },
-  });
-  expect(issue.artifacts).toHaveLength(documents);
-  for (const row of issue.artifacts ?? []) {
-    expect(row).toMatchObject({ latest_version: 1, version_count: 1 });
-    expect(row).not.toHaveProperty("versions");
+    expect(read.status).toBe(200);
+    const issue = read.body as Result<"/api/v2/issues/{key}", "get">;
+    expect(issue).toMatchObject({
+      approval_gate: before.approval_gate,
+      children: [],
+      conversation_nodes: before.conversation_nodes,
+      open_asks: before.open_asks,
+      progress: before.progress,
+      reach: { holder_state: null, route_holder: null, takeable_at: null },
+    });
+    expect(issue.artifacts).toHaveLength(documents);
+    for (const row of issue.artifacts ?? []) {
+      expect(row).toMatchObject({ latest_version: 1, version_count: 1 });
+      expect(row).not.toHaveProperty("versions");
+    }
+    expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
   }
-  expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
-});
+);
 
 test("an issue's read without artifacts holds the record alone", async () => {
   const running = documentPanelFake();
