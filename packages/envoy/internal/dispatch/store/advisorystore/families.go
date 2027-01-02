@@ -105,14 +105,26 @@ var (
 		Statements:    []Statement{{Tried, Transaction, recipientsCatchUpTry}},
 	}
 	// A create and a move take the IssueRank key of each project whose ranks they set, after their
-	// last owner lock, and only try it. A move between equal neighbours takes those of the moved
-	// issue's project and of each project of the run it renumbers. The try was added after the row's
-	// keys were captured.
+	// last owner lock, and only try it. A move that gives other issues new ranks
+	// (boardrank.Plan.Renumber) takes those of the moved issue's project and of each project of the
+	// run it renumbers. The try was added after the row's keys were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
+		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move gives the run it renumbers.", ChanceMeeting: chance32,
 		Statements:        []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "9f63309e"}},
+	}
+	// Every write of a board rank but a move that gives other issues new ranks (an issue create, a
+	// move that gives no other issue a new rank, a restored rank) holds IssueRankRenumber shared,
+	// taken in its turn right after the IssueRank keys of its projects (boardrank.LockRankWrite); a
+	// move that gives other issues new ranks only tries it alone, right after those keys, and never
+	// waits for it (boardrank.TryRenumber).
+	IssueRankRenumber = Row{
+		Name: "issue-rank-renumber", Key: single(hashName("issue-rank-renumber")), Modes: Shared | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The ranks of the run that a board move gives new ranks, against every other write of a board rank: that move holds the key alone through its write, and each other write of a board rank holds it shared, so no write of any project takes a rank inside the run that the move reads and rewrites.",
+		Why:           "A run can stand between issues of any project, and the issue-rank keys that the move tries cover only the projects of the issues it moves, so only one key of the whole board keeps a write of another project out of the run.",
+		KeyCapturedAt: "20fa7c83",
+		Statements:    []Statement{{Shared, Transaction, issueRankRenumberShared}, {Tried, Transaction, issueRankRenumberTry}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

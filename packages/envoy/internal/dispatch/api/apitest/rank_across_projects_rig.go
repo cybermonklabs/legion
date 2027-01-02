@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,6 +32,7 @@ type CrossRankTrace struct {
 	Arrived    chan CrossRankStatement
 	released   chan struct{}
 	release    sync.Once
+	Each       func(CrossRankStatement)
 }
 
 type CrossRankStatement struct {
@@ -60,6 +62,9 @@ func (r *CrossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, s)
+	if r.Each != nil {
+		r.Each(s)
+	}
 	if r.pause != nil && !r.paused && r.pause(s) {
 		r.paused = true
 		return context.WithValue(ctx, crossRankPaused{}, s)
@@ -177,6 +182,7 @@ type CrossRankRig struct {
 	Db       *store.Store
 	Projects map[string]bool
 	Trace    *CrossRankTrace
+	Metrics  *metrics.Registry
 }
 
 func (r *CrossRankTrace) TxBackend(name string) uint32 {
@@ -411,13 +417,19 @@ func (r *CrossRankRig) HoldRankKey(project string) pgx.Tx {
 	return tx
 }
 
-func (r *CrossRankRig) HoldOwners(keys ...string) pgx.Tx {
+func (r *CrossRankRig) Begin() pgx.Tx {
 	r.T.Helper()
 	tx, err := r.Db.Pool.Begin(context.Background())
 	if err != nil {
 		r.T.Fatal(err)
 	}
 	testcleanup.Add(r.T, func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func (r *CrossRankRig) HoldOwners(keys ...string) pgx.Tx {
+	r.T.Helper()
+	tx := r.Begin()
 	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
 		owners[i] = store.IssueOwner(key)
@@ -431,6 +443,25 @@ func (r *CrossRankRig) HoldOwners(keys ...string) pgx.Tx {
 const crossRankKeyLock = `locktype = 'advisory' and objsubid = 1
 	and database = (select oid from pg_database where datname = current_database())
 	and classid = ((($1::bigint) >> 32) & 4294967295)::oid and objid = (($1::bigint) & 4294967295)::oid`
+
+func (r *CrossRankRig) RenumberKey() int64 {
+	r.T.Helper()
+	var key int64
+	if err := r.Db.Pool.QueryRow(context.Background(), `select hashtext('issue-rank-renumber')::bigint`).Scan(&key); err != nil {
+		r.T.Fatal(err)
+	}
+	return key
+}
+
+func (r *CrossRankRig) HoldsKeyAlone(pid uint32, key int64) bool {
+	r.T.Helper()
+	var held bool
+	if err := r.Db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where granted and mode = 'ExclusiveLock' and pid = $2 and `+crossRankKeyLock+`)`,
+		key, pid).Scan(&held); err != nil {
+		r.T.Fatal(err)
+	}
+	return held
+}
 
 func (r *CrossRankRig) RankKeyWaiter(project, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.T.Helper()

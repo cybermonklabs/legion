@@ -230,11 +230,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var documentCtx context.Context
 	var specWrite docs.WrittenText
 	var parentAssignee *string
-	var parentProject, boardParent, p0Role, artifactID, key, specRef string
+	var parentProject, boardParent, p0Role, artifactID, key, specRef, issueRank string
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
-	for {
+	for madeLater := 0; ; {
 		var opened issueCreateOpening
 		tx, err = s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 			opened, err = s.openIssueCreate(ctx, tx, input, create, callerProject)
@@ -303,6 +303,19 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+		}
+		issueRank, err = boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
+		if errors.Is(err, boardrank.ErrMadeLater) && madeLater < CreateRankAttempts-1 {
+			madeLater++
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			continue
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, refuseBoardRank(err))
+			return
 		}
 		// The create's read phase: the spec's parse, render and encoding (SeedText), its
 		// task count, its reference index and the advice all run here, before the update of the
@@ -419,11 +432,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		assignee = &projectDefaultAssignee
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
-	}
-	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
@@ -680,7 +688,10 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	return opened, boardrank.Lock(ctx, tx, input.Project)
+	if err := boardrank.Lock(ctx, tx, input.Project); err != nil {
+		return opened, err
+	}
+	return opened, boardrank.LockRankWrite(ctx, tx)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

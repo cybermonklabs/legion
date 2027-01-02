@@ -4,7 +4,9 @@ package projects_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +53,20 @@ func TestRankAcrossProjects(t *testing.T) {
 	})
 	run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
 	run("equal move naming an issue created after its first read", testCrossRankNamesIssueCreatedMeanwhile)
+	run("a create of another project waits for a renumbering move", func(t *testing.T) {
+		testCrossRankRenumberVersusRankWrite(t, "create")
+	})
+	run("a move of another project to its last place waits for a renumbering move", func(t *testing.T) {
+		testCrossRankRenumberVersusRankWrite(t, "append")
+	})
+	run("a create that would share the rank of an issue made after it began", testCrossRankCreateBeforeALaterIssueOfItsRank)
+	run("a create that meets an issue of its rank made after each of its tries began", testCrossRankCreateAfterEveryTry)
+	run("a create's issue takes the start of the create's transaction as its created_at", testCrossRankCreatedAtIsTheCreatesStart)
+	run("children of one parent with no room after it, made at once", testCrossRankChildrenAtOnce)
+	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
+	run("a move where no rank fits renumbers two ranks of two projects", testCrossRankNoRoom)
+	run("a renumbering move kept waiting past its window refuses having changed nothing", testCrossRankRenumberWindow)
+	run("a move that gives no other issue a new rank waits past 5 seconds", testCrossRankPlainMovePastWindow)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -285,6 +301,15 @@ func testCrossRankHiddenRun(t *testing.T) {
 }
 
 func testCrossRankEarlierProcess(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rank lock order registered %t", registered), func(t *testing.T) {
+			testCrossRankEarlierProcessRegistered(t, registered)
+		})
+	}
+	t.Run("a live process of this rank lock order", testCrossRankProcessOfThisOrder)
+}
+
+func testCrossRankEarlierProcessRegistered(t *testing.T, registered bool) {
 	r := testserver.NewCrossRankRig(t, nil)
 	a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
 	low, high, other := r.Issue("TT", "A", 4), r.Issue("TT", "G", 5), r.Issue("QQ", "y", 6)
@@ -294,10 +319,17 @@ func testCrossRankEarlierProcess(t *testing.T) {
 		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatal(err)
 	}
+	if registered {
+		apitest.SeedExec(t, r.Db, "the earlier process's rank lock order", `insert into server_process_rank_lock_order (instance, rank_lock_order) values ($1::uuid, $2)`,
+			earlier, processes.RankLockOrder-1)
+	}
 	untouched := r.Written()
-	refused := apitest.DispatchRequest(t, r.H, http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b), "alice")
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "RANK_CONTENDED" {
-		t.Fatalf("equal move beside an earlier release: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
+	keyed := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, r.H, http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b), "alice", "earlier-release-"+moved)
+	}
+	refused := keyed()
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "RANK_CONTENDED" || apitest.Replayed(refused) {
+		t.Fatalf("equal move beside an earlier release: %d replayed=%v %s, want 409 RANK_CONTENDED", refused.Code, apitest.Replayed(refused), refused.Body)
 	}
 	if now := r.Written(); now != untouched {
 		t.Fatal("the refused move changed issues or events")
@@ -306,7 +338,9 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	apitest.SeedExec(t, r.Db, "the earlier process's heartbeat lapses", `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
 		earlier, (processes.LiveWindow + time.Second).Seconds())
 	before := r.Snapshot()
-	r.Move(moved, a, b)
+	if retried := keyed(); retried.Code != http.StatusOK || apitest.Replayed(retried) {
+		t.Fatalf("the move again under its key once the earlier release stopped: %d replayed=%v %s, want it run again", retried.Code, apitest.Replayed(retried), retried.Body)
+	}
 	r.Between(moved, a, b, true)
 	r.KeepsOthers(before, moved)
 }

@@ -214,3 +214,7 @@ github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|41
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 20fa7c83 (internal/dispatch/boardrank/lock.go:29)
+issue-rank-renumber|shared|transaction||advisory|4294967295|2965630495|1|ShareLock
+# captured at 20fa7c83 (internal/dispatch/boardrank/lock.go:40)
+issue-rank-renumber|tried|transaction||advisory|4294967295|2965630495|1|ExclusiveLock

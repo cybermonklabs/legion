@@ -32,7 +32,10 @@ package advisorystore
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a create and a board move only try their issue rank keys, after their
-// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; right after those
+// keys, a board move that gives other issues new ranks only tries the board renumber key
+// (boardrank.TryRenumber), and every other write of a board rank takes it shared in its turn
+// (boardrank.LockRankWrite), so the renumber key stands right after issue-rank; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
@@ -138,6 +141,7 @@ var Order = []string{
 	OwnerIssue.Name,
 	OwnerProject.Name,
 	IssueRank.Name,
+	IssueRankRenumber.Name,
 	ProjectCopies.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,

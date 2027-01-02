@@ -3,6 +3,11 @@
 package issuekit
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -113,3 +118,14 @@ func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+// RenumberingCommitForTest sets, in tx, the lock_timeout under which a move that gives other issues
+// new ranks commits, as that move does right before its commit.
+func RenumberingCommitForTest(ctx context.Context, clock clock.Clock, tx pgx.Tx) error {
+	_, window := newRenumberWindow(ctx, clock)
+	defer window.finish()
+	if err := window.planned(true); err != nil {
+		return err
+	}
+	return window.commit(ctx, tx)
+}

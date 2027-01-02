@@ -225,6 +225,16 @@ func TryIssueRanks(projects []string) Take {
 	return t
 }
 
+// LockIssueRankRenumber holds the board renumber key shared, as every write of a board rank but a
+// move that gives other issues new ranks does in its turn, right after the issue rank keys of its
+// projects (boardrank.LockRankWrite).
+func LockIssueRankRenumber() Take { return take(&IssueRankRenumber, Shared, Transaction, "") }
+
+// TryIssueRankRenumber tries the board renumber key alone and answers whether it was granted, as a
+// move that gives other issues new ranks does right after the issue rank keys of its projects
+// (boardrank.TryRenumber).
+func TryIssueRankRenumber() Take { return take(&IssueRankRenumber, Tried, Transaction, "") }
+
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
 // whether it holds that id (graphstore.AddLensKind).
 func LockLensKind(id string) Take { return TakeOf(&LensKind, Exclusive, Transaction, id) }

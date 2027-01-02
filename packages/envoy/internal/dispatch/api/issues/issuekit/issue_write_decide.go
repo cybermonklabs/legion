@@ -34,6 +34,9 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := renumberWindowOf(ctx).planned(w.locks.rankPlan.Renumber); err != nil {
+		return err
+	}
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
 	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue in queueStop;
@@ -249,13 +252,24 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	} else if err := feed.LockProjects(ctx, tx); err != nil {
 		return err
 	}
-	if input.Rank != nil {
-		return boardrank.Lock(ctx, tx, w.locks.rankPlan.RankProjects...)
+	var projects []string
+	switch {
+	case input.Rank != nil && w.locks.rankPlan.Renumber:
+		if err := boardrank.Lock(ctx, tx, w.locks.rankPlan.RankProjects...); err != nil {
+			return err
+		}
+		return boardrank.TryRenumber(ctx, tx)
+	case input.Rank != nil:
+		projects = w.locks.rankPlan.RankProjects
+	case w.locks.restoresRank:
+		projects = []string{w.locks.project}
+	default:
+		return nil
 	}
-	if w.locks.restoresRank {
-		return boardrank.Lock(ctx, tx, w.locks.project)
+	if err := boardrank.Lock(ctx, tx, projects...); err != nil {
+		return err
 	}
-	return nil
+	return boardrank.LockRankWrite(ctx, tx)
 }
 
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
@@ -264,6 +278,9 @@ func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
 	}
 	replayed, err := w.call.OutageEnd.Prepare(ctx, w.opened.Tx, w.call.Key)
 	if err != nil || !replayed {
+		return nil, err
+	}
+	if err := renumberWindowOf(ctx).commit(ctx, w.opened.Tx); err != nil {
 		return nil, err
 	}
 	return &IssueWriteResult{}, w.opened.Tx.Commit(ctx)

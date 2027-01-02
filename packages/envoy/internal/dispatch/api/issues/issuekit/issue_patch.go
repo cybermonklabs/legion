@@ -261,7 +261,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	return read, nil
 }
 
-func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
+func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (_ IssueWriteResult, attemptErr error) {
+	defer func() { attemptErr = renumberWindowOf(ctx).attemptEnded(attemptErr) }()
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -276,7 +277,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	key, p0 := call.Key, read.P0()
 	readsChecks := read.OrdinaryClose()
 	if readsChecks {
-		if err := ProbeEqualMove(ctx, pool, call); err != nil {
+		if err := ProbeRenumberingMove(ctx, pool, call); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if err := RefuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {

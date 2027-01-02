@@ -156,7 +156,7 @@ func (w *issueWrite) answerUnchanged(ctx context.Context) (*IssueWriteResult, er
 		}
 		current := before
 		if w.scope.commits() {
-			if err := ledger.CommitReading(ctx, w.server.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+			if err := ledger.CommitReading(ctx, renumberWindowOf(ctx).beforeCommit(w.server.GoingIssueCommit(ctx, "field", before, key, http.StatusOK))); err != nil {
 				return nil, err
 			}
 			if len(w.rows.gateEvents) > 0 {
@@ -611,9 +611,10 @@ func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, e
 			return call.Admission.Bind(ctx, tx, point)
 		}
 	}
-	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+	if err := ledger.CommitReading(ctx, renumberWindowOf(ctx).beforeCommit(goingCommit)); err != nil {
 		return nil, writeIDTaken(err, call.WriteID)
 	}
+	w.server.observeRenumberedRun(w.columns.rankPlaced.Rewritten)
 	written := w.change.after
 	written.LastSeq = appendedIssueLastSeq(key, w.changing.appended)
 	for index, moved := range w.above.moved {

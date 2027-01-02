@@ -137,10 +137,14 @@ var (
 )
 
 var (
-	// RankContended refuses a board move with nothing applied: one between equal neighbours while
-	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
-	// placement changed three times under it. The caller can retry.
-	RankContended = both("RANK_CONTENDED", http.StatusConflict, "The board move applied nothing: it falls between equal neighbours while a process of an earlier release serves, or the issues around it kept changing. Retry.")
+	// RankContended refuses a board move with nothing applied: one that gives other issues new ranks
+	// (between equal neighbours, or where too few ranks fit) while a live process of an earlier
+	// release serves (boardrank.ProbeOlderRelease), or that other writes keep from a lock or row it
+	// needs until 5 seconds after it first read that it must give other issues new ranks, or any
+	// move whose placement changed three times under it; and an issue create that, on each of its
+	// three tries, would take the rank of an issue of its project made after the try began
+	// (boardrank.ErrMadeLater). The caller can retry.
+	RankContended = both("RANK_CONTENDED", http.StatusConflict, "The board move or issue create applied nothing: the move gives other issues new ranks while a process of an earlier release serves, or other writes held a lock or row it needs for 5 seconds, or the issues around it kept changing; or each of the create's three tries met an issue of its project and rank made after the try began. Retry.")
 
 	RankInput = both("RANK_INPUT", http.StatusBadRequest, "The move names a place the order does not have: a neighbour that is the issue itself, that does not exist, or neighbours out of order, or no neighbour at all.")
 )

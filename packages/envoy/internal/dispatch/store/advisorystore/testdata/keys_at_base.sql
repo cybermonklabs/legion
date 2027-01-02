@@ -939,4 +939,18 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 20fa7c83 internal/dispatch/boardrank/lock.go:21,29, the board renumber key, which every write
+-- of a board rank but a move that gives other issues new ranks holds shared (LockRankWrite), and
+-- lock.go:40, the try of it alone by a move that gives other issues new ranks (TryRenumber)
+begin;
+select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint) \g /dev/null
+\echo '# captured at 20fa7c83 (internal/dispatch/boardrank/lock.go:29)'
+select 'issue-rank-renumber', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select k, pg_try_advisory_xact_lock(k) from (select hashtext('issue-rank-renumber')::bigint as k) renumber \g /dev/null
+\echo '# captured at 20fa7c83 (internal/dispatch/boardrank/lock.go:40)'
+select 'issue-rank-renumber', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

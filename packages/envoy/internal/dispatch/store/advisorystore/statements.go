@@ -83,6 +83,8 @@ const (
 	) from tries where not granted`
 	dependencyTreeExclusive  = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
 	dependencyTreeShared     = `select pg_catalog.pg_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
+	issueRankRenumberShared  = `select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint)`
+	issueRankRenumberTry     = `select pg_try_advisory_xact_lock(hashtext('issue-rank-renumber')::bigint)`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`

@@ -31,6 +31,7 @@ A try never waits, so it adds no edge into what it took.
 A create and a board move only try the `issue-rank` key of each of their projects, after their last owner lock (`boardrank.Lock`).
 When another write holds such a key, they give every lock back, wait for the keys alone, keep them, and then only try their other locks.
 So they never wait for the key while they hold an owner lock, nor for an owner lock while they hold the key.
+Right after those keys, a board move that gives other issues new ranks only tries `issue-rank-renumber` alone (`boardrank.TryRenumber`), and every other write of a board rank takes it shared in its turn (`boardrank.LockRankWrite`).
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -66,6 +67,11 @@ A round that finds a tree it does not hold gives its tree locks back at its save
 
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
+
+`issue-rank-renumber` comes right after `issue-rank`.
+A board move that gives other issues new ranks only tries it, right after its `issue-rank` keys, and holds it alone through its write.
+Every other write of a board rank (an issue create, a move that gives no other issue a new rank, a restored rank) takes it shared in its turn, right after its `issue-rank` keys (`boardrank.LockRankWrite`).
+So no write of any project takes a rank inside the run that such a move reads and rewrites.
 
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
@@ -112,6 +118,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/issue`
 - `owner-lock/project`
 - `issue-rank`
+- `issue-rank-renumber`
 - `project-copies`
 - `document-room`
 - `spec-terms`
@@ -176,7 +183,7 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
 A write of a project's proven-sessions setting takes `proven-sessions` exclusive the same way, through `store.LockAdvisory` in its turn's opening (access's `lockProvenSessions`); an issue's status or parent write takes it shared through `store.ExecLockWait` (sightkit's `lockProvenSessionsShared`).
-The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, and the tries of `issue-rank` that a create and a board move make (`Granted`, below).
+The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, the tries of `issue-rank` that a create and a board move make, and the shared takes of `issue-rank-renumber` (`Granted`, below).
 The lift of each of these waits, those that go through `store` included, also sets a `client_connection_check_interval` of 1 s where none is in force, for the wait alone (`LiftDefaultStatementTimeout`), so a wait whose client is gone and whose cancel is lost ends within a second of the close and gives back the locks its transaction took.
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
@@ -218,7 +225,7 @@ A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBa
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 
-The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), the `issue-rank` keys of a create and a board move (`boardrank.Lock`), and the shared `issue-rank-renumber` key of the other writes of a board rank (`boardrank.LockRankWrite`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
 Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
 A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 

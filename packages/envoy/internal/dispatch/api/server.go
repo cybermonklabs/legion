@@ -687,6 +687,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.AuthSeconds = requestkit.RegisterAuthSeconds(deps.Metrics)
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)
+	issuekit.RegisterBoardRenumberIssues(s.Server, deps)
 	apiaccess.RegisterAgentsState(s.Server, deps)
 	registerWriteAttempts(s, deps)
 	s.registerInstruments(deps.Metrics)

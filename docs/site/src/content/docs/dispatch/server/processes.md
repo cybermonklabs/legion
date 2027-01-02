@@ -549,10 +549,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
   From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`RefuseMissingIssue` and `FirstIssueRead.look` in `internal/dispatch/api`).
 
-- **Board moves between equal neighbours.**
-  Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
+- **Board moves that give other issues new ranks** (between equal neighbours, or where too few ranks fit below the next rank).
+  Take each rank key of the move's projects in the write's turn, after its owner locks, and only try it there: when a key is busy, the write gives back every lock it took and waits for that key alone, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
+  Take the renumber key alone, without waiting, right after the rank keys in a move that gives other issues new ranks, and take it shared, in the write's turn, right after the rank keys in every other write of a board rank (an issue create, a move that renumbers nothing, a restored rank), so that no write of any project takes a rank inside the run such a move reads and rewrites.
+  When another write holds the key, the move rolls back, waits 20 to 40 milliseconds with no lock request, and tries again.
+  A request for the key that waited would stop every other write of a board rank until the key is free.
+  Such a move has 5 seconds from the time its first try reads that it must give other issues new ranks.
+  Until a try starts its commit, the end of the 5 seconds stops each wait and statement of the try (the waits for owner locks, rows and a project's rank key, and the pause between tries), and the try rolls back.
+  Just before the commit, the try sets `lock_timeout` to the time that is left, so each lock wait in the commit, such as the wait of a deferred trigger for the priority members' lock, stops after that time, and the commit fails and writes nothing.
+  In each case the move answers 409 `RANK_CONTENDED` with nothing changed.
+  Only an error that PostgreSQL itself answers to the commit is such a refusal: where the answer to the commit is lost, the commit may have written, and the move answers as any write whose commit has no known outcome.
+  A move that gives no other issue a new rank has no such limit.
+  A build that changes these keys registers a higher rank lock order (`processes.RankLockOrder`); its renumbering moves answer 409 `RANK_CONTENDED` while a process of a lower order serves.
 
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.

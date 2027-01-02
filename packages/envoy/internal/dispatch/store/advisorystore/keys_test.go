@@ -171,6 +171,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryIssueRanks([]string{in["project"]})
 		}
 		return LockIssueRank(in["project"])
+	case &IssueRankRenumber:
+		if mode == Tried {
+			return TryIssueRankRenumber()
+		}
+		return LockIssueRankRenumber()
 	case &SpecTerms:
 		return TakeOf(&SpecTerms, Exclusive, Transaction, in["root"])
 	case &LensKind:
