@@ -338,6 +338,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
 			log.Info(capacityHoldBeganLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
 			refresh()
+		}, func(hold wakepace.CapacityHold) {
+			log.Info(capacityHoldExtendedLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
 		}, func() {
 			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "deadline")
 			refresh()
@@ -728,6 +730,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 
 const (
 	capacityHoldBeganLine       = "provider capacity hold began"
+	capacityHoldExtendedLine    = "provider capacity hold extended"
 	capacityHoldEndedLine       = "provider capacity hold ended"
 	capacityHoldNoneAtStartLine = "provider capacity: a daemon start holds nothing; a hold of the earlier process ended with it, and only refusals reported from now on can start one"
 )

@@ -1,6 +1,7 @@
 package wakepace
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -130,7 +131,7 @@ func TestCapacityTripHoldsTheNextWakeWhileAnEarlierAdmissionFinishes(t *testing.
 func TestACapacityHoldThatEndsBeforeAnEarlierAdmissionFinishesBeginsAndEndsInOrder(t *testing.T) {
 	p, clock := newPacer(8, 1)
 	events := make(chan string, 2)
-	p.UseCapacityHoldEvents(func(CapacityHold) { events <- "began" }, func() { events <- "ended" })
+	p.UseCapacityHoldEvents(func(CapacityHold) { events <- "began" }, func(CapacityHold) { events <- "extended" }, func() { events <- "ended" })
 	release, open := p.BeginAdmission()
 	if !open {
 		t.Fatal("admission was unexpectedly held before the refusals")
@@ -160,14 +161,46 @@ func TestACapacityHoldThatEndsBeforeAnEarlierAdmissionFinishesBeginsAndEndsInOrd
 	}
 }
 
+func TestAnExtendedCapacityHoldGivesEachMoveOnceAndOutlivesItsFirstDeadline(t *testing.T) {
+	p, clock := newPacer(8, 1)
+	var events []string
+	note := func(kind string) func(CapacityHold) {
+		return func(hold CapacityHold) { events = append(events, kind+" "+hold.Until.Sub(origin).String()) }
+	}
+	p.UseCapacityHoldEvents(note("began"), note("extended"), func() { events = append(events, "ended") })
+	report := func(claim string, at time.Time) {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 529, At: at})
+	}
+	for _, claim := range []string{"a", "b", "a"} {
+		report(claim, clock.Now())
+	}
+	clock.advance(30 * time.Second)
+	report("b", clock.Now())
+	report("a", clock.Now())
+	report("b", origin.Add(10*time.Second))
+	want := []string{"began 2m0s", "extended 2m30s"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("after a report that moved the deadline and two that did not, the hooks gave %q; want %q", events, want)
+	}
+	clock.advance(90 * time.Second)
+	if hold := p.CapacityHold(); hold == nil || !hold.Until.Equal(origin.Add(150*time.Second)) || !slices.Equal(events, want) {
+		t.Fatalf("at the first deadline the hold is %+v and the hooks gave %q; want the hold until %s and no end", hold, events, origin.Add(150*time.Second))
+	}
+	clock.advance(30 * time.Second)
+	want = append(want, "ended")
+	if hold := p.CapacityHold(); hold != nil || !slices.Equal(events, want) {
+		t.Fatalf("at the extended deadline the hold is %+v and the hooks gave %q; want no hold and %q", hold, events, want)
+	}
+}
+
 func TestAStoppedPacerGivesItsHoldAndLogsNoLaterEnd(t *testing.T) {
 	p, clock := newPacer(8, 1)
 	ended := 0
-	p.UseCapacityHoldEvents(func(CapacityHold) {}, func() { ended++ })
+	p.UseCapacityHoldEvents(func(CapacityHold) {}, func(CapacityHold) {}, func() { ended++ })
 	if _, held := p.StopCapacityHold(); held {
 		t.Fatal("a pacer with no hold gave a hold at its stop")
 	}
-	p.UseCapacityHoldEvents(func(CapacityHold) {}, func() { ended++ })
+	p.UseCapacityHoldEvents(func(CapacityHold) {}, func(CapacityHold) {}, func() { ended++ })
 	for _, claim := range []string{"a", "b", "a"} {
 		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 429, At: clock.Now()})
 	}

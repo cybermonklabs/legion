@@ -286,7 +286,7 @@ func (p *Pacer) turn(timer uint64) {
 	}
 	now := p.now().Round(0)
 	head := p.head()
-	var ended func()
+	ended := false
 	if hold := p.capacity.hold; hold != nil {
 		if now.Before(hold.Until) {
 			arm := p.schedule(hold.Until)
@@ -300,7 +300,8 @@ func (p *Pacer) turn(timer uint64) {
 			return
 		}
 		p.capacity.hold = nil
-		ended = p.capacity.ended
+		p.noteCapacityEvent(capacityEnded)
+		ended = true
 		p.limiter.resume(now)
 		if head != nil {
 			p.limiter.Reserve(now)
@@ -328,8 +329,8 @@ func (p *Pacer) turn(timer uint64) {
 	if arm != nil {
 		arm()
 	}
-	if ended != nil {
-		ended()
+	if ended {
+		p.deliverCapacityEvents()
 	}
 	if release != nil {
 		release(let)

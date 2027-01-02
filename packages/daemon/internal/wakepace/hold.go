@@ -41,15 +41,74 @@ type capacityState struct {
 	hold       *CapacityHold
 	opening    bool
 	closing    bool
+	events     []capacityEvent
+	delivering bool
 	started    func(CapacityHold)
+	extended   func(CapacityHold)
 	ended      func()
 }
 
+type capacityEventKind int
+
+const (
+	capacityBegan capacityEventKind = iota
+	capacityExtended
+	capacityEnded
+)
+
+type capacityEvent struct {
+	kind capacityEventKind
+	hold CapacityHold
+}
+
 // UseCapacityHoldEvents installs the notification hooks before the pacer serves.
-func (p *Pacer) UseCapacityHoldEvents(started func(CapacityHold), ended func()) {
+// The pacer calls them in the order of the hold's changes, one call for each change.
+// It calls extended when a report moves the deadline of a hold in effect.
+// A report that moves the deadline before the hold takes effect calls no hook:
+// started gives the moved deadline.
+func (p *Pacer) UseCapacityHoldEvents(started, extended func(CapacityHold), ended func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.capacity.started, p.capacity.ended = started, ended
+	p.capacity.started, p.capacity.extended, p.capacity.ended = started, extended, ended
+}
+
+func (p *Pacer) noteCapacityEvent(kind capacityEventKind) {
+	event := capacityEvent{kind: kind}
+	if kind != capacityEnded {
+		event.hold = *p.capacity.hold
+		event.hold.Cause = slices.Clone(event.hold.Cause)
+	}
+	p.capacity.events = append(p.capacity.events, event)
+}
+
+func (p *Pacer) deliverCapacityEvents() {
+	p.mu.Lock()
+	c := &p.capacity
+	if c.delivering {
+		p.mu.Unlock()
+		return
+	}
+	c.delivering = true
+	for len(c.events) > 0 {
+		event := c.events[0]
+		c.events = slices.Delete(c.events, 0, 1)
+		var hook func()
+		switch started, extended, ended := c.started, c.extended, c.ended; {
+		case event.kind == capacityBegan && started != nil:
+			hook = func() { started(event.hold) }
+		case event.kind == capacityExtended && extended != nil:
+			hook = func() { extended(event.hold) }
+		case event.kind == capacityEnded && ended != nil:
+			hook = ended
+		}
+		p.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		p.mu.Lock()
+	}
+	c.delivering = false
+	p.mu.Unlock()
 }
 
 // BeginAdmission orders an admission effect against a capacity hold. Release it
@@ -86,7 +145,7 @@ func (p *Pacer) CapacityHold() *CapacityHold {
 func (p *Pacer) StopCapacityHold() (CapacityHold, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.capacity.started, p.capacity.ended = nil, nil
+	p.capacity.started, p.capacity.extended, p.capacity.ended = nil, nil, nil
 	if p.capacity.hold == nil || p.capacity.opening {
 		return CapacityHold{}, false
 	}
@@ -107,6 +166,7 @@ func (p *Pacer) ReportReceivedCapacityRefusal(report CapacityRefusal) {
 	arm := p.takeCapacityRefusal(report)
 	p.mu.Unlock()
 	if arm == nil {
+		p.deliverCapacityEvents()
 		return
 	}
 	arm()
@@ -124,8 +184,7 @@ func (p *Pacer) openCapacityHold() {
 	p.mu.Lock()
 	c := &p.capacity
 	c.opening = false
-	hold, start := *c.hold, c.started
-	hold.Cause = slices.Clone(hold.Cause)
+	p.noteCapacityEvent(capacityBegan)
 	closing := c.closing
 	var timer uint64
 	if closing {
@@ -135,9 +194,7 @@ func (p *Pacer) openCapacityHold() {
 	}
 	p.mu.Unlock()
 	c.admissions.Unlock()
-	if start != nil {
-		start(hold)
-	}
+	p.deliverCapacityEvents()
 	if closing {
 		p.turn(timer)
 	}
@@ -166,6 +223,9 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) func() {
 	}
 	c.hold = &CapacityHold{Since: since, Until: until, Cause: cause}
 	if !starting {
+		if !c.opening {
+			p.noteCapacityEvent(capacityExtended)
+		}
 		return nil
 	}
 	c.opening = true

@@ -1409,6 +1409,9 @@ What each part is for:
   restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
   reports count after a restart.
   The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
+  A later qualifying report that moves the deadline logs `provider capacity hold extended`
+  once, with the new deadline and the reports behind it;
+  a report that leaves the deadline where it is logs nothing.
   The log line `provider capacity hold ended` gives the cause:
   `deadline`, or `daemon stopped` when the daemon stops during the hold.
   Each daemon start with pacing on logs that it holds nothing from an earlier process.

@@ -470,13 +470,24 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 		admissions[int(offset/time.Minute)]++
 	}
 	logged := r.logs.String()
-	const began, ended = `"msg":"provider capacity hold began"`, `"msg":"provider capacity hold ended"`
+	const began, extended, ended = `"msg":"provider capacity hold began"`, `"msg":"provider capacity hold extended"`, `"msg":"provider capacity hold ended"`
 	if held {
 		if strings.Count(logged, began) != 1 || strings.Count(logged, ended) != 1 ||
 			strings.Index(logged, began) >= strings.Index(logged, ended) {
 			t.Fatal("the hold did not log exactly one beginning followed by one end")
 		}
-	} else if strings.Contains(logged, began) || strings.Contains(logged, ended) {
+		var moved, want []time.Duration
+		for _, line := range capacityLiveLines(t, r, capacityHoldExtendedLine) {
+			moved = append(moved, capacityLiveTime(t, line["until"]).Sub(r.origin))
+		}
+		for at := trip + reportPeriod; at <= lastReport; at += reportPeriod {
+			want = append(want, at+2*time.Minute)
+		}
+		if !slices.Equal(moved, want) || strings.Index(logged, extended) < strings.Index(logged, began) ||
+			strings.LastIndex(logged, extended) > strings.Index(logged, ended) {
+			t.Fatalf("the rounds of three refusals at one instant logged extensions until %v; want one for each round after the first, until %v, between the beginning and the end", moved, want)
+		}
+	} else if strings.Contains(logged, began) || strings.Contains(logged, extended) || strings.Contains(logged, ended) {
 		t.Fatal("the daemon logged a hold without one taking effect")
 	}
 	return launches, admissions
