@@ -24,7 +24,7 @@
 -- (store.KeptDeliveryExpiryRetention), for the same one reader, and pruned by the same pass.
 --
 -- The place of that read in the stream is in outbox_kept_expiry_cursor, beside the place of the
--- expiry notices (20270102075411_outbox_kept_expiry_cursor_forward_place).
+-- expiry notices (20270102123011_outbox_kept_expiry_cursor_forward_place).
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this one
 -- neither reads nor writes it, which is what a rolling update requires of a migration

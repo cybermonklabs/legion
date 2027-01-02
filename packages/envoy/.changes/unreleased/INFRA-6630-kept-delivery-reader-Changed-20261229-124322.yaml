@@ -8,5 +8,5 @@ body: |-
     grants those but `keep_for` and the cursor's again, so a database that runs
     `20261224052013_dispatch_reader_columns` after them, whose revoke takes every earlier grant
     away, still reads them. `keep_for` comes in `20261231015501_kept_delivery_expiry_keep_for`
-    and the cursor's columns in `20270102075411_outbox_kept_expiry_cursor_forward_place`, each
+    and the cursor's columns in `20270102123011_outbox_kept_expiry_cursor_forward_place`, each
     numbered after those two.
