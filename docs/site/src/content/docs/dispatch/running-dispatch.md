@@ -637,6 +637,7 @@ order:
 - `migration <version>` for each migration that the newest baseline names, of which the image holds no file, where the database records other migrations but not this one.
   No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-posts-copy` (until the copy is done),
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
@@ -2042,7 +2043,8 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the copy of what messages say about their writers,
+   release passes in this order: the copy of the moved posts, which makes each stored message a comment,
+   the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
@@ -2403,6 +2405,11 @@ The upgrade steps above say which release to start first on it.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of the moved posts makes each stored message a comment with the same id.
+  Each batch commits on its own, and a batch that waits too long for a lock is tried again for up to a minute.
+  A lock held past that minute and any other error fail `migrate`, and the next run goes on from the last batch that committed.
+  The earlier version serves on meanwhile.
+  `migrate` logs `dispatch: every step of the copy of the moved posts has ended` with its `batches`, `rows` and `duration`.
 - The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
   what the message says about who wrote it.
   It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.
