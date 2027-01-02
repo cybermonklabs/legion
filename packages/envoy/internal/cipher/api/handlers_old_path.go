@@ -70,8 +70,7 @@ func (s *server) endSession(w http.ResponseWriter, r *http.Request, who pathCall
 		refusePathRequest(w, "the end of a session names a reason")
 		return
 	}
-	paths := s.deps.SessionPaths
-	since, refused, err := paths.Store.EndSession(r.Context(), paths.Rules, session)
+	since, refused, err := s.deps.SessionPaths.Store.EndSession(r.Context(), session)
 	switch {
 	case err != nil:
 		refusePathUnread(w, "end the session", err, "session", session)

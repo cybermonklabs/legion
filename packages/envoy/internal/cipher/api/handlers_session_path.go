@@ -21,7 +21,7 @@ type SessionPathStore interface {
 	Change(ctx context.Context, rules sessionpath.Rules, r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error)
 	Read(ctx context.Context, session string) (sessionpath.State, error)
 	ChangedSince(ctx context.Context, since time.Time, after string, limit int) (page []sessionpath.SessionChange, next string, err error)
-	EndSession(ctx context.Context, rules sessionpath.Rules, session string) (since time.Time, refused *sessionpath.ChangeRefused, err error)
+	EndSession(ctx context.Context, session string) (since time.Time, refused *sessionpath.ChangeRefused, err error)
 	ResumeOldPath(ctx context.Context, by string) (sessionpath.OldPath, error)
 }
 

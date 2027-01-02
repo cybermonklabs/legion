@@ -37,7 +37,9 @@ Exit codes: 0 done, 1 refused, 2 usage, 75 no answer that counts.
 
 func endSession(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	session, args := leadingSession(args)
-	return askOperator(ctx, "session end", args, stdout, stderr, func(flags *flag.FlagSet) (func(context.Context, live.Operator) error, string) {
+	flags := flag.NewFlagSet("envoy-admin session end", flag.ContinueOnError)
+	who := flags.String("reason", "", "who decided it and why")
+	return askOperator(ctx, flags, args, stdout, stderr, func() (func(context.Context, live.Operator) error, string) {
 		if session == "" && flags.NArg() == 1 {
 			session = flags.Arg(0)
 		} else if flags.NArg() != 0 || session == "" {
@@ -46,7 +48,7 @@ func endSession(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		if strings.ContainsFunc(session, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 			return nil, "name one valid session id"
 		}
-		reason := strings.TrimSpace(flags.Lookup("reason").Value.String())
+		reason := strings.TrimSpace(*who)
 		if reason == "" {
 			return nil, "--reason is required"
 		}
@@ -62,9 +64,10 @@ func endSession(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 func oldPath(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	action, args := leadingSession(args)
-	return askOperator(ctx, "old-path", args, stdout, stderr, func(flags *flag.FlagSet) (func(context.Context, live.Operator) error, string) {
-		if action != "resume" || flags.NArg() != 0 || flags.Lookup("reason").Value.String() != "" {
-			return nil, "old-path takes resume, and no --reason"
+	flags := flag.NewFlagSet("envoy-admin old-path", flag.ContinueOnError)
+	return askOperator(ctx, flags, args, stdout, stderr, func() (func(context.Context, live.Operator) error, string) {
+		if action != "resume" || flags.NArg() != 0 {
+			return nil, "old-path takes resume alone"
 		}
 		return func(ctx context.Context, operator live.Operator) error {
 			by, at, err := operator.ResumeOldPath(ctx)
@@ -81,16 +84,14 @@ func oldPath(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	})
 }
 
-func askOperator(ctx context.Context, command string, args []string, stdout, stderr io.Writer, read func(*flag.FlagSet) (func(context.Context, live.Operator) error, string)) int {
+func askOperator(ctx context.Context, flags *flag.FlagSet, args []string, stdout, stderr io.Writer, read func() (func(context.Context, live.Operator) error, string)) int {
 	wrong := func(message string) int {
 		fmt.Fprintf(stderr, "envoy-admin: %s\n%s", message, oldPathUsage)
 		return sessionmove.ExitUsage
 	}
-	flags := flag.NewFlagSet("envoy-admin "+command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	signInURL := flags.String("sign-in-url", "", "the sign-in service's URL")
 	tokenFile := flags.String("token-file", "", "the operator's token file")
-	flags.String("reason", "", "who decided it and why")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, oldPathUsage)
@@ -98,7 +99,7 @@ func askOperator(ctx context.Context, command string, args []string, stdout, std
 		}
 		return wrong("a flag or its value cannot be read")
 	}
-	ask, why := read(flags)
+	ask, why := read()
 	if why != "" {
 		return wrong(why)
 	}

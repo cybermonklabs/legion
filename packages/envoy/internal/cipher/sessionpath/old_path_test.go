@@ -53,7 +53,7 @@ func movedBack(t *testing.T, s Store, session string, id int) {
 
 func endSession(t *testing.T, s Store, session string) {
 	t.Helper()
-	if at, refused, err := s.EndSession(t.Context(), offered, session); err != nil || refused != nil || at.IsZero() {
+	if at, refused, err := s.EndSession(t.Context(), session); err != nil || refused != nil || at.IsZero() {
 		t.Fatalf("EndSession(%q) = %v, refused %+v, %v; want it ended", session, at, refused, err)
 	}
 }
@@ -63,8 +63,8 @@ func TestSignInsAtOnceWithTheEndOfTheOldPathLeaveNobodyOnIt(t *testing.T) {
 	s := fixture(t)
 	const rounds, kinds, ofEach = 40, 6, 4
 	oldProgram := []Path{Legacy}
-	ended := 0
-	for round := range rounds {
+	ended, refused := 0, 0
+	for round := 0; round < rounds || ended == 0 || refused == 0; round++ {
 		exec(t, s, `truncate session_paths, session_path_changes, session_path_refusals`)
 		exec(t, s, `update old_path set ended = false`)
 		back := map[int]ChangeRequest{}
@@ -130,6 +130,7 @@ func TestSignInsAtOnceWithTheEndOfTheOldPathLeaveNobodyOnIt(t *testing.T) {
 			t.Fatalf("round %d: the old path has ended: %t, and the start names %+v", round, oldPathHasEnded(t, s), left)
 		}
 		if len(left) > 0 {
+			refused++
 			continue
 		}
 		ended++
@@ -140,7 +141,7 @@ func TestSignInsAtOnceWithTheEndOfTheOldPathLeaveNobodyOnIt(t *testing.T) {
 			t.Fatalf("round %d: the old path has ended, and %s was let in on it", round, session)
 		}
 	}
-	t.Logf("the old path ended in %d of %d rounds", ended, rounds)
+	t.Logf("the old path ended in %d rounds and was held in %d", ended, refused)
 }
 
 func TestASignInThatReadAnOldPathBeforeTheEndIsNotLetInOnIt(t *testing.T) {
@@ -250,6 +251,23 @@ func TestTheEndOfTheOldPathAndASignInWaitForEachOther(t *testing.T) {
 	})
 }
 
+func TestAStartThatIsRefusedWaitsForNoSignIn(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	connect(t, s, "example-left", Legacy)
+	signing, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = signing.Rollback(t.Context()) }()
+	if _, err := signing.Exec(t.Context(), s.insertPath(), "example-session", Legacy, strings.Repeat("ab", 32), owner, []Path{Legacy}, false); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.EndOldPath(t.Context(), starter); err != nil || len(left) != 1 || left[0].Session != "example-left" {
+		t.Errorf("EndOldPath beside a sign-in that is not over leaves %+v, %v; want example-left at once", left, err)
+	}
+}
+
 func TestTheOldPathDoesNotEndWhileASessionIsOnIt(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
@@ -260,6 +278,10 @@ func TestTheOldPathDoesNotEndWhileASessionIsOnIt(t *testing.T) {
 	connect(t, s, "example-lapsed", Legacy)
 	away(t, s, "example-lapsed", "34 days")
 	longAway(t, s, "example-long-away")
+	movedBack(t, s, "example-moved-back-and-lapsed", 2)
+	away(t, s, "example-moved-back-and-lapsed", "34 days")
+	connect(t, s, "example-ended", Legacy)
+	endSession(t, s, "example-ended")
 	connect(t, s, "example-almost", Legacy)
 	away(t, s, "example-almost", "24 hours 30 minutes")
 	movedBack(t, s, "example-moved-back", 1)
@@ -292,40 +314,6 @@ func TestTheOldPathDoesNotEndWhileASessionIsOnIt(t *testing.T) {
 	}
 	admit(t, s, offered, Login{Session: "example-new", Holder: owner})
 	stored(t, s, "example-new", "legacy")
-}
-
-func TestWhoKeepsTheOldPathFromEnding(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct {
-		has   func(*testing.T, Store)
-		keeps bool
-	}{
-		"a session that was seen of late": {func(t *testing.T, s Store) { connect(t, s, "example-session", Legacy) }, true},
-		"a session that was long away":    {func(t *testing.T, s Store) { longAway(t, s, "example-session") }, false},
-		"a moved-back one that was long away": {func(t *testing.T, s Store) {
-			movedBack(t, s, "example-session", 1)
-			away(t, s, "example-session", "25 hours 30 minutes")
-		}, true},
-		"a moved-back one whose row is gone": {func(t *testing.T, s Store) {
-			movedBack(t, s, "example-session", 1)
-			away(t, s, "example-session", "34 days")
-		}, false},
-		"a session that the operator ended": {func(t *testing.T, s Store) {
-			connect(t, s, "example-session", Legacy)
-			endSession(t, s, "example-session")
-		}, false},
-		"a session on the new path": {func(t *testing.T, s Store) { connect(t, s, "example-session", Native) }, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := fixture(t)
-			row.has(t, s)
-			left, err := s.EndOldPath(t.Context(), starter)
-			if err != nil || (len(left) == 1) != row.keeps || oldPathHasEnded(t, s) == row.keeps {
-				t.Errorf("EndOldPath leaves %+v, %v, and the old path has ended: %t; want the session to keep it: %t", left, err, oldPathHasEnded(t, s), row.keeps)
-			}
-		})
-	}
 }
 
 func TestTheOldPathEndsOnceAndReadsNoPathAgain(t *testing.T) {
@@ -557,10 +545,10 @@ func TestASuccessorOfANativeSessionIsOnNativeAfterTheEnd(t *testing.T) {
 func TestASessionIsEndedByAPersonOnlyOnTheOldPath(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
-	refuse := func(rules Rules, session, want, path string) {
+	refuse := func(session, want, path string) {
 		t.Helper()
 		before := everyRow(t, s)
-		at, refused, err := s.EndSession(t.Context(), rules, session)
+		at, refused, err := s.EndSession(t.Context(), session)
 		if err != nil || refused == nil || refused.Code != want || refused.Path != path {
 			t.Errorf("EndSession(%q) = %v, refused %+v, %v; want %s with the path %q", session, at, refused, err, want, path)
 		}
@@ -569,13 +557,12 @@ func TestASessionIsEndedByAPersonOnlyOnTheOldPath(t *testing.T) {
 		}
 	}
 	connect(t, s, "example-native", Native)
-	refuse(offered, "example-native", RefusedOtherPath, "native")
-	refuse(offered, "example-nobody", RefusedNoPath, StoredNone)
+	refuse("example-native", RefusedOtherPath, "native")
+	refuse("example-nobody", RefusedNoPath, StoredNone)
 	connect(t, s, "example-session", Legacy)
-	refuse(restoring, "example-session", RefusedTryAgain, "")
 	link := read(t, s, "example-session").Link
 
-	first, _, err := s.EndSession(t.Context(), offered, "example-session")
+	first, _, err := s.EndSession(t.Context(), "example-session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +573,7 @@ func TestASessionIsEndedByAPersonOnlyOnTheOldPath(t *testing.T) {
 	if cuts := cutRows(t, s); !strings.Contains(cuts, link) {
 		t.Errorf("the connections by the old path are not cut: %s", cuts)
 	}
-	again, refused, err := s.EndSession(t.Context(), offered, "example-session")
+	again, refused, err := s.EndSession(t.Context(), "example-session")
 	if err != nil || refused != nil || !again.Equal(first) || read(t, s, "example-session").Link != ended.Link {
 		t.Errorf("the second end = %v, refused %+v, %v; want the first one, %v", again, refused, err, first)
 	}
@@ -599,7 +586,7 @@ func TestASessionIsEndedByAPersonOnlyOnTheOldPath(t *testing.T) {
 	stored(t, s, "example-session", string(Ended))
 
 	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at) values ('example-unknown', 'example-later', repeat('ab', 32), now(), now())`)
-	if at, refused, err := s.EndSession(t.Context(), offered, "example-unknown"); !errors.Is(err, ErrUnknownPath) {
+	if at, refused, err := s.EndSession(t.Context(), "example-unknown"); !errors.Is(err, ErrUnknownPath) {
 		t.Errorf("EndSession over an unknown word = %v, refused %+v, %v; want an error", at, refused, err)
 	}
 }
@@ -646,7 +633,11 @@ func TestNobodyGoesBackOnceTheOldPathHasEnded(t *testing.T) {
 	if state, err := s.ResumeOldPath(t.Context(), "example-operator"); err != nil || state.Ended || state.By != "example-operator" || state.At.IsZero() {
 		t.Fatalf("ResumeOldPath = %+v, %v; want it taken back by the operator", state, err)
 	}
-	move(t, s, offered, change("example-session", 1, Native, Legacy))
+	late := refuseChange(t, s, offered, change("example-session", 1, Native, Legacy), RefusedOldPathEnded)
+	if !late.Before || late.Path != string(Native) {
+		t.Errorf("a late way back of a move that was refused before = %+v, want it refused for good on native", late)
+	}
+	move(t, s, offered, change("example-session", 5, Native, Legacy))
 	stored(t, s, "example-session", "legacy")
 	if state, err := s.ResumeOldPath(t.Context(), "another-operator"); err != nil || state.Ended || state.By != "example-operator" {
 		t.Errorf("a second ResumeOldPath = %+v, %v; want nothing changed", state, err)

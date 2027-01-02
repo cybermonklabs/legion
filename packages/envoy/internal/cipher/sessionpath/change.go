@@ -289,7 +289,7 @@ type transferUses struct{ here, back, elsewhere bool }
 
 func endsTheMove(code string, moved bool) bool {
 	switch code {
-	case RefusedNoPath, RefusedOtherPath:
+	case RefusedNoPath, RefusedOtherPath, RefusedOldPathEnded:
 		return true
 	case RefusedProgramTooOld, RefusedNotOffered:
 		return !moved

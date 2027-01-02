@@ -1,14 +1,14 @@
 # nats-session-path-old-path-ends-over-a-moved-session: a session on the old path that was moved back and then long away does not keep the old path from ending.
 # package: ./internal/cipher/sessionpath/
-# must fail: TestWhoKeepsTheOldPathFromEnding
+# must fail: TestTheOldPathDoesNotEndWhileASessionIsOnIt
 --- a/packages/envoy/internal/cipher/sessionpath/old_path.go
 +++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
-@@ -109,7 +109,7 @@
- 				select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
- 					exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
- 				from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
--			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
-+			) p where p.path <> 'legacy' or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
- 		if err != nil {
- 			return false, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
- 		}
+@@ -139,7 +139,7 @@
+ 			select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
+ 				exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
+ 			from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
+-		) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
++		) p where p.path <> 'legacy' or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
+ 	}

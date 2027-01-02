@@ -201,7 +201,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `program_too_old` | Start or update the session's program. A move to the native path that turns back stays open until the program can run the old path. |
 | `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
 | `old_path_ended` | The stack has ended the old path, so no session goes back to it. |
-| `session_ended` | There is nothing to move. A session that never moved gets the native path at its next connection, where its program can run it. One that had gone back to the old path gets no new one: start a new session in its place. |
+| `session_ended` | There is nothing to move. A session that never moved gets the native path at its next connection, where its program can run it and new sessions get that path. One that had gone back to the old path gets no new one: start a new session in its place. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |

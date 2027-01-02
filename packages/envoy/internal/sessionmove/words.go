@@ -89,7 +89,7 @@ func refusalReason(code string, to native.Side) Reason {
 }
 
 func sessionEnded(path Path) Reason {
-	next := "At its next connection it gets native where its program can run it"
+	next := "At its next connection it gets native where its program can run it and new sessions get native"
 	if path.newest() != nil {
 		next = "It had gone back to the old path, so it gets no new one. Start a new session in its place"
 	}

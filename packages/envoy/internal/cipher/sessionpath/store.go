@@ -277,8 +277,9 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 
 // Serves answers what Stored answers, to a listener that is about to serve l's session on Legacy, and
 // keeps a stored Legacy from lapsing: it renews the time of its last use alone. A session without a path
-// gets Legacy where Admit would store Legacy for l, and nothing where the old path has ended for it. Where Admit would store another path or refuse l, or
-// the hub refuses it before (Login.Refused), nothing is stored, and the answer is StoredNone with TryAgain.
+// gets Legacy where Admit would store Legacy for l, and nothing where the old path has ended for it. Where
+// Admit would store another path or refuse l, or the hub refuses it before (Login.Refused), nothing is
+// stored, and the answer is StoredNone with TryAgain.
 func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, error) {
 	if rules.Offer == Restoring {
 		return s.Stored(ctx, rules, l)
@@ -332,7 +333,7 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 	if err != nil {
 		return Told{}, err
 	}
-	path := h.path
+	path := h.stands()
 	switch {
 	case h.isOver():
 		told := Told{Place: now.place()}
@@ -340,8 +341,6 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 			told.Place = nil
 		}
 		return told, nil
-	case path == "" && h.movedBack:
-		path = Legacy
 	case path == "":
 		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
 			return Told{}, err

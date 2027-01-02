@@ -112,6 +112,8 @@ func TestTheStartEndsTheOldPathOrNamesWhoIsLeftOnIt(t *testing.T) {
 		('ses_old', 'legacy', repeat('a', 64), now(), now(), 'person:example-owner', '{legacy}'),
 		('ses_can', 'legacy', repeat('b', 64), now(), now(), 'service:example', '{legacy,native}'),
 		('ses_unseen', 'legacy', repeat('c', 64), now(), now(), null, null),
+		('ses.named', 'legacy', repeat('e', 64), now(), now(), 'person:example-owner', '{legacy,native}'),
+		('ses_later', 'example-later', repeat('f', 64), now(), now(), 'person:example-owner', '{legacy,native}'),
 		('ses_away', 'legacy', repeat('d', 64), now(), now() - interval '97 hours', null, null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -119,18 +121,20 @@ func TestTheStartEndsTheOldPathOrNamesWhoIsLeftOnIt(t *testing.T) {
 		t.Errorf("a copy with the older setting said %v and logged %s; want it to start and to end nothing", err, log)
 	}
 	log, err := start(true)
-	if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_SESSION_PROFILES") || !strings.Contains(err.Error(), "3 sessions") || hasEnded() {
-		t.Errorf("the start said %v, and the old path has ended: %t; want it refused for 3 sessions", err, hasEnded())
+	if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_SESSION_PROFILES") || !strings.Contains(err.Error(), "5 sessions") || hasEnded() {
+		t.Errorf("the start said %v, and the old path has ended: %t; want it refused for 5 sessions", err, hasEnded())
 	}
 	lines := strings.Split(strings.TrimSpace(log), "\n")
 	for i, want := range []map[string]any{
-		{"session": "ses_can", "behind_it": "service:example", "program": "its program can run native: move the session"},
-		{"session": "ses_old", "behind_it": "person:example-owner", "program": "its program can run only legacy: update the program, then move the session"},
-		{"session": "ses_unseen", "behind_it": "", "program": "its program has not said what it can run"},
+		{"session": "ses.named", "behind_it": "person:example-owner", "program": "can run native", "to_do": "end it: native cannot name it"},
+		{"session": "ses_can", "behind_it": "service:example", "program": "can run native", "to_do": "move it"},
+		{"session": "ses_later", "path": "example-later", "program": "can run native", "to_do": "start a release that knows its path: this one can neither move nor end it"},
+		{"session": "ses_old", "behind_it": "person:example-owner", "program": "can run only legacy", "to_do": "update its program, then move it"},
+		{"session": "ses_unseen", "behind_it": "", "program": "has not said what it can run", "to_do": "start or update its program, then move it"},
 	} {
 		var line map[string]any
-		if len(lines) != 3 || json.Unmarshal([]byte(lines[i]), &line) != nil {
-			t.Fatalf("the log is\n%s\nwant one line for each of 3 sessions", log)
+		if len(lines) != 5 || json.Unmarshal([]byte(lines[i]), &line) != nil {
+			t.Fatalf("the log is\n%s\nwant one line for each of 5 sessions", log)
 		}
 		if at, err := time.Parse(time.RFC3339, line["last_connected"].(string)); err != nil || time.Since(at) > time.Hour {
 			t.Errorf("line %d says that the session last connected at %v", i, line["last_connected"])

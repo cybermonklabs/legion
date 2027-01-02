@@ -1,26 +1,15 @@
 # nats-session-path-moved-back-and-lapsed-is-new: a session that was moved back and whose path lapsed gets the path of a new session.
 # package: ./internal/cipher/sessionpath/
 # must fail: TestAMovedBackSessionWithoutARowGetsNoNewPathByItself
---- a/packages/envoy/internal/cipher/sessionpath/store.go
-+++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -337,8 +337,6 @@
- 			told.Place = nil
- 		}
- 		return told, nil
--	case path == "" && h.movedBack:
--		path = Legacy
- 	case path == "":
- 		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
- 			return Told{}, err
---- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-+++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -180,9 +180,6 @@
- 		return r.judgeWithoutTheOldPath(l, h)
- 	}
- 	stored := h.path
--	if stored == "" && h.movedBack {
--		stored = Legacy
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -22,9 +22,6 @@
+ func (h held) isOver() bool { return h.path == Ended || h.path == "" && h.oldPathEnded }
+ 
+ func (h held) stands() Path {
+-	if h.path == "" && h.movedBack {
+-		return Legacy
 -	}
- 	told, offers := l.Told.Path, r.Offers(l.Session)
- 	programs := l.programs()
- 	problem := r.problem(l.Session, stored, l.Actor, programs)
+ 	return h.path
+ }
+ 

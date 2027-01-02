@@ -3,13 +3,13 @@
 # must fail: TestTheEndOfTheOldPathAndASignInWaitForEachOther
 --- a/packages/envoy/internal/cipher/sessionpath/old_path.go
 +++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
-@@ -102,9 +102,6 @@
+@@ -117,9 +117,6 @@
  		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
  			return false, fmt.Errorf("sessionpath: bound the wait for the paths: %w", err)
  		}
 -		if _, err := tx.Exec(ctx, `lock table `+s.table("session_paths")+` in share row exclusive mode`); err != nil {
 -			return false, fmt.Errorf("sessionpath: hold the paths: %w", err)
 -		}
- 		rows, err := tx.Query(ctx, `select * from (
- 				select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
- 					exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
+ 		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
+ 			return false, err
+ 		}

@@ -21,6 +21,13 @@ type held struct {
 
 func (h held) isOver() bool { return h.path == Ended || h.path == "" && h.oldPathEnded }
 
+func (h held) stands() Path {
+	if h.path == "" && h.movedBack {
+		return Legacy
+	}
+	return h.path
+}
+
 func (r Rules) pathWithoutTheOldOne(session string, actor bool, programs []Path, h held) (Path, Problem) {
 	switch {
 	case h.movedBack:
@@ -83,6 +90,9 @@ type Left struct {
 	MovedBack       bool
 }
 
+// NativeCanName reports whether the session can move to Native: one whose id Native cannot name can only end.
+func (l Left) NativeCanName() bool { return native.ValidNativeSessionID(l.Session) }
+
 // EndOldPath ends Legacy for the whole stack, once and for every copy of the service, or answers the sessions
 // that are left on it and ends nothing. A session without a change whose noted use is 25 hours old is not left:
 // its row stays, and reads as Ended from then on. A use is noted every hour, and a session at work signs in or
@@ -90,14 +100,18 @@ type Left struct {
 // before, no session is read.
 //
 // It reads the paths and ends the old one under a lock that each statement which stores or renews a Legacy
-// waits for. Such a statement asks again whether the path has ended, and stores nothing then.
+// waits for. Such a statement asks again whether the path has ended, and stores nothing then. Where a session
+// is left already before the lock, it takes none, so a copy that starts again and again holds up no sign-in.
 //
 // Afterwards a session without a path, or one that reads Ended, gets Native where its program can run it.
-// One that was moved back to Legacy does not: the service that reads the mail of Native answers it nothing
-// until another move brings it there.
+// One that was moved back to Legacy gets no path any more: the service that reads the mail of Native answers
+// it nothing until another move brings it there, and no move begins at Ended.
 func (s Store) EndOldPath(ctx context.Context, by string) (left []Left, err error) {
 	err = s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		if ended, err := s.hasOldPathEnded(ctx, tx); err != nil || ended {
+			return false, err
+		}
+		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
@@ -106,20 +120,8 @@ func (s Store) EndOldPath(ctx context.Context, by string) (left []Left, err erro
 		if _, err := tx.Exec(ctx, `lock table `+s.table("session_paths")+` in share row exclusive mode`); err != nil {
 			return false, fmt.Errorf("sessionpath: hold the paths: %w", err)
 		}
-		rows, err := tx.Query(ctx, `select * from (
-				select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
-					exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
-				from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
-			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
-		if err != nil {
-			return false, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
-		}
-		left, err = pgx.CollectRows(rows, scanLeft)
-		if err != nil {
-			return false, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
-		}
-		if len(left) > 0 {
-			return false, nil
+		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
+			return false, err
 		}
 		if _, err := tx.Exec(ctx, `update `+s.table("old_path")+` set ended = true, changed_at = clock_timestamp(), changed_by = $1 where not ended`, by); err != nil {
 			return false, fmt.Errorf("sessionpath: store that the old path has ended: %w", err)
@@ -128,6 +130,22 @@ func (s Store) EndOldPath(ctx context.Context, by string) (left []Left, err erro
 	})
 	if err != nil {
 		return nil, err
+	}
+	return left, nil
+}
+
+func (s Store) leftOnTheOldPath(ctx context.Context, tx pgx.Tx) ([]Left, error) {
+	rows, err := tx.Query(ctx, `select * from (
+			select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
+				exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
+			from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
+		) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
+	if err != nil {
+		return nil, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
+	}
+	left, err := pgx.CollectRows(rows, scanLeft)
+	if err != nil {
+		return nil, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
 	}
 	return left, nil
 }
@@ -173,11 +191,8 @@ func (s Store) ResumeOldPath(ctx context.Context, by string) (OldPath, error) {
 
 // EndSession stores Ended for a session on Legacy and answers since when it has ended. The same request again
 // answers the first end. It is no change: the session's changes stay as they are. A session on another path
-// is RefusedOtherPath, one without a path RefusedNoPath, and while rules say Restoring each is RefusedTryAgain.
-func (s Store) EndSession(ctx context.Context, rules Rules, session string) (since time.Time, refused *ChangeRefused, err error) {
-	if rules.Offer == Restoring {
-		return time.Time{}, &ChangeRefused{Code: RefusedTryAgain}, nil
-	}
+// is RefusedOtherPath, one without a path RefusedNoPath. The caller sends none while its rules say Restoring.
+func (s Store) EndSession(ctx context.Context, session string) (since time.Time, refused *ChangeRefused, err error) {
 	err = s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		now, err := s.lockAndTakeTheTime(ctx, tx, session)
 		if err != nil {

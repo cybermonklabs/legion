@@ -3,9 +3,9 @@
 # must fail: TestThePathAndItsPlaceAreOfOneMoment/a-first-token-request-beside-the-session-that-it-replaces
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -340,7 +340,11 @@
- 	case path == "" && h.movedBack:
- 		path = Legacy
+@@ -342,7 +342,11 @@
+ 		}
+ 		return told, nil
  	case path == "":
 -		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
 +		after, err := s.rowAndNewestChange(ctx, "", r.Holder, r.Replaces)

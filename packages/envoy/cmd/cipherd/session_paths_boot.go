@@ -103,18 +103,24 @@ func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logge
 		return fmt.Errorf("%s is native, and the old path cannot be ended: %w", config.NATSSessionProfilesVariable, err)
 	}
 	for _, session := range left {
-		can := "its program has not said what it can run"
+		can, next := "has not said what it can run", "start or update its program, then move it"
 		switch {
 		case slices.Contains(session.Programs, sessionpath.Native):
-			can = "its program can run native: move the session"
+			can, next = "can run native", "move it"
 		case session.Programs != nil:
-			can = "its program can run only legacy: update the program, then move the session"
+			can, next = "can run only legacy", "update its program, then move it"
+		}
+		switch {
+		case session.Path != sessionpath.Legacy:
+			next = "start a release that knows its path: this one can neither move nor end it"
+		case !session.NativeCanName():
+			next = "end it: native cannot name it"
 		}
 		log.Error(sessionLeftMessage, "session", session.Session, "path", string(session.Path), "behind_it", session.Holder,
-			"program", can, "last_connected", session.UsedAt.UTC().Format(time.RFC3339), "was_moved_back", session.MovedBack)
+			"program", can, "to_do", next, "last_connected", session.UsedAt.UTC().Format(time.RFC3339), "was_moved_back", session.MovedBack)
 	}
 	if len(left) > 0 {
-		return fmt.Errorf("%s is native, and %d sessions are left on the old path, which the log names: move each one, or end it with envoy-admin session end, then start again", config.NATSSessionProfilesVariable, len(left))
+		return fmt.Errorf("%s is native, and %d sessions are left on the old path: the log names each one and what to do with it. Do that, then start again", config.NATSSessionProfilesVariable, len(left))
 	}
 	log.Info(oldPathEndedMessage)
 	return nil

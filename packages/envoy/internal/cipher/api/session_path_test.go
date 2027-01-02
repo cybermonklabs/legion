@@ -79,7 +79,7 @@ type fakePaths struct {
 	resumed []string
 }
 
-func (f *fakePaths) EndSession(_ context.Context, _ sessionpath.Rules, session string) (time.Time, *sessionpath.ChangeRefused, error) {
+func (f *fakePaths) EndSession(_ context.Context, session string) (time.Time, *sessionpath.ChangeRefused, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ended = append(f.ended, session)

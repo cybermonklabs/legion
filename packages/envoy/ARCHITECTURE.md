@@ -5900,10 +5900,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The secrets broker alone knows by which path a session takes its mail, `legacy` or `native` (`internal/cipher/sessionpath`): it stores the path, tells it to the session's program in the token answer, and gives the session's login at the hub the rights of the stored one.
   Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
   It gives the same answer to a session on `native` whose token names no authority that it can read, and to one that the hub's layout step places in `CLIENTS`.
-  No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
+  No setting moves a session from one path to another: only the operator's or the move tool's request does, and each such change is recorded.
+  A session whose old path has ended has no path, so a sign-in gives it the one of a new session, and no change is recorded.
   One setting ends `legacy` for the whole stack, and no row changes by it: the login's database holds that the old path has ended, so every copy judges alike from that commit on, whatever its own setting says, and the end can be taken back.
   The first copy that starts with the setting ends it, and only when nobody uses the old path any more: it reads the paths and writes the end under a lock that every statement which stores or renews a `legacy` waits for, and such a statement asks again whether the path has ended.
-  A session that had gone back from `native` gets it by another move alone, also once its row has lapsed or the old path has ended, since the read service gives its mail to nobody until a move opens it again.
+  A session that had gone back from `native` gets it by another move alone, also once its row has lapsed, since the read service gives its mail to nobody until a move opens it again.
+  Once its old path has ended it gets no path any more, since a move begins at a path that the session has.
   Each stored path has a random id, its link, and a move names the link that it read at its start: a request that names another one is late and changes nothing, so the operator, who can give a path a new link, needs no record of a move to end it.
   A host behind a listener's relay never signs in at the hub, so a listener can tell the broker that it is about to serve such a session, and the broker then stores the old path for one that has none and that the hub would let in on it.
   It does so too where the hub refuses the session's token only because its entry leaves the hub out: nobody but the listener serves that session.

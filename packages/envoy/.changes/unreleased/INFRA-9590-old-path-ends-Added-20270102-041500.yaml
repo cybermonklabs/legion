@@ -3,16 +3,22 @@ body: |-
   `BROKER_NATS_SESSION_PROFILES=native` ends the old mail path for the whole stack. The first copy
   of the auth service that starts with it stores that the old path has ended, and every copy judges by
   that from then on. A start is refused while a session is left on the old path, and logs each such
-  session with the person or service behind it, its last connection and what its program can run. Set
-  the value only once every copy of the auth service, and every copy that gives out tokens, has run this
-  release or a later one for 25 hours, and every listener Envoy 103.0.0 or later for as long. An older
-  copy does not start with it. A session on the old path whose last use was noted 25 hours ago or longer
-  holds nothing up, unless it was ever moved.
+  session with the person or service behind it, its last connection, what its program can run and what
+  to do with it. A session on the old path whose last use was noted 25 hours ago or longer holds nothing
+  up, unless it was ever moved.
+  Set the value only once every copy of the auth service, and every copy that gives out tokens, has run
+  this release or a later one for 25 hours, and 72 hours after the last copy of the auth service and the
+  last listener ended that stored no paths, or stored them in another database. A listener stores them from Envoy
+  103.0.0 on. A new, empty login database and each rise of `envoy_listener_serves_untold_total` start the
+  72 hours anew. No move may be open, and each entry in `BROKER_EXCHANGE_INTROSPECTORS` has to name `nats`.
+  `infra/docs/nats-hub.md`, "The end of the old path", has the whole list.
   The auth service now notes the last use of a session on the old path every hour. It was once a day.
   `envoy-admin session end <session> --reason <text>` ends a session that is left on the old path and
   that nobody moves. `envoy-admin old-path resume` takes the end of the old path back.
   A session that had gone back from the native path keeps the old one after 33 days without a
   connection, also where new sessions get the native path: only a move gives it the native path again.
+  A move to the old path that was refused because the old path has ended stays refused. After the end was
+  taken back, start a new move.
 time: 2027-01-02T04:15:00Z
 custom:
     Issue: INFRA-9590

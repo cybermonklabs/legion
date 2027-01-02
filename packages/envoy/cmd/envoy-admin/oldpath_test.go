@@ -90,9 +90,9 @@ func TestAWrongCallAboutTheOldPathReachesNobody(t *testing.T) {
 		{[]string{"session", "end", "ses_left"}, "--reason is required"},
 		{[]string{"session", "end", "ses_left", "--reason", " "}, "--reason is required"},
 		{[]string{"session", "end", "ses_left", "--force"}, "a flag or its value cannot be read"},
-		{[]string{"old-path", "end"}, "old-path takes resume, and no --reason"},
-		{[]string{"old-path", "resume", "now"}, "old-path takes resume, and no --reason"},
-		{[]string{"old-path", "resume", "--reason", "x"}, "old-path takes resume, and no --reason"},
+		{[]string{"old-path", "end"}, "old-path takes resume alone"},
+		{[]string{"old-path", "resume", "now"}, "old-path takes resume alone"},
+		{[]string{"old-path", "resume", "--reason", "x"}, "a flag or its value cannot be read"},
 	} {
 		stdout, stderr, asked, code := askedOfTheOldPath(t, http.StatusOK, `{}`, tc.args...)
 		if code != sessionmove.ExitUsage || stdout != "" || asked != "" || !strings.HasPrefix(stderr, "envoy-admin: "+tc.why+"\nusage: envoy-admin session end ") {

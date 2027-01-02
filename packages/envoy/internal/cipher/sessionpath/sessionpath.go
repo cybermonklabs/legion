@@ -179,10 +179,7 @@ func (r Rules) judge(l Login, h held) judgement {
 	if h.isOver() {
 		return r.judgeWithoutTheOldPath(l, h)
 	}
-	stored := h.path
-	if stored == "" && h.movedBack {
-		stored = Legacy
-	}
+	stored := h.stands()
 	told, offers := l.Told.Path, r.Offers(l.Session)
 	programs := l.programs()
 	problem := r.problem(l.Session, stored, l.Actor, programs)
