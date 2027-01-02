@@ -1183,8 +1183,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod that was ready ends once Kubernetes has marked it not ready and one more whole probe has passed.
   A pod that was never ready ends only when its container has run for `worker_boot_timeout_seconds` and no launcher of the pod, of any role, has answered the daemon itself for 3 minutes more.
   Kubernetes alone does not prove that silence: it also never marks a pod ready whose node went silent at its start, and such a node can come back after 2 minutes with its agents at work.
-  The daemon waits without the pod's launch turn, so a start, a stop and a delete get through, and asks once more under the turn before it ends the pod (`Runtime.silent`).
-  Its look at an agent, its search for an agent's process and a failed start all follow this rule.
+  The daemon waits without the pod's launch turn, so a start, a stop and a delete get through, and asks once more under the turn before it ends the pod (`Runtime.endIfSilent`).
+  Its look at an agent, its search for an agent's process and a start that failed at any step all follow this rule.
   So a pod stays where the launcher of one agent hangs and that of another one answers: a failed start there counts for its agent alone.
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
