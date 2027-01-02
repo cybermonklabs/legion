@@ -2113,6 +2113,18 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
                     (*in_dir, self.git_checkout(s, "indexed", "listed", self.INDEX), s.codegraph, "query", "Thing"),
                     [("codegraph-base", "index-ready"), ("codegraph", "query")],
                 ),
+                (
+                    # f3's route (INFRA-6812 R20): an index from a base answers through codegraph-base read.
+                    "a read on an index from a base",
+                    (
+                        *in_dir,
+                        self.git_checkout(s, "based", "listed", self.INDEX, (".codegraph/base-receipt.json", "{}\n")),
+                        s.codegraph,
+                        "query",
+                        "Thing",
+                    ),
+                    [("codegraph-base", "index-ready"), ("codegraph-base", "read")],
+                ),
                 ("status", (s.codegraph, "status"), [("codegraph", "status")]),
             ):
                 with open(log) as file:
