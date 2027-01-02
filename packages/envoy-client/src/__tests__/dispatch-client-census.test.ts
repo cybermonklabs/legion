@@ -15,7 +15,6 @@ import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-c
 const NO_REQUEST_KEY_REASON =
   "its read-only route declares NoRequestKey, so Dispatch neither stores nor replays its answer";
 const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
-  deliveryRankAcross: NO_REQUEST_KEY_REASON,
   deliveryRank: NO_REQUEST_KEY_REASON,
   compareAsk: "it opens nothing, and the command sends no second one",
   sendRoute:

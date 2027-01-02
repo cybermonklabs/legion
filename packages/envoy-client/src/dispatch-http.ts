@@ -131,7 +131,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
-import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import { KNOWN_SESSIONS_MAX, MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AcceptedCommentDelivery,
@@ -872,6 +872,13 @@ export interface ListIssuesOptions {
 }
 
 type CountedIssuePage = IssueListPageV2 & { readonly total: number };
+
+type RankedIssue = Required<Pick<IssueListItemV2, "key" | "delivery_rank">>;
+
+interface RankedIssuePage {
+  readonly items: readonly RankedIssue[] | null;
+  readonly read_at: string;
+}
 
 export interface IssuePageRequest {
   readonly limit: number;
@@ -1616,7 +1623,6 @@ const UNKEYED_REQUESTS = {
   PUT: { method: "PUT", writes: true },
   PATCH: { method: "PATCH", writes: true },
   DELETE: { method: "DELETE", writes: true },
-  deliveryRankAcross: { method: "POST", writes: false },
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
@@ -2142,10 +2148,47 @@ export class DispatchClient {
     );
   }
 
-  async deliveryRankAcross(
-    input: DeliveryRankOrderRequest
-  ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
-    return this.#json("deliveryRankAcross", ["api", "v2", "delivery-rank"], input);
+  /**
+   * Ranks the issues by lists that name their keys. Each list fits one page, so Dispatch reads its
+   * ranks from one snapshot. The sort_key of an issue does not depend on the list it is in, so the
+   * rows of several lists merge by it. An empty request sends a blank key, which matches no issue:
+   * a list that names no key holds every issue.
+   */
+  async deliveryRankAcross({
+    issues,
+  }: DeliveryRankOrderRequest): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
+    const named = issues.length === 0 ? [""] : issues;
+    const rows: RankedIssue[] = [];
+    let readAt = "";
+    for (let at = 0; at < named.length; at += MAX_ISSUE_PAGE_LIMIT) {
+      const page = await this.#listPage<RankedIssuePage>(["api", "v2", "issues"], {
+        key: named.slice(at, at + MAX_ISSUE_PAGE_LIMIT),
+        sort: "delivery_rank",
+        limit: MAX_ISSUE_PAGE_LIMIT,
+      });
+      rows.push(...(page.items ?? []));
+      readAt ||= page.read_at;
+    }
+    if (rows.length !== issues.length) {
+      return {
+        unread: {
+          code: "RANK_INPUT_MISSING",
+          reason: "one or more requested issues were not found",
+        },
+        read_at: readAt,
+      };
+    }
+    rows.sort((left, right) => byText(left.delivery_rank.sort_key, right.delivery_rank.sort_key));
+    return {
+      order: rows.map(({ key, delivery_rank }) => {
+        const { sort_key: _place, stack_lending: _lent, ...entry } = delivery_rank;
+        return { issue: key, ...entry };
+      }),
+      stack_lending: rows
+        .flatMap(({ delivery_rank }) => delivery_rank.stack_lending)
+        .sort((left, right) => byText(left.issue, right.issue)),
+      read_at: readAt,
+    };
   }
 
   async deliveryRank(

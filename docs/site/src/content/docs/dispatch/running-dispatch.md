@@ -2731,7 +2731,7 @@ Dispatch keeps each key's answer for 24 hours, so a change tried again after a l
 A `PUT` or `DELETE` to `/api/v2` carries one where its route reads it, and one to `/api/v1` carries none.
 The sign-out (`POST /auth/logout`) carries no key, since it cannot create content twice.
 The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
-The read-only `dispatch delivery-rank` and `dispatch next-issue` commands send unkeyed `POST`s.
+The read-only `dispatch delivery-rank --project` command sends an unkeyed `POST`.
 A page that has not heard back keeps trying and says so.
 A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 

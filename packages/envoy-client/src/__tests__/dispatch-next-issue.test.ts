@@ -1,16 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import {
-  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  IDEMPOTENCY_KEY_HEADER,
-  type OpenAsk,
-} from "@legion/contracts";
+import { DISPATCH_AS_OF_TOKEN_NOT_SERVED, type OpenAsk } from "@legion/contracts";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
-import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
@@ -20,7 +15,6 @@ import { AT, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
-const ROUTE = "/api/v2/delivery-rank";
 const LIST = "/api/v2/issues";
 const PROJECTS = "/api/v2/projects";
 const DOCUMENTS = "/api/v2/projects/CORE/artifacts";
@@ -32,9 +26,7 @@ interface RecordedRequest {
   method: string;
   path: string;
   query: Record<string, string>;
-  body: Record<string, unknown>;
-  contentType: string | null;
-  idempotencyKey: string | null;
+  keys: string[];
 }
 
 let home: string;
@@ -44,8 +36,8 @@ let issues: ListedIssue[];
 let asks: OpenAsk[];
 let projectSeen: boolean;
 let failures: Map<string, { status: number; body: unknown }>;
-let answer: unknown;
-let status: number;
+let order: string[];
+let refusal: { status: number; body: unknown } | undefined;
 let afterListPage: (() => void) | undefined;
 
 type ListedIssue = Pick<IssueListItemV2, "key" | "eligible" | "blocked_by" | "open_asks">;
@@ -80,18 +72,28 @@ function openAsk(key: string): OpenAsk {
   };
 }
 
-function ranked(keys: string[]): unknown {
-  return routeAnswer("POST /api/v2/delivery-rank", {
-    order: keys.map((issue) => ({
-      issue,
-      inherits: false,
-      rank_chain: [],
-      rank_inputs: [],
-      done_boundary: [],
-    })),
+const OWN_RANK = { inherits: false, rank_chain: [], rank_inputs: [], done_boundary: [] };
+
+function rankedPage(keys: readonly string[]): unknown {
+  const items = order
+    .filter((key) => keys.includes(key))
+    .map((key) => ({
+      key,
+      delivery_rank: {
+        sort_key: String(order.indexOf(key)).padStart(5, "0"),
+        ...OWN_RANK,
+        stack_lending: [],
+      },
+    }));
+  return { items, total: items.length, limit: 250, offset: 0, next: null, read_at: AT };
+}
+
+function printed(keys: readonly string[]): unknown {
+  return {
+    order: keys.map((issue) => ({ issue, ...OWN_RANK })),
     stack_lending: [],
     read_at: AT,
-  });
+  };
 }
 
 beforeEach(() => {
@@ -102,26 +104,30 @@ beforeEach(() => {
   asks = [];
   projectSeen = true;
   failures = new Map();
-  answer = ranked(["CORE-1"]);
-  status = 200;
+  order = ["CORE-1"];
+  refusal = undefined;
   afterListPage = undefined;
   server = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
     fetch: async (request: Request) => {
       const target = new URL(request.url);
-      const read = await readStandinBody(request);
-      if (read.refusal !== undefined) return read.refusal;
       requests.push({
         method: request.method,
         path: target.pathname,
         query: Object.fromEntries(target.searchParams),
-        body: read.body,
-        contentType: request.headers.get("content-type"),
-        idempotencyKey: request.headers.get(IDEMPOTENCY_KEY_HEADER),
+        keys: target.searchParams.getAll("key"),
       });
       const failure = failures.get(target.pathname);
       if (failure !== undefined) return Response.json(failure.body, { status: failure.status });
+      if (target.searchParams.get("sort") === "delivery_rank") {
+        return refusal === undefined
+          ? Response.json(rankedPage(target.searchParams.getAll("key")))
+          : Response.json(refusal.body, {
+              status: refusal.status,
+              headers: { "Retry-After": "1" },
+            });
+      }
       if (request.method === "GET" && target.pathname === LIST) {
         const page = pageOf(
           target.searchParams.get("sort") === "created" ? inOrderOfCreation(issues) : issues,
@@ -140,9 +146,6 @@ beforeEach(() => {
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
-      }
-      if (request.method === "POST" && target.pathname === ROUTE) {
-        return Response.json(answer, { status });
       }
       return Response.json({ code: "UNEXPECTED_ROUTE", error: target.pathname }, { status: 400 });
     },
@@ -189,18 +192,16 @@ async function run(
 }
 
 function rankRequests(): RecordedRequest[] {
-  return requests.filter((request) => request.path === ROUTE);
+  return requests.filter(({ query }) => query["sort"] === "delivery_rank");
 }
 
 function expectRankRequest(keys: string[]): void {
   expect(rankRequests()).toEqual([
     {
-      method: "POST",
-      path: ROUTE,
-      query: {},
-      body: { issues: keys },
-      contentType: "application/json",
-      idempotencyKey: null,
+      method: "GET",
+      path: LIST,
+      query: { key: keys.at(-1) as string, sort: "delivery_rank", limit: "250" },
+      keys,
     },
   ]);
 }
@@ -222,8 +223,7 @@ describe("dispatch next-issue through the real CLI", () => {
         owner: { document: { project: "CORE", slug: "runbook", name: "Runbook" } },
       },
     ];
-    const order = ["CORE-5", "CORE-2", "CORE-1"];
-    answer = ranked(order);
+    order = ["CORE-5", "CORE-2", "CORE-1"];
 
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
@@ -231,7 +231,7 @@ describe("dispatch next-issue through the real CLI", () => {
     expectRankRequest(["CORE-1", "CORE-2", "CORE-5"]);
     expect(
       requests
-        .filter((request) => request.method === "GET")
+        .filter(({ query }) => query["sort"] !== "delivery_rank")
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
       { path: LIST, query: { project: "CORE", status: "todo", sort: "created", limit: "200" } },
@@ -239,27 +239,32 @@ describe("dispatch next-issue through the real CLI", () => {
     ]);
   });
 
-  test("--json prints the complete answer, including future fields, without host truncation", async () => {
-    answer = { ...(ranked(["CORE-1"]) as object), future: { text: "x".repeat(30_000) } };
+  test("--json prints the complete answer without host truncation", async () => {
+    order = Array.from({ length: 250 }, (_, at) => `CORE-${at + 1}`);
+    issues = order.map((key) => listed(key));
     const result = await run(["--project", "CORE", "--json"], { host: "claude" });
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(answer);
-    expectRankRequest(["CORE-1"]);
+    expect(result.stdout).toBe(`${JSON.stringify(printed(order), null, 2)}\n`);
+    expectRankRequest(order);
   });
 
   test.each([false, true])(
     "an unread answer exits 1 with its code and reason, json=%j",
     async (json) => {
-      answer = {
-        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
-        read_at: AT,
-        future: { keep: true },
-      };
+      order = [];
       const result = await run(["--project", "CORE", ...(json ? ["--json"] : [])]);
       expect(result.code).toBe(1);
       expect(result.stdout).toContain("RANK_INPUT_MISSING");
-      expect(result.stdout).toContain("A requested issue is missing.");
-      if (json) expect(JSON.parse(result.stdout)).toEqual(answer);
+      expect(result.stdout).toContain("one or more requested issues were not found");
+      if (json) {
+        expect(JSON.parse(result.stdout)).toEqual({
+          unread: {
+            code: "RANK_INPUT_MISSING",
+            reason: "one or more requested issues were not found",
+          },
+          read_at: AT,
+        });
+      }
       expectRankRequest(["CORE-1"]);
     }
   );
@@ -316,18 +321,27 @@ describe("dispatch next-issue through the real CLI", () => {
     }
   );
 
-  test("more than 2000 candidates reach the server in one request and preserve its refusal", async () => {
-    issues = Array.from({ length: 2001 }, (_, index) => listed(`CORE-${index + 1}`));
-    status = 400;
-    answer = {
-      code: "CAP_EXCEEDED",
-      error: "issues has 2001 entries, which exceeds the limit of 2000",
+  test("2001 ready issues are ranked 250 to a list, and the lists merge into one order", async () => {
+    issues = Array.from({ length: 2001 }, (_, at) => listed(`CORE-${at + 1}`));
+    const keys = issues.map(({ key }) => key);
+    order = [...keys.slice(1000), ...keys.slice(0, 1000)].reverse();
+    const result = await run(["--project", "CORE"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(order);
+    expect(rankRequests().map((request) => request.keys)).toEqual(
+      Array.from({ length: 9 }, (_, list) => keys.slice(250 * list, 250 * (list + 1)))
+    );
+  });
+
+  test("a list on which too many issues wait keeps Dispatch's refusal", async () => {
+    refusal = {
+      status: 400,
+      body: { code: "CAP_EXCEEDED", error: "at most 5000 issues wait on such a list" },
     };
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain("CAP_EXCEEDED");
-    expect(result.stdout).toContain("issues has 2001 entries, which exceeds the limit of 2000");
-    expectRankRequest(issues.map((issue) => issue.key));
+    expect(result.stdout).toBe("CAP_EXCEEDED: at most 5000 issues wait on such a list\n");
+    expectRankRequest(["CORE-1"]);
   });
 
   test.each(["/api/v1/asks/open", LIST])("a refusal from %s stops the read", async (path) => {
@@ -346,7 +360,7 @@ describe("dispatch next-issue through the real CLI", () => {
     issues = Array.from({ length: 201 }, (_, at) =>
       listed(`CORE-${at + 1}`, { eligible: at === 200 })
     );
-    answer = ranked(["CORE-201"]);
+    order = ["CORE-201"];
     afterListPage = () => {
       afterListPage = undefined;
       issues = [...issues.slice(200), ...issues.slice(1, 200), ...issues.slice(0, 1)];
@@ -354,12 +368,14 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expectRankRequest(["CORE-201"]);
-    expect(requests.filter(({ path }) => path === LIST)).toHaveLength(2);
+    expect(requests.filter(({ query }) => query["sort"] === "created")).toHaveLength(2);
   });
 
-  test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {
-    status = 503;
-    answer = { code: "DATABASE_BUSY", error: "The database is busy." };
+  test("a rank 503 is waited out as any read and then refused, with no write advice", async () => {
+    refusal = {
+      status: 503,
+      body: { code: "DATABASE_BUSY", error: "The database is busy." },
+    };
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("DATABASE_BUSY");
@@ -367,7 +383,9 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(result.stdout + result.stderr).not.toMatch(
       /unsettled|write|committed|check whether|taken effect/i
     );
-    expectRankRequest(["CORE-1"]);
+    expect(rankRequests().map(({ method, keys }) => ({ method, keys }))).toEqual(
+      Array.from({ length: 3 }, () => ({ method: "GET", keys: ["CORE-1"] }))
+    );
   });
 
   test.each([

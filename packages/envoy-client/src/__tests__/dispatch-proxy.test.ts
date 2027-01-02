@@ -2440,7 +2440,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   applyConversationNodes: ["requirement", "check"],
   createProject: "project",
   related: "related",
-  deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
   deliveryReply: "message",

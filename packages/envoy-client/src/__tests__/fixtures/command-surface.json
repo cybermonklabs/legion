@@ -1213,20 +1213,14 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v2/delivery-rank",
+          "method": "GET",
+          "path": "/api/v2/issues?key=CORE-1&key=OPS-2&limit=250&sort=delivery_rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": {
-            "issues": [
-              "CORE-1",
-              "OPS-2"
-            ]
-          }
+          "body": null
         }
       ],
       "outcome": "result",
@@ -1235,6 +1229,13 @@
         "  \"order\": [",
         "    {",
         "      \"issue\": \"CORE-1\",",
+        "      \"inherits\": false,",
+        "      \"rank_chain\": [],",
+        "      \"rank_inputs\": [],",
+        "      \"done_boundary\": []",
+        "    },",
+        "    {",
+        "      \"issue\": \"OPS-2\",",
         "      \"inherits\": false,",
         "      \"rank_chain\": [],",
         "      \"rank_inputs\": [],",
@@ -2425,19 +2426,14 @@
           "body": null
         },
         {
-          "method": "POST",
-          "path": "/api/v2/delivery-rank",
+          "method": "GET",
+          "path": "/api/v2/issues?key=CORE-1&limit=250&sort=delivery_rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": {
-            "issues": [
-              "CORE-1"
-            ]
-          }
+          "body": null
         }
       ],
       "outcome": "result",
