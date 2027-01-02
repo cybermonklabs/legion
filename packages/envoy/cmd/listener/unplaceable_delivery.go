@@ -238,7 +238,7 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 		return
 	}
 	// The offer reads the registry too.
-	if verdict.action != framePass || cfg.wakeStore().waitsForEntry(unreadWakeProject) && cfg.handoff.agentRegistry().entriesUnread(cfg.clk()) {
+	if verdict.action != framePass || cfg.handoff.agentRegistry().entriesUnread(cfg.clk()) {
 		reportNoRecordWake(cfg, message, item, sessionID, sessionID, legionEntryRead{}, attempt)
 		return
 	}
