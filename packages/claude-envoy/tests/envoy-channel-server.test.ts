@@ -27,6 +27,7 @@ import {
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
@@ -108,6 +109,11 @@ const releases = rowReleases()
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
+const codexToolSockets = temporaryDirectories("channel-codex-tools-", {
+  root: socketRoot("the Codex plugin server's tool socket", (root) =>
+    socketPathRefusal(join(root, "channel-codex-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock")),
+  ),
+})
 reportReleaseFailures(releases)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
@@ -3234,7 +3240,12 @@ async function runChannelServer(
 test("Codex sees the local identity lookup as read-only and a direct message as a write", async () => {
   const home = temporaryHome("codex-tools")
   const { exitCode, responses, stderr } = await runChannelServer(
-    { HOME: home, CODEX_HOME: join(home, "codex"), PLUGIN_DATA: join(home, "data") },
+    {
+      HOME: home,
+      CODEX_HOME: join(home, "codex"),
+      PLUGIN_DATA: join(home, "data"),
+      TMPDIR: codexToolSockets(),
+    },
     [],
     "codex",
   )
