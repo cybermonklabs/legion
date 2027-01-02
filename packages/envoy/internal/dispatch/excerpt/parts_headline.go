@@ -1,4 +1,4 @@
-package pmdoc
+package excerpt
 
 import (
 	"slices"

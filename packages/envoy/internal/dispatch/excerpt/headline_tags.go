@@ -1,10 +1,12 @@
-package pmdoc
+package excerpt
 
 import (
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ts_headline does not write every character of the window it cuts. PostgreSQL's default
@@ -238,7 +240,7 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 	switch char := source[next]; {
 	case char == '/':
 		// TPS_InTagCloseFirst: a closing tag's name starts with an ASCII letter.
-		if next+1 < len(source) && isASCIILetter(source[next+1]) {
+		if next+1 < len(source) && text.IsASCIILetter(source[next+1]) {
 			return headlineTagName(source, next+2)
 		}
 	case char == '!':
@@ -261,7 +263,7 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 		if next+1 < len(source) && source[next+1] == 'x' {
 			return headlineTagBody(source, next+2)
 		}
-	case isASCIILetter(char) || char == ':' || char == '_':
+	case text.IsASCIILetter(char) || char == ':' || char == '_':
 		return headlineTagName(source, next+1)
 	}
 	return -1
@@ -299,7 +301,7 @@ func headlineTagName(source string, offset int) int {
 			return offset + 1
 		case snippetSpace(char):
 			return headlineTagBody(source, offset+1)
-		case isASCIIAlphaNumeric(char) || strings.IndexByte(":_.-", char) >= 0:
+		case text.IsASCIIAlphanumeric(char) || strings.IndexByte(":_.-", char) >= 0:
 			offset++
 		case char >= utf8.RuneSelf:
 			wide, size := utf8.DecodeRuneInString(source[offset:])
@@ -332,7 +334,7 @@ func headlineTagBody(source string, offset int) int {
 			if offset = headlineTagQuoted(source, offset+1, char); offset < 0 {
 				return -1
 			}
-		case isASCIIAlphaNumeric(char) || snippetSpace(char) || strings.IndexByte("=-_#/:.&?%~", char) >= 0:
+		case text.IsASCIIAlphanumeric(char) || snippetSpace(char) || strings.IndexByte("=-_#/:.&?%~", char) >= 0:
 			offset++
 		case char >= utf8.RuneSelf:
 			wide, size := utf8.DecodeRuneInString(source[offset:])

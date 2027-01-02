@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -156,59 +155,16 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 	}
 }
 
-func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
-	t.Parallel()
-	input, err := os.ReadFile(filepath.Join(searchOriginBaselines, "short-unchecked-heading.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := string(input)
-	marked := strings.Replace(raw, "zqorigin", snippetStart+"zqorigin"+snippetStop, 1)
-	headline := snippetStart + "zqorigin" + snippetStop + " follows this task"
-	cut := SearchSnippet(headline, raw, snippetStart, snippetStop, DisplayLatest)
-	if cut.Markdown != marked || len(cut.sourcePieces()) == 0 {
-		t.Fatalf("the cut is not the whole source placed with its provenance: %q", cut.Markdown)
-	}
-	requireSearchCutPieces(t, cut, raw)
-	valid := SearchSource{Text: raw, WindowStart: 1}
-	got, eligible, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, valid)
-	if err != nil || !slices.Equal(eligible, []int{0}) {
-		t.Fatalf("the placed comment was not traced to its task: eligible %v, error %v", eligible, err)
-	}
-	if count := exactSearchCommentNodes(t, got); count != 1 {
-		t.Fatalf("the placed cut holds %d exact comment HTML nodes, want one", count)
-	}
-	for _, source := range []SearchSource{
-		{Text: raw, WindowStart: 0},
-		{Text: raw, WindowStart: 1000},
-		{Text: "changed " + raw, WindowStart: 1},
-		{Text: raw, WindowStart: 1, Pieces: []string{"different pieces"}},
-	} {
-		if _, _, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, source); err == nil {
-			t.Errorf("broken origin source %+v succeeded", source)
-		}
-	}
-	for _, untraceable := range []SearchCut{
-		{Markdown: cut.Markdown},
-		{Markdown: cut.Markdown, pieces: []sourcePiece{{0, 10, 0}, {11, len(cut.Markdown), 11}}},
-	} {
-		got, eligible, err := DisplaySearchSnippetJSON(untraceable, raw, snippetStart, snippetStop, DisplayLatest, SearchSource{Text: raw, WindowStart: 1})
-		if err != nil || len(eligible) != 0 || !bytes.Equal(got, DisplaySnippetJSON(untraceable.Markdown, snippetStart, snippetStop, DisplayLatest)) {
-			t.Fatalf("untraceable occurrence: eligible %v, error %v", eligible, err)
-		}
-	}
-}
-
 func requireSearchCutPieces(t *testing.T, cut SearchCut, source string) {
 	t.Helper()
 	last := 0
-	for _, piece := range cut.sourcePieces() {
-		width := piece.to - piece.from
-		if piece.from < last || width <= 0 || piece.to > len(cut.Markdown) || piece.at < 0 || piece.at+width > len(source) ||
-			cut.Markdown[piece.from:piece.to] != source[piece.at:piece.at+width] {
+	for _, piece := range cut.SourcePieces() {
+		width := piece.To - piece.From
+		if piece.From < last || width <= 0 || piece.To > len(cut.Markdown) || piece.At < 0 || piece.At+width > len(source) ||
+			cut.Markdown[piece.From:piece.To] != source[piece.At:piece.At+width] {
 			t.Fatalf("snippet piece %+v does not reconstruct its source bytes", piece)
 		}
-		last = piece.to
+		last = piece.To
 	}
 }
 

@@ -543,37 +543,6 @@ func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing
 	runLinearRow(t)
 }
 
-func unclosedCommentCutShapes() []countedShape {
-	const pair = "<!--*<!--*"
-	var shapes []countedShape
-	for _, reader := range []struct {
-		name string
-		read func(text string) bool
-	}{
-		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
-		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
-	} {
-		leaf := linearShape(pair, reader.name, "pair")
-		leaf.sizes = [2]int{256, 256 * growthStep}
-		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
-			text := strings.Repeat(pair, size)
-			return size, len(text), func() countedResult {
-				if !reader.read(text) {
-					t.Fatalf("%s of %d pairs of %q read a tag or took a byte out", reader.name, size, pair)
-				}
-				return countedResult{text: strings.Clone("no tag, every byte kept")}
-			}
-		}
-		shapes = append(shapes, leaf)
-	}
-	return withLinearReadings(shapes, unclosedCommentCutReadings)
-}
-
-var unclosedCommentCutReadings = map[string]linearReading{
-	"<!--*<!--*/balanceCutMarkdown": {256, countedReading{past: 171, most: 171.3984375, scanMost: 9.998046875, pastMost: 684, bytesPastMost: 4339.714285714285, targetC: 5, bytesTargetC: 5}},
-	"<!--*<!--*/headlineTags":       {256, countedReading{past: 32, most: 32.1171875, scanMost: 9.998046875, pastMost: 128, bytesPastMost: 1, targetC: 5, bytesTargetC: 5}},
-}
-
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
 // source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
 // lines whose cut draws code, and a cut of many code spans the balancer takes leftovers from

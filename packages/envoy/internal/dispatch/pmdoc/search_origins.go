@@ -56,32 +56,32 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
-		span := htmlSourceSpan{textRange: textRange{-1, -1}}
+		span := htmlSourceSpan{textRange: textRange{Start: -1, Stop: -1}}
 		switch html := node.(type) {
 		case *ast.RawHTML:
 			if insideImage(html) || segmentsText(html.Segments, source) != TaskFormComment {
 				return ast.WalkContinue, nil
 			}
-			span.start = html.Segments.At(0).Start
-			span.stop = html.Segments.At(html.Segments.Len() - 1).Stop
+			span.Start = html.Segments.At(0).Start
+			span.Stop = html.Segments.At(html.Segments.Len() - 1).Stop
 			span.form = read.candidates[html]
 		case *displayHTML:
 			if html.value != TaskFormComment {
 				return ast.WalkSkipChildren, nil
 			}
-			span.start = html.Pos()
-			for span.start >= 0 && span.start < len(source) && (source[span.start] == ' ' || source[span.start] == '\t') {
-				span.start++
+			span.Start = html.Pos()
+			for span.Start >= 0 && span.Start < len(source) && (source[span.Start] == ' ' || source[span.Start] == '\t') {
+				span.Start++
 			}
-			span.stop = span.start + len(TaskFormComment)
+			span.Stop = span.Start + len(TaskFormComment)
 		default:
 			return ast.WalkContinue, nil
 		}
-		if span.start < 0 || span.stop > len(source) || span.stop-span.start != len(TaskFormComment) || string(source[span.start:span.stop]) != TaskFormComment {
-			span.start, span.stop, span.form = -1, -1, false
+		if span.Start < 0 || span.Stop > len(source) || span.Stop-span.Start != len(TaskFormComment) || string(source[span.Start:span.Stop]) != TaskFormComment {
+			span.Start, span.Stop, span.form = -1, -1, false
 		} else {
-			span.start += read.body + offset
-			span.stop += read.body + offset
+			span.Start += read.body + offset
+			span.Stop += read.body + offset
 		}
 		read.comments = append(read.comments, span)
 		return ast.WalkSkipChildren, nil
@@ -132,7 +132,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	var eligible []int
 	ordinal := 0
 	back, mark := offsetsBack(cut.Markdown)
-	pieces := cut.sourcePieces()
+	pieces := cut.SourcePieces()
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "html" || attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() != TaskFormComment {
 			return true
@@ -140,15 +140,15 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 		current := ordinal
 		ordinal++
 		span, ok := placed[node]
-		if !ok || span.start < 0 || err != nil {
+		if !ok || span.Start < 0 || err != nil {
 			return true
 		}
 		if back != nil {
-			span.start, span.stop = back[span.start], back[span.stop]
+			span.Start, span.Stop = back[span.Start], back[span.Stop]
 		} else {
-			span.start, span.stop = span.start+mark, span.stop+mark
+			span.Start, span.Stop = span.Start+mark, span.Stop+mark
 		}
-		at, ok := contiguousSource(pieces, span.start, span.stop)
+		at, ok := contiguousSource(pieces, span.Start, span.Stop)
 		if !ok {
 			return true
 		}
@@ -181,15 +181,15 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 
 func contiguousSource(pieces []sourcePiece, from, to int) (int, bool) {
 	index, _ := slices.BinarySearchFunc(pieces, from, func(piece sourcePiece, offset int) int {
-		if piece.to <= offset {
+		if piece.To <= offset {
 			return -1
 		}
 		return 1
 	})
 	if index < len(pieces) {
 		piece := pieces[index]
-		if piece.from <= from && to <= piece.to {
-			return piece.at + from - piece.from, true
+		if piece.From <= from && to <= piece.To {
+			return piece.At + from - piece.From, true
 		}
 	}
 	return 0, false
@@ -289,13 +289,13 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 			}
 			back, mark := offsetsBack(text)
 			for _, span := range placed {
-				if span.form && span.start >= 0 {
+				if span.form && span.Start >= 0 {
 					if piece.forms == nil {
 						piece.forms = make(map[int]bool)
 					}
-					position := span.start + mark
+					position := span.Start + mark
 					if back != nil {
-						position = back[span.start]
+						position = back[span.Start]
 					}
 					piece.forms[position] = true
 				}

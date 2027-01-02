@@ -149,10 +149,10 @@ func (r *htmlReader) constructEnd(at, to int) int {
 		return -1
 	}
 	switch next := body[at+1]; {
-	case isASCIILetter(next):
+	case IsASCIILetter(next):
 		return r.openTagEnd(at+2, to)
 	case next == '/':
-		if isASCIILetter(body[at+2]) {
+		if IsASCIILetter(body[at+2]) {
 			return r.closingTagEnd(at+3, to)
 		}
 	case next == '?':
@@ -163,7 +163,7 @@ func (r *htmlReader) constructEnd(at, to int) int {
 			return r.closerEnd(commentCloser, at+2, to)
 		case strings.HasPrefix(rest, "[CDATA["):
 			return r.closerEnd(cdataCloser, at+len("<![CDATA["), to)
-		case isASCIILetter(rest[0]):
+		case IsASCIILetter(rest[0]):
 			return r.closerEnd(declarationCloser, at+3, to)
 		}
 	}
@@ -172,7 +172,7 @@ func (r *htmlReader) constructEnd(at, to int) int {
 
 func (r *htmlReader) openTagEnd(at, to int) int {
 	body := r.body
-	for at < to && (isASCIIAlphanumeric(body[at]) || body[at] == '-') {
+	for at < to && (IsASCIIAlphanumeric(body[at]) || body[at] == '-') {
 		at++
 	}
 	for {
@@ -188,11 +188,11 @@ func (r *htmlReader) openTagEnd(at, to int) int {
 				return space + 2
 			}
 			return -1
-		case space == at || !isASCIILetter(char) && char != '_' && char != ':':
+		case space == at || !IsASCIILetter(char) && char != '_' && char != ':':
 			return -1
 		}
 		at = space + 1
-		for at < to && (isASCIIAlphanumeric(body[at]) || strings.IndexByte("_.:-", body[at]) >= 0) {
+		for at < to && (IsASCIIAlphanumeric(body[at]) || strings.IndexByte("_.:-", body[at]) >= 0) {
 			at++
 		}
 		equals := r.tagSpaceEnd(at, to)
@@ -224,7 +224,7 @@ func (r *htmlReader) openTagEnd(at, to int) int {
 
 func (r *htmlReader) closingTagEnd(at, to int) int {
 	body := r.body
-	for at < to && (isASCIIAlphanumeric(body[at]) || body[at] == '-') {
+	for at < to && (IsASCIIAlphanumeric(body[at]) || body[at] == '-') {
 		at++
 	}
 	at = r.tagSpaceEnd(at, to)
@@ -313,11 +313,11 @@ func autolinkEnd(body string, at, to int) int {
 
 func isURIAutolink(address string) bool {
 	colon := strings.IndexByte(address, ':')
-	if colon < 2 || colon > 32 || !isASCIILetter(address[0]) {
+	if colon < 2 || colon > 32 || !IsASCIILetter(address[0]) {
 		return false
 	}
 	for index := 1; index < colon; index++ {
-		if char := address[index]; !isASCIIAlphanumeric(char) && char != '+' && char != '.' && char != '-' {
+		if char := address[index]; !IsASCIIAlphanumeric(char) && char != '+' && char != '.' && char != '-' {
 			return false
 		}
 	}
@@ -330,13 +330,13 @@ func isEmailAutolink(address string) bool {
 		return false
 	}
 	for index := range at {
-		if char := address[index]; !isASCIIAlphanumeric(char) && strings.IndexByte(".!#$%&'*+/=?^_`{|}~-", char) < 0 {
+		if char := address[index]; !IsASCIIAlphanumeric(char) && strings.IndexByte(".!#$%&'*+/=?^_`{|}~-", char) < 0 {
 			return false
 		}
 	}
 	for label := at + 1; ; {
 		end := label
-		for end < len(address) && (isASCIIAlphanumeric(address[end]) || address[end] == '-') {
+		for end < len(address) && (IsASCIIAlphanumeric(address[end]) || address[end] == '-') {
 			end++
 		}
 		if end == label || end-label > 63 || address[label] == '-' || address[end-1] == '-' {

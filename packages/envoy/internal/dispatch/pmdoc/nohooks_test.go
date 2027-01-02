@@ -20,3 +20,7 @@ func displayWorkSoFar() (nodes int) { return 0 }
 func countedOwnWork() (parsed, rendered, updated, scanned uint64) {
 	panic("pmdoc counts its work only in a build with -tags testhooks")
 }
+
+func unclosedCommentCutShapes() []countedShape {
+	panic("excerpt gives the tests its parts only in a build with -tags testhooks")
+}

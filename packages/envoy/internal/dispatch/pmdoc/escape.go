@@ -750,11 +750,3 @@ func isAlt(nodes []*Node, alt string) bool {
 	got := attrsOf[ImageAttrs](nodes[0].Attrs.Core).Alt.Value()
 	return got == alt
 }
-
-func escapedByBackslashes[T string | []byte](value T, index int) bool {
-	run := 0
-	for run < index && value[index-1-run] == '\\' {
-		run++
-	}
-	return run%2 == 1
-}

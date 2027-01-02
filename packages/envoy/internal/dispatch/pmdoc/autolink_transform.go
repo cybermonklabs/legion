@@ -6,6 +6,8 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+
+	"github.com/sjawhar/envoy/internal/dispatch/excerpt"
 )
 
 const decodedLabelAttr = "pmdocDecodedLabel"
@@ -316,7 +318,7 @@ func transformPrevious(value string, at int, email bool) bool {
 }
 
 func transformBoundary(char rune) bool {
-	return literalEnd(char) || literalPunctuation(char)
+	return excerpt.LiteralEnd(char) || literalPunctuation(char)
 }
 
 func findEmails(found []foundLink, value string, from, to int) []foundLink {
