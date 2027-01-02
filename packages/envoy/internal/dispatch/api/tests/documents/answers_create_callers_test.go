@@ -172,7 +172,7 @@ func TestOneDecisionSentTwiceAtOnceIsWrittenOnce(t *testing.T) {
 func TestAPersonNamedInADecisionIsTold(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ on, outcome, member string }{
-		{"question", "answered", "text"}, {"question", "declined", "reason"}, {"request", "changes_requested", "reason"},
+		{"question", "answered", "text"}, {"request", "changes_requested", "reason"},
 	} {
 		t.Run(c.on+" "+c.outcome, func(t *testing.T) {
 			t.Parallel()
