@@ -515,12 +515,15 @@ A process that has read a record from either bucket knows that they are, and ope
 
 When both buckets are gone, or a key in both of them, no program writes the record again by itself:
 
-1. Find out which side served each group last.
+1. Start no listener again and roll none out until the last step is done.
+   A listener that starts while both buckets are gone finds a hub without a role service, and serves every role itself.
+
+2. Find out which side served each group last.
    With the wrong side, the roles get two holders.
 
-2. Make the buckets that are missing.
+3. Make the buckets that are missing.
 
-3. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
+4. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
    The time of an earlier restore is lost with the records, so `--store-lost` gives them the present one: each holder then hears of a gap that it may have missed.
    Take the list of the small group from the output of the last `change-group --group small`, since no running program names it.
    Make sure of it before you run the command: a wrong list can be put right only from the time that the command names, and only while both groups are on one side.

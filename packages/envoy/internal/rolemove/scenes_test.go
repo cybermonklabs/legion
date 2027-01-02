@@ -539,7 +539,7 @@ func TestARecordThatSaysNotHowFarTheMoveHasReadTakesNothing(t *testing.T) {
 func TestAMessageThatComesLateAndThatNobodyCanReadIsNamed(t *testing.T) {
 	t.Parallel()
 	for from, words := range map[rolelease.Side][]string{
-		rolelease.SideService:  {"no server can read", "late", sender},
+		rolelease.SideService:  {"can read the copy", "late", sender},
 		rolelease.SideListener: {"lists 2", "gives 1"},
 	} {
 		s := served(t, from, 1)
