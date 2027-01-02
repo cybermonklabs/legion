@@ -141,25 +141,26 @@ var legionCommands = [][]string{
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
 	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
-	{"project", "reschedule-check"},
+	{"actor"}, {"actor", "delete"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
+	{"ci-history"},
 	{"reopened-report"},
 	{"tree-waits"},
 	{"working-copy"},
 }
 
 var legionHidden = [][]string{
-	{"worker-shim"}, {"worker-shim", "host"},
+	{"worker-shim"}, {"pane-host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
-	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "text"},
 }
 
 // If this test fails because it is brittle, delete it.

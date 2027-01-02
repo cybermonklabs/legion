@@ -1,24 +1,42 @@
+//go:build testhooks
+
 package cistore
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func evidenceHead(h head) contracts.CIHead {
-	return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+func TestHeadEvidenceDoesNotCountRefusedSuiteAsChanged(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, standingFake())))
+	h := statusHead
+	suite := h.suite("100", "completed", strings.Repeat("x", maxRecordBytes), "2026-12-01T00:05:00Z")
+	changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), []contracts.CIObservation{suite}, nil)
+	if err != nil {
+		t.Fatalf("recording an oversized suite returned %v, want an overflow marker", err)
+	}
+	st := getRecord(t, s, h.key()).state
+	if !st.Overflowed || len(st.Suites) != 0 {
+		t.Fatalf("stored overflowed %t with %d suites, want only the overflow marker", st.Overflowed, len(st.Suites))
+	}
+	if changed {
+		t.Fatal("recording only an overflow marker reported that suite evidence changed")
+	}
 }
 
-func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
+func TestHeadEvidenceBatchRefusedStatusLeavesSuiteAndExistingStatuses(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "new record"
@@ -31,42 +49,37 @@ func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
 			s := openStore(t, conn)
 			writer := dispatchWriter(t, conn)
 			h := statusHead
+			var before State
 			if held {
 				putRecord(t, s, h, func(st *State) {
 					st.Checks = nil
 					st.Suites = nil
 					st.Statuses = map[string]Status{"ci/held": {Context: "ci/held", State: "success"}}
 				})
-			}
-			var before []byte
-			var revision uint64
-			if held {
-				entry, err := s.watcher.KV().GetFromLeader(t.Context(), h.key())
-				if err != nil {
-					t.Fatal(err)
-				}
-				before, revision = bytes.Clone(entry.Value()), entry.Revision()
+				before = getState(t, s, h.owner, h.repo, h.number, h.sha)
 			}
 			tooBig := h.status("ci/large", "failure", "2026-12-01T00:05:00Z")
 			tooBig.Description = strings.Repeat("x", maxRecordBytes)
 			changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h),
 				[]contracts.CIObservation{h.suite("100", "completed", "success", "2026-12-01T00:05:00Z")},
 				[]contracts.StatusObservation{tooBig})
-			if changed || !errors.Is(err, bus.ErrTooLarge) {
-				t.Fatalf("oversized group = changed %v, %v; want no change and size refusal", changed, err)
+			if !changed || err != nil {
+				t.Fatalf("oversized status group = changed %v, %v; want the fitting suite stored", changed, err)
 			}
-			entry, err := s.watcher.KV().GetFromLeader(t.Context(), h.key())
-			if !held {
-				if !errors.Is(err, nats.ErrKeyNotFound) {
-					t.Fatalf("refused group created a record: %v", err)
+			st := getRecord(t, s, h.key()).state
+			if st.Overflowed || len(st.Suites) != 1 || st.Suites["100"].Conclusion != "success" {
+				t.Fatalf("stored overflow=%t, suites %v; want a record with just the fitting suite", st.Overflowed, st.Suites)
+			}
+			wantStatuses := 0
+			if held {
+				wantStatuses = 1
+				if st.Statuses["ci/held"].State != "success" {
+					t.Fatal("the oversized status displaced the held status")
 				}
-				return
+				requireNewGeneration(t, before, st)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if entry.Revision() != revision || !bytes.Equal(before, entry.Value()) {
-				t.Fatal("size refusal rewrote the record, dropped statuses or marked it overflowed")
+			if len(st.Statuses) != wantStatuses {
+				t.Fatalf("stored %d statuses; want %d", len(st.Statuses), wantStatuses)
 			}
 		})
 	}
@@ -115,7 +128,7 @@ func TestHeadEvidenceBatchRetryDoesNotKeepEarlierChangedResult(t *testing.T) {
 	})
 	attempts := 0
 	var webhookRevision uint64
-	writer.store.casHook = func(string) {
+	writer.store.testHooks.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			if _, err := s.RecordSuite(t.Context(), h.suite("100", "in_progress", "", "2026-12-01T00:06:00Z")); err != nil {
@@ -174,7 +187,7 @@ func TestHeadEvidenceBatchEmptyGroupDoesNotReadStorage(t *testing.T) {
 	}
 }
 
-func TestHeadEvidenceBatchCombinedSizeRefusalKeepsExistingStatuses(t *testing.T) {
+func TestHeadEvidenceBatchCombinedSizeKeepsExistingAndFirstStatus(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -204,11 +217,165 @@ func TestHeadEvidenceBatchCombinedSizeRefusalKeepsExistingStatuses(t *testing.T)
 			t.Fatalf("fixture's individual status does not fit: %d bytes, %v", len(data), err)
 		}
 	}
-	if changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), nil, statuses); changed || !errors.Is(err, bus.ErrTooLarge) {
-		t.Fatalf("combined statuses = changed %v, %v; want size refusal without a write", changed, err)
+	if changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), nil, statuses); !changed || err != nil {
+		t.Fatalf("combined statuses = changed %v, %v; want the first status stored", changed, err)
 	}
 	after := getRecord(t, s, h.key())
-	if after.revision != before.revision || after.state.Overflowed || len(after.state.Statuses) != 1 || after.state.Statuses["ci/held"] != before.state.Statuses["ci/held"] {
-		t.Fatal("combined refusal changed the held status or overflow mark")
+	if after.state.Overflowed || len(after.state.Statuses) != 2 || after.state.Statuses["ci/one"].State != "success" ||
+		after.state.Statuses["ci/held"] != before.state.Statuses["ci/held"] {
+		t.Fatalf("combined statuses left overflow=%t and %d statuses; want the held and first statuses", after.state.Overflowed, len(after.state.Statuses))
+	}
+}
+
+func TestHeadEvidenceBatchWritesFittingPrefixBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		overflowed bool
+	}{
+		{name: "resume without a suite refusal"},
+		{name: "finish with a suite refusal", overflowed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			listener := openStore(t, conn)
+			writer := dispatchWriter(t, conn)
+			s := writer.store
+			fake := clocktest.New(time.Now())
+			s.clock = stampsOn(t, fake)
+			h := statusHead
+			putRecord(t, listener, h, func(st *State) {
+				st.Suites = nil
+				st.Statuses = nil
+			})
+
+			tooLarge := strings.Repeat("x", maxRecordBytes)
+			first := &pendingMutation{status: "ci/oversized", mutate: func(st *State) bool {
+				observation := h.status("ci/oversized", "failure", "")
+				observation.Description = tooLarge
+				return s.applyStatus(st, observation)
+			}}
+			if test.overflowed {
+				first = &pendingMutation{suite: "100", mutate: func(st *State) bool {
+					changed, _ := s.applySuite(st, h.suite("100", "completed", tooLarge, ""))
+					return changed
+				}}
+			}
+			prefixCalls := 0
+			b := batch{fitHeadEvidence: true, changed: make([]bool, 3), pending: []*pendingMutation{
+				first,
+				{status: "ci/prefix", mutate: func(st *State) bool {
+					changed := s.applyStatus(st, h.status("ci/prefix", "success", ""))
+					prefixCalls++
+					if prefixCalls == 2 {
+						fake.Advance(RecordWait/2 + time.Nanosecond)
+					}
+					return changed
+				}},
+				{status: "ci/remainder", mutate: func(st *State) bool {
+					return s.applyStatus(st, h.status("ci/remainder", "success", ""))
+				}},
+			}}
+			ctx, cancel := context.WithDeadline(t.Context(), fake.Now().Add(RecordWait))
+			defer cancel()
+			err := s.write(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true}, &b)
+			if test.overflowed && err != nil || !test.overflowed && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("write returned %v, want completion only when the head overflowed", err)
+			}
+			st := getRecord(t, listener, h.key()).state
+			if st.Overflowed != test.overflowed || len(st.Suites) != 0 || len(st.Statuses) != 1 ||
+				st.Statuses["ci/prefix"].State != "success" {
+				t.Errorf("stored overflow=%t, %d suites and statuses %v, want the fitting prefix only and overflow=%t",
+					st.Overflowed, len(st.Suites), st.Statuses, test.overflowed)
+			}
+		})
+	}
+
+	t.Run("keep fitting status after a slow read", func(t *testing.T) {
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		listener := openStore(t, conn)
+		h := statusHead
+		putRecord(t, listener, h, func(st *State) {
+			st.Suites = nil
+			st.Statuses = nil
+		})
+		fake := clocktest.New(time.Now())
+		wrap := WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			legacy := &interleavingKV{KeyValue: kv.Legacy(), afterGet: func(key string) {
+				if key == h.key() {
+					fake.Advance(recordBudget + time.Nanosecond)
+				}
+			}}
+			return bus.NewKeyValue(legacy, kv.WatchHandle(), kv.Streams())
+		})
+		writer := dispatchWriter(t, conn, WithWriterClock(fake), wrap)
+		suites := []contracts.CIObservation{h.suite("100", "completed", strings.Repeat("x", maxRecordBytes), "")}
+		statuses := []contracts.StatusObservation{h.status("ci/fits", "success", "")}
+
+		ctx, cancel := context.WithDeadline(t.Context(), fake.Now().Add(RecordWait))
+		defer cancel()
+		changed, err := writer.RecordHeadEvidence(ctx, evidenceHead(h), suites, statuses)
+		if !changed || err != nil {
+			t.Errorf("record after slow read = changed %t, %v, want the fitting status stored", changed, err)
+		}
+		st := getRecord(t, listener, h.key()).state
+		if !st.Overflowed || len(st.Suites) != 0 || len(st.Statuses) != 1 || st.Statuses["ci/fits"].State != "success" {
+			t.Errorf("stored overflow=%t, %d suites and %d statuses, want the overflow marker and fitting status",
+				st.Overflowed, len(st.Suites), len(st.Statuses))
+		}
+	})
+}
+
+func TestWhatFitsBesideAStatusTooLargeIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	const at, later = "2026-11-19T15:36:00Z", "2026-11-19T15:45:00Z"
+	h := statusHead
+	tooLarge := h.status("ci/large", "success", later)
+	tooLarge.Description = strings.Repeat("x", maxRecordBytes)
+	for _, tc := range []struct {
+		name     string
+		count    int
+		before   int
+		suites   []contracts.CIObservation
+		statuses []contracts.StatusObservation
+	}{
+		{name: "a new result of a settled head", count: 1, before: 1, statuses: []contracts.StatusObservation{tooLarge, h.status("ci/build", "failure", later)}},
+		{name: "the run count that a head waits for", suites: []contracts.CIObservation{completedSuite(h, "501", 1, at)}, statuses: []contracts.StatusObservation{tooLarge}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMissedRig(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			read := func() {
+				t.Helper()
+				if _, err := (&Writer{store: r.store}).RecordHeadEvidence(ctx, evidenceHead(h), tc.suites, tc.statuses); err != nil {
+					t.Fatal(err)
+				}
+				awaitRowAtStored(t, r.store, h)
+				runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			}
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", tc.count, at))
+			if got := r.settle(h); got != tc.before {
+				t.Fatalf("the head published %d settlements before the read, want %d", got, tc.before)
+			}
+			read()
+			if got := r.pub.count(); got != tc.before {
+				t.Fatalf("the head published %d settlements before the quiet time after the read ended, want %d", got, tc.before)
+			}
+			for range 2 {
+				if got := r.settle(h); got != tc.before+1 {
+					t.Fatalf("after the read the head published %d settlements in all, want %d", got, tc.before+1)
+				}
+				read()
+			}
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if _, held := st.Statuses["ci/large"]; held || st.Overflowed || len(r.settled().Statuses) != len(tc.statuses)-1 || st.Suites["501"].LatestRuns != 1 {
+				t.Fatalf("the record holds suites %+v, %d statuses and overflow=%t, want what fits without the status past the bound", st.Suites, len(st.Statuses), st.Overflowed)
+			}
+		})
 	}
 }

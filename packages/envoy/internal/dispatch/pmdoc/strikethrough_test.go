@@ -67,7 +67,7 @@ func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
 	}{
 		{"Parse", Parse},
 		{"ParseRendering", ParseRendering},
-		{"ParseFragment", func(markdown string) (*Node, error) { return ParseFragment(markdown, false, NewWriteBudget()) }},
+		{"ParseFragment", func(markdown string) (*Node, error) { return ParseFragment(markdown, NewWriteBudget()) }},
 	}
 	for _, test := range tests {
 		t.Run(test.markdown, func(t *testing.T) {

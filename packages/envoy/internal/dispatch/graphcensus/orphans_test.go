@@ -13,10 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -82,11 +84,11 @@ func seedDocument(t *testing.T, database *store.Store, issue string, number int,
 		var placed []graphstore.Node
 		var placements []graphstore.Tuple
 		for _, lens := range lenses {
-			placed = append(placed, graphstore.Node{Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+			placed = append(placed, graphstore.Node{Type: graphstore.TypeLens, ID: lens,
 				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
 				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
 			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
-				Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: ref,
+				Kind: graphstore.LinkPartOf, ToKind: graphstore.KindArtifact, ToID: ref,
 				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
 		}
 		if len(placed) == 0 {
@@ -107,14 +109,14 @@ func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string 
 	finding := graphstore.FindingID(lens, "first")
 	var nodes []graphstore.Node
 	tuples := []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens,
-		Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
+		Kind: graphstore.LinkHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
 		At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}
 	for _, beneath := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindRisk, risk}} {
-		nodes = append(nodes, graphstore.Node{Kind: beneath.kind, ID: beneath.id, Supertag: beneath.kind,
+		nodes = append(nodes, graphstore.Node{Type: graphseedtest.Type(beneath.kind, beneath.kind), ID: beneath.id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
 		tuples = append(tuples, graphstore.Tuple{FromKind: beneath.kind, FromID: beneath.id,
-			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindLens, ToID: lens,
+			Kind: graphstore.LinkPartOf, ToKind: graphstore.KindLens, ToID: lens,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -220,7 +222,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
+		FromKind: graphstore.KindArtifact, FromID: ref, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
 		At: time.Now().UTC(), Who: SweepActor, SourceEvent: removal, Asserted: true,
 	}}); err != nil {
@@ -353,6 +355,7 @@ func TestTheStaleLensSweepTakesNoOwnerLockOfAKeyNoIssueHas(t *testing.T) {
 
 func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, backfillBatch+1)
 	first, err := WriteOwedObjectNodes(ctx, database, 1)
@@ -368,6 +371,7 @@ func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 
 func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -546,26 +550,28 @@ func (*beginCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEnd
 
 func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
-	const message = "33333333-3333-4333-8333-0000000000aa"
+	const post = "33333333-3333-4333-8333-0000000000aa"
 	for _, statement := range []string{
-		`insert into messages (id, issue_key, author, body) values ('` + message + `', 'ORPH-1', '{"kind":"user","id":"alice"}', 'A message.')`,
+		`select set_config('dispatch.mirroring', 'on', true);
+		 insert into comments (id, issue_key, author, body, moved) values ('` + post + `', 'ORPH-1', '{"kind":"user","id":"alice"}', 'A message.', true)`,
 		`create function refuse_ask_nodes() returns trigger language plpgsql as $$
 		 begin raise exception 'the test refuses ask nodes'; end $$`,
 		`create trigger refuse_ask_nodes before insert on graph_nodes for each row
 		 when (new.kind = 'ask') execute function refuse_ask_nodes()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the message and refuse ask nodes: %v\n%s", err, statement)
+			t.Fatalf("seed the carried post and refuse ask nodes: %v\n%s", err, statement)
 		}
 	}
 	pass, err := WriteOwedObjectNodes(ctx, database, 0)
 	if err == nil {
 		t.Fatalf("the pass with ask nodes refused answered %+v and no error, want the asks' failure", pass)
 	}
-	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindMessage, message); readErr != nil || !held {
-		t.Errorf("after the pass the message holds a node %t (%v), want it written beside the failing asks: %v", held, readErr, err)
+	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, post); readErr != nil || !held {
+		t.Errorf("after the pass the carried post holds a node %t (%v), want it written beside the failing asks: %v", held, readErr, err)
 	}
 }
 

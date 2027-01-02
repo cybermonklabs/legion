@@ -1,14 +1,15 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -90,13 +91,23 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 
 const strayMargin = cursorOverlap + time.Minute
 
+func (s *Sweeper) scanIndex(filters []string) (keys []string, read int, err error) {
+	scan, err := overReconnects(s.state, connectionLost, func() (kvwatch.KeyScan, error) {
+		keys = nil
+		return kvwatch.ScanFilteredKeys(s.state.KeyValue, filters, "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+			keys = append(keys, entry.Key)
+			return nil
+		}, kvwatch.ScanMetaOnly())
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return keys, scan.Puts, nil
+}
+
 func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
-	var keys []string
 	prefix := s.pendingPrefix()
-	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(prefix, floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
-		keys = append(keys, entry.Key)
-		return nil
-	}, kvwatch.ScanMetaOnly())
+	keys, read, err := s.scanIndex(pendingFilters(prefix, floor, now))
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}
@@ -110,7 +121,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		}
 		current, revision, err := s.readRecord(guid)
 		if err != nil {
-			return nil, scan.Puts, err
+			return nil, read, err
 		}
 		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
 			if !dryRun && at.Before(repairable) {
@@ -124,7 +135,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	return open, scan.Puts, nil
+	return open, read, nil
 }
 
 const indexKey = "index"
@@ -133,7 +144,25 @@ type indexMarker struct {
 	At time.Time `json:"at"`
 }
 
-func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, error) {
+func (s *Sweeper) readableEntries(open []openRecord, floor time.Time) (map[string]bool, error) {
+	if !slices.ContainsFunc(open, func(stored openRecord) bool { return stored.record.Pending != "" }) {
+		return nil, nil
+	}
+	prefix := s.pendingPrefix()
+	keys, _, err := s.scanIndex([]string{prefix + ">"})
+	if err != nil {
+		return nil, fmt.Errorf("list the redelivery index entries: %w", err)
+	}
+	readable := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if at, _, ok := parsePendingKey(prefix, key); ok && !at.Before(minute(floor)) {
+			readable[key] = true
+		}
+	}
+	return readable, nil
+}
+
+func (s *Sweeper) backfillIndex(floor, now time.Time, dryRun, olderBuild bool) (bool, error) {
 	if dryRun {
 		return true, nil
 	}
@@ -150,11 +179,20 @@ func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, e
 	if err != nil {
 		return false, err
 	}
+	readable, err := s.readableEntries(open, floor)
+	if err != nil {
+		return false, err
+	}
+	s.unprocessable, s.unprocessableAt = 0, now
 	indexed := true
 	for _, stored := range open {
-		if stored.record.Pending != "" {
+		if unprocessable(stored.record.Delivery) {
+			s.unprocessable++
+		}
+		if readable[stored.record.Pending] {
 			continue
 		}
+		stored.record.Pending = ""
 		if stored.record.InFlight && now.Before(stored.record.claimEndsAt()) {
 			if err := s.indexClaimEnd(stored.guid, stored.record, now); err != nil {
 				s.Logger.Warn("webhook redelivery claim not back-filled into the index; the next sweep reads every record again",
@@ -185,6 +223,7 @@ func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, e
 
 func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
 	entry, err := s.state.Get(s.key(indexKey))
+	eventline.APIError("Sweeper.indexFresh", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}

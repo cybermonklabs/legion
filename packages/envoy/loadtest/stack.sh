@@ -3,8 +3,10 @@
 # btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
 # the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
-#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
-#                           and loadgen into $LOADTEST_ROOT/bin, build nats-server (the version
+#   stack.sh -h | --help    print this help; it reads and writes nothing of LOADTEST_ROOT.
+#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets,
+#                           loadgen and dispatch-seed-harness (cmd/dispatch-seed, which seed
+#                           --asks-census runs) into $LOADTEST_ROOT/bin, build nats-server (the version
 #                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
 #                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
@@ -14,14 +16,23 @@
 #                           the checkout).
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
-#                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed|issue-lists]
+#                           namespace can see it. Postgres starts with pg_textsearch preloaded, its
+#                           segment compression off, max_locks_per_transaction = 64, and
+#                           log_parameter_max_length = 0 in postgresql.conf, so that a logged
+#                           statement carries no parameter values; one already running with another
+#                           setting is refused.
+#   stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed|issue-lists|issue-list-scale]
 #                 [--asks-census FILE]
 #                           seed through Dispatch, then its production-shaped references (historically
 #                           37 to 50 min on 2 vCPU with PG16), optionally the poll fixtures (--polls), drain the
-#                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
-#                           keep the result as the template database dispatch_seed. --force drops an
-#                           existing seed first.
+#                           outbox, vacuum, install the commit-time trigger, write seed.meta.json (its
+#                           corpus field holds --corpus's value, null without one) and keep the result
+#                           as the template database dispatch_seed. --force drops an existing seed first.
+#                           The issue list's two corpora are written with max_locks_per_transaction =
+#                           256, since a trigger holds one advisory lock for each issue until the
+#                           transaction ends and each corpus is one transaction. Their seed_seconds is
+#                           taken at 256. Postgres starts again at the default, 64, before
+#                           dispatch_seed exists, so no step is timed at 256. Every other seed runs at 64.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #                           --polls runs loadgen seed-polls after seed-refs and links the recorded
@@ -29,10 +40,27 @@
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
 #                           once that build has migrated it, and runs loadgen seed-lists after
-#                           seed-refs; --corpus issue-lists first writes the issue list's corpus
+#                           seed-refs, then starts Dispatch once more (LOADTEST_CORPUS_BOOT_SECONDS
+#                           bounds the wait, and LOADTEST_CORPUS_DUMP_OUT and _IN keep the filled
+#                           database and use it again, below);
+#                           --corpus issue-lists first writes the issue list's corpus
 #                           (loadgen seed-issue-lists) on the database that build migrated,
-#                           and runs loadgen seed-tokens after seed-refs (common.sh seed_writes); a
-#                           seed of another corpus is refused unless --force.
+#                           and runs loadgen seed-tokens after seed-refs;
+#                           --corpus issue-list-scale writes the issue list's corpus alone, at
+#                           LOADTEST_ISSUE_LIST_ISSUES issues, for the continuation cost run
+#                           (job/continuation-run.sh): on the database that build migrated (its migrate
+#                           step, or an older build's own boot), loadgen seed-issue-lists --issues,
+#                           seed-tokens and seed-finish, with no seed and no seed-refs (common.sh
+#                           seed_writes), so person-0 reads exactly that many issues in GET
+#                           /api/v2/issues. Before it drops anything it refuses a
+#                           LOADTEST_ISSUE_LIST_ISSUES that is unset, no positive whole number or too
+#                           large (loadgen seed-issue-lists --help), and a loadgen whose
+#                           seed-issue-lists takes no -plan-only, which it asks. It refuses --min-events,
+#                           --polls and --asks-census, whose rows this corpus does not hold, and
+#                           LOADTEST_ISSUE_LIST_PROFILE, which names a size of --corpus issue-lists, over
+#                           a kept seed of this corpus too;
+#                           a seed of another corpus, or of another LOADTEST_ISSUE_LIST_ISSUES, is
+#                           refused unless --force.
 #                           --asks-census FILE adds the ask and references read populations.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
@@ -54,54 +82,72 @@
 #                           Refused, as reset is, where that database lacks a retired-fill creator
 #                           this build holds.
 #   stack.sh cold-restart   stop Dispatch and Postgres, evict Postgres's data files from the page
-#                           cache, and restart both without resetting NATS or the listener.
+#                           cache (GNU dd's iflag=nocache; a failed eviction is refused), and restart
+#                           both without resetting NATS or the listener.
 #   stack.sh pg-statements create|reset|table
 #                           create the pg_stat_statements extension in dispatch, reset its counters,
 #                           or print its dispatch database rows as CSV. Start Postgres with
 #                           LOADTEST_PG_STAT_STATEMENTS=1 before using these commands.
-#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
-#                           ones).
-#   stack.sh status         the stack's ports and the stack.json that records them; each process:
-#                           pid, alive, port.
+#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, issuer, nats, proxy and postgres (or
+#                           the named ones).
+#   stack.sh status         the stack's ports and the stack.json that records them; each process but
+#                           issuer: pid, alive, port.
 #   stack.sh build-info     print the Dispatch checkout's commit and whether its tree has uncommitted
 #                           changes ("<commit> <true|false>"; run-step.sh records them in meta.json).
-#   stack.sh loadgen ARGS   run $LOADTEST_ROOT/bin/loadgen under the stack's environment, from the
-#                           root (run-step.sh and run-series.sh call loadgen this way).
+#   stack.sh loadgen ARGS   become $LOADTEST_ROOT/bin/loadgen under the stack's environment, from the
+#                           root (run-step.sh, run-series.sh and job/continuation-run.sh call loadgen
+#                           this way): the script execs it, so a signal to this process reaches loadgen
+#                           itself.
 #   stack.sh replay-seed-patch-check BUNDLE_DIR
 #                           build Dispatch at the replay seed's commit with replay-seed-len16.patch
 #                           into bin/dispatch-seed and run the patch's tests there (TestLen16Seed),
 #                           with every *.md under BUNDLE_DIR as the corpus; exits with their status.
 #   stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- ARGS]
-#                           the LINUX replay's seed: build Dispatch at 35efd326 (production's commit on
-#                           2026-10-26, migration 0114) with replay-seed-len16.patch (--stock: without)
-#                           into bin/dispatch-seed[-stock]; on database dispatch_replay_build (dropped
-#                           and recreated, or kept with --resume) start it while Postgres, the proxy,
-#                           NATS and the listener run, run `loadgen replay-seed -bundle DIR -db
-#                           dispatch_replay_build [-keys-file FILE] ARGS`, wait for Dispatch to owe no
-#                           work and go idle, stop it, vacuum, pg_dump the database (the smallest of
-#                           gzip:9 and the zstd levels this pg_dump accepts), split it into 24 MiB
-#                           parts linux-replay-seed-0114.dump.partNN under DIR of --out (default
+#                           the LINUX replay's seed of the bundle in DIR (loadgen replay-fetch's): build
+#                           Dispatch at 35efd326 (production's commit on 2026-10-26, migration 0114) with
+#                           replay-seed-len16.patch (--stock: without) into bin/dispatch-seed[-stock]; on
+#                           database dispatch_replay_build (dropped and recreated, or kept with --resume,
+#                           which goes on from a killed seed) start it while Postgres, the proxy, NATS
+#                           and the listener run, run `loadgen replay-seed -bundle DIR -db
+#                           dispatch_replay_build [-keys-file FILE] ARGS` (--keys-file: seed only the
+#                           issues FILE lists, the others as placeholders; ARGS after -- go to loadgen
+#                           replay-seed as given), wait for Dispatch to owe no work and go idle, stop
+#                           it, vacuum, pg_dump the database (the smallest of gzip:9 and the zstd
+#                           levels this pg_dump accepts), split it into 24 MiB parts
+#                           linux-replay-seed-0114.dump.partNN under the directory --out names (default
 #                           $LOADTEST_ROOT/replay-seed) and write seed.meta.json there.
 #   stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
 #                           a replay manifest (schema 1, replay-2026-10-26.json) from replay-pack's
-#                           JSON, the bundle's bundle.meta.json and replay-seed's seed.meta.json
-#                           (without --seed-dir, "seed": null); every part's version is N (default
-#                           1). No lock, no stack.
+#                           JSON (--bundle-pack), the bundle's bundle.meta.json (--bundle) and
+#                           replay-seed's seed.meta.json (--seed-dir, its --out; without it, "seed":
+#                           null); every part's version is N (--part-version, default 1). No lock, no
+#                           stack.
 #   stack.sh replay-get [--manifest FILE] [--from-dir DIR]
-#                           the manifest's parts (default replay-2026-10-26.json) under
+#                           the parts the manifest FILE names (default replay-2026-10-26.json) under
 #                           $LOADTEST_ROOT/replay/parts, each kept when its sha256 matches, else
-#                           copied from DIR or downloaded from DISPATCH_URL with DISPATCH_TOKEN_FILE's
-#                           token, and refused on a sha256 mismatch; the bundle unpacked into
-#                           replay/bundle and verified file by file; the seed dump restored once into
-#                           the template dispatch_replay_seed (replay/seed-restored.json). The
-#                           manifest names no issue: LOADTEST_REPLAY_ISSUE names the issue the parts
-#                           are file artifacts of and is required, even with --from-dir. Needs
-#                           Postgres running when the manifest names a seed.
+#                           copied from DIR (--from-dir) or downloaded from DISPATCH_URL with
+#                           DISPATCH_TOKEN_FILE's token, and refused on a sha256 mismatch; the bundle
+#                           unpacked into replay/bundle and verified file by file; the seed dump
+#                           restored once into the template dispatch_replay_seed
+#                           (replay/seed-restored.json). The manifest names no issue:
+#                           LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of and is
+#                           required, even with --from-dir. Needs Postgres running when the manifest
+#                           names a seed.
 #   stack.sh replay-prepare this build's replay template dispatch_replay_<key> (key: the first 16 hex
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept.
+#                           made; the 3 most recently used are kept. Before the migrate it repairs two
+#                           things of an older seed in the template: a project whose creation names no
+#                           person gets person-seed as its creator, since a build at or after migration
+#                           20261111210103 refuses a project with no default assignee; and an id map and
+#                           anchors in the schema loadtest take the names loadgen reads,
+#                           public.loadtest_replay_ids and public.loadtest_replay_anchors.
+#                           The waits leave out the four documents of common.sh's
+#                           REPLAY_UNINDEXABLE_ARTIFACTS, for that one seed dump alone: each has a stored
+#                           state whose rendering fails readback under block schema 15, so Dispatch owes
+#                           it for good, and tries it again during the steps too. The record names them
+#                           as block_index_excluded (null for every other seed).
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy and any root go.mod/go.sum under
@@ -110,7 +156,8 @@
 # which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
-# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree).
+# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree,
+# or that a baseline of it covers).
 # No seed is made or reused while bin/envoy-dispatch.json holds a dispatch_binary_sha256 other than
 # bin/envoy-dispatch's; stack.sh setup writes both again.
 #
@@ -118,19 +165,22 @@
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
 # envoy-dispatch is built from); the ports, which follow LOADTEST_ROOT (common.sh: the root's block
 # k of the path's sha256 modulo 200 gives postgres B+10k, proxy B+1+10k, nats B+2+10k,
-# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k, metrics B+7+10k,
+# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k (B+7+10k stays unused),
 # proxy_stats B+8+10k, envoy_proxy B+9+10k, where B is 10000 unless the ephemeral range,
 # ip_local_port_range, starts below 12000, and then the 2000 ports just below it, so no stack port
 # is inside that range; setup refuses when no 2000 ports fit below it above 1023), so two roots on
-# one machine hold the same 10 ports about 1 pair in 200 and otherwise none, and a collision is
+# one machine hold the same 9 ports about 1 pair in 200 and otherwise none, and a collision is
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
 # start refuses a port inside it (check_port); LOADTEST_PG_PORT,
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
-# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
-# LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
-# into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
+# and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
+# into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR
+# set nothing and draw a warning
+# (warn_retired_metrics_variables); a stack.json that records ports.metrics keeps that key, unused,
+# and draws a warning (warn_retired_metrics_port); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
@@ -144,19 +194,38 @@
 # template1 is in another (check_cluster_locale). Production's database is in libc en_US.UTF8, where
 # a sort of text in the database's collation calls strcoll, which C's byte order does not.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
+# LOADTEST_DISPATCH_HEALTHZ_SECONDS, how long a start of Dispatch (start, seed, reset) waits for its
+# /healthz (default 120): a database whose rows were written by SQL rather than by Dispatch holds
+# rows written before this release, which Dispatch's boot states before it listens, so at the
+# continuation cost run's 178,440 issues the boot takes longer than 120 s;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
 # LOADTEST_DISPATCH_COMMIT (setup, above); LOADTEST_GOMAXPROCS, Dispatch's GOMAXPROCS (default: the
 # number of CPUs in LOADTEST_SERVER_CPUS when it is set, else nproc; common.sh gomaxprocs);
 # LOADTEST_REPLAY_ISSUE, the issue the replay's parts are file artifacts of (replay-get, above);
+# LOADTEST_CORPUS_BOOT_SECONDS, how long seed --corpus dispatch-seed waits for /healthz at each of
+# its two long starts of Dispatch, on the filled database and after the list seed (1 to 86400,
+# default 10800); the seed says how long each took, and any wait of the stack says each half hour
+# how far it is. A build's migrate step runs before the first wait and has no limit;
+# LOADTEST_CORPUS_DUMP_OUT=PATH, where that seed keeps the filled database (pg_dump -Fd), first as
+# cmd/dispatch-seed left it and, once the first long start answers, as that start left it in its
+# place, with PATH.json beside it (dispatch_commit, migration, after_first_boot). PATH and
+# PATH.booted, each also with .json, must not exist, their directory must be writable, and a root
+# that holds a seed needs --force;
+# LOADTEST_CORPUS_DUMP_IN=PATH, such a dump (PATH/toc.dat) with its PATH.json, which that seed restores
+# in place of the fill (logs/corpus-restore.log), migrates to the build's schema and records in
+# seed.meta.json as corpus_dump_in. Before it drops the old seed, seed refuses the two dump variables
+# together, without --corpus dispatch-seed, or with a PATH that ends in "/". A root that already holds a matching
+# seed keeps it and restores nothing, unless --force is given;
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS, two CPU lists (common.sh, CPU pinning), empty
 # by default: every stack process starts under `taskset -c LOADTEST_SERVER_CPUS` (spawn), which
 # refuses a list other than the one the processes still running started on, and every loadgen
-# runs under `taskset -c LOADTEST_GENERATOR_CPUS`; every command but stop, status and build-info
+# runs under `taskset -c LOADTEST_GENERATOR_CPUS`; every command but help, stop, status and build-info
 # refuses a list taskset refuses, two lists that overlap and a generator list too wide for the
-# pod's CPU quota, and settles an unset or `auto` generator list beside the server list
-# (common.sh check_cpu_lists, generator_cpus), and every command that starts Dispatch refuses a
-# LOADTEST_GOMAXPROCS other than the server list's CPU count, before it stops anything.
+# pod's CPU quota, and settles an `auto` generator list, and under a CPU quota also an unset one,
+# beside the server list (common.sh check_cpu_lists, generator_cpus), and every command that starts
+# Dispatch refuses a LOADTEST_GOMAXPROCS other than the server list's CPU count, before it stops
+# anything.
 #
 # Every stack process starts under `env -i` with an explicit environment, so this shell's
 # DISPATCH_URL, ENVOY_URL, ENVOY_NATS_URL, AWS_*, HOME and XDG_* never reach it, and every process is
@@ -175,6 +244,11 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 # shellcheck disable=SC1091
 source "$here/common.sh"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help) help_text ;;
+  esac
+fi
 resolve_paths
 ENVOY_SRC=$SRC/packages/envoy
 BIN=$ROOT/bin
@@ -269,12 +343,15 @@ loadgen_env() {
   [ -z "${LOADTEST_GENERATOR_CPUS:-}" ] || printf '%s\n' "LOADTEST_GENERATOR_CPUS=$LOADTEST_GENERATOR_CPUS"
 }
 
-loadgen() {
+exec_loadgen() {
   local envs pin
   mapfile -t envs < <(loadgen_env)
   mapfile -t pin < <(pin_words "${LOADTEST_GENERATOR_CPUS:-}")
-  (cd -- "$ROOT" && env -i "${envs[@]}" "${pin[@]}" "$BIN/loadgen" "$@")
+  cd -- "$ROOT"
+  exec env -i "${envs[@]}" "${pin[@]}" "$BIN/loadgen" "$@"
 }
+
+loadgen() { (exec_loadgen "$@"); }
 
 psql_db() {
   local db=$1 psql
@@ -302,7 +379,7 @@ port() {
 
 recorded_ports() {
   need_stack
-  jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK"
+  jq -r '(.ports // {}) | del(.metrics) | to_entries[] | "\(.key) \(.value)"' "$STACK"
 }
 
 stack_name() { jq -er .name "$STACK"; }
@@ -311,14 +388,15 @@ json_set() {
   local file=$1 filter=$2
   shift 2
   local tmp
-  tmp=$(mktemp "$file.XXXXXX")
-  jq "$@" "$filter" "$file" >"$tmp"
-  mv -f -- "$tmp" "$file"
+  tmp=$(mktemp "$file.XXXXXX") || return
+  if ! { jq "$@" "$filter" "$file" >"$tmp" && mv -f -- "$tmp" "$file"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 stack_set() {
-  json_set "$STACK" "$@"
-  chmod 600 "$STACK"
+  json_set "$STACK" "$@" && chmod 600 "$STACK"
 }
 
 # shellcheck disable=SC2016 # jq expands the filter's variables.
@@ -342,6 +420,7 @@ write_stack_json() {
   fi
   local -A recorded=()
   while read -r k p; do recorded[$k]=$p; done < <(jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK")
+  [ -z "${recorded[metrics]+set}" ] || warn_retired_metrics_port
   while read -r k p; do
     var=${PORT_VAR[$k]}
     if [ -n "${!var:-}" ]; then
@@ -353,22 +432,41 @@ write_stack_json() {
     fi
   done <<<"$defaults"
   ports=$(jq -n "${args[@]}" '$ARGS.named')
-  if [ "$(jq -c .ports "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
+  if [ "$(jq -c '.ports | del(.metrics)' "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
     local moved
-    moved=$(jq -r --argjson ports "$ports" '.ports | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
+    moved=$(jq -r --argjson ports "$ports" '.ports | del(.metrics) | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
     if [ -n "$moved" ]; then
       for k in "${PROCESSES[@]}"; do
         running "$k" && die "the port variables in the environment, or the ephemeral range, move ports of $STACK ($moved) while $k is running; stack.sh stop first"
       done
     fi
     # shellcheck disable=SC2016 # jq expands the filter's variable.
-    stack_set '.ports = $ports' --argjson ports "$ports"
+    stack_set '.ports = $ports + ((.ports // {}) | if has("metrics") then {metrics} else {} end)' --argjson ports "$ports"
     note "ports in $STACK updated from the environment and the ephemeral range ($(ephemeral_range)): $(jq -c . <<<"$ports")"
   fi
   # shellcheck disable=SC2016 # jq expands the filter's variable.
   stack_set '.root = $root' --arg root "$ROOT"
 }
 
+warn_retired_metrics_port() {
+  note "WARNING: $STACK records ports.metrics. Read ports.dispatch instead. Dispatch serves /metrics on its API port. The old key remains unused (field=ports.metrics replacement=ports.dispatch would_refuse=true)"
+}
+
+warn_retired_metrics_variable() {
+  if [ -n "${2:-}" ]; then
+    note "WARNING: $2 holds a $1 line. $1 is retired. Remove that line from $2. Use ports.dispatch for /metrics (variable=$1 file=$2 replacement=ports.dispatch would_refuse=true)"
+  else
+    note "WARNING: $1 is retired. Unset it and use ports.dispatch for /metrics (variable=$1 replacement=ports.dispatch would_refuse=true)"
+  fi
+}
+
+warn_retired_metrics_variables() {
+  local var
+  for var in LOADTEST_METRICS_PORT DISPATCH_METRICS_ADDR; do
+    [ -n "${!var+set}" ] || continue
+    warn_retired_metrics_variable "$var"
+  done
+}
 
 pidfile() { printf '%s/%s.pid\n' "$RUN" "$1"; }
 
@@ -578,20 +676,32 @@ check_port() {
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
     die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, $remedy"
-  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
+  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same ${#PORT_KEYS[@]} ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
 ports_of() {
   case $1 in
     proxy) printf '%s\n' proxy proxy_stats ;;
     nats) printf '%s\n' nats nats_monitor ;;
-    dispatch) printf '%s\n' dispatch pprof metrics ;;
+    dispatch) printf '%s\n' dispatch pprof ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
 
+postgres_locks_check() {
+  local held
+  held=$(sql postgres 'show max_locks_per_transaction') || return 1
+  [[ $held == "$1" ]] ||
+    die "the running Postgres runs with max_locks_per_transaction '$held', not $1. Run stack.sh stop, then stack.sh start."
+}
+
+need_postgres() {
+  running postgres || die "Postgres is not running; stack.sh start first"
+  postgres_locks_check 64
+}
+
 start_postgres() {
-  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} preloads=pg_textsearch settings=()
+  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} locks=${2:-64} preloads=pg_textsearch settings=()
   if running postgres; then
     local running_preloads compression parameters
     running_preloads=$(sql postgres 'show shared_preload_libraries') || return 1
@@ -606,7 +716,8 @@ start_postgres() {
     parameters=$(sql postgres 'show log_parameter_max_length') || return 1
     [[ $parameters == 0 ]] ||
       die "the running Postgres runs with log_parameter_max_length '$parameters', not 0. Run stack.sh stop, then stack.sh start."
-    return 0
+    postgres_locks_check "$locks"
+    return
   fi
   if [ "$stats" = 1 ]; then
     preloads+=,pg_stat_statements
@@ -617,13 +728,22 @@ start_postgres() {
     printf 'log_parameter_max_length = 0\n' >>"$PGDATA/postgresql.conf"
   local log=$LOGS/postgres.out
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off "${settings[@]}"
+    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off -c max_locks_per_transaction="$locks" "${settings[@]}"
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
+  postgres_locks_check "$locks"
   check_cluster_locale
   set_pid postgres "$(pid_of postgres)"
   # shellcheck disable=SC2016 # jq reads $on from --arg.
   stack_set '.pg_stat_statements = ($on == "1")' --arg on "$stats"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
+}
+
+restart_postgres() {
+  local stats
+  stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
+  if running postgres; then sql postgres checkpoint >/dev/null || note "Postgres took no checkpoint before its restart"; fi
+  stop_one postgres
+  start_postgres "$stats" "$@"
 }
 
 start_proxy() {
@@ -716,7 +836,7 @@ start_envoy_proxy() {
 }
 
 start_dispatch() {
-  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
+  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-${LOADTEST_DISPATCH_HEALTHZ_SECONDS:-120}}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
   local direct=false rtt=${LOADTEST_ENVOY_RTT:-}
@@ -735,7 +855,6 @@ launch_dispatch() {
   procs=$(gomaxprocs) || exit 1
   check_port dispatch dispatch
   check_port dispatch pprof
-  check_port dispatch metrics
   local pg_port envoy_port
   pg_port=$(port proxy)
   if [ "$direct" = true ]; then
@@ -774,18 +893,19 @@ launch_dispatch() {
     "$pprof_var=$(port pprof)"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
+    "ENVOY_MACHINE_ID=$(stack_name)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
-  if [ "$migrate_step" != true ]; then
-    dispatch_env+=("DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)")
-  fi
   if [ -n "$env_file" ]; then
     [ -r "$env_file" ] || die "LOADTEST_DISPATCH_ENV=$env_file is not readable"
     local line
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$env_file holds a line that is not NAME=value: $line"
+      case ${line%%=*} in
+        DISPATCH_METRICS_ADDR | LOADTEST_METRICS_PORT) warn_retired_metrics_variable "${line%%=*}" "$env_file" ;;
+      esac
       dispatch_env+=("$line")
     done <"$env_file"
   fi
@@ -818,7 +938,7 @@ launch_dispatch() {
   if [ "$migrate_step" = true ]; then
     note "Dispatch /healthz reported ok and NATS"
   fi
-  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
+  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
 
@@ -834,11 +954,7 @@ newest_migration() {
 }
 
 migration_versions() {
-  local file
-  for file in "$1"/internal/dispatch/store/migrations/[0-9]*.up.sql; do
-    file=${file##*/}
-    printf '%s\n' "$((10#${file%%_*}))"
-  done | sort -n | jq -s -c .
+  build_migration_versions "$1/internal/dispatch/store/migrations" | jq -s -c .
 }
 
 write_build_json() {
@@ -846,7 +962,7 @@ write_build_json() {
   if [ -f "$table" ] && awk '
     /^var subcommands = / { in_table = 1; next }
     in_table && /^}/ { exit }
-    in_table && /^[[:blank:]]*\{"migrate",/ { found = 1; exit }
+    in_table && /^[[:blank:]]*\{(name:[[:blank:]]*)?"migrate",/ { found = 1; exit }
     END { exit !found }
   ' "$table"; then
     migrate_step=true
@@ -928,6 +1044,7 @@ check_pg_bindir() {
 
 cmd_setup() {
   local commit=""
+  warn_retired_metrics_variables
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
@@ -948,12 +1065,13 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
+  note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
-    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
-    go build -o "$BIN/loadgen" ./loadtest)
+    go build $(scripts/nats-server-stamp.sh) -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
+    go build -o "$BIN/loadgen" ./loadtest &&
+    go build -o "$BIN/dispatch-seed-harness" ./cmd/dispatch-seed)
   if [ -z "$commit" ]; then
     local dirty tree=""
     dirty=$(build_dirty)
@@ -1051,9 +1169,11 @@ extend_events() {
       select p.*, i.last_seq + row_number() over (partition by p.issue_key order by p.g) as seq
       from plan p join issues i on i.key = p.issue_key
     ), ins as (
-      insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-      select issue_key, seq, type, actor, payload, notify, now() from numbered order by g
-      returning issue_key, seq
+      insert into events (issue_key, seq, type, actor, payload, notify)
+      select issue_key, seq, type, actor, payload, notify from numbered order by g
+      returning id, issue_key, seq
+    ), delivered as (
+      insert into event_delivery_state (id, published_at) select id, now() from ins
     ), bump as (
       update issues i set last_seq = m.seq
       from (select issue_key, max(seq) as seq from ins group by issue_key) m
@@ -1069,7 +1189,7 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-120}"
+      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-}"
       ;;
     seed)
       note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
@@ -1097,8 +1217,8 @@ seed_step() {
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-issue-lists)
-      note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
-      loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
+      note "writing the issue list's corpus${2:+ (${*:2})}; log $LOGS/seed-issue-lists.log"
+      loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} "${@:2}" 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;
     seed-tokens)
       note "minting the people's agent tokens; log $LOGS/seed-tokens.log"
@@ -1106,7 +1226,7 @@ seed_step() {
       ;;
     seed-asks)
       note "writing census-sized asks, threads and inbound references; log $LOGS/seed-asks.log"
-      loadgen seed-asks --census "$2" --seed "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed-asks.log" >&2
+      loadgen seed-asks --census "$2" --seed "$ROOT/seed.json" --dispatch-seed "$BIN/dispatch-seed-harness" 2>&1 | tee "$LOGS/seed-asks.log" >&2
       ;;
     seed-finish)
       loadgen seed-finish -pg "$(seed_database_url)" ||
@@ -1178,25 +1298,32 @@ cmd_seed() {
     shift
   done
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   corpus_options_check "$corpus"
+  local seeded=false made=""
+  if db_exists dispatch_seed; then seeded=true; fi
+  if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then made=$(jq -r '.corpus // ""' "$SEED_META"); fi
+  [ "${corpus:-$made}" != issue-list-scale ] || issue_list_scale_options_check "$min_events" "$polls" "$asks_census"
   if [ -n "$asks_census" ]; then
     [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
-    loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
+    loadgen seed-asks --census "$asks_census" --plan-only --require-references --dispatch-seed "$BIN/dispatch-seed-harness" ||
       die "cannot seed asks from $asks_census"
     asks_sha=$(sha256_of "$asks_census")
   fi
-  local seeded=false
-  if db_exists dispatch_seed; then seeded=true; fi
   if [ "$seeded" = true ] && [ "$force" = false ] && [ -n "${LOADTEST_CORPUS_DUMP_OUT:-}" ]; then
     die "LOADTEST_CORPUS_DUMP_OUT requires a new corpus. Use stack.sh seed --force --corpus dispatch-seed to replace dispatch_seed."
   fi
   if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    local made
     stack_seed_check dispatch_seed
-    made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
       die "the seed dispatch_seed holds corpus '${made:-none}', not '$corpus' (seed.meta.json corpus); stack.sh seed --force --corpus $corpus reseeds"
+    fi
+    if [ "$made" = issue-list-scale ] && [ -n "${LOADTEST_ISSUE_LIST_ISSUES:-}" ]; then
+      local issues held
+      issues=$(issue_list_scale_issues) || exit 1
+      held=$(jq -r '.counts.issues // "an unknown number of"' "$SEED_META")
+      [ "$held" = "$issues" ] ||
+        die "the seed dispatch_seed holds $held issues, not LOADTEST_ISSUE_LIST_ISSUES=$issues; stack.sh seed --force --corpus issue-list-scale reseeds"
     fi
     if [ -n "$asks_census" ]; then
       [ "$(jq -r '.asks_census_sha256 // ""' "$SEED_META")" = "$asks_sha" ] &&
@@ -1230,18 +1357,32 @@ cmd_seed() {
   fi
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; run stack.sh setup with LOADTEST_SRC at a checkout that has it, then stack.sh seed --force. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
-  local command
+  local command locks=""
   case $corpus in
     dispatch-seed)
       loadgen seed-lists -h >/dev/null 2>&1 ||
         die "the loadgen at $BIN was built from a checkout that has no seed-lists, which --corpus $corpus runs; set up with a checkout that has it"
       dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
       ;;
-    issue-lists)
+    issue-lists | issue-list-scale)
+      locks=256
       for command in seed-issue-lists seed-tokens; do
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
       done
+      local issues
+      local -a plan=()
+      if [ "$corpus" = issue-list-scale ]; then
+        issues=$(issue_list_scale_issues) || exit 1
+        plan=(-issues "$issues")
+      elif [ -n "${LOADTEST_ISSUE_LIST_PROFILE:-}" ]; then
+        plan=(-profile "$LOADTEST_ISSUE_LIST_PROFILE")
+      fi
+      if [ ${#plan[@]} -gt 0 ]; then
+        [[ $(loadgen seed-issue-lists -h 2>&1) == *-plan-only* ]] ||
+          die "the loadgen at $BIN was built from a checkout whose seed-issue-lists takes no -plan-only, by which --corpus $corpus asks for ${plan[*]} before it drops a seed; set up with a checkout that has it"
+        loadgen seed-issue-lists -plan-only "${plan[@]}" || die "--corpus $corpus cannot be written with ${plan[*]}"
+      fi
       ;;
   esac
   if [ "$polls" = true ]; then
@@ -1258,10 +1399,13 @@ cmd_seed() {
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json" "$ROOT/polls-seed.json" \
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
-  sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
+  if [ -n "$locks" ]; then
+    trap 'stop_one dispatch || note "Dispatch did not stop cleanly"; restart_postgres' EXIT
+    restart_postgres "$locks"
+  fi
+  sql postgres 'create database dispatch' >/dev/null
   seed_writes "$corpus" "$polls" "$asks_census"
-  trap - EXIT
 
   local extension=null
   if [ -n "$min_events" ]; then
@@ -1289,6 +1433,8 @@ cmd_seed() {
        seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
       (if $polls then {polls: true} else {} end) +
       (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end))' >"$SEED_META"
+  [ -z "$locks" ] || restart_postgres
+  trap - EXIT
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }
@@ -1300,7 +1446,7 @@ cmd_reset() {
   fi
   local log=${1:-$LOGS/dispatch.log}
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
   stack_seed_check dispatch_seed
   stop_one dispatch
@@ -1327,9 +1473,7 @@ cmd_restart_dispatch() {
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
   env_file=$(jq -r '.dispatch_env_file // empty' "$STACK")
-  if [ "$command" = cold-restart ]; then
-    running postgres || die "Postgres is not running; stack.sh start first"
-  fi
+  need_postgres
   [ "$binary" != "$BIN/envoy-dispatch" ] || stack_seed_check "$db"
   stop_one dispatch
   if [ "$command" = cold-restart ]; then
@@ -1345,9 +1489,14 @@ cmd_restart_dispatch() {
   note "$command: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
+cmd_loadgen() {
+  if [ "${1:-}" = run ] && running postgres; then postgres_locks_check 64; fi
+  exec_loadgen "$@"
+}
+
 cmd_pg_statements() {
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   case ${1:-} in
     create) sql dispatch 'create extension if not exists pg_stat_statements' ;;
     reset) sql dispatch 'select pg_stat_statements_reset()' >/dev/null ;;
@@ -1366,7 +1515,7 @@ cmd_start_dispatch() {
   local log=${1:-$LOGS/dispatch.log} db
   need_stack
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh restart-dispatch starts it again"
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   db_exists "$db" || die "no database $db, which $STACK records Dispatch last ran on; stack.sh reset makes one"
   stack_seed_check "$db"
@@ -1425,6 +1574,7 @@ esac
 case ${1:-} in
   start | seed | reset | restart-dispatch | start-dispatch | cold-restart | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
+    warn_retired_metrics_variables
     ;;
 esac
 case ${1:-} in
@@ -1447,6 +1597,6 @@ case ${1:-} in
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
-  loadgen) loadgen "${@:2}" ;;
+  loadgen) cmd_loadgen "${@:2}" ;;
   *) usage ;;
 esac

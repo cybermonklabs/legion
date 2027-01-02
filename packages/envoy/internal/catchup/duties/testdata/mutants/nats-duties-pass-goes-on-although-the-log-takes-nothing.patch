@@ -1,0 +1,15 @@
+# nats-duties-pass-goes-on-although-the-log-takes-nothing: a pass tries every list although the log takes nothing.
+# package: ./internal/catchup/duties/
+# must fail: TestAPassEndsOnceTheLogTakesNothing
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -140,9 +140,6 @@
+ 	renew := func(sessions []string) (left, open []string) {
+ 		reached, errs := make([]bool, len(sessions)), make([]error, len(sessions))
+ 		each(ctx, len(sessions), func(i int) {
+-			if log.ended() {
+-				return
+-			}
+ 			_, replaced := slices.BinarySearch(replacing, sessions[i])
+ 			var got lists.Outcome
+ 			got, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)

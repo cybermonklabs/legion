@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -18,7 +20,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -42,6 +43,7 @@ type subjectStallRelay struct {
 	conns    []net.Conn
 	limited  bool
 	left     int
+	passes   string
 }
 
 type droppedRequest struct {
@@ -115,7 +117,7 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 			if _, err := io.ReadFull(lines, payload); err != nil {
 				return
 			}
-			if r.stalls(fields[1]) {
+			if r.stalls(fields[1], payload) {
 				r.swallowed.Add(fields[1])
 				r.dropped.Add(droppedRequest{subject: fields[1], reply: replyOf(fields)})
 				continue
@@ -127,9 +129,12 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 	}
 }
 
-func (r *subjectStallRelay) stalls(subject string) bool {
+func (r *subjectStallRelay) stalls(subject string, payload []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.passes != "" && bytes.Contains(payload, []byte(r.passes)) {
+		return false
+	}
 	if !slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) }) {
 		return false
 	}
@@ -157,6 +162,12 @@ func (r *subjectStallRelay) stallFirst(n int, prefixes ...string) {
 	r.left = n
 }
 
+func (r *subjectStallRelay) pass(text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passes = text
+}
+
 func (r *subjectStallRelay) close() {
 	_ = r.listener.Close()
 	r.mu.Lock()
@@ -167,30 +178,25 @@ func (r *subjectStallRelay) close() {
 }
 
 func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
-	t.Parallel()
 	if healthzBudget >= healthzWithin {
 		t.Fatalf("healthzBudget is %s, want it inside a probe's own timeout of %s", healthzBudget, healthzWithin)
 	}
 	for _, stall := range []struct {
-		name     string
-		prefixes []string
-		request  string
-		want     string
+		name      string
+		machineID string
+		prefixes  []string
+		request   string
+		want      string
 	}{
-		{"every JetStream request", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
-		{"the durable consumer's info read", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},
+		{"every JetStream request", "box-stall-all", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
+		{"the durable consumer's info read", "box-stall-info", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},
 	} {
 		t.Run(stall.name, func(t *testing.T) {
-			t.Parallel()
 			relay := startSubjectStallRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
-			if err != nil {
-				t.Fatalf("connect the listener's bus through the relay: %v", err)
-			}
+			rig := startReceiverRigOnHeldLeaseClock(t, relay.relayed, stall.machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			client := rig.client
 			bustest.Fixture(client.Conn)
-			t.Cleanup(client.Close)
-			const consumer = "listener-healthz-jetstream-stall"
-			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			ctx := testwait.Context(t)
 			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 			if err != nil {
@@ -208,9 +214,10 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			if err := sessions.WaitForCacheReady(ctx); err != nil {
 				t.Fatalf("wait for the session cache: %v", err)
 			}
+			subscribeRoleLane(t, client)
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer, clock: fake})
+			state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), receiver: rig.receiver, clock: fake})
 			handler := healthzHandler(&state, nil, nil, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))

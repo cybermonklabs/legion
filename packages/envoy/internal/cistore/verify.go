@@ -2,9 +2,14 @@ package cistore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -72,16 +77,16 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	if err != nil {
 		return 0, err
 	}
-	kv := s.kv()
+	rewatched, kv := s.currentHandle()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
+	return kvCall(ctx, s.logger, rewatched, func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 func (s *Store) dropRequest(ctx context.Context, key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	kv := s.kv()
-	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
+	rewatched, kv := s.currentHandle()
+	_, err := kvCall(ctx, s.logger, rewatched, func() (struct{}, error) {
 		return struct{}{}, kv.DeleteWithin(ctx, verifyKeyPrefix+"."+key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -90,8 +95,8 @@ func (s *Store) dropRequest(ctx context.Context, key string, revision uint64) {
 }
 
 func (s *Store) leaderRequest(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	kv := s.kv()
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+	rewatched, kv := s.currentHandle()
+	return kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
 		return kv.GetFromLeader(ctx, verifyKeyPrefix+"."+key)
 	})
 }
@@ -120,6 +125,83 @@ func (s *Store) episodeRequest(ctx context.Context, key string, generation uint6
 		return 0, nil
 	}
 	return entry.Revision(), nil
+}
+
+const settlementPublicationPrefix = "publication."
+
+type settlementPublication struct {
+	Requested       uint64             `json:"requested"`
+	MergeWindowHash string             `json:"merge_window_hash,omitempty"`
+	ReportHash      string             `json:"report_hash,omitempty"`
+	Envelope        contracts.Envelope `json:"envelope"`
+	revision        uint64
+	decodeErr       error
+}
+
+func (s *Store) preparedPublication(ctx context.Context, claimID string) (settlementPublication, error) {
+	entry, err := s.kv().GetListedFromLeader(ctx, settlementPublicationPrefix+claimID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return settlementPublication{}, nil
+	}
+	if err != nil {
+		return settlementPublication{}, err
+	}
+	var publication settlementPublication
+	publication.decodeErr = json.Unmarshal(entry.Value(), &publication)
+	publication.revision = entry.Revision()
+	return publication, nil
+}
+
+func (p settlementPublication) validateClaim(claimID string) error {
+	if p.decodeErr != nil {
+		return fmt.Errorf("cistore: decode prepared settlement: %w", p.decodeErr)
+	}
+	if p.Requested == 0 || p.Envelope.EventID != claimID {
+		return errors.New("cistore: prepared settlement does not match the claim")
+	}
+	return nil
+}
+
+func (s *Store) reportHash(st State) string {
+	merges := s.mergeRunIDs(st)
+	st.Checks, st.ChecksByApp, st.Runs = maps.Clone(st.Checks), maps.Clone(st.ChecksByApp), maps.Clone(st.Runs)
+	maps.DeleteFunc(st.Checks, func(_ string, run Check) bool { return merges[run.CheckRunID] })
+	for name, runs := range st.ChecksByApp {
+		st.ChecksByApp[name] = maps.Clone(runs)
+		maps.DeleteFunc(st.ChecksByApp[name], func(app string, run AppRun) bool {
+			return merges[run.CheckRunID] || s.mergeRun(Check{Name: name, AppID: app})
+		})
+	}
+	for name, runs := range st.Runs {
+		st.Runs[name] = slices.DeleteFunc(slices.Clone(runs), func(run Check) bool { return merges[run.CheckRunID] })
+	}
+	st.RepositoryID, st.RepositoryNodeID = "", ""
+	data, _ := json.Marshal(settledSummary(st))
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
+	publication := settlementPublication{
+		Requested: requested, MergeWindowHash: s.mergeWindowHash(state), ReportHash: s.reportHash(state), Envelope: env,
+	}
+	data, err := json.Marshal(publication)
+	if err != nil {
+		return settlementPublication{}, err
+	}
+	publication.revision, err = s.kv().CreateWithin(ctx, settlementPublicationPrefix+state.Claim.ID, data)
+	return publication, err
+}
+
+func (s *Store) clearPublication(ctx context.Context, claimID string, publication settlementPublication) error {
+	if publication.revision == 0 {
+		return nil
+	}
+	err := s.kv().DeleteWithin(ctx, settlementPublicationPrefix+claimID, jetstream.LastRevision(publication.revision))
+	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
+		return nil
+	}
+	return err
 }
 
 func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string, claimedAt int64) (int64, bool, error) {
@@ -345,7 +427,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	entry, err := kv.GetFromLeader(read, key)
+	entry, err := kv.GetListedFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
@@ -386,6 +468,8 @@ type verifyWait struct {
 	timeouts   int
 	heldAt     int64
 	retryAt    int64
+	recovering bool
+	prepared   bool
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -399,6 +483,9 @@ func (w verifyWait) due(now int64) bool {
 func (w verifyWait) dueAt() int64 {
 	if w.requested == 0 {
 		return w.askedAt + 1
+	}
+	if w.prepared && w.retryAt != 0 {
+		return w.retryAt
 	}
 	at := w.askedAt + verifyTimeout.Milliseconds()
 	if w.retryAt != 0 && w.retryAt < at {
@@ -416,6 +503,34 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 }
 
 func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
+	wait.askedAt = now
+	if wait.recovering {
+		read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+		publication, err := z.store.preparedPublication(read, wait.claimID)
+		cancel()
+		if err != nil {
+			logger.Warn("checks prepared publication not read", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				z.dropWait(ctx, key, wait)
+				z.release(logger, key, head.SHA, wait.generation, wait.claimID, wait.claimedAt)
+				return
+			}
+			z.keepWait(key, wait)
+			return
+		}
+		wait.recovering = false
+		if publication.revision != 0 {
+			if err := publication.validateClaim(wait.claimID); err != nil {
+				logger.Error("checks invalid envelope", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+				z.dropWait(ctx, key, wait)
+				z.release(logger, key, head.SHA, wait.generation, wait.claimID, wait.claimedAt)
+				return
+			}
+			wait.requested, wait.retryAt, wait.prepared = publication.Requested, now, true
+			z.keepWait(key, wait)
+			return
+		}
+	}
 	stream := z.waitStream(ctx, logger, head)
 	ctx, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -444,6 +559,23 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.dropWait(ctx, key, wait)
 		return
 	}
+	ttl := z.store.ttl
+	expired := ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds()
+	const expiryReason = "the head's last observation is the bucket's TTL old"
+	if expired && (wait.prepared || wait.recovering) {
+		z.giveUp(ctx, logger, key, st, wait, now, expiryReason)
+		return
+	}
+	if !st.ready && (wait.requested != 0 || wait.recovering) {
+		if (wait.prepared || wait.recovering) && !st.Overflowed {
+			wait.askedAt, wait.retryAt = now, 0
+			z.keepWait(key, wait)
+			return
+		}
+		z.dropWait(ctx, key, wait)
+		z.release(logger, key, st.SHA, wait.generation, wait.claimID, wait.claimedAt)
+		return
+	}
 	retaken := false
 	if !claimLive(st.Claim, now, z.debounce) {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
@@ -463,23 +595,16 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.ask(ctx, logger, key, st.CIHead, now, wait)
 		return
 	}
-	if !st.ready {
-		z.dropWait(ctx, key, wait)
-		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-		}
-		return
-	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
+	if (wait.prepared || st.VerifiedRev >= wait.requested) && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
 		return
 	}
 	if now < wait.dueAt() {
 		z.keepWait(key, wait)
 		return
 	}
-	if ttl := z.store.ttl; ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
-		z.giveUp(ctx, logger, key, st, wait, now, "the head's last observation is the bucket's TTL old")
+	if expired {
+		z.giveUp(ctx, logger, key, st, wait, now, expiryReason)
 		return
 	}
 	held, err := z.store.requestHeld(key)
@@ -534,6 +659,9 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(ctx, key, wait)
+	case publishRetry:
+		wait.prepared = true
+		fallthrough
 	case publishUnread:
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)

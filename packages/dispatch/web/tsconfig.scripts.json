@@ -6,11 +6,17 @@
     "rootDir": "../../..",
     "outDir": "../.tsbuild/scripts"
   },
-  "files": ["../../../scripts/third-party-notices.ts"],
+  "files": [
+    "../../../scripts/third-party-notices.ts",
+    "../../design/checks/built-css-tokens.ts",
+    "../../design/checks/css-source.ts",
+    "src/theme/fixtures/colours-main.json"
+  ],
   "include": [
     "scripts/**/*.ts",
     "scripts/**/*.tsx",
     "vite.config.ts",
+    "dev-proxy.ts",
     "src/**/*-in-build*",
     "../scripts/**/*.ts",
     "../scripts/**/*.tsx"

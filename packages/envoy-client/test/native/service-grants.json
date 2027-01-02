@@ -1,0 +1,49 @@
+{
+  "role_service": {
+    "publish": [
+      "envoy.roles.v1.pass.send",
+      "envoy.roles.v1.pass.read",
+      "_INBOX_envoy.session.*.*.roles.>",
+      "_INBOX_envoy.listener.*.roles.>",
+      "_INBOX_envoy.dispatch.*.roles.>",
+      "_INBOX_envoy.daemon.*.roles.>",
+      "_INBOX_envoy.operator.*.roles.>",
+      "envoy.live.session.*.*",
+      "$SYS.REQ.USER.INFO"
+    ],
+    "subscribe": [
+      "_INBOX_envoy.role-service.>",
+      "envoy.roles.v1.send.> envoy-roles",
+      "envoy.roles.v1.holders.> envoy-roles",
+      "envoy.roles.v1.successors.> envoy-roles",
+      "envoy.roles.v1.claim.> envoy-roles",
+      "envoy.roles.v1.read.> envoy-roles",
+      "envoy.roles.v1.catchup.> envoy-roles",
+      "envoy.roles.v1.receipt.> envoy-roles",
+      "envoy.roles.v1.refuse.> envoy-roles",
+      "envoy.roles.v1.release.> envoy-roles",
+      "$SRV.PING",
+      "$SRV.PING.envoy-roles",
+      "$SRV.PING.envoy-roles.*",
+      "$SRV.INFO",
+      "$SRV.INFO.envoy-roles",
+      "$SRV.INFO.envoy-roles.*",
+      "$SRV.STATS",
+      "$SRV.STATS.envoy-roles",
+      "$SRV.STATS.envoy-roles.*"
+    ]
+  },
+  "catchup_answer": {
+    "publish": ["_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"],
+    "subscribe": [
+      "envoy.catchup.v1.heartbeat.session.*.*",
+      "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
+      "envoy.catchup.v1.list.session.*.* envoy-catchup",
+      "envoy.catchup.v1.mail.session.*.* envoy-catchup",
+      "envoy.catchup.v1.receipt.session.*.* envoy-catchup",
+      "envoy.catchup.v1.refuse.session.*.* envoy-catchup",
+      "envoy.catchup.v1.read.session.*.* envoy-catchup",
+      "_INBOX_envoy._catchup_answer.>"
+    ]
+  }
+}

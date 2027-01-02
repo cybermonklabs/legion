@@ -67,7 +67,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		{name: "a comment whose mention of the new holder failed", role: "kept-again-mention", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
 			event, commentID := mentioningComment(t, rig, role, "session:"+holder, holder)
 			return event.ID, map[string]string{
-				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer")),
+				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer", 1)),
 			}
 		}},
 		{name: "a document's event", role: "kept-again-document", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
@@ -76,7 +76,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		}},
 		{name: "a person's unsubscribe request", role: "kept-again-unsubscribe", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
 			seedIssue(t, rig.database, "T-1", new("role:"+role))
-			request := unsubscribeEvent("subscription.remove_requested", alice, nil)
+			request := unsubscribeEvent(model.SubscriptionRemoveRequested, alice)
 			request.IssueKey = new("T-1")
 			return appendEvent(t, rig.database, rig.broker, request).ID, nil
 		}},
@@ -213,7 +213,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		}
 		outbox.passKeptExpiries(ctx, unfenced{})
 
-		want := map[string]string{holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))}
+		want := map[string]string{holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 2))}
 		if again := envelopeOf(t, newestCopyOf(t, rig, role, event.ID)); len(keptLane(t, rig.client, role)) != 2 || !maps.Equal(again.MentionDedupeKeys, want) {
 			t.Fatalf("role %s's kept lane holds %d copies, the newest with the mention keys %v, want a second one with %v",
 				role, len(keptLane(t, rig.client, role)), again.MentionDedupeKeys, want)
@@ -231,7 +231,7 @@ func TestALargeEventIsKeptAgainWithItsPayloadLeftOut(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", int(rig.conn.MaxPayload()))},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", int(rig.conn.MaxPayload()))}},
 	})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
@@ -281,7 +281,7 @@ func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			large := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", int(rig.conn.MaxPayload()))},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", int(rig.conn.MaxPayload()))}},
 			})
 			written := []string{fmt.Sprint(large.ID)}
 			for range 5 {

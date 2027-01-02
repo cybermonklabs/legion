@@ -12,6 +12,7 @@ import {
   historyTopControl,
   pauseHistory,
   rejectHistoryPage,
+  rowsSince,
 } from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION, mergeHistory } from "./conversation";
 
@@ -378,7 +379,7 @@ test("a gap no-answer can resubscribe on retry without borrowing its cursor for 
   expect(failure.history.top).toBe(split.history.top);
   const retry = failure.history.gaps[0];
   if (retry?.kind !== "gap") throw new Error("expected a retryable gap");
-  expect(retry.error).toBe(true);
+  expect(retry.error).toBe("failed");
   const expired = rejectHistoryPage(failure.history, { cursor: retry, kind: "gap" }, true, 2);
   expect(expired.resubscribe).toBe(true);
   const replayed = acceptHistoryReplay(
@@ -620,6 +621,9 @@ test("the top distinguishes unsupported, probing, retrying, loading and the star
   const next = acceptHistoryPage(paging, read, [turn(1)], undefined, 2);
   expect(next.history.top).toEqual({ kind: "start" });
   expect(next.conversation.historyMessages).toEqual(new Set(["t1"]));
+  const cut = acceptHistoryPage(paging, read, [turn(1)], undefined, 2, false);
+  expect(cut.history.top).toEqual({ kind: "unsupported" });
+  expect(historyTopControl(cut.history, true)).toEqual({ kind: "unavailable" });
 });
 
 test("an interrupted top retry returns to a plain page and a new failure shows an error", () => {
@@ -1267,4 +1271,75 @@ test("case 1b: a reconnect replay that starts lower still draws the line a20 to 
       older: { id: "a20" },
     },
   ]);
+});
+
+const SESSION = "planner-session";
+const FIRST = `session:${SESSION}`;
+
+test("the loaded rows of the session's first conversation reach back to its start once a replay proves it, empty or not", () => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(rowsSince(whole.history, whole.conversation.messages, FIRST, SESSION)).toBe(
+    Number.NEGATIVE_INFINITY
+  );
+  const none = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  expect(rowsSince(none.history, none.conversation.messages, FIRST, SESSION)).toBe(
+    Number.NEGATIVE_INFINITY
+  );
+});
+
+test("the loaded rows reach back to the earliest loaded turn while earlier turns remain", () => {
+  const paged = acceptHistoryReplay(empty, [turn(5), turn(4)], "before t4", 1, true, undefined);
+  expect(rowsSince(paged.history, paged.conversation.messages, FIRST, SESSION)).toBe(4);
+  const unpaged = acceptHistoryReplay(empty, [turn(4), turn(5)], undefined, 1, true, undefined);
+  expect(rowsSince(unpaged.history, unpaged.conversation.messages, FIRST, SESSION)).toBe(4);
+});
+
+test("a cleared conversation's loaded rows reach back only to its earliest loaded turn, even once a replay proves its start", () => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(rowsSince(whole.history, whole.conversation.messages, "reset:e9", SESSION)).toBe(4);
+  const none = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  expect(rowsSince(none.history, none.conversation.messages, "reset:e9", SESSION)).toBeUndefined();
+});
+
+test.each([
+  ["a switched branch", "branch:b1"],
+  ["another session's first conversation", "session:reviewer-session"],
+  ["a conversation another host names", SESSION],
+  ["a conversation with no name", undefined],
+])("no loaded rows are claimed on %s, even once a replay proves its start", (_, conversation) => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(
+    rowsSince(whole.history, whole.conversation.messages, conversation, SESSION)
+  ).toBeUndefined();
+  const paged = acceptHistoryReplay(empty, [turn(5), turn(4)], "before t4", 1, true, undefined);
+  expect(
+    rowsSince(paged.history, paged.conversation.messages, conversation, SESSION)
+  ).toBeUndefined();
+});
+
+test("the loaded rows reach back only to the newer side of the latest gap", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(4)], "bridge", 2, true, undefined);
+  expect(split.history.gaps).toHaveLength(1);
+  expect(rowsSince(split.history, split.conversation.messages, FIRST, SESSION)).toBe(4);
+});
+
+test("no loaded rows are claimed with no turn and no proof of the start, while a gap waits for its newer side, or while a replay rebuilds", () => {
+  const unknown = acceptHistoryReplay(empty, [], undefined, 1, true, undefined);
+  expect(rowsSince(unknown.history, unknown.conversation.messages, FIRST, SESSION)).toBeUndefined();
+
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const waiting = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    undefined,
+    2,
+    true,
+    undefined
+  );
+  expect(waiting.history.pendingGap).toBeDefined();
+  expect(rowsSince(waiting.history, waiting.conversation.messages, FIRST, SESSION)).toBeUndefined();
+
+  const rebuilding = { ...initial.history, beforeReplay: initial.conversation.messages };
+  expect(rowsSince(rebuilding, initial.conversation.messages, FIRST, SESSION)).toBeUndefined();
 });

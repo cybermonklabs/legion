@@ -38,7 +38,17 @@ const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
   service: `service ${index + 1}`,
 }));
 
-function PagedDeploys(): ReactNode {
+function PagedDeploys({
+  loading,
+  rows: deploys = DEPLOYS,
+  total,
+  unread,
+}: {
+  loading?: boolean;
+  rows?: Deploy[];
+  total?: false;
+  unread?: string;
+}): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -56,17 +66,20 @@ function PagedDeploys(): ReactNode {
     onGroupingChange: setGrouping,
     onPaginationChange: setPagination,
     onSortingChange: setSorting,
-    rows: DEPLOYS,
+    rows: deploys,
     state,
     viewKey: JSON.stringify(state),
   });
   return (
     <Pager
       allRows={ALL_ROWS}
+      loading={loading}
       noun={DEPLOY_NOUN}
       pageSizes={[5, 10, ALL_ROWS]}
       table={model.table}
       testId="deploys-pager"
+      total={total}
+      unread={unread}
     />
   );
 }
@@ -103,6 +116,60 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
     expect(within(pager).getByText("All 12 rows")).toBeInTheDocument();
     expect(within(pager).getByText("Page 1 of 1")).toBeInTheDocument();
     expect(trigger).toHaveTextContent("All rows");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pager whose rows are counted elsewhere says its place and no total", () => {
+  render(<PagedDeploys total={false} />);
+  const pager = screen.getByTestId("deploys-pager");
+  expect(within(pager).getByText("Rows 1–5")).toBeInTheDocument();
+  expect(within(pager).getByText("Page 1 of 3")).toBeInTheDocument();
+  expect(pager).not.toHaveTextContent("12");
+});
+
+test("a step the pager refuses says which end of the pages it is at, and the other step says nothing", async () => {
+  const user = userEvent.setup();
+  const view = render(<PagedDeploys rows={DEPLOYS.slice(0, 10)} />);
+  try {
+    const previous = screen.getByRole("button", { name: "‹ Previous" });
+    const next = screen.getByRole("button", { name: "Next ›" });
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(previous).not.toHaveAttribute("aria-busy");
+    expect(next).not.toHaveAccessibleDescription();
+
+    await user.click(next);
+
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    expect(next).toHaveAccessibleDescription("This is the last page.");
+    expect(next).not.toHaveAttribute("aria-busy");
+    expect(previous).not.toHaveAccessibleDescription();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Next is busy while the rows after its page are being read, and says so when they could not be", () => {
+  const read = DEPLOYS.slice(0, 5);
+  const view = render(<PagedDeploys loading rows={read} />);
+  try {
+    const next = screen.getByRole("button", { name: "Next ›" });
+    expect(next).toHaveAttribute("aria-busy", "true");
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).not.toHaveAccessibleDescription();
+
+    view.rerender(<PagedDeploys loading rows={read} unread="Could not load deploys." />);
+
+    expect(next).not.toHaveAttribute("aria-busy");
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveAccessibleDescription("Could not load deploys.");
+
+    view.rerender(<PagedDeploys rows={DEPLOYS} />);
+
+    expect(next).not.toHaveAttribute("aria-busy");
+    expect(next).not.toHaveAttribute("aria-disabled");
   } finally {
     view.unmount();
   }

@@ -19,6 +19,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
+// EndedFileSessions checks only the supplied sessions during executor startup
+// or after a missed notification. Normal file calls do not use this query.
+func (l *PG) EndedFileSessions(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
+	var ended []uuid.UUID
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and state = 'ended'`, sessions))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ended = append(ended, id)
+		}
+		return rows.Err()
+	})
+	return ended, err
+}
+
+// EndedOrSetAside names those of sessions that have ended or are set aside. An executor that keeps
+// state for each session it serves drops what these name after a missed notice.
+func (l *PG) EndedOrSetAside(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
+	var gone []uuid.UUID
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and (state = 'ended' or quarantined)`, sessions))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			gone = append(gone, id)
+		}
+		return rows.Err()
+	})
+	return gone, err
+}
+
 func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error {
 	return l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		var ownerText string
@@ -49,21 +93,23 @@ func forbidden(sid uuid.UUID, actor event.Actor, relation access.Relation, actio
 	return fmt.Errorf("%s, %s to session %s, may not %s: %w", actor, relation, sid, action, ErrForbidden)
 }
 
-// InputAgent reads the immutable agent reference and its inline definition, if any, without
-// loading any event. AppendInput separately authorizes the actor before using an admission result.
-func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte, error) {
+// InputAgent reads the committed window policy or the agent reference before the first window.
+// AppendInput separately authorizes the actor before using an admission result.
+func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte, *event.WindowHead, error) {
 	var spec SessionSpec
 	var body []byte
+	var window *event.WindowHead
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body from sessions s
-			left join agent_definitions d on d.digest = s.agent_digest where s.id = $1`, sid)).
-			Scan(&spec.Agent, &spec.AgentDigest, &body)
+		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body, e.body -> 'window_head'
+			from sessions s left join agent_definitions d on d.digest = s.agent_digest
+			left join events e on e.session_id = s.id and e.seq = s.checkpoint_seq where s.id = $1`, sid)).
+			Scan(&spec.Agent, &spec.AgentDigest, &body, &window)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoSession
 		}
 		return err
 	})
-	return spec, body, err
+	return spec, body, window, err
 }
 
 // Load reads a session's snapshot in one REPEATABLE READ transaction, so the head row, the
@@ -75,10 +121,10 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 	err := l.pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
 		snap = Snapshot{}
 		head, err := readHead(ctx, tx, sid)
+		snap.Head = head
 		if err != nil {
 			return err
 		}
-		snap.Head = head
 		var covers int64
 		if head.CheckpointSeq > 0 {
 			cps, count, err := queryEvents(ctx, tx, `seq = $2`, sid, head.CheckpointSeq)
@@ -86,12 +132,21 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 				return err
 			}
 			if len(cps) != 1 {
-				return fmt.Errorf("checkpoint seq %d holds no event", head.CheckpointSeq)
+				return fmt.Errorf("%w: checkpoint seq %d holds no event", ErrHistory, head.CheckpointSeq)
 			}
 			snap.countStoreRead(count)
+			if err := cps[0].CheckLayout(); err != nil {
+				if errors.Is(err, event.ErrUnsupportedLayout) {
+					return err
+				}
+				return fmt.Errorf("%w: %w", ErrHistory, err)
+			}
+			if cps[0].Kind != event.KindCheckpoint {
+				return fmt.Errorf("%w: seq %d is not a checkpoint", ErrHistory, cps[0].Seq)
+			}
 			cp, err := event.Decode[event.Checkpoint](cps[0].Body)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: checkpoint seq %d: %w", ErrHistory, cps[0].Seq, err)
 			}
 			covers = cp.CoversToSeq
 			snap.Checkpoint = &cps[0]
@@ -130,7 +185,7 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 		return nil
 	})
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
+		return Snapshot{Head: snap.Head}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
 	}
 	return snap, nil
 }
@@ -200,6 +255,79 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
+// Head reads session sid's row alone: no checkpoint and no event.
+func (l *PG) Head(ctx context.Context, sid uuid.UUID) (Head, error) {
+	var h Head
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		h, err = readHead(ctx, tx, sid)
+		return err
+	})
+	if err != nil {
+		return h, fmt.Errorf("sessionlog: head of %s: %w", sid, err)
+	}
+	return h, nil
+}
+
+// TurnAt is the turn that ran when seq committed, 0 for none: turns do not overlap, so the newest
+// turn_started or turn_ended before seq tells it. One indexed read, however long the log.
+func (l *PG) TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
+	var turn int
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var kind string
+		var started *int
+		err := tx.QueryRow(ctx, pg.Read(`select kind, (body ->> 'turn')::integer from events
+			where session_id = $1 and seq < $2 and kind in ('turn_started', 'turn_ended')
+			order by seq desc limit 1`, sid, seq)).Scan(&kind, &started)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			turn = 0
+			return nil
+		case err != nil:
+			return err
+		case kind == string(event.KindTurnStarted) && started != nil:
+			turn = *started
+		default:
+			turn = 0
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("sessionlog: the turn of %s at seq %d: %w", sid, seq, err)
+	}
+	return turn, nil
+}
+
+// FullChunks counts call's output chunks of size bytes that the log holds. An executor appends a
+// call's chunks in order and every one but the last is full, so they are chunks 0 to the count
+// less one: a follower that starts again after a restart reads on from there.
+func (l *PG) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {
+	var n int
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from output_chunks
+			where session_id = $1 and call_id = $2 and octet_length(bytes) = $3`, sid, callID, size)).Scan(&n)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("sessionlog: full chunks of %s call %s: %w", sid, callID, err)
+	}
+	return n, nil
+}
+
+// Raw reads the raw bytes of session sid's event seq, nil for an event that has none.
+func (l *PG) Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error) {
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select raw from events where session_id = $1 and seq = $2`, sid, seq)).Scan(&raw)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errors.New("the log holds no such event")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: raw of %s seq %d: %w", sid, seq, err)
+	}
+	return raw, nil
+}
+
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
 		h          Head
@@ -213,30 +341,32 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
-			definition_origin, definition_digest
+			definition_origin, definition_digest, case when quarantined then fault_reason else '' end, fault_count,
+			case when quarantined then coalesce(unreadable_at, 0) else 0 end
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest)
+		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
 	if err != nil {
 		return Head{}, err
 	}
+	h.State = State(state)
 	h.Owner, err = event.ParseActor(owner)
 	if err != nil {
-		return Head{}, err
+		return h, fmt.Errorf("%w: %w", ErrHistory, err)
 	}
 	if workspace != nil {
 		h.Spec.Workspace = &event.WorkspaceRef{}
 		if err := json.Unmarshal(workspace, h.Spec.Workspace); err != nil {
-			return Head{}, fmt.Errorf("workspace: %w", err)
+			return h, fmt.Errorf("%w: workspace: %w", ErrHistory, err)
 		}
 	}
 	if err := json.Unmarshal(env, &h.Spec.Env); err != nil {
-		return Head{}, fmt.Errorf("env: %w", err)
+		return h, fmt.Errorf("%w: env: %w", ErrHistory, err)
 	}
 	if leaseOwner != nil {
 		h.LeaseOwner = *leaseOwner
@@ -244,11 +374,10 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	if expires != nil {
 		h.ExpiresAt = *expires
 	}
-	h.State = State(state)
 	return h, nil
 }
 
-const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
+const eventColumns = "seq, kind, at, author, epoch, body, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, ''), body_version"
 
 type storeRead struct {
 	bytes, rows, minSeq int64
@@ -277,10 +406,10 @@ func scanEvents(sid uuid.UUID, rows interface {
 		ev := event.Event{Session: sid}
 		var kind, author, actor, via string
 		var body []byte
-		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via); err != nil {
+		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.RawSize, &actor, &via, &ev.Version); err != nil {
 			return nil, storeRead{}, err
 		}
-		read.bytes += int64(len(body) + len(ev.Raw))
+		read.bytes += int64(len(body))
 		if read.rows == 0 || ev.Seq < read.minSeq {
 			read.minSeq = ev.Seq
 		}
@@ -289,7 +418,7 @@ func scanEvents(sid uuid.UUID, rows interface {
 			var err error
 			ev.Actor, err = event.ParseActor(actor)
 			if err != nil {
-				return nil, storeRead{}, err
+				return nil, storeRead{}, fmt.Errorf("%w: event seq %d: %w", ErrHistory, ev.Seq, err)
 			}
 			ev.Actor.Via = via
 		}

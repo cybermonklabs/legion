@@ -52,9 +52,6 @@ def go_request(graph, label, chain, architecture):
     args = tuple(arg for rule in chain for arg in rule_args[rule])
     model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
                   if "MODELS_GO_TEST_BINARY" in (env := env_of(graph, rule))), {})
-    data = {child for rule in chain for attr in ("srcs", "data") for child in graph.values(rule, attr)}
-    if "//bazel/go:shard-partition-check.sh" in data or flag_value(args, "-test.fuzz"):
-        return None
     if graph.rules[label].kind == "go_test":
         executable = label
     else:

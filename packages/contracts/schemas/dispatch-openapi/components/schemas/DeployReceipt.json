@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "archive_digest": {
+      "type": "string"
+    },
+    "origin_repository_id": {
+      "type": "string"
+    },
+    "receipt_status": {
+      "enum": [
+        "stored",
+        "already_stored"
+      ],
+      "type": "string"
+    },
+    "record_key": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "origin_repository_id",
+    "run_id",
+    "run_attempt",
+    "record_key",
+    "archive_digest"
+  ],
+  "type": "object"
+}

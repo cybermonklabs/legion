@@ -149,7 +149,7 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 
 func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	t.Parallel()
-	denied := listenerGrant("$JS.API.STREAM.MSG.GET." + bus.Stream)
+	denied := listenerGrantConfig("$JS.API.STREAM.MSG.GET." + bus.Stream)
 	server, uri := testnats.StartConfig(t, denied, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -204,15 +204,20 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 			if repeat.envelope.EventID != "" || repeat.Duplicate {
 				t.Fatalf("the %s repeated while the read is denied answered an envelope: %s", route.name, repeat.raw)
 			}
-			if !strings.HasPrefix(repeat.Error, "envoy: the stream already knows this message's id, and no stored copy of it was read: ") {
-				t.Fatalf("the %s repeated while the read is denied answered the error %q, want the unread stored copy's", route.name, repeat.Error)
+			if repeat.Error == "" {
+				t.Fatalf("the %s repeated while the read is denied answered no error: %s", route.name, repeat.raw)
+			}
+			for _, private := range []string{route.subject, "$JS.API.STREAM.MSG.GET", "Permissions Violation", firsts[i].envelope.DedupeKey} {
+				if private != "" && strings.Contains(repeat.Error, private) {
+					t.Errorf("the %s repeated while the read is denied exposes %q: %s", route.name, private, repeat.raw)
+				}
 			}
 			repeat.requireOutcome(t, "the "+route.name+" repeated while the read is denied", "stored_copy_unreadable")
 			if stored := rig.storedOn(t, route.subject); stored != 1 {
 				t.Fatalf("the stream holds %d messages on %s after the denied repeat, want the first %s's one", stored, route.subject, route.name)
 			}
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("grant the read: %v", err)
 		}
 		for i, route := range routes {
@@ -227,7 +232,8 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 
 func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, reads.URL())
 	topic := "notifications.team.stored-copy-" + id.New()
 	message := func(text string) contracts.Envelope {
 		return contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: text}, topic, bus.PublishDedupePrefix+uuid.NewString())
@@ -258,6 +264,11 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 		t.Helper()
 		refusedOn(what, topic, first, from, seq)
 	}
+	reads.Fail(bustest.SequenceRead, "", -1)
+	if _, _, err := storedCopy(ctx, client, topic, first, firstAck.Sequence); !errors.Is(err, errStoredCopyUnread) || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the copy at a sequence the server cannot read, with a later message on its topic = %v, want errStoredCopyUnread and bus.ErrUnreadableSubject", err)
+	}
+	reads.Heal()
 	refused("at sequence 0", nil, 0)
 	refused("at another message's sequence", client, otherAck.Sequence)
 	refused("past the topic's last message", client, otherAck.Sequence+1)
@@ -274,13 +285,15 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 	again := sameKey
 	again.EventID = id.New()
-	if _, err := client.PublishStoredAck(ctx, sameKeyTopic, again, ""); err != nil {
+	againAck, err := client.PublishStoredAck(ctx, sameKeyTopic, again, "")
+	if err != nil {
 		t.Fatalf("publish a second copy under the same dedupe key and no message id: %v", err)
 	}
 	if err := client.JS().DeleteMsg(bus.Stream, keptAck.Sequence); err != nil {
 		t.Fatalf("delete the copy the message id named: %v", err)
 	}
 	refusedOn("at a deleted copy's sequence, the next copy carrying its dedupe key", sameKeyTopic, sameKey, client, keptAck.Sequence)
+	refusedOn("at the sequence of a copy with its dedupe key on another topic", topic, sameKey, client, againAck.Sequence)
 
 	const holder, key = "ses_stored_copy_holder", "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6c"
 	subject := contracts.LegacyAgentSubject(holder)
@@ -294,6 +307,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(held, forward) {
 		t.Fatalf("the forward stored on %s under the send's key = %+v (%v), want the forward %+v, its role topic kept", subject, held, err, forward)
 	}
+	reads.RequireNoSearch(t)
 }
 
 func TestAnAnswersExpectsReplyIsTheAnsweredEnvelopesInTheRequestsSpelling(t *testing.T) {

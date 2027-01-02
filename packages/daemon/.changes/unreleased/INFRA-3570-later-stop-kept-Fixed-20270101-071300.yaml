@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A task of a child issue that was closed after the legion label was taken away opens again when the
+  label comes back. A task that a stopped team released while its source issue was closed opens once
+  the source issue is open again, without a restart of the daemon.
+time: 2027-01-01T07:13:03Z
+custom:
+    Issue: INFRA-3570

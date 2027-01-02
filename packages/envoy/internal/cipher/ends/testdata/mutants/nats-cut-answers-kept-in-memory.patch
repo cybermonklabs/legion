@@ -1,0 +1,52 @@
+# nats-cut-answers-kept-in-memory: each auth process remembers the answers of today's servers for itself, so a new one asks about each end again.
+# package: ./cmd/cipherd/
+# must fail: TestTodaysServersAloneFinishNothing/one_process
+# must fail: TestTodaysServersAloneFinishNothing/a_restart_in_between
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -141,16 +141,16 @@
+ func (s Store) Open(ctx context.Context) ([]Row, error) {
+ 	asked := ""
+ 	if s.OtherServers {
+-		if err := s.setNewest(ctx, "finished_at", "answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere); err != nil {
++		if err := s.setNewest(ctx, "finished_at", "number = any($3) and found_at <= clock_timestamp() - $2::interval", lastsElsewhere, answeredHere); err != nil {
+ 			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
+ 		}
+-		asked = " and answered_at is null"
++		asked = " and not (number = any($1))"
+ 	}
+ 	if err := s.setNewest(ctx, "found_at", "found_at is null"); err != nil {
+ 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
+ 	}
+ 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
+-		where finished_at is null and found_at is not null`+asked+` order by number`)
++		where finished_at is null and found_at is not null`+asked+` order by number`, answeredArgs(s)...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("ends: read the open rows: %w", err)
+ 	}
+@@ -165,6 +165,15 @@
+ 	return open, nil
+ }
+ 
++var answeredHere = []int64{}
++
++func answeredArgs(s Store) []any {
++	if !s.OtherServers {
++		return nil
++	}
++	return []any{answeredHere}
++}
++
+ func (s Store) setNewest(ctx context.Context, column, condition string, args ...any) error {
+ 	_, err := s.Pool.Exec(ctx, `with newest as materialized (select number from `+s.table("nats_cuts")+`
+ 		where finished_at is null and `+condition+` order by number desc limit $1 for no key update)
+@@ -179,7 +188,8 @@
+ func (s Store) Finish(ctx context.Context, numbers []int64) error {
+ 	done := "finished_at"
+ 	if s.OtherServers {
+-		done = "answered_at"
++		answeredHere = append(answeredHere, numbers...)
++		return nil
+ 	}
+ 	newest := slices.Sorted(slices.Values(numbers))
+ 	slices.Reverse(newest)

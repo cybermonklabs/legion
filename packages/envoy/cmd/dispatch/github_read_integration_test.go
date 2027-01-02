@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const (
@@ -65,25 +65,32 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		{name: "refresh renews with the current projected token", rotate: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var brokerCalls, releases, gitHubCalls atomic.Int32
 			podToken := comparisonPodToken("example-reader")
 			rotatedPodToken := comparisonPodTokenWithSignature("example-reader", "rotated fixture signature")
 			var proofs sync.Mutex
 			var launcherKey, sessionKey string
 			seenProofs := map[string]bool{}
-			verifier := proof.Verifier{
-				Skew: time.Minute,
-				LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
-					return launcherKey, id == "launcher-1" && launcherKey != "", nil
-				},
-				Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
-					return proof.Enrollment{Thumbprint: sessionKey}, id == "enrollment-1" && sessionKey != "", nil
-				},
-				Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
-					fresh := !seenProofs[jti]
-					seenProofs[jti] = true
-					return fresh, nil
-				},
+			proved := func(r *http.Request) error {
+				proof, err := accountsession.ReadProof(r, "http://"+r.Host)
+				if err != nil {
+					return err
+				}
+				wantLogin, wantEnrollment, key := "", "enrollment-1", sessionKey
+				if r.URL.Path == "/v1/enrollments" {
+					wantLogin, wantEnrollment, key = "launcher-1", "", launcherKey
+				}
+				switch {
+				case proof.LoginID != wantLogin || proof.EnrollmentID != wantEnrollment:
+					return fmt.Errorf("the proof names login %q and enrollment %q", proof.LoginID, proof.EnrollmentID)
+				case key == "" || proof.Thumbprint != key:
+					return errors.New("the proof is signed with another key")
+				case seenProofs[proof.ID]:
+					return errors.New("the proof was used before")
+				}
+				seenProofs[proof.ID] = true
+				return nil
 			}
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				brokerCalls.Add(1)
@@ -95,8 +102,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				proofs.Lock()
 				defer proofs.Unlock()
 				if r.URL.Path != "/v1/launcher-credentials/token" {
-					subject, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), r.Method, "http://"+r.Host+r.URL.Path, time.Now())
-					if err != nil || (subject.LauncherID != "") != (r.URL.Path == "/v1/enrollments") {
+					if err := proved(r); err != nil {
 						t.Errorf("%s did not prove the expected launcher or enrollment: %v", r.URL.Path, err)
 						w.WriteHeader(http.StatusUnauthorized)
 						return
@@ -110,7 +116,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 						fmt.Fprint(w, `{"code":"ACCOUNT_NOT_LISTED","error":"wrong projected account"}`)
 						return
 					}
-					object, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+					object, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 					if err != nil || object.Service() != comparisonTestService || len(object.Details) != 1 || object.Details[0].Identifier != "pod-uid" {
 						t.Errorf("login did not sign the configured service and pod UID: %v", err)
 					}
@@ -135,7 +141,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					writeComparisonBrokerAnswer(t, w, map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
 				case "/v1/requests":
 					body := readComparisonBrokerBody(t, r)
-					object, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+					object, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 					if err != nil || len(object.Details) != 1 || object.Details[0].Identifier != comparisonTestProfile ||
 						!slices.Equal(object.Details[0].Locations, []string{comparisonTestTarget}) || object.Thumbprint != sessionKey {
 						t.Errorf("grant request did not sign the configured profile and exact target: %v", err)
@@ -195,8 +201,9 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				}
 			}))
 			defer broker.Close()
+			brokerURL := broker.URL
 			if row.outage {
-				broker.Close()
+				brokerURL = "http://" + testport.Refused(t)
 			}
 			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gitHubCalls.Add(1)
@@ -229,7 +236,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
 				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
 				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
-				"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+				"DISPATCH_AGENT_SECRETS_URL":                brokerURL,
 				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
 				"DISPATCH_GITHUB_API_BASE":                  github.URL,
 			})

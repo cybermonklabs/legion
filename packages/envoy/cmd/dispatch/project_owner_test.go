@@ -16,7 +16,7 @@ import (
 func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	settings := map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values
 			('olga@example.com', 'full'), ('carol@example.com', 'full'), ('bob@other.example', 'restricted');
@@ -27,7 +27,7 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"project-owner"}, args...), env, &stdout, &stderr)
+		code := runSubcommand(ctx, append([]string{"project-owner"}, args...), envGetter(settings), &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
 	owner := func() string {
@@ -47,6 +47,17 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 		return count
 	}
 
+	lastEventMarks := func() int {
+		t.Helper()
+		var marks int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from event_recipients_written where event_id = (select max(id) from events where project_key = 'WID')
+		`).Scan(&marks); err != nil {
+			t.Fatalf("count the recipients' marks of WID's last event: %v", err)
+		}
+		return marks
+	}
+
 	if got := owner(); got != "olga@example.com" {
 		t.Fatalf("WID's owner before the command = %q, want olga@example.com, its default assignee", got)
 	}
@@ -59,6 +70,9 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	}
 	if after := eventCount(); after != before+1 {
 		t.Fatalf("events moved from %d to %d, want one project.access_changed", before, after)
+	}
+	if marks := lastEventMarks(); marks != 1 {
+		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT unset, WID's last event has %d recipients' marks, want 1", marks)
 	}
 	var eventType string
 	var actorJSON, payloadJSON []byte
@@ -112,5 +126,25 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 				t.Errorf("project-owner %q moved events from %d to %d", refused.args, before, after)
 			}
 		})
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
+		t.Fatalf("make WID private: %v", err)
+	}
+	settings["DISPATCH_RECIPIENTS_AT_COMMIT"] = "off"
+	before = eventCount()
+	if code, out := run("WID", "olga@example.com"); code != 0 {
+		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
+	}
+	if after, marks := eventCount(), lastEventMarks(); after != before+1 || marks != 0 {
+		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT off, the command wrote %d events and the last has %d recipients' marks, want 1 and 0", after-before, marks)
+	}
+	var notes string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(string_agg(person || ' ' || project, ', '), '') from access_losses`).Scan(&notes); err != nil {
+		t.Fatalf("read the notes of lost access: %v", err)
+	}
+	if want := "carol@example.com WID"; notes != want {
+		t.Errorf("the notes after carol lost the private WID to olga = %q, want %q alone: olga still saw the public WID", notes, want)
 	}
 }

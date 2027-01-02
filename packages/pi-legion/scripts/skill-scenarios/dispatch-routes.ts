@@ -15,11 +15,9 @@ export const CREDENTIAL_ROUTES = [
   ["POST", "/api/v1/credential-requests/{id}/approve"],
   ["POST", "/api/v1/credential-requests/{id}/deny"],
   ["POST", "/api/v1/credential-requests/{id}/dismiss"],
-  ["POST", "/api/v1/machine-logins/{id}/revoke"],
   ["POST", "/api/v1/me/agent-tokens"],
   ["DELETE", "/api/v1/me/agent-tokens/{id}"],
   ["PATCH", "/api/v1/me/agent-tokens/{id}"],
-  ["POST", "/api/v1/signins/{id}/revoke"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
   ["POST", "/api/v2/machine-login-lookups"],
@@ -28,6 +26,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v2/me/agent-tokens/{id}"],
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
+  ["DELETE", "/api/v2/tokens/{id}"],
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
@@ -42,8 +41,8 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v1/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v1/asks/{id}", "text", ASK],
-  ["POST", "/api/v1/broadcasts", "none", BODY],
   ["PATCH", "/api/v1/comments/{id}", "text", BODY],
+  ["POST", "/api/v1/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v1/comments/{id}/reply", "text", REPLY],
   ["POST", "/api/v1/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v1/issues/{key}/comments", "issue", COMMENT],
@@ -51,6 +50,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/issues/{key}/messages", "issue", BODY],
   ["PATCH", "/api/v1/messages/{id}", "text", BODY],
   ["POST", "/api/v1/messages/{id}/reply", "text", REPLY],
+  ["POST", "/api/v2/agents/{session_id}/comments", "none", BODY],
   ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
@@ -58,6 +58,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
   ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
+  ["POST", "/api/v2/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
@@ -67,33 +68,34 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
 ] as const satisfies readonly TextRoute[];
 
+const ISSUE_PATCH_TEXT = ["title", "components.reason", "labels", "labels_add", "fold_reason"];
+
 const BOTH_API_TEXT_FIELDS = [
   ["PATCH", "/artifacts/{id}", ["name"]],
   ["POST", "/artifacts/{id}/approval-requests", ["summary"]],
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
   [
     "PUT",
     "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
     ["attester_block_id", "task_block_id"],
   ],
-  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
-  ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id"]],
   [
-    "PUT",
-    "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-    ["attester_block_id", "task_block_id"],
+    "POST",
+    "/issues/{key}/constraints",
+    ["measurement", "reference", "standard", "taken_where", "value"],
   ],
+  ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
+  ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
+  ["POST", "/issues/{key}/risks", ["early_warning", "heading", "prevention"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
   ["POST", "/me/push-subscriptions", ["device_label"]],
-  ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
 ] as const;
@@ -102,6 +104,13 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ...BOTH_API_TEXT_FIELDS.flatMap(([method, path, fields]) =>
     ["v1", "v2"].map((version): TextRoute => [method, `/api/${version}${path}`, "none", fields])
   ),
+  ["PATCH", "/api/v1/issues/{key}", "none", ISSUE_PATCH_TEXT],
+  [
+    "PATCH",
+    "/api/v2/issues/{key}",
+    "none",
+    [...ISSUE_PATCH_TEXT, "check_in.prompt", "milestones.map_key.name"],
+  ],
   ["POST", "/api/v1/artifacts/{id}/rebuild", "none", ["markdown"]],
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
   ["POST", "/api/v1/asks/{id}/answer", "none", ["text"]],
@@ -115,28 +124,90 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["prevented_by.[].reason"],
   ],
   ["POST", "/api/v1/issues/{key}/artifacts/{slug}/versions", "none", ["summary"]],
-  [
-    "POST",
-    "/api/v1/issues/{key}/constraints",
-    "none",
-    ["measurement", "reference", "standard", "taken_where", "value"],
-  ],
-  ["POST", "/api/v1/issues/{key}/nodes/{id}/findings", "none", ["text"]],
-  ["POST", "/api/v1/issues/{key}/risks", "none", ["early_warning", "heading", "prevention"]],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   ["POST", "/api/v1/projects/{key}/results", "none", ["observed"]],
+  ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
+  ["PUT", "/api/v2/asks/{id}/rewrite", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
+  ["POST", "/api/v2/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+    "none",
+    ["attester_block_id", "task_block_id"],
+  ],
+  ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
+  ["POST", "/api/v2/priorities", "none", ["description", "title"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
+  ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
+  [
+    "POST",
+    "/api/v2/issues/{key}/node-operations",
+    "none",
+    [
+      "ops.[].text",
+      "ops.[].fields.base",
+      "ops.[].fields.branches",
+      "ops.[].fields.ci_check",
+      "ops.[].fields.ci_repo",
+      "ops.[].fields.job",
+      "ops.[].fields.negative_control",
+      "ops.[].fields.program",
+      "ops.[].fields.run",
+      "ops.[].fields.runner",
+      "ops.[].fields.selector",
+      "ops.[].fields.statement",
+      "ops.[].fields.time_limit",
+    ],
+  ],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}", "none", ["task_text.text"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "none", ["reason"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/reports", "none", ["body", "rating_reason", "summary"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/workflow/import",
+    "none",
+    [
+      "attempts.[].report.body",
+      "attempts.[].report.notice",
+      "attempts.[].report.rating_reason",
+      "attempts.[].report.reason",
+      "attempts.[].report.summary",
+      "plan.tasks.[].block_id",
+      "plan.tasks.[].guidance.docs",
+      "plan.tasks.[].guidance.skills",
+      "plan.tasks.[].role_prompt",
+      "plan.tasks.[].text",
+      "waits.[].waiting_on",
+    ],
+  ],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/workflow/import/continuation",
+    "none",
+    [
+      "attempt.report.body",
+      "attempt.report.notice",
+      "attempt.report.rating_reason",
+      "attempt.report.reason",
+      "attempt.report.summary",
+    ],
+  ],
+  ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}", "none", ["task_wait.waiting_on"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
+  [
+    "PUT",
+    "/api/v2/results/{id}/supersession",
+    "none",
+    ["earlier_context.environment", "later_context.environment", "reason"],
+  ],
 ];
 
 export const DOCUMENT_ROUTES = [
@@ -185,6 +256,10 @@ export function pathSegments(path: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function atV1(path: string): string {
+  return path.replace(/^\/api\/v2\//, "/api/v1/");
 }
 
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);

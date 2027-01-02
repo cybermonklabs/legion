@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -121,20 +122,19 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d walk reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
-	want := []uint64{mark}
+	var want []uint64
 	for seq := from; seq <= end; seq++ {
 		want = append(want, seq)
 	}
-	want = append(want, end)
-	if starts := searchesOf(second.nexts, bus.KeptTopicPrefix+">"); second.walkBounds != 1 || len(want) != 2*fresh+3 || !slices.Equal(starts, want) || otherHeads != 0 {
-		t.Fatalf("the pass sent %d bound reads, kept reads from %v and %d head and cursor reads of the %d other lanes; want one bound read, then %v (its mark, each message past the last copy the first pass walked, and its walk's end read back) and no other lane reads",
-			second.walkBounds, starts, otherHeads, lanes-fresh, want)
+	if starts := searchesOf(second.nexts, bus.KeptTopicPrefix+">"); second.walkBounds != 1 || len(want) != 2*fresh+1 || !slices.Equal(starts, want) || !slices.Equal(second.sequences, []uint64{mark, end}) || otherHeads != 0 {
+		t.Fatalf("the pass sent %d bound reads, walk reads from %v, read backs at %v and %d head and cursor reads of the %d other lanes; want one bound read, walk reads from %v (each message past the last copy the first pass walked), read backs at its mark %d and at its walk's end %d, and no other lane reads",
+			second.walkBounds, starts, second.sequences, otherHeads, lanes-fresh, want, mark, end)
 	}
 	if second.leaders != 0 {
 		t.Fatalf("the pass asked %d times who leads the stream, want none: the answer that lists the newest kept message says it", second.leaders)
 	}
-	if starts := searchesOf(first.nexts, bus.KeptTopicPrefix+">"); len(starts) != 2*lanes+1 || starts[0] >= starts[1] || starts[len(starts)-1] != starts[len(starts)-2] {
-		t.Fatalf("the first pass sent %d kept reads, want each of the %d messages read once and its walk's end read back, with no mark before them", len(starts), 2*lanes)
+	if starts := searchesOf(first.nexts, bus.KeptTopicPrefix+">"); len(starts) != 2*lanes || !slices.Equal(first.sequences, starts[len(starts)-1:]) {
+		t.Fatalf("the first pass sent %d walk reads and read backs at %v, want each of the %d messages read once and its walk's end alone read back: it had no mark", len(starts), first.sequences, 2*lanes)
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)
@@ -199,8 +199,8 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 			rig.moveClock(roleKeepWindow + time.Minute)
 		}
 		sweepAgain(t, cfg, sweep)
-		reads := map[nextRead]int{}
-		for _, read := range wire.count(cfg.client).nexts {
+		reads, sent := map[nextRead]int{}, wire.count(cfg.client)
+		for _, read := range sent.nexts {
 			reads[read]++
 			if read.filter == bus.KeptRoleSubject(role) {
 				t.Errorf("pass %d searched %s from %d, want no search of the lane: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq)
@@ -211,8 +211,8 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 				t.Errorf("pass %d read %s from %d %d times, want only the first pass's walk to read before the first copy that waits, at %d", pass, read.filter, read.seq, sent, quiet.sequence)
 			}
 		}
-		if sent := reads[nextRead{seq: quiet.sequence, filter: bus.KeptTopicPrefix + ">"}]; sent < 2 {
-			t.Fatalf("pass %d read the first copy that waits %d times, want the walk's read and a handover's", pass, sent)
+		if walked := reads[nextRead{seq: quiet.sequence, filter: bus.KeptTopicPrefix + ">"}]; walked < 1 || !slices.Contains(sent.sequences, quiet.sequence) {
+			t.Fatalf("pass %d walked to the first copy that waits, at %d, %d times and read the messages at %v, want the walk's read and a handover's", pass, quiet.sequence, walked, sent.sequences)
 		}
 	}
 	rig.waitDeadLetter(waiting)
@@ -266,8 +266,8 @@ func TestASweepWhoseWalkStopsPartWayHandsOverEachCopyItDidNotRead(t *testing.T) 
 					starts = append(starts, read.Seq)
 				}
 			}
-			if len(starts) == 0 || starts[0] > first.sequence {
-				t.Fatalf("the handover read the lane from %v, want its first read to start at or before the copy at %d, which no handover ended", starts, first.sequence)
+			if unread := first.sequence + row.read; len(starts) == 0 || starts[0] > unread {
+				t.Fatalf("the handover searched from %v, want its first search to start at or before %d, the first copy that the walk did not read", starts, unread)
 			}
 			rig.waitDeadLetter(first)
 			rig.waitDeadLetter(second)
@@ -334,15 +334,132 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"another message stands at its sequence", bus.KeptPosition{Sequence: second, Stored: stands.Time.Add(-time.Hour)}, first},
 		{"no message stands at its sequence", bus.KeptPosition{Sequence: second + 1, Stored: stands.Time}, first},
 	} {
-		harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{
+		harness.config.roleKeepDrains.walks.walks = []*keptCopyWalk{{
 			lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {{KeptPosition: row.walked}}}},
 			end:    bus.KeptPosition{Sequence: second, Stored: stands.Time},
 			leader: leader,
-		})
+		}}
 		got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
 		if err != nil || got.Sequence != row.want {
 			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)
 		}
+	}
+}
+
+func TestAWalkedCopyTheLeaderCannotServeIsNotPassedOver(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	lane := keptLane{role: "sweep-start-unread"}
+	first := keepUnendedOn(t, harness.client, lane)
+	second := keepUnendedOn(t, harness.client, lane)
+	ctx := testwait.Context(t)
+	if walk := finishKeptWalk(t, harness.config); walk.copies != 2 {
+		t.Fatalf("the sweep's walk read %d copies, want the two of role %s", walk.copies, lane.role)
+	}
+	reads.FailAt(first, -1)
+	if got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{}); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("with the copy at %d unreadable the lane's next copy is at %d (%v), want bus.ErrUnreadableSubject: a drain that goes on to the one at %d ends the first unread", first, got.Sequence, err, second)
+	}
+	reads.Heal()
+	if got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{}); err != nil || got.Sequence != first {
+		t.Fatalf("once the copy at %d reads again the lane's next copy is at %d (%v), want it", first, got.Sequence, err)
+	}
+}
+
+func TestAWalkWhoseEndCannotBeReadHoldsNoDrainBack(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	waiting, drained := keptLane{role: "walk-end-waiting"}, keptLane{role: "walk-end-drained"}
+	first := keepUnendedOn(t, harness.client, waiting)
+	finished := keepUnendedOn(t, harness.client, drained)
+	keepUnended(t, harness.client, "walk-end-unread")
+	ctx := testwait.Context(t)
+	walk := finishKeptWalk(t, harness.config)
+	if walk.copies != 3 {
+		t.Fatalf("the sweep's walk read %d copies, want one on each of three roles' lanes", walk.copies)
+	}
+	end := walk.end
+	later := keepUnendedOn(t, harness.client, drained)
+	reads.FailAt(end.Sequence, -1)
+	for _, row := range []struct {
+		name     string
+		lane     keptLane
+		after    uint64
+		searched bus.KeptSearch
+		want     uint64
+	}{
+		{name: "a copy the walk found", lane: waiting, want: first},
+		{name: "a copy kept since the walk", lane: drained, after: finished, want: later},
+		{name: "a search that already rests on the walk's end", lane: drained, after: finished,
+			searched: bus.KeptSearch{After: finished, Through: end.Sequence, Witness: end, Leader: walk.leader}, want: later},
+	} {
+		got, _, err := nextKeptCopyOn(ctx, harness.config, row.lane, row.after, row.searched)
+		if err != nil || got.Sequence != row.want {
+			t.Errorf("%s: with another role's message at %d unreadable the lane's next copy is at %d (%v), want the one at %d", row.name, end.Sequence, got.Sequence, err, row.want)
+		}
+	}
+}
+
+func TestASweepWhoseStartRestsOnAnUnreadableMessageWalksEveryKeptCopy(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	keepEnded(t, harness.client, "sweep-mark-unread", 0)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, harness.config, sweep)
+	from, mark := sweep.from, sweep.mark
+	if from == 0 || mark.Sequence == 0 {
+		t.Fatalf("the first pass left the start at %d, resting on the message at %d, want both past the ended copy", from, mark.Sequence)
+	}
+	waiting := keepUnended(t, harness.client, "sweep-mark-waiting")
+	end := keepEnded(t, harness.client, "sweep-mark-end", 0)
+
+	sweepFromTheStart := func(when string) {
+		t.Helper()
+		before := len(reads.Reads())
+		sweepAgain(t, harness.config, sweep)
+		sent := reads.Reads()[before:]
+		walked := slices.IndexFunc(sent, func(read bustest.StoredRead) bool {
+			return read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">"
+		})
+		if walked < 0 || sent[walked].Seq > 1 {
+			t.Errorf("%s the pass did not walk the kept copies from the stream's start: %+v", when, sent)
+		}
+	}
+
+	reads.FailAt(mark.Sequence, -1)
+	reads.FailAt(end, -1)
+	sweepFromTheStart("with its start resting on an unreadable message")
+	if sweep.from != 0 || sweep.mark != (bus.KeptPosition{}) {
+		t.Errorf("a pass that could not read back the message its walk ended at, at %d, left the start at %d, resting on %d, want 0, resting on none", end, sweep.from, sweep.mark.Sequence)
+	}
+
+	reads.Heal()
+	sweepFromTheStart("after a pass that dropped its start and did not end")
+	if sweep.from != waiting || sweep.mark.Sequence != end {
+		t.Errorf("the first pass to end left the start at %d, resting on %d, want the waiting copy at %d and the message at %d", sweep.from, sweep.mark.Sequence, waiting, end)
+	}
+}
+
+func TestASweepWhoseStartRestsOnAnUnreadableMessageEndsAtTheNewestItWasTold(t *testing.T) {
+	t.Parallel()
+	var newest atomic.Uint64
+	reads := bustest.StartUnreadableReads(t, startFormerLeader(t, &newest))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, reads.URL()))
+	waiting := keepUnended(t, harness.client, "sweep-mark-unread-waiting")
+	keepEnded(t, harness.client, "sweep-mark-unread-end", 0)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, harness.config, sweep)
+	mark := sweep.mark.Sequence
+	if mark <= waiting {
+		t.Fatalf("the first pass rests its start on the message at %d, want one past the waiting copy at %d", mark, waiting)
+	}
+
+	reads.FailAt(mark, -1)
+	newest.Store(waiting)
+	sweepAgain(t, harness.config, sweep)
+
+	if sweep.from != waiting || sweep.mark.Sequence != waiting {
+		t.Errorf("a pass told that the message at %d is the newest left the start at %d, resting on %d, want both there: the message at %d, which no server can read, bounds no walk", waiting, sweep.from, sweep.mark.Sequence, mark)
 	}
 }
 
@@ -355,16 +472,9 @@ func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	judged := writeCursor(t, rig.client(), role, bus.KeptRoleCursor{Kept: first.sequence}, 0)
 	second := rig.keep(role, listenerCopy(role, sender, "the copy the sweep found past the cursor"))
 	ctx := testwait.Context(t)
-	end, leader, err := rig.client().NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the newest kept message: %v", err)
+	if walk := finishKeptWalk(t, cfg); walk.copies != 2 {
+		t.Fatalf("the sweep's walk read %d copies, want the two of role %s", walk.copies, role)
 	}
-	walk, err := walkKeptCopies(ctx, rig.client(), 0, end)
-	if err != nil || walk.copies != 2 {
-		t.Fatalf("the sweep's walk read %d copies (%v), want the two of role %s", walk.copies, err, role)
-	}
-	walk.leader = leader
-	cfg.roleKeepDrains.walked.Store(&walk)
 	writeCursor(t, rig.client(), role, bus.KeptRoleCursor{}, judged)
 	rig.moveClock(roleKeepWindow + time.Minute)
 	release, free := cfg.roleKeepDrains.tryHold(role)
@@ -441,7 +551,7 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 	}
 	rig.moveClock(3 * time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startKeptRoleSweep(ctx, rig.listeners[0].cfg, hourSweepInterval, 0)
+	done := startSweepingWalks(ctx, rig.listeners[0].cfg, hourSweepInterval, 0)
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -642,7 +752,7 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	rig.waitDeadLetter(ended)
 	rig.waitPassed(role, ended.sequence)
 	sweepAgain(t, cfg, sweep)
-	walkedIn := sweep.stream
+	walkedIn := sweep.leader.Stream
 	if sweep.from != held.sequence {
 		t.Fatalf("the walk starts at %d after the pass that read role %s's cursor past its copy, want %d, the held copy", sweep.from, role, held.sequence)
 	}
@@ -661,8 +771,8 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	for i := 0; i < 3 && len(rig.deadLetters(sender, ended.item.EventID)) == 0; i++ {
 		sweepAgain(t, cfg, sweep)
 	}
-	if sweep.stream != walkedIn {
-		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.stream, walkedIn)
+	if sweep.leader.Stream != walkedIn {
+		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.leader.Stream, walkedIn)
 	}
 	rig.waitDeadLetter(ended)
 	rig.waitPassed(role, ended.sequence)

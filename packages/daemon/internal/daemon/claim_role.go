@@ -69,6 +69,23 @@ func planRoleOf(st *store.Store) planRoleReader {
 	return planRoleOnPool(st.Pool())
 }
 
+func (read planRoleReader) withOpenPlans(st *store.Store) planRoleReader {
+	if st == nil {
+		return read
+	}
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		known, found, err := read.of(ctx, issue, role)
+		if found || err != nil {
+			return known, found, err
+		}
+		planned, found := st.PlannedRoleOf(issue, role)
+		if !found {
+			return record.PlanRole{}, false, nil
+		}
+		return record.PlanRole{Issue: issue, Role: string(role), Type: stepplan.Type(planned.Type), Model: planned.Model, Prompt: planned.Prompt}, true, nil
+	}
+}
+
 func planRoleOnPool(pool *store.Pool) planRoleReader {
 	records := record.NewStore()
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
@@ -89,6 +106,9 @@ type claimRole struct {
 	prompt  string
 	app     appauth.AppRole
 	commits bool
+	// servesAs is runtime.SpawnSpec.ServesAs.
+	servesAs   claim.Role
+	typeServes claim.Role
 }
 
 func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(claim.Role) runtime.Backend,
@@ -126,14 +146,23 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 
 func roleApps(read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
-		if role == claim.RoleRetro {
-			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
-		}
 		if task, exact := taskLaunchFrom(ctx); exact && cmp.Or(task.WorkerIssue, task.Snapshot.Issue) == issue {
+			if task.generatedRetro(role) {
+				return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
+			}
 			d := task.Definition
 			if d.Role == string(role) && d.RolePrompt != nil {
 				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
 			}
+			if d.Role == string(role) && task.Outside && task.usesRepositoryRole(role) {
+				if selected := task.RepositoryRole; selected != nil && selected.Name == string(role) {
+					return appauth.Planned{Defines: true, Type: selected.Type}, nil
+				}
+				return appauth.Planned{}, nil
+			}
+		}
+		if role == claim.RoleRetro {
+			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
 		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {

@@ -1,0 +1,14 @@
+# nats-private-projects-copied-before-a-foreign-deletion: an entry that only another copy gave is written again before the deletions that are not Dispatch's own, so one that gets no answer leaves such a deletion standing, and each reader that checks it refuses the whole list.
+# package: ./envoybus/
+# must fail: TestARewriteThatHangsHoldsUpNoPrivateProject/a_deletion_that_is_written_again
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -251,7 +251,7 @@
+ 			complete = complete && key.at != 0 && key.foreign != foundDeletion
+ 		}
+ 	}
+-	for _, project := range slices.Concat(standing.unproven, standing.copied) {
++	for _, project := range slices.Concat(standing.copied, standing.unproven) {
+ 		if act := standing.act(project); act == keepKey || act == leaveKey && standing.keys[project].at != 0 {
+ 			again = append(again, project)
+ 		}

@@ -1,0 +1,271 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  type CanonicalScope,
+  type EnvoyPresence,
+  tokenAnswerContextId,
+} from "@legion/contracts/envoy-native";
+import { until } from "@legion/test-fixtures/wait";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
+import { connect } from "@nats-io/transport-node";
+import grants from "../../../contracts/fixtures/native-session-grant.json";
+import { rightsTo } from "../../test/native/hub-bench";
+import { StandInRoleService } from "../../test/native/hub-service";
+import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
+import { userOf } from "../../test/native/nats-users";
+import services from "../../test/native/service-grants.json";
+import { useNatsServerDirectory } from "../../test/nats-server";
+import type { MailHost, RoleGiven } from "../native/host";
+import { MailLinks } from "../native/mail-links";
+import { openRoleMail, type RoleMail } from "../native/mail-open";
+import { NativeMail } from "../native/native-mail";
+import { HOST_CALLS_MAX } from "../native/row";
+
+const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
+const REVIEWER = { role: "reviewer", project: "ACME" };
+const WAITING = 250;
+const PUSH_AGAIN_MS = 200;
+const FIRST = rightsTo("ACME");
+const LATER = rightsTo("ACME", "OPS");
+const PRESENCE: EnvoyPresence = {
+  protocol: 1,
+  session_id: SESSION,
+  client_instance_id: "process-1",
+  instance_missing: false,
+  plugin: "test",
+  plugin_version: "1.0.0",
+  machine_id: "machine",
+  host: "host",
+  dir: "/",
+  title: "a session",
+  capabilities: ["ordinary"],
+};
+
+const contextOf = (rights: CanonicalScope) => tokenAnswerContextId(rights, SESSION);
+
+const AUTHORIZATION = `authorization { users: [
+${userOf("service", services.role_service)}
+${userOf("read-service", services.catchup_answer)}
+${userOf(contextOf(FIRST), grants, { session: SESSION, context: contextOf(FIRST) })}
+${userOf(contextOf(LATER), grants, { session: SESSION, context: contextOf(LATER) })}
+] }`;
+
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("role mail over three NATS servers", () => {
+  const directory = useNatsServerDirectory();
+  let cluster: NatsCluster;
+  let mail: RoleMail | undefined;
+  let stopPushing: (() => void) | undefined;
+  const connections: NatsConnection[] = [];
+
+  beforeEach(async () => {
+    cluster = new NatsCluster(directory, AUTHORIZATION);
+    await cluster.start();
+  });
+
+  afterEach(async () => {
+    await mail?.close();
+    stopPushing?.();
+    await Promise.all(connections.splice(0).map((connection) => connection.close()));
+    await cluster.stop();
+  });
+
+  async function dial(server: ServerIndex, name: string): Promise<NatsConnection> {
+    const connection = await connect({
+      servers: [cluster.url(server)],
+      user: name,
+      pass: name,
+      reconnectTimeWait: 50,
+    });
+    connections.push(connection);
+    return connection;
+  }
+
+  test("R1, P3, A3: the native session grant permits claim, push, pages, receipts, server loss, new rights and release", async () => {
+    const service = new StandInRoleService({
+      calls: await dial(1, "service"),
+      heartbeats: await dial(2, "read-service"),
+    });
+    stopPushing = service.pushAgainEvery(PUSH_AGAIN_MS);
+    const stored: string[] = [];
+    const store = (count: number, options?: { readonly push: boolean }) => {
+      for (let i = 0; i < count; i += 1) {
+        stored.push(`m${stored.length + 1}`);
+        service.store(stored.at(-1) ?? "", options);
+      }
+    };
+    store(WAITING);
+
+    const given: string[] = [];
+    const told: string[] = [];
+    const logged: string[] = [];
+    const sessions: NatsConnection[] = [];
+    let rights = FIRST;
+    let signInAgain = () => {};
+    mail = openRoleMail({
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
+      host: {
+        give: (item) => {
+          given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
+          setTimeout(() => item.answer("handled"), 1);
+        },
+        tell: ({ role }, { kind }) => told.push(`${role} ${kind}`),
+        tellSession: ({ kind }) => told.push(kind),
+      },
+      signIn: async () => {
+        const stated = rights;
+        const connection = await dial(0, contextOf(stated));
+        sessions.push(connection);
+        return {
+          connection,
+          rights: stated,
+          current: () => stated === rights,
+          follow: (changed) => {
+            signInAgain = changed;
+            return () => {};
+          },
+        };
+      },
+      presence: () => PRESENCE,
+      log: (level, text) => logged.push(`${level}: ${text}`),
+    });
+    mail.want(REVIEWER);
+    const allConfirmed = () => until("each receipt", () => service.waiting() === 0);
+
+    await until("the first messages", () => given.length >= 60);
+    store(20);
+    await allConfirmed();
+
+    store(1, { push: false });
+    store(1);
+    await allConfirmed();
+
+    service.planRequests("receipt", "lost", { lateBy: 300 });
+    service.asked.length = 0;
+    store(1);
+    await until("the receipt that is not taken", () => service.seen.includes("receipt"));
+    const [first] = sessions;
+    const stopped = first?.getServer();
+    await cluster.stopServer(0);
+    store(2);
+    await allConfirmed();
+    expect(first?.getServer()).not.toBe(stopped);
+    await cluster.startServer(0);
+
+    store(3);
+    rights = LATER;
+    signInAgain();
+    store(3);
+    await until("the old connection to end", () => first?.isClosed());
+    store(3);
+    await allConfirmed();
+
+    expect(await mail.release(REVIEWER, "release")).toBe("taken");
+    expect(service.role("reviewer").holder?.released).toBe(true);
+
+    expect(given).toEqual(stored);
+    expect(told).toEqual(["reviewer held"]);
+    expect(service.faults).toEqual([]);
+    expect(new Set(service.presences.map((one) => one.session_id))).toEqual(new Set([SESSION]));
+    expect(sessions).toHaveLength(2);
+    expect(cluster.refusals()).toEqual([]);
+    expect(logged).toEqual([]);
+  });
+
+  test("rule 9: from the report of a real break on, nothing of the lost page is given", async () => {
+    const service = new StandInRoleService({
+      calls: await dial(1, "service"),
+      heartbeats: await dial(2, "read-service"),
+    });
+    const stored = Array.from({ length: HOST_CALLS_MAX + 4 }, (_, i) => `m${i + 1}`);
+    for (const name of stored) service.store(name, { push: false });
+    const connection = await dial(0, contextOf(FIRST));
+    if (!(connection instanceof NatsConnectionImpl)) throw new Error("no real NATS connection");
+    const publish = connection.publish.bind(connection);
+    let isCut = false;
+    let isInsideSend = false;
+    let isReported = false;
+    let isReadAgain = false;
+    connection.publish = (subject, body, options) => {
+      publish(subject, body, options);
+      if (!isCut && subject.startsWith("envoy.roles.v1.receipt.")) {
+        isCut = true;
+        connection.protocol.disconnect();
+      }
+    };
+    const links = new MailLinks({
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
+      presence: () => PRESENCE,
+      log: () => {},
+      signIn: async () => ({
+        connection,
+        rights: FIRST,
+        current: () => true,
+        follow: () => () => {},
+      }),
+    });
+    const given: string[] = [];
+    const fromLostPage: string[] = [];
+    const open: RoleGiven[] = [];
+    const reportedInsideSend: boolean[] = [];
+    const host: MailHost = {
+      give: (item) => {
+        const name = item.kind === "copy" ? item.envelope.payload_summary : "gap";
+        given.push(name);
+        if (isReported && !isReadAgain) fromLostPage.push(name);
+        if (given.length === 1 || isReadAgain) item.answer("handled");
+        else open.push(item);
+      },
+      tell: () => {},
+      tellSession: () => {},
+    };
+    const running = new NativeMail({
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
+      wire: {
+        send: (request, answer) => {
+          isInsideSend = true;
+          try {
+            return links.send(request, (one) => {
+              isReadAgain ||= isReported && request.verb === "catchup" && one.result === "page";
+              answer(one);
+            });
+          } finally {
+            isInsideSend = false;
+          }
+        },
+        beat: links.beat,
+        close: links.close,
+      },
+      capabilities: links.capabilities,
+      host,
+      log: () => {},
+    });
+    mail = running;
+    links.start({
+      up: () => running.up(),
+      heartbeatUp: () => running.heartbeatUp(),
+      down: () => {
+        reportedInsideSend.push(isInsideSend);
+        isReported ||= isCut;
+        running.down();
+        if (isReported) open.shift()?.answer("handled");
+      },
+      rightsEnd: () => running.rightsEnd(),
+      rights: () => running.rights(),
+      noRights: () => running.noRights(),
+      push: (role, epoch) => running.push(role, epoch),
+    });
+    running.want(REVIEWER);
+    await until("the page after the break", () => isReadAgain);
+    for (const item of open.splice(0)) item.answer("handled");
+    await until("each copy to have its receipt", () => service.waiting() === 0);
+    expect(reportedInsideSend).not.toContain(true);
+    expect(fromLostPage).toEqual([]);
+    expect(given).toEqual(stored);
+    expect(new Set(service.receipts).size).toBe(stored.length);
+    expect(service.receipts).toHaveLength(stored.length);
+    running.crash();
+  });
+});

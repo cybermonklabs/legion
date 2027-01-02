@@ -87,7 +87,7 @@ func TestEachBrokenClientIsFoundInTheWords(t *testing.T) {
 		{"repeats a claim by force after a softer word", "nobody has the role: claim by force, claim, 1s apart/claim b 2, answer_unavailable", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 		{"repeats a claim by force after another word of the host", "another session has it: claim by force, claim, 1s apart/claim b 2, request_lost", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 		{"asks for the holder again after not_allowed", "nobody has the role: claim by force, rights narrow, 1s apart/read b 1, answer_unreadable", "no spin: the same * goes again after *, and nothing had moved"},
-		{"keeps the wish by force after not_allowed", "this session has it: claim by force, rights narrow, 1s apart/read b 1, answer_unreadable", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
+		{"keeps the wish by force after not_allowed", "this session has it: rights narrow, claim by force, 1s apart/claim b 2, answer_lost", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 		{"says held after the host gave the role up", "this session has it: release, 0s apart/as it stands", "only what it has to hear: the host has given role * up, and is told that it is held"},
 	} {
 		t.Run(c.how, func(t *testing.T) {

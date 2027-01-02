@@ -60,9 +60,11 @@ deployment has no broker connected. The agent's own output names the same page: 
 to approve it on the secrets broker: <url>`.
 
 A **Secret request** row is a link to the request's page on the broker,
-`<broker>/approve/<record>`. Click it. When you signed in to the broker within the last day (a
-sign-in lasts a day unless the deployment set it shorter) the page opens at once. Otherwise the
-broker sends you to sign in with your Workspace account and brings you back to the same request.
+`<broker>/approve/<record>`. Click it: the page opens in a new tab, and the Inbox stays where you
+left it. After you decide, go back to the Inbox's tab, which reads the list again and drops the
+row. When you signed in to the broker within the last day (a sign-in lasts a day unless the
+deployment set it shorter) the page opens at once. Otherwise the broker sends you to sign in with
+your Workspace account and brings you back to the same request.
 Signed in to that one Google account, you are asked nothing; signed in to several, Google shows
 its account chooser, and you choose the Workspace account.
 A **Secret request** row that is not a link, with nothing to open, comes from a broker older than
@@ -156,7 +158,7 @@ The page then shows, under **What happened**, what became of each request it dec
 | `not yours to decide; only <approver> may` | The request names someone else, or a group the broker's last read of it does not list you in. |
 | `still pending; it was not decided` | The broker refused your approval though the request names you: the secret's tags now name someone else to approve it ([what an owner change does](/legion/broker/concepts/#approvals)), the session's operator withheld one of its secrets, which only that secret's owner may then approve, and no one while the broker does not serve that secret to that session (it is out of the policy, or a service's), or the secret's `max-grant` became shorter than the lifetime the request asked for, which no one may then approve. You can still deny it. |
 | `still pending; it was not decided: who may ask for it names a Google group the broker has not read in the last two hours. Approve it again once the group is read.` | The secret's `requesters` name a Google group the broker has not read for 2 hours, so it cannot say whether the session's person is on the list ([A group's secret](/legion/broker/concepts/#a-groups-secret)). The request stays pending. Approve it again once the group is read: the broker reads every group within the hour, and at the next five-minute policy read for one whose first read failed. |
-| `unavailable: the secrets broker could not ask Dispatch whether you may see this request, …` | Dispatch did not answer whether you may see the request, and the broker keeps no earlier answer of Dispatch's that shows it to you, so nothing was decided and it stays pending. The line names the request by its record id, not by its secrets. While Dispatch does not answer, a request whose projects Dispatch last answered public or visible to you, or no project at all, is shown and decided as before. Decide it once Dispatch answers. |
+| `unavailable: the secrets broker could not ask Dispatch whether you may see this request, …` | Dispatch did not answer a project check, so the request stays pending. The line names the request by its record ID. A saved answer can still show the request on the approval page. When approval requires project facts, the broker asks Dispatch before granting the secret. Approve it again once Dispatch answers. |
 | `still pending; it was not decided: Dispatch called you a restricted member, who decides no secret request.` | Dispatch called you a restricted member when you decided: someone an access list admitted from outside the deployment's sign-in domain, who is no approver of a secret ([Machine login](/legion/broker/concepts/#machine-login)). Nothing was decided. |
 
 The page shows no request at all to a person Dispatch calls a restricted member: it answers `A
@@ -195,6 +197,10 @@ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
   jq '.pending[] | {record_id, kind, state, expires_at, approve_url}'
 ```
 
+With `limit=<n>` the broker answers one page of that list, and a page that is not the last carries
+`next_after`, which the next request sends as `after`. The pages hold pending and expired records in
+one order, newest first, or oldest first with `sort=requested_at`. `GET /v1/pending/count` answers
+how many records the person can still decide, or with `state` how many the list holds in that state.
 The [HTTP API reference](/legion/broker/reference/api/) documents the page's routes and that list.
 
 A request has two ids. The request id is the one `agent-secrets` prints and takes (`self`,

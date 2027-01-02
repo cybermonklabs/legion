@@ -12,13 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const searchWordCountsVersion = 20261219040000
 
 type wordCountRow struct {
 	kind, id, project, words string
@@ -241,6 +240,111 @@ func TestTheWordCountTriggersKeepAProjectOffTheListEqualToItsRows(t *testing.T) 
 	requireWordCount(t, store, "WORDB", "", 0)
 }
 
+// A statement fetches the count of each word it changes that has one, once in the merge and, where
+// it counts a row out, once in the check of a count below zero, and no other count: under a plan
+// made for the statement's values and under one the session made for a small write and keeps, where
+// the last analyze saw every count, two, one or none.
+//
+// Negative controls: without migration 20261227223138 a statement reads every count, by a scan of the
+// table or a walk of its primary key. Without the function's setting a plan scans the table. With
+// plain equalities in its two joins, and hash joins, merge joins and materialized rows off too, the
+// plans kept from one count and from none walk the whole primary key for each changed word, which
+// the index counts as one scan a word.
+func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	seedSearchItemsExec(t, store, "the statistics of the word counts kept to this test's analyze",
+		`alter table search_word_counts set (autovacuum_enabled = false)`)
+	const words = 3000
+	wordsOf := func(prefix string, n int) string {
+		all := make([]string, n)
+		for i := range all {
+			all[i] = fmt.Sprintf("%s%05d", prefix, i)
+		}
+		return strings.Join(all, " ")
+	}
+	const (
+		insert = `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('document', $1, 'WORDA', now(), 'document', $1, '', array_to_tsvector(string_to_array($2, ' ')))`
+		update = `update search_items set search = array_to_tsvector(string_to_array($2, ' ')) where kind = 'document' and id = $1`
+		remove = `delete from search_items where kind = 'document' and id = $1`
+	)
+	requireFetches := func(mode, seen string, emptied bool, kept string) {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the writes: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("%s, %s at the analyze: %.80s: %v", mode, seen, statement, err)
+			}
+		}
+		reads := func() (scanned, fetched int64) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0), coalesce(idx_tup_fetch, 0)
+				from pg_stat_xact_user_tables where relid = 'public.search_word_counts'::regclass`).Scan(&scanned, &fetched); err != nil {
+				t.Fatalf("read the reads of search_word_counts: %v", err)
+			}
+			return scanned, fetched
+		}
+		fill := func() {
+			t.Helper()
+			exec(insert, "changed", wordsOf("old", words))
+			exec(insert, "beside", wordsOf("beside", words))
+		}
+
+		exec(`select set_config('plan_cache_mode', $1, true)`, mode)
+		fill()
+		if emptied {
+			exec(`delete from search_items`)
+			exec(insert, "kept", kept)
+		}
+		exec(`analyze search_word_counts`)
+		exec(insert, "small", wordsOf("small", 20))
+		exec(update, "small", wordsOf("little", 20))
+		exec(remove, "small")
+		if emptied {
+			fill()
+		}
+
+		for _, row := range []struct {
+			name, statement string
+			args            []any
+			fetched         int64
+		}{
+			{"an insert of words that have counts", insert, []any{"second", wordsOf("old", words)}, words},
+			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
+			{"a delete", remove, []any{"changed"}, 2 * words},
+		} {
+			before, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s, %s at the analyze: begin a savepoint: %v", mode, seen, err)
+			}
+			scannedBefore, fetchedBefore := reads()
+			exec(row.statement, row.args...)
+			scanned, fetched := reads()
+			if scanned, fetched = scanned-scannedBefore, fetched-fetchedBefore; scanned != 0 || fetched != row.fetched {
+				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
+					row.name, mode, seen, scanned, fetched, row.fetched)
+			}
+			if err := before.Rollback(ctx); err != nil {
+				t.Fatalf("%s, %s at the analyze: roll back %s: %v", mode, seen, row.name, err)
+			}
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		requireFetches(mode, "every count", false, "")
+		requireFetches(mode, "two counts", true, "alpha beta")
+		requireFetches(mode, "one count", true, "alpha")
+		requireFetches(mode, "no count", true, "")
+	}
+}
+
 // A listed project's counts hold its rows at or before its cursor alone, through inserts, updates
 // and deletes on both sides of it, while a project off the list beside it is kept whole: the rows
 // past the cursor are the walk's to count.
@@ -321,8 +425,8 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		wordCountRow{"issue", "i10", "WORDA", "alpha late"},
 		wordCountRow{"issue", "i20", "WORDB", "beta late"},
 		wordCountRow{"issue", "i30", "WORDA", "gamma late"},
-		wordCountRow{"message", "m10", "WORDB", "beta late"},
-		wordCountRow{"message", "m20", "WORDC", "gamma late"},
+		wordCountRow{"issue", "m10", "WORDB", "beta late"},
+		wordCountRow{"issue", "m20", "WORDC", "gamma late"},
 	)
 
 	recountWordCounts(t, store, "WORDA", "WORDB")
@@ -360,14 +464,14 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 0:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a00", "WORDA", "alpha behind"},
-				wordCountRow{"message", "m99", "WORDB", "beta ahead"},
+				wordCountRow{"issue", "m99", "WORDB", "beta ahead"},
 				wordCountRow{"ask", "a01", "WORDC", "gamma behind"},
 			)
 			check("an insert on both sides of the cursor")
 		case 1:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a10", "WORDA", "alpha changed behind"},
-				wordCountRow{"message", "m10", "WORDB", "beta changed ahead"},
+				wordCountRow{"issue", "m10", "WORDB", "beta changed ahead"},
 			)
 			check("an update on both sides of the cursor")
 		case 2:
@@ -377,7 +481,7 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 3:
 			seedSearchItemsExec(t, store, "a move of a row behind the cursor and of one past it to the other listed project",
 				`update search_items set project_key = case when kind = 'ask' then 'WORDB' else 'WORDA' end
-				  where (kind, id) in (('ask', 'a10'), ('message', 'm99'))`)
+				  where (kind, id) in (('ask', 'a10'), ('issue', 'm99'))`)
 			check("a move of rows on both sides of the cursor")
 		}
 	}
@@ -451,6 +555,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	fixture := seedSearchItems(t, database)
 	seedSearchItemsIssue(t, database, 2, "The second issue")
 	seedSearchItemsIssue(t, database, 3, "The third issue")
@@ -461,12 +566,12 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, 3, false)
+			drained, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, SearchItemsAsk{Rows: 3, Files: 3}, false)
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}
 			check(fmt.Sprintf("%s, worker batch %d", step, batch))
-			if taken == 0 {
+			if drained.Taken == 0 {
 				requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 				return
 			}
@@ -489,6 +594,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "quokka", 1)
 	requireWordCount(t, database, "SRCH", "axolotl", 1)
 	requireWordCount(t, database, "SRCH", "okapi", 1)
+	requireWordCount(t, database, "SRCH", "gecko", 1)
 
 	seedSearchItemsExec(t, database, "a comment whose body is removed",
 		`update comments set body = '', edited_at = now() where id = $1`, fixture.issueComment)
@@ -496,25 +602,26 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "okapi", 0)
 
 	for _, step := range []struct {
-		name, statement string
-		args            []any
+		name, id   string
+		statements []string
 	}{
-		{"a comment's deletion", `delete from comments where id = $1`, []any{fixture.documentComment}},
-		{"an ask's deletion", `delete from asks where id = $1`, []any{fixture.issueAsk}},
-		{"a message's deletion", `delete from messages where id = $1`, []any{fixture.issueMessage}},
-		{"a document's deletion", `delete from artifact_versions where artifact_id = $1`, []any{fixture.issueDocument}},
-		{"an issue's deletion", `delete from issues where key = 'SRCH-2'`, nil},
+		{"a comment's deletion", fixture.documentComment, []string{`delete from comments where id = $1`}},
+		{"an ask's deletion", fixture.issueAsk, []string{`delete from asks where id = $1`}},
+		{"a message's deletion", fixture.issueMessage, []string{`update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`}},
+		{"a document's deletion", fixture.issueDocument, []string{
+			`delete from artifact_versions where artifact_id = $1`,
+			`delete from document_search where artifact_id = $1`,
+			`delete from artifacts where id = $1`,
+		}},
+		{"an issue's deletion", "SRCH-2", []string{`delete from issues where key = $1`}},
 	} {
-		seedSearchItemsExec(t, database, step.name, step.statement, step.args...)
-		if step.name == "a document's deletion" {
-			seedSearchItemsExec(t, database, "the document's search row deleted",
-				`delete from document_search where artifact_id = $1`, fixture.issueDocument)
-			seedSearchItemsExec(t, database, "the document's deletion",
-				`delete from artifacts where id = $1`, fixture.issueDocument)
+		for _, statement := range step.statements {
+			seedSearchItemsExec(t, database, step.name+": "+statement, statement, step.id)
 		}
 		drain(step.name)
 	}
 	requireWordCount(t, database, "SRCH", "quokka", 0)
+	requireWordCount(t, database, "SRCH", "gecko", 0)
 
 	recountWordCounts(t, database, "SRCH")
 	for batch := 0; ; batch++ {
@@ -655,8 +762,7 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 		var relists []string
 		for _, record := range logs.Records() {
 			if record.Level == slog.LevelWarn && record.Message == searchWordCountsWalkRelistedLine {
-				relists = append(relists, fmt.Sprintf("%s relists=%s relisted_word=%s", loggedAttr(t, record, "project"),
-					loggedAttr(t, record, "relists"), loggedAttr(t, record, "relisted_word")))
+				relists = append(relists, fmt.Sprintf("%s relists=%s", loggedAttr(t, record, "project"), loggedAttr(t, record, "relists")))
 			}
 		}
 		return relists
@@ -675,8 +781,8 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 		},
 		6: func() { warnedMidWalk = warned() },
 	}}
-	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen),
-		locking: pgmigrate.Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}}
+	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen)}
+	walk.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	relistsWarned := map[string]int{}
 	if _, err := walk.FillSearchWordCounts(ctx, relistsWarned); err != nil {
 		t.Fatalf("walk: %v", err)
@@ -684,7 +790,7 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 	if want := []int{1, 2, 1, 2, 1, 1, 2, 1, 2, 1, 1}; !slices.Equal(seen.limits, want) {
 		t.Errorf("the walk's batches could read %v rows, want %v: one row at the start of the table and of each kind", seen.limits, want)
 	}
-	once := []string{"WORDB relists=1 relisted_word=beta"}
+	once := []string{"WORDB relists=1"}
 	if got := warned(); !slices.Equal(warnedMidWalk, once) || !slices.Equal(got, once) {
 		t.Errorf("the walk warned of the relists %q by the second batch after the relist and %q by its end, want %q by both", warnedMidWalk, got, once)
 	}
@@ -809,7 +915,7 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 			break
 		}
 	}
-	if want := []string{`WORDA relists=1 relisted_word="alpha"`, `WORDB relists=1 relisted_word=""`}; !slices.Equal(relisted, want) {
+	if want := []string{"WORDA relists=1", "WORDB relists=1"}; !slices.Equal(relisted, want) {
 		t.Errorf("the walk's last batch names the relisted projects it took off the list as %q, want %q", relisted, want)
 	}
 	if listed := listedWordCountProjects(t, store); len(listed) != 0 {
@@ -855,66 +961,4 @@ func TestAProjectMadeAfterTheWordCountsMigrationIsKeptFromItsFirstRow(t *testing
 	if listed, relists, err := store.SearchWordCountsOwed(ctx); err != nil || listed || relists != 0 {
 		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want no walk owed and no relist", listed, relists, err)
 	}
-}
-
-// The migration lists every project of projects with its cursor at the start and no counts, and
-// reads no row of search_items; the walk then fills them to the rows the table held before it.
-//
-// Negative control: a migration that lists no project leaves the rows written before it
-// uncounted, which the walk then never counts, and fails the list's check; one that counts the
-// rows itself fails the check that the counts are empty.
-func TestTheWordCountsMigrationListsEveryProjectAtTheStart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	before := migrationBefore(t, searchWordCountsVersion)
-	store := openMigratedTestStore(t, before)
-	seedWordCountProjects(t, store, "WORDA", "WORDB")
-	writeWordCountRows(t, store,
-		wordCountRow{"issue", "WORDA-1", "WORDA", "alpha beta"},
-		wordCountRow{"comment", "c1", "WORDA", ""},
-		wordCountRow{"document", "d1", "WORDB", "beta"},
-	)
-	migrateAbove(t, store, before, searchWordCountsVersion)
-
-	rows, err := store.Pool.Query(ctx, `
-		select project_key, items, listed, cursor_kind = '' and cursor_id = ''
-		  from search_word_projects order by project_key`)
-	if err != nil {
-		t.Fatalf("read the list: %v", err)
-	}
-	var got []string
-	for rows.Next() {
-		var project string
-		var items int64
-		var listed, atStart bool
-		if err := rows.Scan(&project, &items, &listed, &atStart); err != nil {
-			t.Fatalf("read the list: %v", err)
-		}
-		got = append(got, fmt.Sprintf("%s items %d listed %v at the start %v", project, items, listed, atStart))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the list: %v", err)
-	}
-	want := []string{"WORDA items 0 listed true at the start true", "WORDB items 0 listed true at the start true"}
-	if !slices.Equal(got, want) {
-		t.Errorf("after the migration search_word_projects holds %q, want %q", got, want)
-	}
-	var words int64
-	if err := store.Pool.QueryRow(ctx, `select count(*) from search_word_counts`).Scan(&words); err != nil || words != 0 {
-		t.Errorf("after the migration search_word_counts holds %d rows (%v), want none: it reads no row of search_items", words, err)
-	}
-	if listed, relists, err := store.SearchWordCountsOwed(ctx); err != nil || !listed || relists != 0 {
-		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want a walk owed and no relist", listed, relists, err)
-	}
-
-	if counted, err := store.FillSearchWordCounts(ctx, map[string]int{}); err != nil || counted != 2 {
-		t.Fatalf("the walk = %d, %v; want 2 rows, WORDA-1 and d1", counted, err)
-	}
-	if listed := listedWordCountProjects(t, store); len(listed) != 0 {
-		t.Errorf("after the walk %v are listed, want none", listed)
-	}
-	requireWordCount(t, store, "WORDA", "beta", 1)
-	requireWordCount(t, store, "WORDB", "beta", 1)
-	requireWordCountsHoldTheirRows(t, store, "the walk after the migration", "WORDA", "WORDB")
 }

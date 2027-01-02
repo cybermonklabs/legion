@@ -2,22 +2,62 @@ name: Full CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, ready_for_review, labeled]
 
 permissions:
+  # ci.yaml asks for it: its ci job reads the Daemon rollback run of a required selection alone.
+  actions: read
   contents: read
+  # ci.yaml signs in to the build service with an OIDC token (bazel/remote/README.md).
+  id-token: write
 
 jobs:
-  full:
-    name: Full selection
-    if: github.event.pull_request.draft == false
-    uses: ./.github/workflows/ci.yaml
-    with:
-      selection: affected
+  # Only a pull request that carries the full-ci label needs this job: it removes the label, so that adding it
+  # again starts a run, and skips the larger tests when an earlier run of the same merge commit covers them.
+  # Without the label, the larger tests start at once and wait for one GitHub-hosted runner, not two.
+  earlier-run:
+    name: Find an earlier Full CI run
+    if: >-
+      github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/full-ci-earlier-run.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: find
+        run: python3 .github/scripts/full-ci-earlier-run.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
 
   larger:
     name: Larger package tests
-    if: github.event.pull_request.draft == false
+    needs: earlier-run
+    if: >-
+      !cancelled() && github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' ||
+      !contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # A called workflow gets at most its caller's permissions, and GitHub refuses the whole run before any job
+    # starts when one of its jobs asks for more, even a job that would skip. The called ci job reads earlier
+    # job logs and signs in to the build service; prepare-packages reads the pull request, and skips here.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
+    # ci.yaml reads two secrets: BUILD_SERVICE and BUILD_SERVICE_TAILNET.
+    secrets: inherit

@@ -57,7 +57,7 @@ func (s *server) revokeOperatorMachine(w http.ResponseWriter, r *http.Request, c
 	if !ok {
 		return
 	}
-	s.revokeCredentialAs(w, r, s.deps.Enroll.RevokeOwnCredential, id, operator, record.LauncherActor(cred.ID.String()))
+	answerCredentialRevoke(w, s.deps.Enroll.RevokeOwnCredential(r.Context(), id, operator, record.LauncherActor(cred.ID.String())))
 }
 
 // retireOperatorMachine retires the calling credential, the login a newer login of its machine

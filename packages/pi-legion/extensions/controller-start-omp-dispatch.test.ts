@@ -84,7 +84,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
         environment: async (base) => {
           stack = await startCaseDispatch(dispatchDirectories, base);
           cleanup.push(() => running().stop());
-          await live.asPerson("POST", "/api/v1/projects", {
+          await live.asPerson("POST", "/api/v2/projects", {
             key: DISPATCH_PROJECT,
             name: "Legion controller messaging",
           });
@@ -184,7 +184,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await settles("the peer card's turn to settle");
     const minted = await live.asPerson<{ readonly token: string }>(
       "POST",
-      "/api/v1/me/agent-tokens",
+      "/api/v2/me/agent-tokens",
       {
         name: "peer agent",
       }

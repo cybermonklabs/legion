@@ -3,6 +3,7 @@ import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { type ReadContext, readContext, readingAs, sharedRead } from "../../api/read-purpose";
 
 export interface KnownSessionAnswer {
   readonly known: boolean;
@@ -10,6 +11,7 @@ export interface KnownSessionAnswer {
 }
 
 interface Waiting {
+  readonly context: ReadContext;
   readonly resolve: (answer: KnownSessionAnswer) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -31,11 +33,12 @@ function flush(): void {
   const ids = [...taken.keys()];
   for (let at = 0; at < ids.length; at += KNOWN_SESSIONS_MAX) {
     const chunk = ids.slice(at, at + KNOWN_SESSIONS_MAX);
-    api.getKnownSessions(chunk).then(
-      (answer) => {
-        const found = new Map(
-          (answer.sessions ?? []).map((session) => [session.session_id, session])
-        );
+    const context = sharedRead(
+      chunk.flatMap((id) => (taken.get(id) ?? []).map((waiting) => waiting.context))
+    );
+    readingAs(context, () => api.getKnownSessions(chunk)).then(
+      (sessions) => {
+        const found = new Map(sessions.map((session) => [session.session_id, session]));
         for (const id of chunk) {
           const session = found.get(id);
           const reply = { known: session !== undefined, title: session?.title ?? undefined };
@@ -60,11 +63,12 @@ function readKnownSession(session: string): Promise<KnownSessionAnswer> {
     sending = setTimeout(flush, 0);
   }
   const { promise, reject, resolve } = Promise.withResolvers<KnownSessionAnswer>();
+  const waiting = { context: readContext(), reject, resolve };
   const list = batch.get(session);
   if (list === undefined) {
-    batch.set(session, [{ reject, resolve }]);
+    batch.set(session, [waiting]);
   } else {
-    list.push({ reject, resolve });
+    list.push(waiting);
   }
   return promise;
 }

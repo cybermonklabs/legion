@@ -1,23 +1,34 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
+# gazelle:exclude known_expiry_orders_test.go
 # gazelle:exclude known_memory_test.go
 
 go_library(
     name = "session",
     srcs = [
+        "bucket_wrap_testhooks.go",
         "claim.go",
         "delete.go",
         "expiry.go",
+        "expiry_facts.go",
+        "expiry_progress.go",
         "handler.go",
         "instance.go",
         "known.go",
         "known_cache.go",
         "known_chunks.go",
+        "known_expiry.go",
+        "known_expiry_rule.go",
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "known_write.go",
+        "lastseen.go",
+        "move_heard_nohooks.go",
+        "move_heard_testhooks.go",
+        "nohooks.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -28,6 +39,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
@@ -35,7 +47,9 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -57,6 +71,9 @@ go_test(
         "claim_test.go",
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
+        "entry_owner_test.go",
+        "expiry_facts_test.go",
+        "expiry_progress_test.go",
         "expiry_test.go",
         "export_test.go",
         "first_read_window_test.go",
@@ -66,21 +83,33 @@ go_test(
         "jetstream_twins_test.go",
         "known_chunk_rewrites_test.go",
         "known_chunks_test.go",
+        "known_expiry_position_test.go",
+        "known_expiry_test.go",
+        "known_grant_hooks_test.go",
         "known_grant_test.go",
         "known_holder_transition_test.go",
         "known_hooks_test.go",
+        "known_interest_hooks_test.go",
+        "known_interest_test.go",
         "known_last_seen_callers_recovery_drive_test.go",
+        "known_move_expiry_test.go",
+        "known_move_record_gone_test.go",
+        "known_move_refused_test.go",
+        "known_move_resume_test.go",
         "known_move_run_over_test.go",
         "known_open_loss_test.go",
         "known_present_test.go",
+        "known_principal_hooks_test.go",
         "known_principal_test.go",
         "known_serve_wait_test.go",
         "known_stale_bound_test.go",
         "known_test.go",
         "known_touch_test.go",
         "known_window_test.go",
+        "lastseen_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
+        "mail_projects_test.go",
         "read_err_test.go",
         "read_test.go",
         "reap_last_seen_test.go",
@@ -99,12 +128,17 @@ go_test(
         "republished_record_hooks_test.go",
         "republished_record_test.go",
         "scope_test.go",
+        "session_end_proof_hooks_test.go",
+        "session_end_proof_test.go",
+        "session_lines_test.go",
         "session_test.go",
         "session_timing_test.go",
         "state_test.go",
         "stop_scope_test.go",
         "stopwatch_test.go",
         "told_resume_gap_test.go",
+        "unreadable_record_test.go",
+        "window_row_replaced_test.go",
     ],
     deadline = 60,  # keep
     embed = [":session"],
@@ -114,6 +148,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
@@ -127,6 +163,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -146,4 +183,40 @@ go_test(
     race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
+)
+
+# session_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go and move_heard_nohooks.go).
+# keep
+go_test_part(
+    name = "session_untagged_test",
+    size = "small",
+    of = "session_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+            "TestPutClearingGapDecidesFromEachPassRecord",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+)
+
+# keep
+go_test(
+    name = "session_orders_test",
+    size = "small",
+    srcs = ["known_expiry_orders_test.go"],
+    args = [
+        "-test.run",
+        anchored([
+            "TestEachPartOfTheRuleIsNeeded",
+            "TestNoOrderOfEventsLeavesALossUntold",
+        ]),
+    ],
+    embed = [":session"],
+    race = "off",  # keep
+    tags = ["cpu:2"],
+    deps = ["//packages/envoy/internal/bus"],
 )

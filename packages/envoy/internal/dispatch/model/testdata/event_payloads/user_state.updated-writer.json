@@ -1,0 +1,13 @@
+{
+  "type": "user_state.updated",
+  "payload": {
+    "login": "alice@example.com",
+    "state": {
+      "pinned": true,
+      "last_read_seq": 12,
+      "dismissed": ["ask/55555555-5555-4555-8555-555555555555"],
+      "seq": 4
+    },
+    "changed": ["pinned", "last_read_seq", "dismissed"]
+  }
+}

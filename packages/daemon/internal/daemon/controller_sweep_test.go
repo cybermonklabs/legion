@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -27,6 +28,9 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 }
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
+}
+func (liveTrees) ReadIssueHome(context.Context, string, string) (runtime.IssueHome, error) {
+	return runtime.IssueHome{}, nil
 }
 func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	return token != "" && token == s.live, nil
@@ -49,6 +53,7 @@ func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]cl
 func (liveTrees) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
+func (liveTrees) OpenRetroClaims(context.Context, string) ([]claim.Token, error) { return nil, nil }
 func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }
@@ -99,10 +104,10 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 				StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 				SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 				Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
-				BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour,
+				BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
 				Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, quietLogger()),
 				ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, quietLogger()),
-				GitHubDirs:           legionDirs, Log: quietLogger(),
+				GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: quietLogger(),
 				RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 			})
 			if err != nil {

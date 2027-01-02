@@ -34,6 +34,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
+	{pkg: busPackage, recv: "LeaderAsks", name: "Request", label: "LeaderAsks.Request"},
 	{pkg: busPackage, recv: "KeyValue", name: "Get", label: "KeyValue.Get", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "GetRevision", label: "KeyValue.GetRevision", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "Put", label: "KeyValue.Put", place: true},
@@ -68,14 +69,12 @@ var wrapperTypes = []struct{ pkg, recv string }{
 }
 
 var leftAlone = []struct{ pkg, function, reason string }{
-	{"internal/bus", "bind", "the durable bind's Subscribe, one of R3's five: it answers at its bound, not at the drop"},
+	{"internal/bus", "deliveryAddress", "the durable bind's lookup, one of R3's five: it answers at its bound, not at the drop"},
 	{"internal/bus", "purgeLegacyRoleMessages", streamEnsure},
 	{"internal/bus", "migrateLegacyConsumerFilters", streamEnsure},
 	{"internal/bus", "ensureStreamWithConfig", streamEnsure},
 	{"internal/bus", "contextRequests.*", "the stream ensure's requests at a reconnect (requestsUnder), R3's own: they end at the run's context and at the hang guard"},
 	{"internal/bus", "Client.HandoverSuccessors", ownRead},
-	{"internal/bus", "Client.TakeoverRecords", ownRead},
-	{"internal/bus", "Client.KeptRoleForLaneSubjects", ownRead},
 	{"loadtest/...", "*", "a load test, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"internal/testnats/cmd/refillrig", "*", "a test rig, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"testnatsstream", "*", "a test fixture, which provisions the stream for a test and closes its client before it returns: no listener's or relay's request"},
@@ -302,14 +301,18 @@ func (c *census) declaredHelpers(path string, pkg *types.Package, found map[*hel
 }
 
 func helperOf(fn *types.Func) *helper {
+	return helperAmong(requestHelpers, fn)
+}
+
+func helperAmong(helpers []helper, fn *types.Func) *helper {
 	fn = fn.Origin()
 	if fn.Pkg() == nil {
 		return nil
 	}
 	recv, _ := receiverOf(fn)
 	key := keyOf(fn.Pkg().Path(), recv, fn.Name())
-	for i := range requestHelpers {
-		if h := &requestHelpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
+	for i := range helpers {
+		if h := &helpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
 			return h
 		}
 	}

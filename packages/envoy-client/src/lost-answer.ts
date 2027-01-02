@@ -6,7 +6,7 @@ import {
   messageReplyCommand,
 } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import { DispatchWriteLandedError, writeOutcomeUnknown } from "./dispatch-http";
+import { DispatchWriteLandedError, writeMayBeStored } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
 
 interface LostWords {
@@ -33,21 +33,30 @@ const OUTCOME: LostWords = {
   again: "send it again",
 };
 
+const STOP_END: LostWords = {
+  what: "what a Stop did to this message",
+  held: "The text was",
+  again: "send it yourself",
+};
+
 function lostWords(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   error: unknown,
-  commandStart: RegExp
+  commandStart: RegExp,
+  isStopEnd = false
 ): LostWords | undefined {
   if (result.body === undefined) {
-    return delivery.mode === "btw" && !(error instanceof DispatchWriteLandedError)
-      ? NO_ANSWER
-      : undefined;
+    if (error instanceof DispatchWriteLandedError) return undefined;
+    if (isStopEnd) return STOP_END;
+    return delivery.mode === "btw" ? NO_ANSWER : undefined;
   }
   if (delivery.mode === "btw") return ANSWER;
-  return result.command_outcome !== undefined || commandStart.test(delivery.body)
-    ? OUTCOME
-    : undefined;
+  const isOfCommand =
+    result.command_outcome !== undefined ||
+    result.followUp === true ||
+    commandStart.test(delivery.body);
+  return isOfCommand ? OUTCOME : undefined;
 }
 
 interface PostCommands {
@@ -112,7 +121,7 @@ function noticeOf(
   const { what, held, again } = words;
   const post = postNamed(commands, delivery);
   const text = quotedAnswer(held, result);
-  if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
+  if (!writeMayBeStored(error)) {
     return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
   }
   return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
@@ -132,25 +141,38 @@ export function lostAnswerNotice(
 export function unstoredAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  error: unknown
+  error: unknown,
+  isStopEnd = false
 ): string | undefined {
-  const words = lostWords(delivery, result, error, /^[/!]/);
+  const words = lostWords(delivery, result, error, /^[/!]/, isStopEnd);
   if (words === undefined) return undefined;
   return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
 }
 
+export type AnswerWaitCause =
+  | { readonly kind: "sign-in"; readonly error: string }
+  | { readonly kind: "older-build" };
+
 export function waitingAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  reason: string
+  cause: AnswerWaitCause,
+  isStopEnd = false
 ): string | undefined {
-  const words = lostWords(delivery, result, undefined, /^[/!]/);
+  const words = lostWords(delivery, result, undefined, /^[/!]/, isStopEnd);
   if (words === undefined) return undefined;
+  const post = postNamed(commandsOfEach(delivery), delivery);
+  const reason =
+    cause.kind === "sign-in"
+      ? [
+          `The sign-in of this session is not accepted, so Dispatch has not confirmed ${words.what} yet ${post}`,
+          `The error is: ${cause.error}`,
+        ]
+      : [`An older build of Dispatch is running and cannot store ${words.what} yet ${post}`];
   return [
-    `The sign-in of this session is not accepted, so Dispatch did not store ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
-    `The error is: ${reason}`,
+    ...reason,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "While this session runs, it sends the same text again until Dispatch stores it. Do not send it yourself.",
   ].join("\n");
 }
 

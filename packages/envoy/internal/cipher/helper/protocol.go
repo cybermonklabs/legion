@@ -75,7 +75,7 @@ type Response struct {
 	RootPID             int           `json:"root_pid,omitempty"`
 	Service             bool          `json:"service,omitempty"` // register, with OK and without: the caller is a service of omp's service broker, so its session is the one its OMP_SERVICE_REQUESTER leads to, whose RootPID need not be above it
 	Operator            string        `json:"operator,omitempty"`
-	State               string        `json:"state,omitempty"`                 // register: enrolling | enrolled | refused (the broker refused the session for good, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, named in Error; the helper asks no more)
+	State               string        `json:"state,omitempty"`                 // register: enrolling | enrolled | refused (the broker refused the session for good, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, 400 SESSION_INVALID or 400 SESSION_RESERVED, named in Error; the helper asks no more)
 	VerificationURI     string        `json:"verification_uri,omitempty"`      // login: where a person types the code, the broker's device authorization verification_uri; empty from a helper before this field
 	LoginState          string        `json:"login_state,omitempty"`           // login/login-status: the most recent login's pending|issued|denied|expired; expired whenever LoginRefused and that login is not pending
 	LoginReason         string        `json:"login_reason,omitempty"`          // login-status: beside an expired LoginState that is no dropped credential, how many polls in a row before the code lapsed the broker did not answer or answered with an outage; empty otherwise, and from a helper before this field
@@ -89,6 +89,7 @@ type Response struct {
 	Proof               string        `json:"proof,omitempty"`                 // sign: a session proof; sign-launcher: a launcher proof of the machine credential
 	CredentialID        string        `json:"credential_id,omitempty"`         // sign-launcher: the machine credential the proof names, so a machine revoke can tell this machine's own login
 	RequestObject       string        `json:"request_object,omitempty"`        // sign-request: the signed compact JWS
+	SignerBinding       string        `json:"signer_binding,omitempty"`        // sign and sign-request: identifies the broker and the session enrollment and key that signed the reply
 	Sessions            []SessionInfo `json:"sessions,omitempty"`
 	Version             string        `json:"version,omitempty"` // version: the release the running helper was built as, so a client names the process serving the socket, not the binary on disk a pin move may have replaced
 }

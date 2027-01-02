@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func runOwnedOmpProof(t *testing.T, proof func(string)) {
+func runOwnedOmpProof(t *testing.T, proof func(string), _ ...string) {
 	t.Helper()
 	proof("")
 }
@@ -18,3 +18,5 @@ func takeDownOmpHome(t *testing.T, home string) {
 		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
 	}
 }
+
+func stopOmpHomeProcesses(_ *testing.T, _ string) {}

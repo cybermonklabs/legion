@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "duration": {
+      "type": "string"
+    },
+    "release": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

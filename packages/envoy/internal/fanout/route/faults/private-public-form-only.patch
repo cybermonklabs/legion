@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/index.go
++++ b/packages/envoy/internal/fanout/route/index.go
+@@ -130,7 +130,7 @@
+ }
+ 
+ func (x topicIndex) matchPublic(out []string, subject string) []string {
+-	for _, name := range contracts.PublicSpellings(subject) {
++	for _, name := range []string{contracts.PublicForm(subject)} {
+ 		out = x.match(out, name, contracts.IsGithubNamedOnlySubject(name))
+ 	}
+ 	return out

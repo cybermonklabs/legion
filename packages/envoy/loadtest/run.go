@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -27,8 +29,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/processor"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const maxRequestsInFlight = 25000
@@ -44,6 +47,7 @@ type runConfig struct {
 	ep                               endpoints
 	allowForeign                     bool
 	name, out                        string
+	commandRoot                      string
 	seedPath                         string
 	loopSeedPath                     string
 	loop                             *loopSeed
@@ -103,6 +107,28 @@ type runConfig struct {
 	replay         *replaySetup
 }
 
+func (c runConfig) root() string {
+	if c.commandRoot != "" {
+		return c.commandRoot
+	}
+	return loadtestRoot()
+}
+
+func resolveCommandRoot() (string, error) {
+	cmd := exec.Command("bash", "-c", `root=${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}; root=$(cd -- "$root" && pwd -P) || exit; printf '\0%s\0' "$root"`)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("-restart-at: resolve command root: %w", err)
+	}
+	framed, ok := bytes.CutSuffix(out, []byte{0})
+	if i := bytes.LastIndexByte(framed, 0); ok && i >= 0 {
+		if root := string(framed[i+1:]); filepath.IsAbs(root) {
+			return root, nil
+		}
+	}
+	return "", fmt.Errorf("-restart-at: resolve command root: the shell's answer %q ends in no root frame", out)
+}
+
 func (c runConfig) sourceName() string {
 	if c.replay != nil {
 		return sourceReplay
@@ -118,25 +144,25 @@ func (c runConfig) loopPlanID() string {
 }
 
 func runLoad(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newCommandFlagSet("run", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
-	sessions := fs.Int("sessions", -1, "sessions (required)")
-	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
+	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required, and must be 0 with -source replay; 0 starts no event generator)")
+	sessions := fs.Int("sessions", -1, "sessions (required, but refused with -source replay, where -replay-roster sets them)")
+	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required, and must be 0 with -source replay; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
 	groupWarmup := fs.Duration("group-warmup", 0, "each group's warm-up, for a -route-mix whose rows run in groups (a row's group=<n>): the groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of -warmup and the window running from group 1's judged start to the last group's judged end, so each group's judged minutes are -duration less the later groups' warm-ups, over the groups; a row of a group runs in its group's span alone, a row with no group throughout, and a request in a warm-up is sent and not recorded")
-	duration := fs.Duration("duration", 180*time.Second, "measured window")
+	duration := fs.Duration("duration", 180*time.Second, "measured window; -source replay measures from -replay-from to -replay-to instead, but -restart-at must still be less than this")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed): a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
-	routeFlag := fs.String("route-mix", "", "route-mix file of the loop population's reads (default: the committed "+defaultRouteMixName+"); the baseline population reads the production routes loadgen holds embedded")
+	routeFlag := fs.String("route-mix", "", "route-mix file of the step's reads (default: the committed "+defaultRouteMixName+"); in a step with both -seed and -loop-seed, of the loop population's reads alone: the baseline population then reads the production routes loadgen holds embedded")
 	readersPath := fs.String("readers", "", "file of reader logins, one per line (default: person-0 through person-6)")
 	beforeGenerators := fs.String("before-generators", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
 	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "counts-only listener census for a local, read-only step without request warmup")
 	preflightMix := fs.String("preflight-mix", "", "send one request per -route-mix line and exit (judged|reported subscriber mode)")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
-	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
+	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)), and 2 with -source replay)")
 	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
 	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since the event %d rows below the event log's newest (needs -live-resume and -restart-at)", staleBacklog))
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
@@ -146,23 +172,23 @@ func runLoad(args []string) error {
 	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last three 10 s recovery windows)")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
-	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
+	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s from the warm-up to the end of the grace, of which the tables count the reads inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name: at most 184 ASCII letters, digits, '.', '_' or '-' (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
-	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-tokens writes, and loadgen seed-lists runs it too); read only when a route mix holds such a route")
+	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-tokens writes, and loadgen seed-lists runs it too; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json); read only when a route mix holds such a route")
 	issueListCorpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders of a route take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes); read only when a route mix holds such a placeholder")
-	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
+	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the issues of the step, or with -seed as well of its loop population alone, are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
-	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating")
-	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated: the unit sessions round-robin over all but the last, and the driver session takes the last")
-	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by the size of their part documents")
+	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating; one still alive when the step ends sends no exit message and does not unsubscribe")
+	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated, two or more: the unit sessions round-robin over all but the last, and the driver session takes the last; needs -loop-seed. They start only with -unit-starts above 0, which requires this flag")
+	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by their number of part documents, then of requirement ids, the most first; at least 1. The driver session starts only with -unit-starts above 0")
 	receiptDeadline := fs.Duration("receipt-deadline", time.Second, "the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at 1,000 ms)")
-	loopFactor := fs.Float64("loop-factor", 0, "the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ 60 or events/s ÷ 4, which is the cluster series' baseline)")
-	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
+	loopFactor := fs.Float64("loop-factor", 0, "the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ 60 or events/s ÷ 4, which is the cluster series' baseline; loadgen curves -series loop takes 0 as factor 0)")
+	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine or container that runs this generator (runner on a cluster copy), recorded in summary.json as config.generator_role: loadgen curves -series loop voids a step whose generator was starved or that records none")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
 	buildDirty := fs.Bool("build-dirty", false, "the build's tree had uncommitted changes, for meta.json")
 	boxBusyBefore := fs.Float64("box-busy-before", -1, "the box's busy fraction read before Dispatch started (loadgen box-busy); default: read it now")
@@ -171,9 +197,9 @@ func runLoad(args []string) error {
 	xactInterval := fs.Duration("xact-interval", defaultXactInterval, "interval of the transaction-id hold sampler (0 turns it off)")
 	editors := fs.Int("editors", 0, "browser editors on document websockets (0: none)")
 	editorRate := fs.Float64("editor-rate", 2, "updates per second per editor")
-	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
+	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order, at most one for each editor")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
-	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go)")
+	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go; requires -events 0 and -requests 0)")
 	rf := registerReplayFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -201,6 +227,17 @@ func runLoad(args []string) error {
 			baselineOnly = append(baselineOnly, "-"+name)
 		}
 	}
+	commandRoot, inputRoot := "", loadtestRoot()
+	if *restartAt > 0 && !ef.allowForeign {
+		root, err := resolveCommandRoot()
+		if err != nil {
+			return err
+		}
+		commandRoot, inputRoot = root, root
+		if ef.stack == "" {
+			ef.stack = filepath.Join(commandRoot, "stack.json")
+		}
+	}
 	ep, err := ef.resolve()
 	if err != nil {
 		return err
@@ -220,8 +257,8 @@ func runLoad(args []string) error {
 		return err
 	}
 	if *preflightMix != "" {
-		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay {
-			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix and a single seed.json population")
+		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay || *restartAt > 0 {
+			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix, a single seed.json population and no -restart-at")
 		}
 		return preflightRouteMix(ep, routes, *seedPath, *readersPath, *preflightMix, *rngSeed)
 	}
@@ -346,6 +383,28 @@ func runLoad(args []string) error {
 	if *restartAt > 0 && (ef.allowForeign || stackSh == "") {
 		return fmt.Errorf("-restart-at restarts the local stack's Dispatch through stack.sh: run loadgen under `stack.sh loadgen` (it sets LOADTEST_STACK_SH), without -allow-foreign")
 	}
+	if *restartAt > 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("-restart-at: get working directory: %w", err)
+		}
+		cwd, err = filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve working directory: %w", err)
+		}
+		selected := ep.stack
+		if !filepath.IsAbs(selected) {
+			selected = cwd + string(os.PathSeparator) + selected
+		}
+		selected, err = filepath.EvalSymlinks(selected)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve -stack %q: %w", ep.stack, err)
+		}
+		expected := filepath.Join(commandRoot, "stack.json")
+		if selected != expected {
+			return fmt.Errorf("-restart-at requires -stack to identify the command root's stack.json: %q resolves to %q, want %q", ep.stack, selected, expected)
+		}
+	}
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
@@ -403,7 +462,7 @@ func runLoad(args []string) error {
 		}
 		if *loopSeedPath == "" || bothSeeds {
 			if *seedPath == "" {
-				*seedPath = filepath.Join(loadtestRoot(), "seed.json")
+				*seedPath = filepath.Join(inputRoot, "seed.json")
 			}
 			if sf, err = readSeed(*seedPath); err != nil {
 				return err
@@ -419,7 +478,7 @@ func runLoad(args []string) error {
 			}
 			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
 				if *pollsSeedPath == "" {
-					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
+					*pollsSeedPath = filepath.Join(inputRoot, "polls-seed.json")
 				}
 				if polls, err = readPollsSeed(*pollsSeedPath); err != nil {
 					return err
@@ -435,6 +494,9 @@ func runLoad(args []string) error {
 	}
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
+		if *tokensPath == "" && commandRoot != "" {
+			*tokensPath = filepath.Join(commandRoot, tokensFileName)
+		}
 		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
 			return err
 		}
@@ -444,7 +506,7 @@ func runLoad(args []string) error {
 	}
 	if routesUseIssueList(routes, baselineRoutes) {
 		if *issueListCorpusPath == "" {
-			*issueListCorpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)
+			*issueListCorpusPath = filepath.Join(inputRoot, issueListCorpusFileName)
 		}
 		corpus, err := readIssueListCorpus(*issueListCorpusPath)
 		if err != nil {
@@ -473,6 +535,7 @@ func runLoad(args []string) error {
 	}
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		commandRoot:  commandRoot,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -613,6 +676,7 @@ type routeSummary struct {
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
 	Whole              *wholeSummary           `json:"whole,omitempty"`
+	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -678,33 +742,33 @@ type sessionsSummary struct {
 }
 
 type summary struct {
-	Config          summaryConfig        `json:"config"`
-	Events          eventsSummary        `json:"events"`
-	Requests        requestsSummary      `json:"requests"`
-	Populations     []populationSummary  `json:"populations,omitempty"`
-	Resources       *resourcesSummary    `json:"resources"`
-	CommitOrderLock lockSummary          `json:"commit_order_lock"`
-	XIDHolds        *xactSummary         `json:"xid_holds"`
-	UngrantedLocks  ungrantedSummary     `json:"ungranted_locks"`
-	Sessions        sessionsSummary      `json:"sessions"`
-	BoxBusyBefore   *float64             `json:"box_busy_before"`
-	BoxBusyGate     *float64             `json:"box_busy_gate"`
-	LoopSessions    *loopSessionsSummary `json:"loop_sessions,omitempty"`
-	Live            liveSummary          `json:"live"`
-	LiveBytes       int64                `json:"live_bytes"`
-	Metrics         metricsSummary       `json:"metrics"`
-	Recovery        *recoverySummary     `json:"recovery,omitempty"`
-	LiveReconnects  *reconnectSummary    `json:"live_reconnects"`
-	Restart         *restartSummary      `json:"restart"`
-	CommentMentions *mentionSummary      `json:"comment_mentions"`
-	Editors         *editorsSummary      `json:"editors"`
-	Rooms           *roomsSummary        `json:"rooms"`
-	StackExits      []stackExit          `json:"stack_exits,omitempty"`
-	Pacing          *pacingSummary       `json:"pacing"`
-	SetAside        *setAsideSummary     `json:"set_aside,omitempty"`
-	Accept          *acceptSummary       `json:"accept"`
-	Replay          *replayRecord        `json:"replay,omitempty"`
-	Loop            *loopRun             `json:"loop,omitempty"`
+	Config          summaryConfig                `json:"config"`
+	Events          eventsSummary                `json:"events"`
+	Requests        requestsSummary              `json:"requests"`
+	Populations     []populationSummary          `json:"populations,omitempty"`
+	Resources       *resourcesSummary            `json:"resources"`
+	AdvisoryLocks   map[string]advisoryLockTimes `json:"advisory_locks,omitempty"`
+	XIDHolds        *xactSummary                 `json:"xid_holds"`
+	UngrantedLocks  ungrantedSummary             `json:"ungranted_locks"`
+	Sessions        sessionsSummary              `json:"sessions"`
+	BoxBusyBefore   *float64                     `json:"box_busy_before"`
+	BoxBusyGate     *float64                     `json:"box_busy_gate"`
+	LoopSessions    *loopSessionsSummary         `json:"loop_sessions,omitempty"`
+	Live            liveSummary                  `json:"live"`
+	LiveBytes       int64                        `json:"live_bytes"`
+	Metrics         metricsSummary               `json:"metrics"`
+	Recovery        *recoverySummary             `json:"recovery,omitempty"`
+	LiveReconnects  *reconnectSummary            `json:"live_reconnects"`
+	Restart         *restartSummary              `json:"restart"`
+	CommentMentions *mentionSummary              `json:"comment_mentions"`
+	Editors         *editorsSummary              `json:"editors"`
+	Rooms           *roomsSummary                `json:"rooms"`
+	StackExits      []stackExit                  `json:"stack_exits,omitempty"`
+	Pacing          *pacingSummary               `json:"pacing"`
+	SetAside        *setAsideSummary             `json:"set_aside,omitempty"`
+	Accept          *acceptSummary               `json:"accept"`
+	Replay          *replayRecord                `json:"replay,omitempty"`
+	Loop            *loopRun                     `json:"loop,omitempty"`
 }
 
 type populationSummary struct {
@@ -820,6 +884,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if err := st.readLaterPages(ctx, a); err != nil {
+		return err
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1023,7 +1090,7 @@ func checkPreflightMix(m routeMix) error {
 			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
 		}
 		for _, hole := range rt.holes {
-			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+			if hole != laterPageHole && !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
 			}
 		}
@@ -1063,6 +1130,9 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+		return err
+	}
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")
@@ -1089,13 +1159,8 @@ func reportedSubscriberRefusal(template, mode string, res callResult) bool {
 		}
 		return "{id}"
 	})
-	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/") {
-		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
-	}
-	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+	return reportOnly("GET "+route, mode) && res.status == http.StatusServiceUnavailable &&
+		(res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name())
 }
 
 type step struct {
@@ -1230,7 +1295,7 @@ func (st *step) openWindow(start time.Time) {
 	st.winEnd = st.winStart.Add(st.cfg.duration)
 	st.groups = groupSpans(st.cfg.routes.groupCount(), st.winStart, st.winEnd, st.cfg.groupWarmup)
 	if st.cfg.restartAt > 0 {
-		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
+		st.restart = &restarter{stackSh: st.cfg.stackSh, stackPath: st.cfg.ep.stack, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
 }
@@ -1274,13 +1339,70 @@ func (st *step) judgedShare(p *population) float64 {
 	return judged / (p.routes.total * st.winEnd.Sub(st.winStart).Seconds())
 }
 
+func exactNanoseconds(d time.Duration) *big.Rat { return new(big.Rat).SetInt64(int64(d)) }
+
+func overlapIntegral(plan []rateSegment, s groupSpan) *big.Rat {
+	sum := new(big.Rat)
+	for i, seg := range plan {
+		from, to := seg.from, s.To
+		if from.Before(s.From) {
+			from = s.From
+		}
+		if i+1 < len(plan) && plan[i+1].from.Before(to) {
+			to = plan[i+1].from
+		}
+		if from.Before(to) {
+			rate := new(big.Rat).SetFloat64(seg.rate)
+			sum.Add(sum, rate.Mul(rate, exactNanoseconds(to.Sub(from))))
+		}
+	}
+	return sum
+}
+
+func (st *step) targetIsProduct(p *population) bool {
+	if len(st.groups) == 0 {
+		return true
+	}
+	factors := st.ratePlan(1)
+	scheduled := overlapIntegral(factors, groupSpan{From: st.winStart, To: st.winEnd})
+	judged, running := new(big.Rat), new(big.Rat)
+	if p.routes.groupCount() == 0 {
+		for _, s := range st.groups {
+			judged.Add(judged, overlapIntegral(factors, s))
+		}
+		return judged.Cmp(scheduled) == 0
+	}
+	for _, s := range st.groups {
+		weight := new(big.Rat).SetFloat64(p.routes.running(s.Group))
+		judged.Add(judged, new(big.Rat).Mul(weight, overlapIntegral(factors, s)))
+		running.Add(running, weight.Mul(weight, exactNanoseconds(s.To.Sub(s.From))))
+	}
+	judged.Mul(judged, exactNanoseconds(st.winEnd.Sub(st.winStart)))
+	return judged.Cmp(running.Mul(running, scheduled)) == 0
+}
+
+func (st *step) populationRequestTarget(p *population) float64 {
+	plan := st.requestPlan(p)
+	overflowed := p.routes.groupCount() > 0 && !finite(p.routes.total) ||
+		slices.ContainsFunc(plan, func(seg rateSegment) bool { return !finite(seg.rate) })
+	if overflowed || st.targetIsProduct(p) {
+		return p.requests * st.judgedShare(p) * st.cfg.schedule.meanFactor()
+	}
+	expected := new(big.Rat)
+	for _, s := range st.groups {
+		expected.Add(expected, overlapIntegral(plan, s))
+	}
+	target, _ := expected.Quo(expected, exactNanoseconds(st.winEnd.Sub(st.winStart))).Float64()
+	return target
+}
+
 func (st *step) requestTarget() float64 {
 	if len(st.groups) == 0 {
 		return st.cfg.requests * st.cfg.schedule.meanFactor()
 	}
 	target := 0.0
 	for _, p := range st.pops {
-		target += p.requests * st.judgedShare(p) * st.cfg.schedule.meanFactor()
+		target += st.populationRequestTarget(p)
 	}
 	return target
 }
@@ -1587,7 +1709,6 @@ func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, str
 type probes struct {
 	smp                        *sampler
 	smpDone                    chan struct{}
-	lp                         *lockProbe
 	ls                         *lockSampler
 	acc                        *acceptSampler
 	xs                         *xactSampler
@@ -1600,7 +1721,7 @@ type probes struct {
 }
 
 func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
@@ -1614,7 +1735,6 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
 		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
@@ -1726,15 +1846,14 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
 		},
-		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
-		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
-		LiveBytes:       live.sockets.bytes.Load(),
+		UngrantedLocks: summarizeUngranted(pr.ls.samples, pr.ls.errors),
+		Live:           summarizeLive(frames, ws, commits),
+		LiveBytes:      live.sockets.bytes.Load(),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()
@@ -1795,7 +1914,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			sum.Resources.DispatchCPUSPerOp = nil
 		}
 	}
-	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
+	increase := counterIncreases(ss)
+	sum.Metrics = summarizeMetrics(ss, increase, sum.Requests.Answered+sum.Events.Answered)
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(increase)
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}
@@ -1872,11 +1993,13 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
+		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
+		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.judgedShare(p)*st.cfg.schedule.meanFactor(), durS),
+			Requests: requests,
 		})
 	}
 	return out
@@ -1924,7 +2047,13 @@ func errStreamConsumers(s sessionsSummary) error {
 		return nil
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
-		bus.Stream, gained, *start, *end, bound, s.Registered)
+		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+}
+
+func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
+	out.countLaterPages(st.pops...)
+	return out
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
@@ -2067,15 +2196,7 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	m := metaFile{
 		Step: cfg.name, Args: cfg.args, Nproc: runtime.NumCPU(), BuildCommit: cfg.buildCommit, BuildDirty: cfg.buildDirty,
 		Stack: cfg.ep.stack, PGDirect: cfg.ep.pgDirect, EnvoyRTT: cfg.ep.envoyRTT, AllowForeign: cfg.allowForeign, PIDs: cfg.ep.pids,
-		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
-	}
-	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-		for line := range strings.SplitSeq(string(b), "\n") {
-			if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "model name" {
-				m.CPUModel = strings.TrimSpace(v)
-				break
-			}
-		}
+		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs, CPUModel: processor.Name(),
 	}
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
 		m.Kernel = strings.TrimSpace(string(b))
@@ -2121,13 +2242,14 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	logPGClock(lg, "start", start)
 	m.PGClock = &pgClocks{Start: &start}
 	m.Copy = cfg.copyMeta
-	if b, err := os.ReadFile(filepath.Join(loadtestRoot(), "seed.meta.json")); err == nil && json.Valid(b) {
+	root := cfg.root()
+	if b, err := os.ReadFile(filepath.Join(root, "seed.meta.json")); err == nil && json.Valid(b) {
 		m.SeedMeta = b
 	}
-	if bld, ok := readDispatchBuild(loadtestRoot()); ok {
+	if bld, ok := readDispatchBuild(root); ok {
 		m.DispatchCommit, m.DispatchBinarySHA256, m.DispatchBuild = bld.commit, bld.binarySHA256, bld.raw
 	} else {
-		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch.json"))
+		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(root, "bin", "envoy-dispatch.json"))
 	}
 	return m
 }

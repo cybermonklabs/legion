@@ -11,6 +11,6 @@ export function colorRoles(themeCss: string): string[] {
 
 export function rolesReadIn(source: string, roles: readonly string[]): string[] {
   const longestFirst = [...roles].sort((a, b) => b.length - a.length).join("|");
-  const read = source.matchAll(new RegExp(`-(${longestFirst})(?![\\w-])`, "g"));
+  const read = source.matchAll(new RegExp(`(?<!data[\\w-]*)-(${longestFirst})(?![\\w-])`, "g"));
   return [...new Set([...read].flatMap(([, role]) => role ?? []))];
 }

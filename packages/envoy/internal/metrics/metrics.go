@@ -1,6 +1,6 @@
 // Package metrics provides minimal Prometheus-compatible metrics without
 // third-party dependencies. It supports counters (with labels), seconds counters
-// (with series bound once and charged in milliseconds), histograms (with labels
+// (with series bound once and charged in nanoseconds), histograms (with labels
 // and configurable buckets), gauges, gauge functions evaluated at scrape time,
 // and labelled gauge sets whose series a function computes at scrape time.
 //
@@ -69,11 +69,12 @@ func (r *Registry) register(ms ...metric) {
 func New() *Registry { return &Registry{} }
 
 type Counter struct {
-	name   string
-	help   string
-	mu     sync.Mutex
-	series map[string]*counterEntry
-	names  []string
+	name    string
+	help    string
+	divisor int64
+	mu      sync.Mutex
+	series  map[string]*counterEntry
+	names   []string
 }
 
 type counterEntry struct {
@@ -90,10 +91,24 @@ func (r *Registry) NewCounter(name, help string) *Counter {
 	return c
 }
 
+// NewDurationCounter registers a counter whose Add takes nanoseconds and whose samples are seconds.
+// It accumulates integer nanoseconds so subsecond additions lose no precision before a scrape.
+func (r *Registry) NewDurationCounter(name, help string) *Counter {
+	c := &Counter{name: name, help: help, divisor: int64(time.Second), series: make(map[string]*counterEntry)}
+	r.mu.Lock()
+	r.counters = append(r.counters, c)
+	r.mu.Unlock()
+	return c
+}
+
+// Inc increments the stored counter by 1, one nanosecond for a duration counter.
 func (c *Counter) Inc(labels ...[2]string) {
 	c.Add(1, labels...)
 }
 
+// Add takes integer units, nanoseconds for a NewDurationCounter.
+// Negative deltas are ignored because counter rates require monotonic samples.
+// A nil counter counts nothing so callers without a registry can still run.
 func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
@@ -137,11 +152,12 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 }
 
 // SecondsCounter is a counter of seconds whose series a caller binds once (Series) and then adds
-// to in milliseconds (SecondsSeries.AddMilliseconds), the unit its time is charged in. Counter
-// builds a label key and takes its lock on every labelled add; a bound series takes neither, so an
-// add allocates nothing, for a caller that adds on every request. A scrape writes each series in
-// seconds, Prometheus's base unit, with three decimals, from the scrape after it is bound, so a
-// series bound and never added to reads 0.000.
+// time to (SecondsSeries.Add), which a series keeps to the nanosecond. Counter builds a label key
+// and takes its lock on every labelled add; a bound series takes neither, so an add allocates
+// nothing, for a caller that adds on every request. A scrape writes each series in seconds,
+// Prometheus's base unit, with three decimals, cut to the millisecond so that it never reads more
+// than the time added, from the scrape after it is bound, so a series bound and never added to
+// reads 0.000.
 type SecondsCounter struct {
 	name   string
 	help   string
@@ -152,8 +168,8 @@ type SecondsCounter struct {
 
 // SecondsSeries is one series of a SecondsCounter, bound to its labels once.
 type SecondsSeries struct {
-	formatted    string
-	milliseconds atomic.Int64
+	formatted   string
+	nanoseconds atomic.Int64
 }
 
 // NewSecondsCounter creates, registers, and returns a new seconds counter with no series.
@@ -180,14 +196,13 @@ func (c *SecondsCounter) Series(labels ...[2]string) *SecondsSeries {
 	return s
 }
 
-// AddMilliseconds advances the series by milliseconds. A counter only ever rises, so a value of
-// zero or less adds nothing, as Counter.Add drops a negative delta. A nil series counts nothing,
-// as a nil Counter does.
-func (s *SecondsSeries) AddMilliseconds(milliseconds int64) {
-	if s == nil || milliseconds <= 0 {
+// Add advances the series by d. A counter only ever rises, so a d of zero or less adds nothing,
+// as Counter.Add drops a negative delta. A nil series counts nothing, as a nil Counter does.
+func (s *SecondsSeries) Add(d time.Duration) {
+	if s == nil || d <= 0 {
 		return
 	}
-	s.milliseconds.Add(milliseconds)
+	s.nanoseconds.Add(int64(d))
 }
 
 type Histogram struct {
@@ -244,6 +259,9 @@ func (r *Registry) NewHistogram(name, help string, buckets []float64) *Histogram
 func (h *Histogram) Observe(value float64, labels ...[2]string) {
 	h.entry(labelKey(labels), labels).observe(h.bounds, value)
 }
+
+// Declare writes the series of labels at 0 from the next scrape on, before its first observation.
+func (h *Histogram) Declare(labels ...[2]string) { h.entry(labelKey(labels), labels) }
 
 func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	h.mu.Lock()
@@ -408,7 +426,12 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		c.mu.Lock()
 		for _, key := range sortedKeys(c.series) {
 			e := c.series[key]
-			fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			if c.divisor == 0 {
+				fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			} else {
+				seconds := float64(e.value.Load()) / float64(c.divisor)
+				fmt.Fprintf(&w, "%s%s %s\n", c.name, e.formatted, strconv.FormatFloat(seconds, 'g', -1, 64))
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -421,7 +444,7 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		c.mu.Lock()
 		for _, key := range sortedKeys(c.series) {
 			s := c.series[key]
-			milliseconds := s.milliseconds.Load()
+			milliseconds := time.Duration(s.nanoseconds.Load()).Milliseconds()
 			fmt.Fprintf(&w, "%s%s %d.%03d\n", c.name, s.formatted, milliseconds/1000, milliseconds%1000)
 		}
 		c.mu.Unlock()

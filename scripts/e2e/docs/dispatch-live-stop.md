@@ -7,8 +7,8 @@
   The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
   Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
   The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
-  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
-  It compares the base and released plugins, the released CLI and the production dashboard.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch post id.
+  It compares the base and released plugins, the released CLI and a dashboard from before Stop.
   Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
   It runs against a local stack and needs no model provider key.
 
@@ -16,9 +16,9 @@ This proof stops a running turn from Dispatch's live view.
 It runs on Linux with Go, Bun, Git history, `jq`, `curl`, `psql`, `tar` and Python 3.
 Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector in its template database.
 The script creates and drops only its own database.
-It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and two Dispatch processes on loopback.
-The no-responder page control starts a third Dispatch process only when its Stop-capable comparison SPA differs from the selected production SPA.
-They share the database and bus, and every Dispatch process runs this head's backend.
+It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and a Dispatch process on loopback.
+`old-page-ignores-turn-frame` and `no-responder-page-negative-control` each build an earlier dashboard and start a Dispatch process of their own to serve it.
+The processes share the database and bus, and every one runs this head's backend.
 Each Dispatch process serves a different dashboard.
 The default Oh My Pi checks use only a local stand-in model.
 It answers text, calls `sleep 60`, or streams for 60 seconds.
@@ -26,13 +26,9 @@ The opt-in `claude-*` checks forward real requests to the operator's model gatew
 The queue check witnesses a streaming reply for at least 30 seconds and confirms that the unique second Send remains in the host's steering queue just before Stop.
 Oh My Pi can move a sleeping bash tool to the background and run the next Send before Stop.
 
-Read `.commit` from production Dispatch's `/healthz` into `production_commit`.
-
 ```sh
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-stop.sh
+bash scripts/e2e/dispatch-live-stop.sh
 ```
-
-- `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
 
 - `LIVE_STOP_BASE_COMMIT` defaults to `73ef500901ef80b19ee88ad03fed922b9a44f586`, the pi-envoy commit before it handled Stop.
   The script packs that plugin for `base-plugin-negative-control`.
@@ -64,7 +60,7 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | --- | --- |
 | `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
 | `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
-| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new post. |
 | `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
 | `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
 | `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
@@ -75,9 +71,9 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | `cannot-stop-sessions` | Neither session shows Stop: one gives its reason, and the silent session shows that it is not answering. |
 | `codex-session` | The rig reports whether Codex is installed and why it starts none; the live-view browser matrix covers the corresponding page states. |
 | `who-may-stop` | Unauthenticated, shared bearer and malformed-session requests publish no interrupt, while a trusted-header person and a personal token with `person` scope each stop a turn. |
-| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
+| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new post. |
 | `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
-| `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
+| `old-page-ignores-turn-frame` | The older page receives a withdrawal event (`comment.withdrawn`) and shows its normal update banner, with each turn of the current page once and in order, and without Stop or withdrawal marks. |
 | `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
 
 - `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
@@ -105,7 +101,6 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 - `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.
   The real Stop SPA is at commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
   Only the assertion failure on an actual “The turn may still stop” warning is accepted.
-  This is not the production-SPA comparison.
 
 - `stop-log-line` checks that every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks.
   Bus counts exclude only the recorded no-responder presses made while the passive observer was absent.
@@ -118,12 +113,11 @@ Run the two positive checks and their deliberate faults together to reuse builds
 LEGION_TEST_OMP="$archive_omp" \
 LEGION_E2E_NATS_BIN="$nats_server" \
 LIVE_STOP_BASE_COMMIT=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346 \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 LIVE_STOP_ONLY=queued-send-withdrawn,queue-withdrawal-negative-control,no-responder-page,no-responder-page-negative-control,stop-log-line \
 bash scripts/e2e/dispatch-live-stop.sh
 ```
 
-Here `archive_omp` names the verified pinned archive executable, `nats_server` an existing local NATS executable, and `production_commit` the actual production `/healthz` commit.
+Here `archive_omp` names the verified pinned archive executable and `nats_server` an existing local NATS executable.
 Keep `LEGION_TEST_PG_DSN`, `TMPDIR` and any Chromium/cache overrides set as above.
 To run either control alone with those inputs exported:
 
@@ -139,10 +133,11 @@ The ordinary packed plugin is never changed.
 The queue control changes only the archived head source while packing and restores that source on exit.
 The patch and both bundle digests are saved.
 The no-responder control uses the Stop page before it read the no-answer cause, at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
-It reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly that page commit.
-Otherwise, it builds and serves that commit separately.
-It never substitutes that commit for the production comparison.
-Select `old-page-ignores-turn-frame` to run the existing comparison against the production SPA: it still checks the older page's lack of Stop and withdrawal marks, receipt of the new frames/event and normal update banner.
+The script builds and serves that commit separately.
+`old-page-ignores-turn-frame` uses the dashboard at `73ef500901ef80b19ee88ad03fed922b9a44f586`, the commit before Stop: it checks that this older page receives the running turn frame and the withdrawal event, shows its normal update banner, keeps the composer and each turn of the current page, once and in order, and has neither Stop nor withdrawal marks.
+It also shows the instruction rows that the current page hides; the check allows rows that the current page does not have.
+The check reloads the current page before it compares the turns after the withdrawal: the tab that sent a message draws it below later turns until Dispatch's accept window has passed, and a reload draws it at its stored place at once.
+After the reload it waits for the withdrawn message and for the later turn, since the page reads its stored messages and the session's rows apart.
 
 Every build function supplies defaults of `NODE_OPTIONS=--max-old-space-size=2048`, `GOGC=40` and `GOMEMLIMIT=1GiB`.
 The allowlist preserves caller values, including an explicitly empty value, instead of replacing them.
@@ -213,7 +208,7 @@ The CLI uses `--setting-sources project,local`, as the `/clear` smoke launcher d
 After the initial command, only startup and trust dialogs receive test input.
 After Stop, the product must recover from the next Dispatch Send without test input to the terminal.
 
-Set these inputs beside the existing database, production-dashboard and Oh My Pi inputs:
+Set these inputs beside the existing database and Oh My Pi inputs:
 
 - `LIVE_STOP_ONLY`: Comma-separated check names from the list below.
   Run one session kind at a time.
@@ -247,29 +242,24 @@ The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035d
 
 ```sh
 LIVE_STOP_ONLY=claude-bridge-live \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
 LIVE_STOP_CLAUDE_KEY_FILE=/var/run/operator/token \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-tmux-live \
 LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-tmux-note-control \
 LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-base-plugin-tmux \
 LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-delayed-browser-stop LIVE_STOP_CLAUDE_KIND=tmux \
 LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
-LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
   bash scripts/e2e/dispatch-live-stop.sh
 ```
 
@@ -290,6 +280,12 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   The native transcript must contain its real echo, stdout and Markdown context report.
   The reply must equal that native context report, not the printed-nothing fallback.
   The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
+
+- `claude-tmux-admission-hold`: A separate interactive tmux session with a running turn.
+  A first Send reaches the mod as a queued row.
+  The rig then holds every state answer of the mod, so the second Send waits for its admission.
+  Chromium presses Stop while that answer is held, and the rig releases the answers after the Stop answer.
+  Neither Send may run in the five minutes after Stop, Stop must withdraw both, and Dispatch and the page must show the held Send as they show the queued one.
 
 - `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
   Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.

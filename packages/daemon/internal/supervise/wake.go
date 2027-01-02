@@ -104,8 +104,8 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 // When the pacing holds the start, the claim keeps its place as a waiting launch wake, so the state shows it
 // with its due time, and the start returns ErrTaskStartPaced; at its turn wakeNow asks the roster again.
 func (m *Machine) paceTaskStart() error {
-	if m.taskStartLet {
-		m.taskStartLet = false
+	if m.taskStartLet != nil {
+		m.taskStartLet = nil
 		return nil
 	}
 	if w := m.wake; w != nil && w.taskStart {
@@ -129,15 +129,23 @@ func (m *Machine) paceTaskStart() error {
 		return nil
 	}
 	due := m.deps.TaskStartDue
-	ask := func(context.Context) error {
-		due(m.current())
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true, taskStart: true}
+	waiting.run = func(context.Context) error {
+		due(m.current(), func() { m.taskStartPassed(waiting) })
 		return nil
 	}
-	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true,
-		run: ask, again: ask, taskStart: true}
+	waiting.again = waiting.run
 	m.wakeQueued(waiting, "the wake gate parked this task process start")
 	m.wake = waiting
 	return ErrTaskStartPaced
+}
+
+func (m *Machine) taskStartPassed(let *wake) {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.taskStartLet == let {
+		m.pacedRetro = false
+	}
 }
 
 func (m *Machine) wakeQueued(w *wake, why string) {
@@ -234,12 +242,12 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 
 func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 	m.wake = waiting
-	if m.claim.Locator != nil {
+	if m.claim.Locator == nil {
+		m.claim.State = StateLaunching
+	} else if waiting.pause == 0 {
 		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
 			m.disarm(kind)
 		}
-	} else {
-		m.claim.State = StateLaunching
 	}
 	return m.persist(ctx)
 }
@@ -283,7 +291,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		if paced {
 			let, _ = waiting.letOut()
 		}
-		m.taskStartLet = true
+		m.taskStartLet = waiting
 		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
 		return waiting.run(ctx)
 	}
@@ -426,6 +434,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 		return nil
 	}
 	dropped := m.wake
+	if _, released := dropped.letOut(); released {
+		m.endKeptPlace()
+	}
 	request, _ := requestName(ev)
 	m.log.Info("supervise: a request that does not wait reached a claim the wake pacing holds over no process; dropping the wake",
 		"request", request, "kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
