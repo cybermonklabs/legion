@@ -187,7 +187,7 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := renderDocument(doc, maxSpanCells, true, true)
+	r, err := renderDocument(doc, renderer{spanBudget: maxSpanCells}, true, true)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -479,10 +479,11 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 func writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
+	next := firstWritten(node.Children)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		readFirst := fills && index == 0 && next != nil && next.Type != "paragraph"
+		if only || readFirst || !isUnwritten(child) {
 			written = append(written, child)
 		}
 	}
@@ -666,7 +667,7 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	sort.Strings(keys)
 	var differ []attributeDifference
 	for _, key := range keys {
-		if !ignore.has(want.Type, key) && !sameRawAttrValue(wanted[key], read[key]) {
+		if !ignore.has(want.Type, key) && !(key == "spread" && writesOneBlockBesideUnwritten(want)) && !sameRawAttrValue(wanted[key], read[key]) {
 			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
 		}
 	}

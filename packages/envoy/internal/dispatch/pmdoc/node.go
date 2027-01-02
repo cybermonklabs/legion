@@ -452,7 +452,7 @@ func askWritesNoQuestion(children []*Node) bool {
 		return false
 	}
 	for _, child := range children[:last] {
-		if child == nil || child.Type != "paragraph" || len(child.Children) != 0 {
+		if child == nil || !isUnwritten(child) {
 			return false
 		}
 	}

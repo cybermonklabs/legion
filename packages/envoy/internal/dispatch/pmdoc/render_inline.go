@@ -42,6 +42,7 @@ type inlinePosition struct {
 	atTextStart bool
 	afterLine   bool
 	afterMarker bool
+	afterNote   bool
 }
 
 type lineCandidate struct {
@@ -342,6 +343,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		if r.err != nil {
 			return fused
 		}
+		afterNote := position.afterNote
+		position.afterNote = false
 		switch n.Type {
 		case "text":
 			cuts := r.segments.cutsIn(index, segment)
@@ -417,6 +420,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
+				afterNote:      afterNote,
 				flankFirst:     flankFirst,
 				flankLast:      flankLast,
 				cuts:           cuts,
@@ -453,6 +457,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, escapePipes)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
+			position.afterNote = position.atLineStart && (r.b.Len() == 0 || r.b.Len() != r.checkboxEnd)
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
@@ -841,6 +846,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			case lineStartAsIs:
 				lineStart = -1
 			}
+		}
+		if byteOffset == 0 && char == ':' && context.afterNote && !escape && r.endsWith(']') {
+			r.holdLineStart("", char, position, prefix, false, context.paragraph)
 		}
 		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
 			r.writeText(value[segmentStart:byteOffset])

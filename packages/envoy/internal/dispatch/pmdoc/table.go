@@ -261,25 +261,25 @@ func rowCells(segment gmtext.Segment, source []byte, visit func(index int, value
 func (t lazyTableRows) transform(node *ast.Paragraph, rows tableRows, reader gmtext.Reader, pc parser.Context) {
 	textBeforeTable(node, rows, reader.Source())
 	lines := node.Lines()
-	first := lines.At(0)
-	start := first.TrimLeftSpace(reader.Source()).Start
 	parent, previous := node.Parent(), node.PreviousSibling()
 	starts := make([]int, lines.Len())
 	for index := range starts {
 		starts[index] = lineStart(reader.Source(), lines.At(index).Start)
 	}
-	segments := lines.Sliced(0, lines.Len())
-	if read, ok := node.Attribute(readLinesAttr); ok {
-		segments = read.([]gmtext.Segment)
+	written := lines.Sliced(0, lines.Len())
+	segments := written
+	if value, ok := node.Attribute(readLinesAttr); ok {
+		read := value.([]gmtext.Segment)
+		segments = read[len(read)-lines.Len():]
 	}
 	lazy, _ := node.Attribute(lazyLinesAttr)
 	lazyStarts, _ := lazy.([]int)
 	node.SetLines(tabExpandedLines(lines, reader.Source()))
 	t.table.Transform(node, reader, pc)
 	var table *extensionast.Table
-	rowStarts, rowSegments := starts, segments
+	kept := 0
 	if node.Parent() != nil {
-		kept := node.Lines().Len()
+		kept = node.Lines().Len()
 		if kept == len(starts) {
 			node.SetLines(lines)
 			return
@@ -288,7 +288,7 @@ func (t lazyTableRows) transform(node *ast.Paragraph, rows tableRows, reader gmt
 		if !ok {
 			return
 		}
-		table, rowStarts, rowSegments = next, starts[kept:], segments[kept:]
+		table = next
 	} else {
 		place := parent.FirstChild()
 		if previous != nil {
@@ -298,10 +298,10 @@ func (t lazyTableRows) transform(node *ast.Paragraph, rows tableRows, reader gmt
 		if !ok {
 			return
 		}
-		placed.SetPos(start)
 		table = placed
 	}
-	markRows(table, rowStarts, lazyStarts, rowSegments, reader.Source())
+	table.SetPos(written[kept].TrimLeftSpace(reader.Source()).Start)
+	markRows(table, starts[kept:], lazyStarts, segments[kept:], reader.Source())
 }
 
 func textBeforeTable(node *ast.Paragraph, rows tableRows, source []byte) {
