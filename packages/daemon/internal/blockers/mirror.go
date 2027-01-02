@@ -49,6 +49,12 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err := m.put(ctx, tx, reading); err != nil {
 			return intake.Result{}, err
 		}
+	case intake.StopReached:
+		recorded, err := m.store.Issue(ctx, tx, fact.Issue)
+		if err != nil || recorded != nil || fact.Seq == 0 {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, m.store.NoteDispatchApplied(ctx, tx, fact.Issue, m.project, fact.Seq)
 	case intake.TreeLeave:
 		if fact.Issue.Parent == "" && !fact.Issue.ParentKnown {
 			break
