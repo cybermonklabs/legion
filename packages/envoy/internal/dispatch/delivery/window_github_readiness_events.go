@@ -418,6 +418,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				return err
 			}
 		}
+		if number > 0 && strings.EqualFold(p["state"], "approved") {
+			if _, err := tx.Exec(ctx, `select check_states_owe(h.issue_key) from pull_request_heads h
+				where lower(h.repo) = lower($1) and h.number = $2 and h.issue_key is not null`, source.repo, number); err != nil {
+				return err
+			}
+		}
 		if p["action"] == "dismissed" {
 			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
 			// matters whichever head the event names.

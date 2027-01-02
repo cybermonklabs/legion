@@ -157,6 +157,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err != nil {
 		return nil, err
 	}
+	if !historical && facts.Verdict == "fail" && task.ReviewsWork() {
+		result.Decision = report.TaskWaiting
+	}
 	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && task.ReviewsWork() {
 		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, core.ReadReviewCIEvidence)
 		if err != nil {
