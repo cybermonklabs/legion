@@ -135,7 +135,6 @@ func (w *LogWaker) lookAtLog(ctx context.Context, at time.Time) (succeeded bool)
 		return false
 	}
 	if !now.sameNewest(w.seen) || now.safe != w.seen.safe || standing && now.safe < now.newest {
-		w.Readers()
 		w.QueueReaders()
 		w.queueDue = at.Add(wakeQueueEvery)
 	}
