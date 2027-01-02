@@ -40,19 +40,16 @@ async function showsOnRelay(run: NativeRun, journal: Rollout): Promise<void> {
 test.each([
   { who: "a session", options: {} },
   { who: "a pod's session", options: { podSession: POD_SESSION } },
-] as const)(
-  "with a server for the native path, $who of the plugin's own program names both paths, and takes its mail from the relay where the answer says so",
-  async (row) => {
-    const run = open(THREAD, { ...row.options, signsIn: true, brokerSays: "legacy" })
-    const journal = run.rollout({ made: 1 })
-    await run.start(journal, { preload: NATIVE_MODULES })
-    await showsOnRelay(run, journal)
-    expect(await Promise.all(run.signatures)).toContain(true)
-    expect(pathsNamed(run.tokenRequests)).toEqual(["legacy native"])
-    expect(run.logs("native module clock.ts")).toBe(true)
-    expect(run.timesLogged("native module ")).toBe(1)
-  },
-)
+] as const)("with a server for the native path, $who of the plugin's own program names both paths, and takes its mail from the relay where the answer says so", async (row) => {
+  const run = open(THREAD, { ...row.options, signsIn: true, brokerSays: "legacy" })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { preload: NATIVE_MODULES })
+  await showsOnRelay(run, journal)
+  expect(await Promise.all(run.signatures)).toContain(true)
+  expect(pathsNamed(run.tokenRequests)).toEqual(["legacy native"])
+  expect(run.logs("native module clock.ts")).toBe(true)
+  expect(run.timesLogged("native module ")).toBe(1)
+})
 
 test("where the answer names the native path, the plugin's own program loads the library and dials only that path's server", async () => {
   const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
@@ -174,37 +171,31 @@ test("the native path dials each wss server of its setting, and the relay none o
 test.each([
   { how: "with", server: {} },
   { how: "without", server: NO_NATIVE_SERVER },
-] as const)(
-  "a session that Legion starts names no path and stays on the relay, $how a server for the native path",
-  async (row) => {
-    const run = open(THREAD, { managed: true })
-    const journal = run.rollout({ made: 1 })
-    const env = { ...run.managedRole(journal), ...row.server, NATS_AUTH: "broker" }
-    await run.start(journal, { env })
-    expect(run.subscribed()).toBe(true)
-    expect(await Promise.all(run.signatures)).toContain(true)
-    expect(pathsNamed(run.tokenRequests)).toEqual([])
-  },
-)
+] as const)("a session that Legion starts names no path and stays on the relay, $how a server for the native path", async (row) => {
+  const run = open(THREAD, { managed: true })
+  const journal = run.rollout({ made: 1 })
+  const env = { ...run.managedRole(journal), ...row.server, NATS_AUTH: "broker" }
+  await run.start(journal, { env })
+  expect(run.subscribed()).toBe(true)
+  expect(await Promise.all(run.signatures)).toContain(true)
+  expect(pathsNamed(run.tokenRequests)).toEqual([])
+})
 
 test.each([
   { how: "after a stop", options: { native: { path: "legacy" } } },
   { how: "without a server for the native path", options: { env: NO_NATIVE_SERVER } },
-] as const)(
-  "a follow made before the list came goes to the relay, a taken back one not, $how",
-  async (row) => {
-    const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
-    const journal = run.rollout({ made: 1 })
-    await run.start(journal, { native: NATIVE })
-    expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
-    await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
-    await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
-    await run.kill()
-    await run.start(journal, row.options)
-    expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
-    expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
-  },
-)
+] as const)("a follow made before the list came goes to the relay, a taken back one not, $how", async (row) => {
+  const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
+  await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
+  await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+  await run.kill()
+  await run.start(journal, row.options)
+  expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+  expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
+})
 
 test("a topic that the agent named itself stays when it ends the wider form after a restart", async () => {
   const wide = `${TEAM_TOPIC}.>`
