@@ -73,13 +73,30 @@ begin
   perform pg_notify('dispatch_verification_owed', '');
 end $$;
 
--- verification_owe_pull_request marks the issue that owns a pull request, where its head row is open.
+-- verification_owe_head marks the issue of each open pull request of a repository at one head. The
+-- run at a head is decided by every pull request that decides there, so a change of which pull
+-- requests decide at a head (one opens, closes, moves, changes issue, or its head repository moves)
+-- owes each of them, whichever issue owns it: a pull request that left the head is no longer a head
+-- of its issue, and its issue's mark alone would not reach the head.
+create function verification_owe_head(p_repo text, p_head text) returns void language plpgsql as $$
+begin
+  if p_repo is null or coalesce(p_head, '') = '' then
+    return;
+  end if;
+  perform verification_owe(at_head.issue_key)
+  from (select distinct verification_pr_issue(h.repo, h.number) as issue_key
+        from pull_request_heads h
+        where h.state = 'open' and lower(h.repo) = lower(p_repo) and h.head_sha = p_head) at_head;
+end $$;
+
+-- verification_owe_pull_request marks the issue of each open pull request at the head of a pull
+-- request whose head row is open, its own included: a fact of one pull request can change which
+-- pull requests decide at its head.
 create function verification_owe_pull_request(p_repo text, p_number integer) returns void language plpgsql as $$
 begin
-  if exists (select from pull_request_heads h
-             where lower(h.repo) = lower(p_repo) and h.number = p_number and h.state = 'open') then
-    perform verification_owe(verification_pr_issue(p_repo, p_number));
-  end if;
+  perform verification_owe_head(h.repo, h.head_sha)
+  from pull_request_heads h
+  where lower(h.repo) = lower(p_repo) and h.number = p_number and h.state = 'open';
 end $$;
 
 -- verification_owe_stacked marks the issue of each open pull request of a repository whose base
@@ -241,9 +258,11 @@ revoke all on function verification_owe_on_design_gate_publications() from publi
 
 -- A pull request head row marks the issues that own the pull request, before and after, where its
 -- repository, number, head, base, state or issue moves, or where the repository proof of its head
--- appears, changes or becomes unread. Where its head moves, its head branch moves, the row comes or
--- goes, or that proof changes, it also marks the pull requests stacked on its head branch, since a
--- stacked pull request reads its base's head and that head's proof.
+-- appears, changes or becomes unread. It then also marks every open pull request at its head before
+-- and after (verification_owe_head), since those changes change which pull requests decide there.
+-- Where its head moves, its head branch moves, the row comes or goes, or that proof changes, it also
+-- marks the pull requests stacked on its head branch, since a stacked pull request reads its base's
+-- head and that head's proof.
 create function verification_owe_on_pull_request_heads() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -268,10 +287,12 @@ begin
     if tg_op <> 'INSERT' then
       perform verification_owe(old.issue_key);
       perform verification_owe(verification_pr_issue(old.repo, old.number));
+      perform verification_owe_head(old.repo, old.head_sha);
     end if;
     if tg_op <> 'DELETE' then
       perform verification_owe(new.issue_key);
       perform verification_owe(verification_pr_issue(new.repo, new.number));
+      perform verification_owe_head(new.repo, new.head_sha);
     end if;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
