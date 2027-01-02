@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A free worker whose process speaks an older plugin contract gets a new launch of its next task at
+  once: the task's start ends that process and starts the same conversation again on the current
+  plugin. Before, the start gave the task to the old process, which the daemon refuses, and the task
+  waited up to a minute for the stale-plugin sweep and a second launch. A launch that was already
+  bound to the old process still ends through the sweep.
+time: 2027-01-02T12:06:24Z
+custom:
+    Issue: stale-plugin-task-restart

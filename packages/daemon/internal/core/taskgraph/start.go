@@ -94,6 +94,7 @@ type StartWorker struct {
 	Generation uint64
 	// KeyRegistered says that the broker confirmed the key of the live process.
 	KeyRegistered bool
+	StalePlugin   bool
 }
 
 // DispatchLaunch is the same launch as Dispatch records it.
@@ -509,7 +510,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		replace = f.Fit.Mismatch
 	}
-	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
+	restart := free && !f.Outside && replace == "" && unbound && (f.NeedsNewProcess || w.StalePlugin)
 	attach := free && replace == "" && !restart && w.Session != ""
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits

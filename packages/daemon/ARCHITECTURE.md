@@ -589,6 +589,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
   A session keeps the role that it started with, so a task of another role, or of a model that the session did not run, starts in a new session in the role of the task.
+  A free agent whose process speaks a plugin contract that the daemon refuses (`supervise.StaleRefusesCalls`) gets a launch that is bound to nothing yet, and that its session fits, in that session in a new process on the current plugin (`RestartProcess`), as a task at a commit that only a new process checks out does; the old process never holds the task, so the task does not wait for the stale-plugin sweep. A launch already bound to the old process still ends through that sweep.
   A recovery notice speaks of the process of the session that is left, so it is dropped with that session.
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).

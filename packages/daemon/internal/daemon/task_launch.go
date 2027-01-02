@@ -1262,7 +1262,7 @@ func resolvedTaskRole(ctx context.Context, builder supervise.Specs, worker super
 	return resolved, err == nil, err
 }
 
-func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
+func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string, retained []string) (reason, roleType string, err error) {
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
 	resolved, ok, err := resolvedTaskRole(ctx, builder, worker, role, launch)
@@ -1278,8 +1278,14 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			roleType = string(resolved.def.Type)
 		}
 	}
-	if roleType != "" && worker.SessionRun.RoleType != roleType && !(claim.IsBuiltin(role) && worker.SessionRun.RoleType == "") {
-		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
+	recordedTypes, requiredType := []string{worker.SessionRun.RoleType}, roleType
+	if ok && worker.SessionRun.RoleType == "" && len(retained) != 0 && !claim.IsBuiltin(role) {
+		recordedTypes, requiredType = retained, string(resolved.def.Type)
+	}
+	for _, recordedType := range recordedTypes {
+		if requiredType != "" && recordedType != requiredType && !(claim.IsBuiltin(role) && recordedType == "") {
+			return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", requiredType, recordedType), "", nil
+		}
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
 		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), "", nil
@@ -1466,6 +1472,81 @@ func (w *workflowRuntime) importedTaskAttempt(ctx context.Context, issue, attemp
 		return nil, stage, nil
 	}
 	return imported, stage, nil
+}
+
+func (w *workflowRuntime) importedSessionRoleTypes(ctx context.Context, issue string, attempt dispatch.WorkflowAttempt, worker supervise.Claim) ([]string, error) {
+	original, stage, err := w.importedTaskAttempt(ctx, issue, attempt.ID)
+	if err != nil || original == nil {
+		return nil, err
+	}
+	if original.Report != nil || len(original.Launches) != 0 || original.TeamRun != attempt.TeamRun || original.Task != attempt.Task ||
+		attempt.PlanID != importUUID(stage.ID, "plan") || original.PlanVersion == nil || *original.PlanVersion != attempt.PlanVersion ||
+		original.Role != string(worker.Role) {
+		return nil, nil
+	}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return nil, err
+	}
+	types, processGeneration := retainedServedRoleTypes(source, worker)
+	if len(types) == 0 {
+		return nil, nil
+	}
+	if processGeneration != worker.Generation {
+		if worker.State != supervise.StateQueued || worker.Locator != nil {
+			return nil, nil
+		}
+		if launched, err := w.bootStore.ClaimProcessLaunchedAfter(ctx, worker.Token, processGeneration); launched || err != nil {
+			return nil, err
+		}
+	}
+	return types, nil
+}
+
+func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) ([]string, uint64) {
+	var generation, entry int64
+	var processGeneration uint64
+	for _, kept := range source.Claims {
+		if kept.Token != string(worker.Token) {
+			continue
+		}
+		if entry != 0 || kept.Session == "" || kept.Session != worker.Session || kept.Generation == 0 ||
+			kept.Generation > worker.Generation || kept.Role != string(worker.Role) || kept.ServingGeneration <= 0 || kept.ServedEntry <= 0 {
+			return nil, 0
+		}
+		generation, entry, processGeneration = kept.ServingGeneration, kept.ServedEntry, kept.Generation
+	}
+	if entry == 0 {
+		return nil, 0
+	}
+	var types []string
+	for i := range source.Runs {
+		run := &source.Runs[i]
+		if run.Claim != string(worker.Token) || run.Generation != generation || run.Entry != entry || run.Role != string(worker.Role) {
+			continue
+		}
+		if run.Record.Session != "" && run.Record.Session != worker.Session || run.Record.Session == "" && !worker.Abandoned.At.IsZero() &&
+			(run.StartedAt == nil || !run.StartedAt.After(worker.Abandoned.At)) {
+			continue
+		}
+		if run.State != "ended" || run.Kind != "step" || run.Record.Type == "" || run.PlanVersion == nil || *run.PlanVersion <= 0 {
+			return nil, 0
+		}
+		selected := false
+		for _, plan := range source.PlanVersions {
+			if plan.Generation == generation && plan.Version == *run.PlanVersion && plan.Source == "owner" && plan.Artifact != "" {
+				selected = true
+				break
+			}
+		}
+		if !selected {
+			return nil, 0
+		}
+		if !slices.Contains(types, run.Record.Type) {
+			types = append(types, run.Record.Type)
+		}
+	}
+	return types, processGeneration
 }
 
 func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {
