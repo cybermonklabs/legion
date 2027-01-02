@@ -1,0 +1,29 @@
+Fault: a check the CI lane records does not wake the readiness read of its pull request, so a stored read with ci-ok queued stands until the readiness sweep (the behaviour before #23528)
+Expect: owner acceptance did not start on \S+ at H2 \S+ after the reviewer's pass
+
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_event_intake_window.go b/packages/envoy/internal/dispatch/delivery/ci_event_intake_window.go
+index 3fb1872939fd..86556703e429 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_event_intake_window.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_event_intake_window.go
+@@ -7,3 +7,2 @@ import (
+ 	"slices"
+-	"strconv"
+ 
+@@ -54,6 +53,2 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result)
+ // (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
+-// The transaction of each view it writes also makes that pull request's readiness read unread
+-// where the read is behind the view, and wakes the readiness repair (invalidateWindowReadiness),
+-// as a checks event of the main intake does: a required check that passes at the head is read
+-// again at once, not at the next readiness sweep.
+ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
+@@ -75,9 +70,3 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
+ 	for _, number := range numbers {
+-		checks := windowSource{repo: repo, p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": sha}}
+-		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, func(tx pgx.Tx) error {
+-			if err := invalidateWindowReadiness(ctx, tx, checks); err != nil {
+-				return fmt.Errorf("mark the readiness read of %s#%d at %s unread: %w", repo, number, sha, err)
+-			}
+-			return nil
+-		}); err != nil {
++		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {
+ 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
