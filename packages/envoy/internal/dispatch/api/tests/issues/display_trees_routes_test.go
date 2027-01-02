@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/answers"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -139,6 +140,10 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
 	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
 	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the item that the rows of /api/v1 and /api/v2 embed", Only: nil},
+	{Row: answers.GivenAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
+	{Row: answers.GivenAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
+	{Row: answers.AnsweredAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
+	{Row: answers.AnsweredArtifact{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
 	{Row: model.SessionAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the session answers reads", Only: nil},

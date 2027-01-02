@@ -18,6 +18,7 @@ var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
+	"GET /api/v2/answers",
 	"GET /api/v2/me/definitions",
 	"GET /api/v2/me/reviews",
 	"GET /api/v2/words",

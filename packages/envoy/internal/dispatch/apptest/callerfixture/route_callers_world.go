@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -707,6 +708,9 @@ func (w *CallerWorld) SessionCaller(session string, target CallerTarget) string 
 }
 
 func (w *CallerWorld) Says(answer ciphertoken.Introspection) string {
+	if err := oauthwire.ValidProjects(answer.Projects); err != nil {
+		panic("a broker answer that every server refuses: " + err.Error())
+	}
 	if answer.ValidFor == nil {
 		answer.ValidFor = new(int64(8))
 	}
