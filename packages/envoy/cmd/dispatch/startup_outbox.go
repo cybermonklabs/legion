@@ -68,9 +68,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
 		deps.RoleClaims, deps.Sessions = startup.holderReads(holders)
-		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
-		}
+		deps.WatchControllerClaims = startup.controllerClaimWatch()
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
@@ -107,6 +105,15 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 	if owed != (graphcensus.CopiesOwed{}) {
 		slog.Error("dispatch: a build before the delivery intents still owes copies of comments: its fallback copies are never sent, and its comment events go out as ordinary copies, so a session that already has the mention can see the comment twice",
 			"fallback_copies", owed.FallbackCopies, "comment_events", owed.CommentEvents)
+	}
+}
+
+func (startup *startupState) controllerClaimWatch() func(ctx context.Context, wake func(project string)) error {
+	if startup.boot.RoleDelivery == roleDeliveryService {
+		return nil
+	}
+	return func(ctx context.Context, wake func(project string)) error {
+		return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 	}
 }
 

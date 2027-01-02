@@ -120,8 +120,10 @@ type Deps struct {
 	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
-	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
-	// holder with RoleClaims set then logs that no watch is wired.
+	// waits that double up to controllerWatchRetryBound. Nil watches nothing. At the role service
+	// cmd/dispatch leaves it nil: a feed that waits for a controller then goes with its next timed
+	// try, at most 5 minutes (retry.MaxDelay) after the controller came. At the listener each turn as
+	// the holder with RoleClaims set logs that no watch is wired.
 	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over

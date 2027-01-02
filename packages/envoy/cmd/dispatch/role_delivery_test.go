@@ -136,6 +136,19 @@ func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
 	}
 }
 
+func TestNoControllerClaimIsWatchedAtTheRoleService(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		delivery string
+		watches  bool
+	}{{roleDeliveryService, false}, {deliveryListener, true}} {
+		boot := resolveWith(t, map[string]string{roleDeliverySetting: row.delivery, machineIDSetting: "dispatch"})
+		if watches := (&startupState{boot: boot}).controllerClaimWatch() != nil; watches != row.watches {
+			t.Errorf("at %s the outbox watches the controller claims of the listeners' bucket: %t, want %t", row.delivery, watches, row.watches)
+		}
+	}
+}
+
 func storeRoleSend(_ context.Context, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeStored, EventID: "evt-stored"}, nil
 }

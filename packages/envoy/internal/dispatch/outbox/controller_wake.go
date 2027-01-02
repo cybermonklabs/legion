@@ -47,7 +47,7 @@ func (w *controllerWakes) take() []string {
 func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, func()) {
 	watch := o.deps.WatchControllerClaims
 	if watch == nil {
-		if o.deps.RoleClaims != nil {
+		if o.deps.RoleClaims != nil && !o.deps.atService() {
 			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; pending controller feeds wait for their timed retries", "instance", o.instance)
 		}
 		return &controllerWakes{}, func() {}

@@ -183,8 +183,6 @@ func (s *newServer) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 	}
 }
 
-// startRoleService runs the role service with its calls at the new server. Its stores are on a server of their
-// own, whose admin connection it returns, since rolestore.Open needs a stream that the new servers do not have.
 func (s *newServer) startRoleService(t *testing.T) *natsgo.Conn {
 	t.Helper()
 	_, storesURL := testnats.Start(t)
@@ -247,7 +245,7 @@ func (s *newServer) claimRole(t *testing.T, stores *natsgo.Conn, session, projec
 	for _, conn := range []*natsgo.Conn{stores, s.in(t, natslayout.StoreAccount)} {
 		if _, err := presence.Write(ctx, conn, session, native.Presence{
 			SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
-			Capabilities: []string{"steer", "queue"},
+			Capabilities: []string{"steer"},
 		}); err != nil {
 			t.Fatalf("write the presence of %s: %v", session, err)
 		}
@@ -311,7 +309,9 @@ func roleMailHolding(t *testing.T, stores *natsgo.Conn, text string) int {
 }
 
 // TestDispatchSendsToRolesWithoutTheOldStores runs Dispatch on a server with the accounts and the stores of the
-// layout native, which has neither of the buckets in which the listeners keep who holds a role and which session runs.
+// layout native, which has neither of the buckets in which the listeners keep who holds a role and which session
+// runs. The role service takes its calls there and keeps its stores on a server of its own, since it opens a
+// stream that the layout does not place.
 func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -341,62 +341,53 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 	waitReadyz(t, p)
 
 	p.createProject(t, project, "On the new servers")
-	var comments, messages []string
-	for _, role := range []string{"reviewer", "nobody"} {
-		issue, _ := p.createIssueIn(t, project, "For the role "+role, "Text.")
-		byPerson, byAgent, toRole := "A person writes to "+role, "An agent writes to "+role, "A message for "+role
-		path, target := "/api/v1/issues/"+issue, "role:"+roleOf(role)
+	type written struct{ text, query, settled string }
+	const (
+		ofComment = `select case when published_at is null then 'pending' else 'published' end, attempt_count, publish_error from event_delivery
+			where type = 'comment.created' and strpos(payload::text, $1) > 0`
+		ofPost = `select i.state, i.attempt_count, i.last_error from delivery_intents i join comments c on c.id = i.post_id where c.body = $1`
+	)
+	var writes []written
+	for _, role := range []struct{ name, settled string }{{"reviewer", "sent"}, {"nobody", "queued"}} {
+		issue, _ := p.createIssueIn(t, project, "For the role "+role.name, "Text.")
+		path, target := "/api/v1/issues/"+issue, "role:"+roleOf(role.name)
+		byPerson, byAgent, toRole := "A person writes to "+role.name, "An agent writes to "+role.name, "A message for "+role.name
 		p.call(t, http.MethodPatch, path, fmt.Sprintf(`{"route":%q}`, target), http.StatusOK)
 		p.call(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q}`, byPerson), http.StatusCreated)
-		if answer := p.send(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q,"mentions":[{"target":%q}],"actor":{"kind":"session","id":"ses_writer"}}`, byAgent, target), agentBearer()); answer.status != http.StatusCreated {
+		if answer := p.send(t, http.MethodPost, path+"/comments",
+			fmt.Sprintf(`{"body":%q,"mentions":[{"target":%q}],"actor":{"kind":"session","id":"ses_writer"}}`, byAgent, target), agentBearer()); answer.status != http.StatusCreated {
 			t.Fatalf("the agent's comment: %s", answer)
 		}
 		p.call(t, http.MethodPost, path+"/messages", fmt.Sprintf(`{"body":%q,"target":%q,"delivery":"steer"}`, toRole, target), http.StatusCreated)
-		comments, messages = append(comments, byPerson, byAgent), append(messages, byAgent, toRole)
+		writes = append(writes, written{byPerson, ofComment, "published"}, written{byAgent, ofComment, "published"},
+			written{byAgent, ofPost, role.settled}, written{toRole, ofPost, role.settled})
 	}
 
 	waitForEveryEventPublished(t, database)
-	first := func(what, query, text string) {
-		t.Helper()
+	for _, write := range writes {
 		type delivery struct {
 			state    string
-			attempts int
-			failure  *string
+			failures int
+			lastSaid string
 		}
-		got := testwait.Until(t, what+" to leave Dispatch", func() (delivery, bool) {
-			var read delivery
-			if err := database.Pool.QueryRow(testwait.ReadingContext(t), query, text).Scan(&read.state, &read.attempts, &read.failure); err != nil {
-				t.Fatalf("read the delivery of %s: %v", what, err)
+		got := testwait.Until(t, fmt.Sprintf("%q to leave Dispatch", write.text), func() (read delivery, settled bool) {
+			var said *string
+			if err := database.Pool.QueryRow(testwait.ReadingContext(t), write.query, write.text).Scan(&read.state, &read.failures, &said); err != nil {
+				t.Fatalf("read the delivery of %q: %v", write.text, err)
 			}
+			read.lastSaid = *cmp.Or(said, new(string))
 			return read, read.state != "pending"
 		})
-		if got.state != "published" && got.state != "sent" && got.state != "kept" || got.failure != nil {
-			t.Errorf("%s is %s after %d tries with the error %q, want it stored at the first try", what, got.state, got.attempts, *cmp.Or(got.failure, new(string)))
+		if want := (delivery{state: write.settled}); got != want {
+			t.Errorf("the delivery of %q is %+v, want %+v: stored at the first try", write.text, got, want)
 		}
-		t.Logf("XX %s: %+v", what, got)
-		if copies := roleMailHolding(t, stores, text); copies != 1 {
-			t.Errorf("the role service stored %s %d times, want once", what, copies)
+		if copies := roleMailHolding(t, stores, write.text); copies != 1 {
+			t.Errorf("the role service stored %q %d times, want once", write.text, copies)
 		}
-	}
-	for _, text := range comments {
-		first("the comment "+text, `
-			select case when published_at is null then 'pending' else 'published' end, attempt_count, publish_error from event_delivery
-			where type = 'comment.created' and strpos(payload::text, $1) > 0
-		`, text)
-	}
-	for _, text := range messages {
-		first("the message "+text, `
-			select i.state, i.attempt_count, i.last_error from delivery_intents i join comments c on c.id = i.post_id where c.body = $1
-		`, text)
 	}
 	for _, line := range p.serverLines() {
-		for _, old := range []string{bus.RoleClaimBucket, bus.SessionBucket, "controller claim watch"} {
-			if strings.Contains(line.Raw, old) {
-				t.Errorf("Dispatch wrote a line about %s: %s", old, line.Raw)
-			}
-		}
-		if line.Level != "INFO" && line.Level != "DEBUG" {
-			t.Logf("XX %s", line.Raw)
+		if slices.ContainsFunc([]string{bus.RoleClaimBucket, bus.SessionBucket, "controller claim watch"}, func(old string) bool { return strings.Contains(line.Raw, old) }) {
+			t.Errorf("Dispatch wrote a line about a store that the servers lack: %s", line.Raw)
 		}
 	}
 }
