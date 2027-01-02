@@ -15,14 +15,14 @@
     },
     "job_name": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "log_url": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "repository": {

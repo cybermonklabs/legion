@@ -18,27 +18,27 @@
     },
     "end_commit": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "ended_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "experiment": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "fix_check": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "generation": {
@@ -74,38 +74,38 @@
     },
     "profile": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "pull_request": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "rating": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "rating_reason": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "repo": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "report": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "result": {
@@ -119,8 +119,8 @@
     },
     "returned_to": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "role": {
@@ -134,15 +134,15 @@
     },
     "start_commit": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "started_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "step": {
@@ -156,8 +156,8 @@
     },
     "variant": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     }
   },

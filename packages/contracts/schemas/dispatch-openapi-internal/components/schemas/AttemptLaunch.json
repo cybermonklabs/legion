@@ -10,14 +10,14 @@
     "ended_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "execution_model": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "number": {

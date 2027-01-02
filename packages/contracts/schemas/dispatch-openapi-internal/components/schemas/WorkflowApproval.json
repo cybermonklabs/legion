@@ -28,8 +28,8 @@
     },
     "sequence": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     }
   },
