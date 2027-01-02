@@ -108,6 +108,7 @@ func (arm firstApprovalArm) prove(t *testing.T) {
 		if n := s.mergerStarts(); n != 0 {
 			t.Fatalf("starts-once-after-restart: %d merger starts while the daemon was stopped, want zero", n)
 		}
+		s.r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
 		s.r.restartAttestation()
 		s.requireOneStart("starts-once-after-restart")
 	default:
@@ -121,7 +122,10 @@ func (arm firstApprovalArm) prove(t *testing.T) {
 func (s *firstApprovalScenario) boot() {
 	t := s.t
 	s.r, s.client = newObservedAttestationRig(t, func(r *tasksRig) {
-		r.cfg.Gates.Design = config.DesignGateOff.Steps()
+		r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+		if s.arm.origin == "producer" {
+			r.cfg.Gates.Design = config.DesignGateOff.Steps()
+		}
 		if s.arm.origin == "opening" {
 			r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []planstep.Step{{Role: "acceptance", Key: "owner"}}}
 		}
@@ -203,10 +207,8 @@ func (s *firstApprovalScenario) bindOrigin() {
 			if tasks := selected.Plan.Tasks; len(tasks) != 1 || tasks[0].ID != s.checker || tasks[0].PullRequest != s.number {
 				t.Fatalf("origin-bound: selected plan = %+v, want the owner's acceptance of the opening pull alone", selected.Plan)
 			}
-			origin := selected.OpeningPullRequest
-			if origin == nil || origin.Repository != liveRepo || origin.Number != s.number ||
-				origin.RepositoryID != attestationRepositoryID || origin.PullID != s.pullID {
-				t.Fatalf("origin-bound: the pull that opened the issue lost its exact identity: %+v", origin)
+			if origin := selected.OpeningPullRequest; origin == nil || origin.Repository != liveRepo || origin.Number != s.number {
+				t.Fatalf("origin-bound: the issue does not name the pull that opened it: %+v", origin)
 			}
 		} else {
 			s.checker = "accept"
@@ -225,6 +227,9 @@ func (s *firstApprovalScenario) bindOrigin() {
 		}
 		s.source = typedPlanSlot(t, selected, s.checker).Key
 		checker := takeAttestationTask(r, client, s.checker, "acceptance", s.head, s.number)
+		if p := checker.placement; p.RepositoryID != attestationRepositoryID || p.PullID != s.pullID {
+			t.Fatalf("origin-bound: the acceptance is not bound to the provider identity of pull #%d: %+v", s.number, p)
+		}
 		result := checker.submit(t, client, report.Facts{Summary: "Accepted the existing change.", Verdict: "pass", Commit: s.head})
 		checker.worker.endTurn()
 		if !result.ForLaunch(r.key, checker.start.Run, checker.start.Launch, checker.worker.session) {
@@ -329,31 +334,26 @@ func (s *firstApprovalScenario) mergerStarts() int {
 func (s *firstApprovalScenario) settle(step string) {
 	t := s.t
 	t.Helper()
-	row, err := s.client.IssueRow(t.Context(), s.r.key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var applied int64
-	if testwait.Holds(15*time.Second, testwait.Poll, func() bool {
-		applied = appliedSeqIn(t, s.r.st.Pool(), s.r.key)
-		return applied >= row.LastSeq
+	ctx := t.Context()
+	js := workflowJetStream(t, s.r.cfg.NatsURLs[0])
+	name := "legion-go-" + s.r.cfg.Project + "-dispatch"
+	var position string
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+		consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			position = err.Error()
+			return false
+		}
+		info, err := consumer.Info(ctx)
+		if err != nil {
+			position = err.Error()
+			return false
+		}
+		position = fmt.Sprintf("%d waiting, %d unacknowledged, %d delivered", info.NumPending, info.NumAckPending, info.Delivered.Consumer)
+		return info.NumPending == 0 && info.NumAckPending == 0 && info.Delivered.Consumer > 0
 	}) {
-		return
+		t.Fatalf("%s: the daemon's Dispatch consumer %s did not take every notification: %s", step, name, position)
 	}
-	db, err := pgx.Connect(t.Context(), s.r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
-	rows, err := db.Query(t.Context(), `select seq::text || ' ' || type from events where issue_key = $1 and seq > $2 order by seq`, s.r.key, applied)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unapplied, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Fatalf("%s: the daemon applied %s through %d of %d; the events after it: %v", step, s.r.key, applied, row.LastSeq, unapplied)
 }
 
 func (s *firstApprovalScenario) requireHeld(step string, version int) {
