@@ -27,10 +27,6 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 	claudeSpec.Backend = runtime.BackendClaude
 	controller := testSpec()
 	controller.Role = claim.RoleController
-	launchClaude := func(_ *testing.T, stateDir string) error {
-		_, _, err := NewClaudeLauncher(testClaude).Launch(claudeSpec, Host{StateDir: stateDir, Legion: "/opt/legion/legion", Modes: modes}, "/state/secrets/c-system-prompt.md")
-		return err
-	}
 	ompSpec := testSpec()
 	ompSpec.Backend, ompSpec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
 	orderOhMyPi := func(_ *testing.T, stateDir string) error {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -121,7 +120,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	rt.ScriptIssuePod(issue.Key, releasedPodUID)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store = rt, st
 	sup.store = st
 
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
@@ -135,7 +134,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
-		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
+		SessionFile: "/tmp/implementer.jsonl", Pending: &pending}
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
 		stored.Pending = nil
@@ -328,7 +327,7 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	t.Helper()
 	ctx := context.Background()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store = r.rt, r.st
 	sup.store = r.st
 	claims, err := snapshotClaims(ctx, r.st, "legion")
 	if err != nil {

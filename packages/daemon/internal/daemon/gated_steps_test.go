@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -167,7 +166,7 @@ func TestAGatedStepsPublishSendsTheCloseItsOldStepsHeldAgain(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	roster := rosterOfOne{HTTPClient: client, listed: dispatch.IssueSummary{Key: issue, Status: "in_progress", HandedOver: true, LastSeq: 15}}
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: roster, dispatchProject: project,

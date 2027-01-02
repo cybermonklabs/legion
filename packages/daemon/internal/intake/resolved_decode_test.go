@@ -160,7 +160,7 @@ func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-test-token", nil))
+	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 func listedFact(t *testing.T, body []byte) DispatchIssue {

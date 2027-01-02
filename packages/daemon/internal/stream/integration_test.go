@@ -255,7 +255,7 @@ func listen(t *testing.T, addr string, resolve stream.HelloResolver) *daemonEnd 
 	t.Helper()
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	listener, err := stream.Listen(ctx, addr, resolve, stream.Options{
+	listener, err := stream.Listen(ctx, addr, stream.Options{
 		RPCTimeout: integrationRPCTimeout,
 		Log:        slog.New(slog.NewTextHandler(log, nil)),
 	})

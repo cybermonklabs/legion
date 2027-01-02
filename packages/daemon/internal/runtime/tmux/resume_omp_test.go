@@ -56,7 +56,7 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 		spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-tester", ResumeSessionFile: resume, Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(dir, "role.md")}}}
 		host := Host{StateDir: dir}
 		promptFile := writeLaunchPrompt(t, spec, host)
-		inner, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, host, promptFile)
+		inner, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp), omp).Launch(spec, host, promptFile)
 		var want []string
 		if resume != "" {
 			want = []string{"-e", runtime.SessionExclusiveVariable + "=1"}
@@ -130,7 +130,7 @@ func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
 					if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(runtime.SpawnSpec{Role: role, ResumeSessionFile: session}, Host{StateDir: dir}, prompt)
+					command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp), omp).Launch(runtime.SpawnSpec{Role: role, ResumeSessionFile: session}, Host{StateDir: dir}, prompt)
 					if err != nil {
 						t.Fatal(err)
 					}

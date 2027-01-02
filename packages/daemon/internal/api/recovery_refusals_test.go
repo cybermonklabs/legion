@@ -161,66 +161,6 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 	}
 }
 
-func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	park := pacedUntilParked(h)
-	token := idleOnTheLadder(t, h)
-
-	park()
-	m, _ := h.supervisor.Machine(token)
-	stale := m.Claim()
-	stale.PluginContract = DaemonAPIVersion() - 1
-	if _, err := h.store.PutClaim(h.ctx, stale); err != nil {
-		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
-	}
-	m = h.supervisor.restart(t, token)
-	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
-		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("the turn %s's live process takes under the park: %v", token, err)
-	}
-	settled(h, token)
-
-	view := m.View()
-	if view.State != supervise.StateWorking {
-		t.Fatalf("the claim is %s, want the working claim the park kept over the process it records", view.State)
-	}
-	if view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakePluginRefresh {
-		t.Fatalf("the claim's waiting wake is %+v, want the refresh lane's relaunch the pacing holds", view.WakeWaiting)
-	}
-	return token
-}
-
-func TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInFlight(t *testing.T) {
-	t.Parallel()
-	for _, door := range compactDoors() {
-		t.Run("the compaction: "+door.name, func(t *testing.T) {
-			t.Parallel()
-			h := compactHarness(t, nil)
-			token := workingUnderAParkedRefresh(t, h)
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-				parkedRelaunchRefusal(token, wantCompactionReaches))
-		})
-	}
-	for _, door := range freshSessionDoors() {
-		t.Run("the fresh session: "+door.name, func(t *testing.T) {
-			t.Parallel()
-			h := compactHarness(t, nil)
-			token := workingUnderAParkedRefresh(t, h)
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-				parkedRelaunchRefusal(token, wantFreshSessionReaches))
-		})
-	}
-}
-
 type refusingCheckLaunchStore struct {
 	supervise.Store
 	refusing atomic.Bool
@@ -592,7 +532,7 @@ func workingController(t *testing.T, h *harness) claim.Token {
 	generation := m.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_controller",
-			SessionFile: "/sessions/ses_controller.jsonl", CapabilityHash: capabilityHash("secret"), PluginContract: DaemonAPIVersion()},
+			SessionFile: "/sessions/ses_controller.jsonl", CapabilityHash: capabilityHash("secret")},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_controller"},
 		supervise.StreamTurnStart{Claim: token},
 	} {

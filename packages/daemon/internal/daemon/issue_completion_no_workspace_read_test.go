@@ -34,7 +34,7 @@ func TestAnIssueCompletionCleansUpItsDirtyPodWithoutReadingItsWorkspace(t *testi
 	machine := launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer", token)
 	held, _ := sup.deps.Conns.(*fake.Conns).Conn(token)
 	conn := held.(*fake.Conn)
-	conn.SetUnpushedWork(runtime.UnpushedWork{Commits: 3, WorkingCopyChanged: true})
+	conn.SetUnpushedWork(runtime.UnpushedWork{})
 	rt.ScriptWorkspaceWork(root.Key, runtime.WorkspaceWork{Count: 3, Changed: true})
 
 	until := time.Now().Add(-time.Minute)

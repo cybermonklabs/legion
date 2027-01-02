@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	cancelTurnPath            = "/legion/v1/claims/cancel-turn"
-	AnswerCancelTurn AnswerID = "cancel-turn"
+	cancelTurnPath = "/legion/v1/claims/cancel-turn"
 )
 
 // AgentOrders gives an order to the agent of a claim whose program the pod's launcher runs. An order is
@@ -51,7 +50,7 @@ var cancelTurnOp = agentAction{
 
 func (s *server) claimCancelTurn(w http.ResponseWriter, r *http.Request) {
 	var req CancelTurnRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	target, ok := s.agentTarget(w, r, cancelTurnOp, req.ClaimRequest)
@@ -84,7 +83,7 @@ func (s *server) claimCancelTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: "+callerName(target.by)+" cancelled a turn of an agent", "claim", token, "issue", target.issue,
 		"role", target.role, "turn", req.Turn, "cancelled", cancelled)
-	s.writeAnswer(w, r, AnswerCancelTurn, http.StatusOK, CancelTurnResponse{Cancelled: cancelled})
+	writeAnswer(w, http.StatusOK, CancelTurnResponse{Cancelled: cancelled})
 }
 
 // refuseOrder says why an agent did not follow an order, and what its sender can do.

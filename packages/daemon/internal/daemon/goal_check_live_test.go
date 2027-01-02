@@ -291,7 +291,7 @@ func TestGoalCheckLive(t *testing.T) {
 			}
 			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
 			r.cfg.Projects = map[string]config.Project{r.cfg.Project: {}}
-			r.client = dispatch.New(r.scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
+			r.client = dispatch.New(r.scratch.base, dispatch.BearerTransport(r.scratch.token, nil))
 			r.cfg.DispatchTokenBroker = true
 			r.board = typedPlanDispatchClient(t, r.cfg)
 			t.Setenv("JJ_CONFIG", "")

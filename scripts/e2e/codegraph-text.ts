@@ -636,7 +636,7 @@ async function run(options: Options): Promise<number> {
     const agentFile = join(agents, "deep-worker.md");
     const agent = options.tree
       ? join(checkout, "packages/pi-legion/agents/deep-worker.md")
-      : "/opt/legion/pi-legion/agents/deep-worker.md";
+      : "/opt/legion/role-files/implementer/omp/agents/deep-worker.md";
     const overlays = (process.env.PI_CONFIG_FILES ?? "")
       .split(delimiter)
       .filter(Boolean)

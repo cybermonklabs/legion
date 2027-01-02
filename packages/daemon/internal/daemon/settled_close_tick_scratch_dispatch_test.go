@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -41,7 +40,7 @@ func TestAControllerTickRetriesASettledCloseWithoutAnIssueEvent(t *testing.T) {
 	issue := createScratchDispatchIssue(t, board.base, "legion")
 	setGates()
 
-	client := settledCloseWorkflow{dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))}
+	client := settledCloseWorkflow{dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))}
 	closes := scratchCloses(t, board.base)
 	var requests []dispatch.CloseRequest
 	st := openOutboxStore(t, isolatedOutboxPool(t))

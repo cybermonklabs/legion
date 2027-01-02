@@ -257,7 +257,7 @@ claude-envoy is the same design for Claude Code.
   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
   Oh My Pi's `pendingWork()` names the next deadline among the timers an extension makes with `ctx.setInterval` and `ctx.setTimeout`, and counts no plain timer (`src/session-timers.ts`).
   So work that only keeps a registration or a view fresh runs on plain timers, each of which catches and logs its own error: the registry heartbeat, the plan reread and the context frame's trailing publish.
-  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which the heartbeat also looks for on the native path and after a Stop on the relay that met a message of the native one, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
+  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which the heartbeat also looks for on the native path and after a Stop on the relay that met a message of the native one, since such an end can be saved after the Stop; and the start's registration retry until a registration is accepted.
   Each of these stops once nothing is owed, and at shutdown.
 
 - Beside Envoy's own program (`ENVOY_INBOUND=off`) the plugin receives nothing and registers nothing, because that program registers the session and delivers its messages.
@@ -579,7 +579,7 @@ claude-envoy is the same design for Claude Code.
 The form reader, `dist/ask-form-question.js`, holds the HTML parser that reads an `ask` form's question; `src/omp-tool-kinds.ts` loads it with `require` of a path built at run time at the first `ask` call it shows, so a start does not load the parser and Oh My Pi's extension loader, which parses every file the entry names by a literal specifier, does not parse it.
 `src/omp-tool-kinds.ts` declares the reader's type itself rather than import it, since in a checkout the loader also parses a file that a type-only import names.
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
-A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
+A session installs it with `omp plugin install @sjawhar/pi-envoy`, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
 
 ## Where to start
 

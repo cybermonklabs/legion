@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -285,7 +284,6 @@ func TestPauseResumeRecoversParkedWakeAcrossRestart(t *testing.T) {
 				t.Helper()
 				sup, rt := newOutboxSupervisor(t, worker.Project, t.TempDir())
 				onTheClaimsStore(sup, st, false)
-				sup.deps.PluginContract = api.DaemonAPIVersion()
 				claims, err := sup.LiveClaims(ctx)
 				if err != nil {
 					t.Fatalf("read the boot's live claims: %v", err)
@@ -297,7 +295,7 @@ func TestPauseResumeRecoversParkedWakeAcrossRestart(t *testing.T) {
 				if err != nil {
 					t.Fatalf("restore the boot's live claims: %v", err)
 				}
-				boot := &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}
+				boot := &supervision{log: sup.log, supervisor: sup, runtime: rt}
 				if refused := boot.launchUnfinished(ctx, waitingLaunches(unfinished)); len(refused) != 0 {
 					t.Errorf("the boot refused unfinished launches %v", refused)
 				}

@@ -360,8 +360,6 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
 		"claims.architect_exit_streak":          claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
 		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
-		"claims.plugin_contract":                claimWrite(func(c *supervise.Claim, v int) { c.PluginContract = v }),
-		"claims.plugin_relaunch_for":            claimWrite(func(c *supervise.Claim, v int) { c.PluginRelaunchFor = v }),
 		"claims.provider_error_run":             claimWrite(func(c *supervise.Claim, v int) { c.ProviderErrorRun = v }),
 		"claims.serving_check_look":             claimWrite(func(c *supervise.Claim, v int) { c.ServingCheckLook.Look = v }),
 		"pending_task_deliveries.check_look":    deliveryWrite(func(d *supervise.Delivery, v int) { d.CheckLook.Look = v }),

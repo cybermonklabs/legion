@@ -1,5 +1,4 @@
 import { mkdtempSync } from "node:fs"
-import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { shellCommandFrom } from "@legion/contracts/agent-stream"
@@ -89,33 +88,6 @@ export function makeHostAdapter(
       ? { onContextInject: callbacks.onContextInject }
       : {}),
   }
-}
-
-export function fakeInboxServer(socketPath: string): { server: Server; listening: Promise<void> } {
-  const { promise: listening, resolve: onListening } = Promise.withResolvers<void>()
-  const server = createServer((conn) => {
-    let buf = ""
-    conn.setEncoding("utf8")
-    conn.on("data", (chunk: string) => {
-      buf += chunk
-      let end = buf.indexOf("\n")
-      while (end >= 0) {
-        const line = buf.slice(0, end)
-        buf = buf.slice(end + 1)
-        const req = JSON.parse(line) as { id: string; kind: string; turn: string }
-        if (req.kind === "stop") {
-          conn.write(
-            `${JSON.stringify({ id: req.id, ok: true, outcome: "stopped", withdrawn: [] })}\n`,
-          )
-        }
-        end = buf.indexOf("\n")
-      }
-    })
-  })
-  server.listen(socketPath, () => {
-    onListening()
-  })
-  return { server, listening }
 }
 
 export function deliveryFixture(overrides?: Partial<DispatchDelivery>): DispatchDelivery {

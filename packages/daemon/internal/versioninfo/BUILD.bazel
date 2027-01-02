@@ -5,5 +5,4 @@ go_library(
     srcs = ["version.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/versioninfo",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/api"],
 )

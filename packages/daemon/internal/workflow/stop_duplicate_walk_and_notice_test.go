@@ -833,8 +833,7 @@ func (r *duplicateStopRig) drainEnds(after int64) {
 		}
 		machine, err := supervise.NewMachine(ctx, supervise.Deps{Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: r.store,
 			Clock: supervise.RealClock{}, Log: r.log, Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-			PluginContract: 1}, c)
+			Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond}}, c)
 		if err != nil {
 			r.t.Fatal(err)
 		}

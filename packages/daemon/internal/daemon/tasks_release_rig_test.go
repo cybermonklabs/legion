@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -35,7 +34,7 @@ import (
 
 const releaseBeforeMigration = "_merged_new_work.up.sql"
 
-const releaseBeforeEntry = 20261130235917
+const releaseBeforeContract = 306
 
 const leftIssueWait = 40 * time.Second
 
@@ -158,17 +157,6 @@ func releaseBeforeSchema(t *testing.T) migrations.Migration {
 	return newest
 }
 
-func releaseBeforeContract(t *testing.T) int {
-	t.Helper()
-	for _, entry := range api.NumberedEntries() {
-		if entry.ID == releaseBeforeEntry {
-			return entry.Number
-		}
-	}
-	t.Fatalf("this build registers no contract entry %d, the newest main held before part P1", releaseBeforeEntry)
-	return 0
-}
-
 func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	t := r.t
 	t.Helper()
@@ -268,7 +256,6 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, $6)`,
 		key, string(working), string(r.token(working)), r.releaseBeforeTask(), left.task, left.place)
 
-	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
 		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", supervise.FailureCause(""), (*time.Time)(nil)
 		if role == working && left.held {
@@ -294,7 +281,7 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
 			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14)`,
 			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
+			supervise.HashBootToken("interrupted-"+string(token)), releaseBeforeContract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
 		if session != "" {
 			r.keepSessionFile(key, session)

@@ -50,15 +50,8 @@ smoke_spec() {
 }
 set_status() { dispatch_human PATCH "/api/v2/issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
 
-
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
 claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
-issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[$issue].phase == $phase'; }
-issue_worker_at_rest() {
-  daemon_state | jq -e --arg issue "$1" --arg role "$2" '
-    (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
-    | $claim.state == "running" and $claim.inTurn == false'
-}
 issue_worker_session() {
   daemon_state | jq -er --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].claim.session'
 }
@@ -75,37 +68,7 @@ db_value() {
   psql -X -w -tAq "$(pg_dsn legion)" -c "$1"
 }
 
-
-phase_seconds=600
-wait_for_phase() { until_true "${3:-$phase_seconds}" "$1 to reach $2" issue_phase "$1" "$2"; }
-wait_for_worker() {
-  until_true 300 "$2 worker on $1 to register" issue_worker_live "$1" "$2"
-  assert_claim_endpoints "$1" "$2"
-}
-send_agent() {
-  local issue=$1 role=$2 message=$3 session body
-  if [ "$role" = architect ]; then session=$(architect_session "$issue"); else session=$(issue_worker_session "$issue" "$role"); fi
-  assert_claim_endpoints "$issue" "$role"
-  body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,mentions:[{target:$target}],delivery:"steer"}')
-  dispatch_human POST "issues/$issue/comments" "$body" >/dev/null
-  note "sent $role instruction to session $session"
-}
 architect_is_live() { issue_worker_live "$1" architect; }
-wait_for_architect() {
-  until_true 300 "live architect on $1 to register" architect_is_live "$1"
-  assert_claim_endpoints "$1" architect
-}
-architect_takes_catch_up() {
-  wait_for_architect "$1"
-  until_true 300 "$2 architect to be given its catch-up notice" notice_delivered "$1" architect "$(notice_needle catch-up "$1")"
-}
-
-notice_needle() { printf 'summary: %s on %s' "$1" "$2"; }
-notice_deliveries() {
-  { claim_session_text "$1" "$2" || true; } | grep -F '"customType":"envoy-message"' | grep -cF -- "$3" || true
-}
-notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
-
 
 case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
@@ -156,46 +119,6 @@ require_proof_human() {
   note "the proof human: the driver's gh acts as $login for $repo"
 }
 
-smoke_branch_state() {
-  local refs
-  refs=$(timeout "$gh_seconds" gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
-  if [ -n "$refs" ]; then echo present; else echo absent; fi
-}
-smoke_rate_limit_wait=900
-smoke_commit_files() {
-  local commit=$1 out err status reset wait attempt
-  err=$(mktemp)
-  for attempt in 1 2; do
-    status=0
-    out=$(timeout "$gh_seconds" gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
-    if [ "$status" = 0 ]; then
-      rm -f "$err"
-      printf '%s\n' "$out"
-      return 0
-    fi
-    if grep -qi 'rate limit' "$err" && [ "$attempt" = 1 ]; then
-      reset=$(timeout "$gh_seconds" gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
-      case "$reset" in '' | *[!0-9]*) break ;; esac
-      wait=$((reset - $(date +%s) + 5))
-      if [ "$wait" -gt "$smoke_rate_limit_wait" ]; then break; fi
-      note "the proof human's GitHub installation has spent its rate limit; waiting ${wait}s for its reset at $(TZ=UTC date -d "@$reset" +%FT%TZ) to read $commit again" >&2
-      [ "$wait" -le 0 ] || sleep "$wait"
-      continue
-    fi
-    break
-  done
-  if grep -qE 'HTTP (404|422)' "$err"; then
-    rm -f "$err"
-    fail "the commit $commit the implementer reported is not on $repo"
-  fi
-  local said
-  said=$(tr '\n' ' ' <"$err" | cut -c1-400)
-  rm -f "$err"
-  fail "GitHub did not answer the proof human's read of $repo commit $commit (gh exited $status): $said"
-}
-
-
-
 run_pull_requests() {
   gh_bounded pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
     --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
@@ -225,72 +148,4 @@ close_run_pull_requests() {
     refused=1
   done
   return "$refused"
-}
-
-
-
-phase_relation() {
-  db_value "select case when to_regclass('retained_phases') is null then 'phases' else 'retained_phases' end"
-}
-role_handoff() {
-  local issue=$1 role=$2 phases='' p relation
-  relation=$(phase_relation) || return 1
-  shift 2
-  for p in "$@"; do phases="$phases${phases:+, }'$p'"; done
-  db_value "select p.handoff_commit from $relation p join issues i on i.key = p.issue
-    where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
-    order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
-}
-review_round() {
-  local planned relation
-  planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
-    where p.issue = '$1')")
-  if [ "$planned" = t ]; then
-    db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
-      where t.issue = '$1' and t.state = 'running'), 0)"
-  else
-    relation=$(phase_relation) || return 1
-    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from $relation where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
-  fi
-}
-handoff_word() {
-  case "$1" in
-    planner) printf plan ;;
-    implementer) printf implement ;;
-    tester) printf test ;;
-    reviewer) printf review ;;
-    *) return 1 ;;
-  esac
-}
-role_handoff_record() {
-  daemon_state | jq -r --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].handoffRecord // empty | "\(.id) \(.version)"'
-}
-assert_handoff_record() {
-  local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want daemon
-  [ "$(review_round "$issue")" = "$round" ] || fail "$issue is at review round $(review_round "$issue"), not $round, at its $role $phase handoff"
-  word=$(handoff_word "$role") || fail "the $role's $phase ends with no handoff record"
-  handoff=$(role_handoff_record "$issue" "$role")
-  [ -n "$handoff" ] || fail "$issue has no $role $phase round $round handoff record in the daemon's state"
-  read -r id version <<<"$handoff"
-  session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
-    fail "the daemon's state names no session for $issue's $role"
-  record=$(dispatch_get "handoffs/$id" v2) || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
-  daemon="legion-daemon:$project"
-  jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
-    '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||
-    fail "Dispatch holds $issue's $role $phase round $round handoff record $id as $(jq -c '{issue_key, phase, version, author, step_session}' <<<"$record"), want $issue's $word handoff version $version written by session $daemon, the daemon, with step_session $session, the $role's claim session"
-  if [ "$role" = implementer ]; then
-    commit=$(role_handoff "$issue" implementer)
-    [ -n "$commit" ] || fail "$issue's implementer $phase round $round completion reported no commit"
-    identity=$(workspace_jj "$issue" log -r "$commit" --no-graph -T 'author.name() ++ "|" ++ committer.name()' 2>"$work/handoff-committer.err") ||
-      fail "read $issue's implementer $phase round $round commit $commit: $(cat "$work/handoff-committer.err")"
-    want="$(role_app implementer)|$(role_app implementer)"
-    [ "$identity" = "$want" ] || fail "$issue's implementer $phase round $round commit $commit is authored|committed by $identity, want $want"
-  fi
-  note "$role $phase round $round handoff: Dispatch record $id, $word version $version, written by $daemon for the $role's session $session${commit:+; pushed tip $commit authored and committed by $identity}"
-}
-assert_round_handoff() {
-  if [ "$(review_round "$1")" != "$2" ] || [ -z "$(role_handoff "$1" implementer testing reviewing)" ]; then
-    fail "$1 reached testing without the implementer's implementing round $2 handoff"
-  fi
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -107,7 +106,7 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 				BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
 				Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, quietLogger()),
 				ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, quietLogger()),
-				GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: quietLogger(),
+				GitHubDirs:           legionDirs, Log: quietLogger(),
 				RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 			})
 			if err != nil {

@@ -44,8 +44,7 @@ two_tree_expect() {
 }
 
 two_tree_seed_prepare() {
-  local root=$1 commit=$2 source=$3 dest=$4 contract=${5:-} native engine base adapter form seed_dir digest base_digest adapter_digest form_digest
-  [ -n "$contract" ] || contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") || contract=''
+  local root=$1 commit=$2 source=$3 dest=$4 contract=$5 native engine base adapter form seed_dir digest base_digest adapter_digest form_digest
   [[ $contract =~ ^[0-9]+$ ]] || {
     printf 'FAIL release-owned-seed-prerequisite: scripts/daemon-contract.sh gives no daemon API contract for %s, so no native seed source is selected\n' "$commit" >&2
     return 1
@@ -94,12 +93,12 @@ two_tree_compile() {
   local commit=$1 stamp=$2 source=$3 dest=$4 api_package app_package
   api_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
   go -C "$source/packages/daemon" build -buildvcs=false \
-    -ldflags "-X main.revision=$commit -X $api_package.contractOrder=$stamp" \
+    -ldflags "-X main.revision=$commit${stamp:+ -X $api_package.contractOrder=$stamp}" \
     -o "$dest/legion" ./cmd/legion || return 1
   if [ -d "$source/packages/daemon/cmd/legiond" ]; then
     app_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/app) || return 1
     go -C "$source/packages/daemon" build -buildvcs=false \
-      -ldflags "-X $app_package.revision=$commit -X $api_package.contractOrder=$stamp" \
+      -ldflags "-X $app_package.revision=$commit${stamp:+ -X $api_package.contractOrder=$stamp}" \
       -o "$dest/legiond" ./cmd/legiond || return 1
   fi
 }
@@ -107,6 +106,16 @@ two_tree_compile() {
 two_tree_identity() {
   local ref=$1 commit=$2 tree=$3 stamp=$4 main_basis=$5 source_contract=$6 legion=$7 dest=$8 contract
   "$legion" version >"$dest/version.txt" || return 1
+  if [ -z "$stamp" ]; then
+    : >"$dest/entries.txt"
+    jq -n --arg commit "$commit" --arg tree "$tree" --argjson contract "$source_contract" \
+      '{commit:$commit,tree:$tree,contract:$contract,entries:"",
+        commands:["git rev-parse REF^{commit}", "git rev-parse REF^{tree}", "scripts/daemon-contract.sh in REF"]}' \
+      >"$dest/source-contracts.json" || return 1
+    cat "$dest/version.txt" >&2
+    sha256sum "$legion" "$dest/source-contracts.json" >&2
+    return 0
+  fi
   "$legion" version --contracts >"$dest/entries.txt" || return 1
   contract=$(jq -Rrs 'split("\n")[0] | capture("^contract (?<number>[0-9]+)$").number | tonumber' "$dest/entries.txt") || return 1
   if [ "$contract" != "$source_contract" ]; then
@@ -122,7 +131,7 @@ two_tree_identity() {
     then error("source entries do not match the release-order stamp")
     else {commit:$commit,tree:$tree,mainBasis:$mainBasis,stamp:$stamp,contract:$contract,
       commands:["git rev-parse REF^{commit}", "git rev-parse REF^{tree}",
-        "scripts/daemon-contract.sh REF", "scripts/daemon-contract-order.sh --stamp REF",
+        "scripts/daemon-contract.sh in REF", "scripts/daemon-contract-order.sh --stamp REF",
         "git ls-tree -r --name-only REF packages/daemon/internal/api"],
       entries: (["contract \($contract)", "order stamped"] +
         [range(0; $ids|length) as $i | $ids[$i] as $id |
@@ -149,7 +158,7 @@ two_tree_seed_build() {
 two_tree_record() {
   local ref=$1 commit=$2 tree=$3 stamp=$4 root=$5 legion=$6 seed=$7 seed_source=$8 files=$9 identity=${10} plugins=${11:-} contract legiond
   mkdir -p "$identity"
-  contract=$(jq -Rrs 'split("\n")[0] | capture("^contract (?<number>[0-9]+)$").number | tonumber' "$files/entries.txt") || return 1
+  contract=$(jq -er .contract "$files/source-contracts.json") || return 1
   legiond=$(dirname "$legion")/legiond
   cp "$files/version.txt" "$files/entries.txt" "$files/source-api-paths.txt" "$files/source-contracts.json" "$files/seed-sources.json" "$identity/" || return 1
   jq -n --arg ref "$ref" --arg commit "$commit" --arg tree "$tree" --arg stamp "$stamp" \
@@ -172,7 +181,11 @@ two_tree_record() {
 two_tree_build() {
   local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree source_contract revision seed='' seed_source='' main_basis
   mkdir -p "$dest" "$identity"
-  stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$commit") || return 1
+  stamp=''
+  if git -C "$root" cat-file -e "$commit:scripts/daemon-contract-order.sh" 2>/dev/null; then
+    git -C "$root" show "$commit:scripts/daemon-contract-order.sh" >"$dest/daemon-contract-order.sh" || return 1
+    stamp=$(cd "$root" && bash "$dest/daemon-contract-order.sh" --stamp "$commit") || return 1
+  fi
   tree=$(git -C "$root" rev-parse "$commit^{tree}") || return 1
   main_basis=$(git -C "$root" rev-parse refs/remotes/origin/main) || return 1
   git -C "$root" ls-tree -r --name-only "$commit" packages/daemon/internal/api >"$dest/source-api-paths.txt" || return 1
@@ -188,12 +201,12 @@ two_tree_build() {
     [ "$revision" = "$commit" ] || { printf 'FAIL dirty-source: client HEAD moved before build\n' >&2; return 2; }
     printf 'client working copy based on %s; build source %s\n' "$revision" "$source" >&2
   fi
-  source_contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") || return 1
+  source_contract=$(bash "$source/scripts/daemon-contract.sh") || return 1
   two_tree_compile "$commit" "$stamp" "$source" "$dest" || return 1
   two_tree_identity "$ref" "$commit" "$tree" "$stamp" "$main_basis" "$source_contract" "$dest/legion" "$dest" || return 1
   printf 'null\n' >"$dest/seed-sources.json" || return 1
   if [ "$source" != "$root" ]; then
-    seed_source=$(two_tree_seed_prepare "$root" "$commit" "$source" "$dest") || return 1
+    seed_source=$(two_tree_seed_prepare "$root" "$commit" "$source" "$dest" "$source_contract") || return 1
     seed=$dest/seed
     two_tree_seed_build "$ref" "$source" "$seed" || return 1
   fi
@@ -205,7 +218,6 @@ two_tree_input() {
   local server=$1 client=$2 old=$3 row=$4 backend=$5 via_support=$6 evidence=$7
   jq -n --slurpfile server "$server" --slurpfile client "$client" \
     --slurpfile old "$old" --arg row "$row" --arg backend "$backend" --argjson viaSupport "$via_support" \
-    --arg receipts "${LATE_COMPLETION_RECEIPTS:-$evidence/receipts.jsonl}" \
     --arg expectedServerCommit "$TWO_TREE_EXPECT_SERVER_COMMIT" --arg expectedServerTree "$TWO_TREE_EXPECT_SERVER_TREE" \
     --arg expectedClientCommit "$TWO_TREE_EXPECT_CLIENT_COMMIT" --arg expectedClientTree "$TWO_TREE_EXPECT_CLIENT_TREE" \
     --arg expectedOldCommit "${TWO_TREE_EXPECT_OLD_COMMIT:-}" --arg expectedOldTree "${TWO_TREE_EXPECT_OLD_TREE:-}" \
@@ -213,7 +225,7 @@ two_tree_input() {
     '{server:$server[0],client:$client[0],old:$old[0],row:$row,backend:$backend,
       expectedServerCommit:$expectedServerCommit,expectedServerTree:$expectedServerTree,
       expectedClientCommit:$expectedClientCommit,expectedClientTree:$expectedClientTree,
-      expectedOldCommit:$expectedOldCommit,expectedOldTree:$expectedOldTree,receipts:$receipts,
+      expectedOldCommit:$expectedOldCommit,expectedOldTree:$expectedOldTree,
       controls:{twoTree:$treeControl,rollback:$rollbackControl}}
       | if $viaSupport then .viaSupport = true else . end
       | if env.TWO_TREE_CONTROL == "server-is-client" then .server = .client else . end' \

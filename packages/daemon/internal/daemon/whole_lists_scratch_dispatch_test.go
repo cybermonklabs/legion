@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -24,7 +23,7 @@ func TestTheDaemonReadsALongListWholeAgainstScratchDispatch(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	client := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, transport))
+	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, transport))
 
 	issue := createScratchDispatchIssue(t, d.base)
 	if _, err := client.UploadArtifact(ctx, issue, "notes.md", "The first draft.\n", "legion-whole-lists-notes"); err != nil {

@@ -752,7 +752,7 @@ For a missing branch, the first input commit in the brief supplies `<revision>`.
 
 This route applies only to a next change after a retained predecessor merge.
 It must open no pull request of its own and correct only a document or record outside the repository.
-It resolves the reasons for the change through independent results, not through `handoff_complete` without a pull request.
+It resolves the reasons for the change through independent results, not through a completion without a pull request.
 
 1. The implementer sends the architect the exact changed record, its version and the evidence, then stops.
    It creates no empty commit or pull request, claims no completion, closes no issue and moves no phase.
@@ -782,7 +782,7 @@ It resolves the reasons for the change through independent results, not through 
    The authorized actor uses `dispatch result --retract <id> --reason '<old/new versions and why disproved>'`.
    Any failure that still applies stays recorded.
    If no authorized session can act, the architect asks a person for the authorized retraction.
-5. The checker sends the evidence back, without a `test` handoff or `handoff_complete` outside its assigned phase.
+5. The checker sends the evidence back, without a `test` handoff or a report outside its assigned phase.
    The architect reads `dispatch results --issue <issue>` and confirms a standing pass for each carried check the document still holds.
    The change stays open if such a check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
@@ -875,10 +875,6 @@ A post-merge pass comes from continuous integration (CI), another program, or an
 
 A tester already running a Dispatch production task can finish and report that task, including after verified close if its claim is still live.
 Dispatch creates no new production tester task at delivery.
-
-If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
-Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains any merge the check requires before recording an observation.
-A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
 An observed unmet requirement is a `fail`.
 The daemon starts no production look.
 It marks any open daemon checks `not_run` on boot, on issue resume or close as `done`, or at linger expiry.
@@ -940,7 +936,7 @@ outstanding, prompts it acknowledged without taking a turn or answering, and the
 relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
 it charges nothing and ends the run of silent prompts.
 A turn that starts, delivery of a pending task to a turn, or a report for a previously assigned daemon production look resets both counts.
-Once `prompt_failure_limit` sends of one task have failed with an answer other than
+Once 3 sends (the default limit) of one task have failed with an answer other than
 a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
 and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
 drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
@@ -1005,11 +1001,11 @@ issue with `legion claims spawn`. A move of an issue out of the workflow, to `ba
 session of a claim of the tree, or a session that such a claim left behind. Dispatch keeps a claim
 while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`. The daemon
 tries again for up to an hour. A release that leaves the claim of an issue the workflow records
-writes why into the issue's record, and the `legion` tool's `read_record` returns it as
+writes why into the issue's record, and `GET /legion/v1/issues/<key>/record` returns it as
 `claimLeft`: the holder, the reason and the time. The reason is one word, such as `person` (a
 person holds the claim), `other-tree` (a session of another tree holds it) or `held-an-hour`
 (Dispatch refused the release for an hour).
-[Contract entry 20261127202231 (claim-left)](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/api/contract_20261127202231_claim-left.go)
+`legionClaimLeft` in [`legion-api.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/legion-api.ts)
 lists all eleven reasons.
 
 A launch failure that is charged is spaced from the next try by a backoff: 2 s after the first,

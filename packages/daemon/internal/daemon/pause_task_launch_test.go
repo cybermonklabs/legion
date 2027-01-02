@@ -372,7 +372,7 @@ func TestAWithdrawnTaskLeavesThePauseWhileAnotherTaskOfItsIssueFails(t *testing.
 		rw.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
 		pauses: &projectPause{service: service}, log: quietLogger(), now: time.Now}
 	if err := work.applyTaskSnapshot(ctx, source, heldStartTeamReadFails{}, nil); !errors.Is(err, errHeldStartTeamRead) {
@@ -463,7 +463,7 @@ func TestAFailedCheckAfterTheReadKeepsTheHeldStartTheEarlierReadRecorded(t *test
 		rw.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: &supervisor{}}, pauses: &projectPause{service: service}, log: quietLogger(), now: time.Now}
 	source := outsideBeforeReservationSnapshot(take, true)

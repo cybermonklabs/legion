@@ -76,7 +76,7 @@ func (d *operatorDaemon) startController() string {
 	d.t.Helper()
 	operator := clicmd.Operator{Base: d.url, Bearer: claimsOperatorToken}
 	status, answer, err := operator.Do(d.t.Context(), http.MethodPost, "/legion/v1/controller/secret",
-		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion})
 	var minted api.ControllerSecretResponse
 	if err == nil {
 		err = json.Unmarshal(answer, &minted)
@@ -414,7 +414,7 @@ func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
 
 func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

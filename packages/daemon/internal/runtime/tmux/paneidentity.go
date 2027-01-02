@@ -1,7 +1,6 @@
 package tmux
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 
@@ -95,31 +93,18 @@ type paneRegistration struct {
 type paneIdentity struct {
 	registration paneRegistration
 	key          []byte
-	fresh        bool
 }
 
-func newPaneIdentity(spec runtime.SpawnSpec, byID string) (paneIdentity, error) {
+func newPaneIdentity(generation uint64, session string) (paneIdentity, error) {
+	if session == "" {
+		return paneIdentity{}, errors.New("the pane's Codex thread has not registered")
+	}
 	key, thumbprint, err := cipher.NewPaneKey()
 	if err != nil {
 		return paneIdentity{}, err
 	}
-	identity := paneIdentity{key: key, registration: paneRegistration{Thumbprint: thumbprint, Generation: int64(spec.Generation)}}
-	if runtime.Of(spec.Backend) == runtime.BackendCodex {
-		if byID == "" {
-			return paneIdentity{}, errors.New("the pane's Codex thread has not registered")
-		}
-		identity.registration.Session = byID
-		return identity, nil
-	}
-	if spec.ResumeSessionFile != "" {
-		identity.registration.Session = cmp.Or(byID, spec.ResumeSessionID)
-		return identity, nil
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return paneIdentity{}, fmt.Errorf("choose the pane's Oh My Pi session id: %w", err)
-	}
-	identity.registration.Session, identity.fresh = id.String(), true
+	identity := paneIdentity{key: key, registration: paneRegistration{Thumbprint: thumbprint, Generation: int64(generation)}}
+	identity.registration.Session = session
 	return identity, nil
 }
 
@@ -318,7 +303,7 @@ func (r *Runtime) registerCodexPane(ctx context.Context, loc runtime.Locator, sp
 		}
 		return errors.New("another pane registration still holds this claim")
 	}
-	identity, err := newPaneIdentity(spec, spec.ResumeSessionID)
+	identity, err := newPaneIdentity(spec.Generation, spec.ResumeSessionID)
 	if err != nil {
 		return err
 	}
@@ -417,12 +402,6 @@ func (r *Runtime) releasePane(token claim.Token, reg paneRegistration) {
 	r.log.Info("tmux runtime: released the pane's session registration at the secrets broker", "claim", token, "session", reg.Session, "generation", reg.Generation)
 }
 
-func (r *Runtime) releaseUnopened(token claim.Token, identity *paneIdentity) {
-	if identity != nil {
-		r.releasePane(token, identity.registration)
-	}
-}
-
 func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []runtime.Known) {
 	launches := make(map[claim.Token]runtime.Known, len(known))
 	for _, entry := range known {
@@ -449,11 +428,8 @@ func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []run
 			continue
 		}
 		launch := launches[loc.Claim]
-		if launch.Backend == runtime.BackendCodex {
-			if reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 || uint64(reg.Generation) != launch.Generation {
-				continue
-			}
-		} else if reg.Incarnation != "" {
+		if launch.Backend != runtime.BackendCodex || reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 ||
+			uint64(reg.Generation) != launch.Generation {
 			continue
 		}
 		r.keepPaneSession(loc.Claim, loc.Incarnation, reg, true)

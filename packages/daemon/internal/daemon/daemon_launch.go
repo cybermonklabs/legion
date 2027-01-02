@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"slices"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -77,10 +75,6 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 	}
 }
 
-func promptAgents(references promptrefs.Names) []string {
-	return slices.Sorted(maps.Keys(references[promptrefs.TaskAgents]))
-}
-
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error), planRole planRoleReader) specs {
@@ -90,18 +84,15 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
-		commandPrompts:  p.commandPrompts,
 		modelKeyCommand: cfg.ModelKeyCommand,
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, currentRepository: p.currentRepository,
 		owner: p.owner, log: log,
-		appOwners:   p.appOwners,
-		designSteps: cfg.Gates.Steps(),
-		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
+		appOwners:               p.appOwners,
+		designSteps:             cfg.Gates.Steps(),
+		runtimeName:             cfg.Runtime.Name,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
-		backendFor: cfg.BackendFor, agentRole: cfg.ACPRole, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
-		agentRun:      p.agentRuns.ordered,
-		codexIssues:   p.codexIssues,
+		backendFor: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		prepareReview: p.prepareReview, reviewGit: reviewGit,
 		reviewFetchRepo: p.repositories.serving,
 		roleFile:        p.roleFile, controllerRoleFile: p.controllerRoleFile, repositoryRoles: p.repositoryRoles,
@@ -113,22 +104,6 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // configuredBackend is the setting for the role that c runs as.
 func configuredBackend(cfg config.Config, c supervise.Claim) runtime.Backend {
 	return cfg.BackendFor(cmp.Or(c.ServedRole(), c.Role))
-}
-
-func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
-	return func(c supervise.Claim) bool {
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
-	}
-}
-
-func noPluginInstallWithAdmission(cfg config.Config, policy *codexIssuePolicy) func(supervise.Claim) bool {
-	configured := noPluginInstall(cfg)
-	if cfg.Runtime.Name != "kubernetes" || policy == nil {
-		return configured
-	}
-	return func(c supervise.Claim) bool {
-		return configured(c) || c.Role == claim.RoleImplementer && policy.knowsAdmission(c.Issue)
-	}
 }
 
 func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {

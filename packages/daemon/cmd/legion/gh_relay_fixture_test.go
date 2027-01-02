@@ -306,9 +306,9 @@ func ghRelaySetRequests(t *testing.T, env map[string]string, requests ...ghRelay
 	env["GH_STANDIN_RELAY_REQUESTS"] = path
 }
 
-func ghRelayRun(t *testing.T, env map[string]string, args ...string) ghShimRun {
+func ghRelayRun(t *testing.T, env map[string]string, args ...string) ghAgentRun {
 	t.Helper()
-	_, wait := ghShim(t, t.TempDir(), "", env, "", args...)
+	_, wait := ghAgent(t, t.TempDir(), "", env, "", args...)
 	run := wait()
 	if strings.Contains(run.stderr, ghRelayHarnessError) {
 		t.Fatalf("fixture failed, not an intended red assertion: exit %d: %s", run.code, run.stderr)
@@ -316,13 +316,13 @@ func ghRelayRun(t *testing.T, env map[string]string, args ...string) ghShimRun {
 	return run
 }
 
-func ghRelayRunLeftWhileTheRelayReads(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, args ...string) ghShimRun {
+func ghRelayRunLeftWhileTheRelayReads(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, args ...string) ghAgentRun {
 	t.Helper()
 	defer close(held)
 	pidFile := filepath.Join(t.TempDir(), "gh.pid")
 	env["GH_STANDIN_RELAY_PID"] = pidFile
 	defer delete(env, "GH_STANDIN_RELAY_PID")
-	_, wait := ghShim(t, t.TempDir(), "", env, "", args...)
+	_, wait := ghAgent(t, t.TempDir(), "", env, "", args...)
 	testwait.Receive(t, "the fake GitHub to have the relay's request", arrived)
 	recorded, err := os.ReadFile(pidFile)
 	if err != nil {

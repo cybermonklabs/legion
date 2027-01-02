@@ -82,7 +82,6 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 				want   int
 			}{
 				{"no credential", nil, http.StatusForbidden},
-				{"a plugin of the contract before this entry, with no credential", http.Header{pluginContractHeader: {strconv.Itoa(entryNumber(stateReadCredentialContract) - 1)}}, http.StatusForbidden},
 				{"an empty bearer", http.Header{"Authorization": {"Bearer "}}, http.StatusForbidden},
 				{"the operator token without its scheme", http.Header{"Authorization": {testOperatorToken}}, http.StatusForbidden},
 				{"another project's operator bearer", readerHeader("operator-bearer-of-another-project", ""), http.StatusForbidden},
@@ -248,7 +247,7 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	minted := make(chan int, 1)
 	go func() {
 		request := httptest.NewRequest(http.MethodPost, "/legion/v1/controller/secret",
-			strings.NewReader(`{"pluginContract":`+strconv.Itoa(DaemonAPIVersion())+`}`))
+			strings.NewReader(`{"pluginContract":`+strconv.Itoa(DaemonAPIVersion)+`}`))
 		request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()

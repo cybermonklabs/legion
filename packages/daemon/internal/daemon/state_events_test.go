@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -95,10 +94,10 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 
 func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
-	return r.getStateStating(t, 0)
+	return r.getStateStating(t)
 }
 
-func (r *stateRig) getStateStating(t *testing.T, contract int) []byte {
+func (r *stateRig) getStateStating(t *testing.T) []byte {
 	t.Helper()
 	ctx, cancel := replyContext(t)
 	defer cancel()
@@ -107,9 +106,6 @@ func (r *stateRig) getStateStating(t *testing.T, contract int) []byte {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	if contract > 0 {
-		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
-	}
 	response, err := r.stateClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)

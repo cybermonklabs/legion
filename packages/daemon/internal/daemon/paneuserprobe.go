@@ -110,7 +110,7 @@ func (l *launchProbe) warning() string {
 
 const defaultPaneProbeBound = 30 * time.Second
 
-const paneUserSudoRule = "give the daemon's own user the sudo rule — NOPASSWD and SETENV on `legion worker-shim` and `legion pane-host` as that user, and nothing else"
+const paneUserSudoRule = "give the daemon's own user the sudo rule — NOPASSWD and SETENV on `legion pane-host` as that user, and nothing else"
 
 type paneUserProbe struct {
 	host     paneuser.Switch

@@ -47,13 +47,9 @@ func commandedControllerOn(t *testing.T, state supervise.ClaimState, session str
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	r := &commandedController{t: t, records: outboxTreeStore(t, pool), opened: make(chan struct{}, 1)}
-	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: session}, byCommand)
+	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: session})
 	r.restart()
 	return r
-}
-
-func byCommand(sup *supervisor) {
-	sup.deps.TaskByCommand = func(supervise.Claim) bool { return true }
 }
 
 func (r *commandedController) restart() {
@@ -84,7 +80,6 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
 	r.keep()
-	r.keeper.ready(controllerOf(t, r.sup))
 	r.keep()
 
 	token := claim.ControllerToken("legion")
@@ -173,7 +168,7 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 			handleAll(t, m,
 				supervise.StreamHello{Claim: token, Generation: generation},
 				supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: controllerSessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: r.sup.deps.PluginContract},
+					CapabilityHash: []byte("capability")},
 				supervise.RequestReady{Claim: token, Generation: generation, Session: session})
 			if tc.working {
 				handleAll(t, m, supervise.StreamTurnStart{Claim: token, Generation: generation})
@@ -244,10 +239,10 @@ func TestTheKeeperLeavesTheRecordOfAControllerThatRegistersWhileItWaits(t *testi
 		token := claim.ControllerToken("legion")
 		m, _ := r.sup.Machine(token)
 		if err := m.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: m.Claim().Generation, Session: later,
-			SessionFile: "/sessions/later.jsonl", CapabilityHash: controller.UnheldCapability(), PluginContract: api.DaemonAPIVersion()}); err != nil {
+			SessionFile: "/sessions/later.jsonl", CapabilityHash: controller.UnheldCapability()}); err != nil {
 			t.Fatalf("register the later controller: %v", err)
 		}
-		if _, err := api.RecordLaunchedController(ctx, r.records, "legion", later, controller.UnheldCapability(), api.DaemonAPIVersion(), func(uint64) {}); err != nil {
+		if _, err := api.RecordLaunchedController(ctx, r.records, "legion", later, controller.UnheldCapability(), api.DaemonAPIVersion, func(uint64) {}); err != nil {
 			t.Fatal(err)
 		}
 		registered, r.revoked = r.record().Generation, nil
@@ -265,23 +260,19 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	t.Parallel()
 	runs, sent := newTaskwayRuns(), make(chan notify.Message, 1)
 	opened, asked := make(chan struct{}), make(chan struct{}, 1)
-	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"}, func(sup *supervisor) {
-		sup.deps.TaskByCommand = func(supervise.Claim) bool {
+	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
+	refused := make(chan struct{}, 1)
+	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
+		send: func(_ context.Context, m notify.Message) error {
 			select {
 			case <-opened:
-				return true
 			default:
 				select {
 				case asked <- struct{}{}:
 				default:
 				}
-				return false
+				return errors.New("no live session")
 			}
-		}
-	})
-	refused := make(chan struct{}, 1)
-	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(_ context.Context, m notify.Message) error {
 			select {
 			case refused <- struct{}{}:
 				return errors.New("no live session")
@@ -319,7 +310,6 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	t.Cleanup(envoy.Close)
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.ControllerLaunch, cfg.EnvoyURL = config.ControllerLaunchDaemon, envoy.URL
-	cfg.ACPRoles = []claim.Role{claim.RoleController}
 	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendClaude}
 	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
 	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})

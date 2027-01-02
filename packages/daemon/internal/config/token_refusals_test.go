@@ -236,22 +236,22 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "runtime.kubernetes.sandbox.canary_issues entry 1 ", kubernetes: true},
 			"a metadata workload pool": {body: kubernetesFile + "    sandbox:\n      microvm:\n" + metadataLines(token.text, testIdentityProvider),
 				place: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be ", kubernetes: true},
-			"a broker audience that is the metadata's workload pool": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+			"a broker audience that is the metadata's workload pool": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 				"      audience: " + token.text + ".svc.id.goog\n    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n" +
 				metadataLines(token.text+".svc.id.goog", testIdentityProvider),
 				place: "runtime.kubernetes.agent_secrets.audience must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (the two are one value)", kubernetes: true, takes: asPool},
-			"agent_secrets.url": {body: kubernetesFile + "    agent_secrets:\n      url: http://" + token.text + "\n" + agentSecretsTokenFile,
+			"agent_secrets.url": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: http://" + token.text + "\n" + agentSecretsTokenFile,
 				place: "runtime.kubernetes.agent_secrets.url must ", kubernetes: true},
-			"agent_secrets' audience twice": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+			"agent_secrets' audience twice": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 				"      audience: " + token.text + "\n      exchange_audience: " + token.text + "\n",
 				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true},
-			"agent_secrets' audience twice, of a Workload Identity pool's form": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+			"agent_secrets' audience twice, of a Workload Identity pool's form": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 				"      audience: " + token.text + ".svc.id.goog\n      exchange_audience: " + token.text + ".svc.id.goog\n",
 				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true},
-			"agent_secrets' audience twice, a writer audience whose pool id is the token": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+			"agent_secrets' audience twice, a writer audience whose pool id is the token": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 				"      audience: \"" + writerAudience(token.text, "example-cluster") + "\"\n      exchange_audience: \"" + writerAudience(token.text, "example-cluster") + "\"\n",
 				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true, takes: asWriterID},
-			"agent_secrets' audience twice, a writer audience whose provider id is the token": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+			"agent_secrets' audience twice, a writer audience whose provider id is the token": {body: withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 				"      audience: \"" + writerAudience("legion-session-writer", token.text) + "\"\n      exchange_audience: \"" + writerAudience("legion-session-writer", token.text) + "\"\n",
 				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true, takes: asWriterID},
 			"a writer audience the broker's audience carries too": {body: writerAudienceBeside(writerAudience(token.text, token.text), writerAudience(token.text, token.text)),

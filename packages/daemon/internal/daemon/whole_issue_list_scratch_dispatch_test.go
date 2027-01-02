@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -69,7 +68,7 @@ func TestTheDaemonsIssueListKeepsAnIssueThatMovesToAnEarlierPage(t *testing.T) {
 	watched := &afterFirstList{base: transport, then: func() {
 		dispatchCall(t, d.base, http.MethodPatch, "/api/v2/issues/"+last, map[string]any{"rank": map[string]string{"before": first}}, nil)
 	}}
-	client := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, watched))
+	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, watched))
 	issues, err := client.ListIssues(ctx, "LEGION", nil)
 	if err != nil {
 		t.Fatalf("read %d issues: %v", len(before), err)

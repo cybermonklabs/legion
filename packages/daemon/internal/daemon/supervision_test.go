@@ -35,16 +35,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func architect() api.SpawnRequest {
@@ -178,9 +175,6 @@ func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
 	defer record.mu.Unlock()
 	if want := "unix://" + filepath.Join(cfg.StateDir, "worker-stream.sock"); record.address != want {
 		t.Errorf("the runtime was told to have shims dial %q, want %q", record.address, want)
-	}
-	if _, ok := record.conns.(*stream.Listener); !ok {
-		t.Errorf("the runtime's connection directory is %T, want the worker stream listener", record.conns)
 	}
 }
 
@@ -335,93 +329,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	}
 }
 
-func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	rt := fake.NewRuntime()
-	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
-	spawn := architect()
-	spawn.Task = "Say hello."
-	token := d.spawn(spawn)
-	launch := lastLaunch(t, rt, token)
-
-	admitIssue(t, cfg, spawn.Issue, claim.RoleArchitect, token)
-
-	sh := dialShim(t, record.address, launch.BootToken)
-	testwait.Eventually(t, "the hello to reach the machine", func() bool {
-		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
-	})
-
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register = %d; body %s", status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: 1,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready = %d; body %s", status, body)
-	}
-
-	prompt := sh.prompt()
-	if prompt.Message != "Say hello." || prompt.DeliveryID == "" {
-		t.Fatalf("the daemon prompted %+v, want the queued task with its delivery id", prompt)
-	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{})
-	testwait.Eventually(t, "the turn to start", func() bool { return claimHeldIn(d.claim(token), supervise.StateWorking, nil) })
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-	testwait.Eventually(t, "the turn to end", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
-	})
-
-	architectView := d.state().Issues["LEGION-1"].Architect
-	if architectView == nil || architectView.State != string(api.ClaimWordOf(supervise.StateIdle)) ||
-		architectView.InTurn == nil || *architectView.InTurn != api.InTurn(supervise.StateIdle) || architectView.Session != "ses_architect" ||
-		architectView.Locator == nil || architectView.Locator.Tmux == nil || architectView.Locator.Claim != token {
-		t.Fatalf("the state shows the architect as %+v, want the idle claim with its nested locator", architectView)
-	}
-
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
-		t.Fatalf("deliver = %d; body %s", status, body)
-	}
-	second := sh.prompt()
-	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: true})
-	testwait.Eventually(t, "the acknowledgement to be recorded", func() bool {
-		c := d.claim(token)
-		return c.Pending != nil && c.Pending.DeliveredAt != nil
-	})
-	acknowledged := d.claim(token).Pending.ID
-	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: false,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-		Code:  shimwire.CodeSessionBusy})
-	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
-		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
-	})
-
-	loc := d.claim(token).Locator
-	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
-	testwait.Eventually(t, "the relaunch", func() bool {
-		c := d.claim(token)
-		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil) && len(rt.CallsOf("Resume")) == 1
-	})
-	if resumed := rt.CallsOf("Resume")[0]; resumed.Spec.ResumeSessionFile != "/sessions/architect.jsonl" ||
-		!reflect.DeepEqual(resumed.Previous, loc) {
-		t.Errorf("resumed %+v, want the recorded session after the dead incarnation", resumed)
-	}
-}
-
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -568,7 +475,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Helper()
 		status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: bootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
-			AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+			AgentID: "agent", PluginContract: api.DaemonAPIVersion,
 		}, false)
 		if status != http.StatusOK {
 			t.Fatalf("register = %d; body %s", status, body)
@@ -603,56 +510,31 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("resumed %+v, want the registered session at generation 2 after its process", resumes)
 	}
 
-	second := lastLaunch(t, rt, token)
-	sh := dialShim(t, record.address, second.BootToken)
-	secret := register(second.BootToken).Secret
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_architect", Secret: secret, Generation: 2,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready = %d; body %s", status, body)
-	}
-	if prompt := sh.prompt(); prompt.Message != "Say hello." {
-		t.Fatalf("the relaunched agent was prompted %+v, want the task the claim held", prompt)
-	}
+	d.answers(token, 2, "ses_architect")
 	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, nil) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 0",
 			c.State, c.Budgets.LaunchFailures)
 	}
 }
 
+func readyClaim(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token) {
+	t.Helper()
+	d.answers(token, lastLaunch(t, rt, token).Generation, "ses_"+string(token))
+}
+
 func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	first := fake.NewRuntime()
-	var record built
-	d := startDaemon(t, cfg, fakeRuntime(first, &record))
+	d := startDaemon(t, cfg, fakeRuntime(first, &built{}))
 	token := d.spawn(architect())
-	launch := lastLaunch(t, first, token)
-	sh := dialShim(t, record.address, launch.BootToken)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register = %d; body %s", status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: 1,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready = %d; body %s", status, body)
-	}
+	d.answers(token, 1, "ses_architect")
 	before := d.claim(token)
 	d.stop()
 	rebindHeldPorts(t, &cfg)
-	sh.closed()
 
 	second := &takenObservations{Runtime: fake.NewRuntime()}
-	var again built
-	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
+	restarted := startDaemon(t, cfg, fakeRuntime(second, &built{}))
 
 	reconciled := second.CallsOf("ReconcileOrphans")
 	if len(reconciled) == 0 || reconciled[0].Grace != 0 ||
@@ -672,11 +554,11 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 		t.Fatalf("boots = %d, want 2", boots)
 	}
 
-	dialShim(t, again.address, launch.BootToken)
+	restarted.tells(token, supervise.StreamHello{Claim: token, Generation: 1})
 	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
 	second.Emit(alive, alive)
 	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
-	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
+	restarted.settles(token)
 	if c := restarted.claim(token); !claimHeldIn(c, supervise.StateReady, restarted.stored(token)) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
@@ -825,7 +707,6 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken), CapabilityHash: oldCapability[:],
-		PluginContract: api.DaemonAPIVersion(),
 	})
 	writePrompt(t, cfg, token)
 	rt := fake.NewRuntime()
@@ -842,28 +723,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if c := d.claim(token); !claimHeldIn(c, supervise.StateLaunching, d.stored(token)) || c.Locator != nil {
 		t.Fatalf("claim after a failed boot reconciliation = %+v, want persisted launching with no locator", c)
 	}
-	oldShim := dialShim(t, record.address, bootToken)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
-		t.Fatalf("old shim register while the pane is uncertain = %d %s, want a named 409", status, body)
-	}
-	status, body = d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "old-session", Secret: oldSecret, Generation: 1,
-	}, false)
-	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
-		t.Fatalf("old shim ready while the pane is uncertain = %d %s, want %q", status, body, claim.InvalidSecret.Message)
-	}
-	if c := d.claim(token); !claimHeldIn(c, supervise.StateLaunching, d.stored(token)) || c.Locator != nil {
-		t.Fatalf("old shim hello, register, and ready produced %+v, want no live state without a locator", c)
-	}
-	_ = oldShim.conn.Close()
-	testwait.Eventually(t, "the old shim's disconnect to leave the claim locator-less", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateLaunching, d.stored(token)) && c.Locator == nil
-	})
-	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
+	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, OldPrompt: "Retry the launch.",
 	}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "the claim is already launched") {
@@ -923,7 +783,6 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_reviewer", SessionFile: "/sessions/reviewer.jsonl",
 		CapabilityHash: capability[:], Enrollment: &supervise.Enrollment{ID: "enr-reviewer", Incarnation: "pane-1"},
-		PluginContract: api.DaemonAPIVersion(),
 	})
 	rt := fake.NewRuntime()
 	rt.FailReconcileOrphans(errors.New("tmux list-panes timed out"))
@@ -932,11 +791,6 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	d := startDaemon(t, cfg, o)
 
 	testwait.Eventually(t, "the failed boot reconciliation", func() bool { return len(rt.CallsOf("ReconcileOrphans")) >= 1 })
-	status, body := d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: "ses_reviewer", Secret: secret, Tree: "LEGION-1", Issue: "LEGION-4"}, false)
-	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
-		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
-	}
 	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
 		t.Fatalf("the repaired store claim is %+v, want launching with no capability or enrollment", stored)
 	}
@@ -1014,7 +868,7 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleArchitect)
 	putClaim(t, cfg, supervise.Claim{
 		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateReady, Session: "ses_live", SessionFile: "/sessions/live.jsonl", PluginContract: api.DaemonAPIVersion(),
+		State: supervise.StateReady, Session: "ses_live", SessionFile: "/sessions/live.jsonl",
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 		},
@@ -1139,13 +993,9 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
 	retired := d.spawn(reviewer)
-	secret := readyClaim(t, d, rt, root)
+	readyClaim(t, d, rt, root)
 
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
-		ClaimToken: root, SessionID: "ses_" + string(root), Secret: secret, Generation: 1, Reason: "the tree waits on review",
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("root exit = %d; body %s", status, body)
-	}
+	d.tells(root, supervise.RequestExit{Claim: root, Generation: 1, Session: "ses_" + string(root), Reason: "the tree waits on review"})
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
@@ -1184,34 +1034,6 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		}
 		return false
 	})
-}
-
-func readyClaim(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token) string {
-	t.Helper()
-	return readyClaimReporting(t, d, rt, token, nil)
-}
-
-func readyClaimReporting(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, report *claim.CapabilityReport) string {
-	t.Helper()
-	launch := lastLaunch(t, rt, token)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_" + string(token), OmpSessionFile: "/sessions/" + string(token) + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s = %d; body %s", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: 1,
-		Capabilities: report,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d; body %s", token, status, body)
-	}
-	return registered.Secret
 }
 
 func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, token claim.Token) {
@@ -1255,61 +1077,6 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("spawns = %d, want the configured 2", len(spawns))
-	}
-}
-
-func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
-	t.Parallel()
-	const token = claim.Token("legion-legion-legion-1-tester")
-	cases := []struct {
-		in   stream.Event
-		want supervise.Event
-	}{
-		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
-		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
-		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
-		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
-		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
-		{stream.TurnEnd{Claim: token, Number: 3, Generation: 5}, supervise.StreamTurnEnd{Claim: token, Number: 3, Generation: 5}},
-		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
-			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
-			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
-				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
-		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
-			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
-			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
-				HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-			Outcome: runtime.OutcomeAgentBusy},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-				Outcome: runtime.OutcomeAgentBusy}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-			Unanswered: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-				Unanswered: true, ConnSequence: 3}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4}},
-		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
-		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
-			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
-		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
-			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
-	}
-	for _, testCase := range cases {
-		got, err := superviseEvent(testCase.in)
-		if err != nil || !reflect.DeepEqual(got, testCase.want) {
-			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
-		}
 	}
 }
 
@@ -1492,66 +1259,6 @@ func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 		if strings.Contains(tester, entry) {
 			t.Errorf("a tester's addressing = %q, want no role a step may name, found %q", tester, entry)
 		}
-	}
-}
-
-func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	held := &heldStepStore{outboxClaimStore: sup.deps.Store.(*outboxClaimStore), entered: make(chan struct{}), release: make(chan struct{})}
-	sup.deps.Store = held
-	t.Cleanup(held.open)
-	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3})
-	if err != nil {
-		t.Fatalf("create the tester's claim: %v", err)
-	}
-	admitted(t, machine)
-	listening, stop := context.WithCancel(ctx)
-	t.Cleanup(stop)
-	listener, err := stream.Listen(listening, "tcp://127.0.0.1:0",
-		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	logs := &testlog.Buffer{}
-	s := &supervision{stream: listener, supervisor: sup, log: slog.New(slog.NewTextHandler(logs, nil))}
-	go s.pump()
-	w := &workflowRuntime{log: quietLogger()}
-	w.attach(s)
-
-	sup.post(tester, supervise.StreamToolStep{Claim: tester, Tool: "bash", CallID: "toolu_1"})
-	testwait.Eventually(t, "the machine to decide the tool step", func() bool {
-		select {
-		case <-held.entered:
-			return true
-		default:
-			return false
-		}
-	})
-	sup.post(tester, supervise.StreamAnswered{Claim: tester, Model: "second/tester-model", Generation: 3})
-	if got := w.stepAgent(ctx, nil, tester); got.Model != "" {
-		t.Fatalf("the agent read while its answer waits behind the machine = %+v, want no model yet", got)
-	}
-	s.awaitStreamWithin(ctx, tester, 50*time.Millisecond)
-	if lines := strings.Split(strings.TrimSpace(logs.String()), "\n"); len(lines) != 1 ||
-		!strings.Contains(lines[0], "claim="+string(tester)) || !strings.Contains(lines[0], "waited=") {
-		t.Fatalf("the log of a wait the machine outlasted = %q, want one line naming the claim and how long it waited", logs.String())
-	}
-	logs.Reset()
-	held.open()
-	s.awaitStreamWithin(ctx, tester, time.Minute)
-	if logs.Len() != 0 {
-		t.Fatalf("the wait once the machine was free logged %q, want it ended by the machine's mark, not its bound", logs.String())
-	}
-	if got := w.stepAgent(ctx, nil, tester); got != (workflow.StepAgent{Session: "ses_tester", Model: "second/tester-model"}) {
-		t.Fatalf("the agent read after the wait = %+v, want its session and the model that answered", got)
-	}
-	s.awaitStreamWithin(ctx, mustClaimToken(t, "LEGION-208", claim.RoleReviewer), 50*time.Millisecond)
-	if logs.Len() != 0 {
-		t.Fatalf("the wait for a claim the daemon does not supervise logged %q, want it answered at once", logs.String())
 	}
 }
 

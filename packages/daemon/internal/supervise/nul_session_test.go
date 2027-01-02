@@ -65,8 +65,6 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 1,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	handle := func(m *supervise.Machine, ev supervise.Event) error {
 		t.Helper()
@@ -87,7 +85,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/state/sessions/\x00implementer.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: deps.PluginContract},
+			CapabilityHash: []byte("capability")},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
 	} {
 		if err := handle(m, ev); err != nil {

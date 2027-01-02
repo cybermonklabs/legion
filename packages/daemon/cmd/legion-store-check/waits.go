@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -81,14 +80,11 @@ func architectHears(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, er
 }
 
 func boundElsewhere(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, payload record.SuperviseRequest, held supervise.Claim) (bool, error) {
-	if codex, err := record.NewStore().Processed(ctx, tx, daemon.CodexAdmissionSource(issue.Project), issue.Key); err != nil || codex {
-		return true, err
-	}
 	var bound, commanded bool
 	err := tx.QueryRow(ctx, `select exists (select from task_agent_launches where claim_token = $1)
 			or exists (select from workflow_report_launches where claim = $1 and not retired),
 		exists (select from taskway_runs where claim_token = $1 and generation = $2)`, string(token), int64(held.Generation)).Scan(&bound, &commanded)
-	return bound || commanded && payload.Task != "" && supervise.TaskByCommand(held, true, true), err
+	return bound || commanded && payload.Task != "", err
 }
 
 func mergerWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, payload record.SuperviseRequest) (bool, error) {

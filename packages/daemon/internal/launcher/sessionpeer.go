@@ -11,7 +11,6 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -65,12 +64,11 @@ func agentPreloadEnv(env []string, preloads bool) []string {
 }
 
 type sessionPeer struct {
-	m                 *manager
-	generation        uint64
-	launcher          int
-	launcherOnly      bool
-	overACP           bool // the launcher speaks to the agent itself, so no shim is between it and role-init
-	proc, shim, agent string
+	m            *manager
+	generation   uint64
+	launcher     int
+	launcherOnly bool
+	proc, agent  string
 
 	mu    sync.Mutex
 	found bool
@@ -78,9 +76,9 @@ type sessionPeer struct {
 	start uint64
 }
 
-func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
+func newSessionPeer(m *manager, command shimwire.LauncherStart) (*sessionPeer, error) {
 	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
-	agent, err := resolveAgentExecutable(command, env)
+	agent, err := agentExecutable(*command.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -88,35 +86,22 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 		p.launcherOnly = true
 		return p, nil
 	}
-	if command.Agent != nil {
-		p.overACP, p.agent = true, agent
-		return p, nil
-	}
-	shim, err := m.cfg.ownExecutable()
-	if err != nil {
-		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
-	}
-	p.shim, p.agent = shim, agent
+	p.agent = agent
 	return p, nil
 }
 
-// resolveAgentExecutable gives the file that the process of Oh My Pi runs, or "" for another program, whose
+// agentExecutable gives the file that the process of Oh My Pi runs, or "" for another program, whose
 // session only the launcher writes.
-func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
-	executable, named := command.AgentExecutable, "start with the session writer token must name the agent's executable (agentExecutable), and this start names none"
-	switch order := command.Agent; {
-	case order != nil && order.Program == shimwire.AgentProgramOhMyPi:
-		executable, named = order.Executable, "order must name Oh My Pi's own file (agent.executable), and this one names none"
-	case order != nil, shimwire.EnvValue(env, claudelaunch.SessionVariable) != "":
-		return "", nil
-	}
+func agentExecutable(order shimwire.LauncherAgentOrder) (string, error) {
 	switch {
-	case executable == "":
-		return "", errors.New("an Oh My Pi " + named)
-	case !filepath.IsAbs(executable):
-		return "", fmt.Errorf("the agent's executable %q is not an absolute path", executable)
+	case order.Program != shimwire.AgentProgramOhMyPi:
+		return "", nil
+	case order.Executable == "":
+		return "", errors.New("an Oh My Pi order must name Oh My Pi's own file (agent.executable), and this one names none")
+	case !filepath.IsAbs(order.Executable):
+		return "", fmt.Errorf("the agent's executable %q is not an absolute path", order.Executable)
 	}
-	agent, err := lookpath.ResolveSessionAgent(executable)
+	agent, err := lookpath.ResolveSessionAgent(order.Executable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
 	}
@@ -204,18 +189,8 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	if !ok {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, is not in the process table", p.generation, roleInit)
 	}
-	if p.overACP {
-		if agent := roleAgent(t, init, p.agent); agent != nil {
-			return agent, nil
-		}
-		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no direct child that runs %s", p.generation, roleInit, p.agent)
-	}
-	shim := roleShim(t, init, p.shim)
-	if shim == nil {
-		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no shim", p.generation, roleInit)
-	}
-	if agent := roleAgent(t, shim, p.agent); agent != nil {
+	if agent := roleAgent(t, init, p.agent); agent != nil {
 		return agent, nil
 	}
-	return nil, fmt.Errorf("the shim of generation %d, pid %d, has no direct child that runs %s", p.generation, shim.PID, p.agent)
+	return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no direct child that runs %s", p.generation, roleInit, p.agent)
 }

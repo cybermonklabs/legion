@@ -261,7 +261,7 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	open := func() *workflowRuntime {
-		return &workflowRuntime{bootStore: st, dispatch: dispatch.New(server.URL, 1, server.Client().Transport), dispatchProject: "LEGION"}
+		return &workflowRuntime{bootStore: st, dispatch: dispatch.New(server.URL, server.Client().Transport), dispatchProject: "LEGION"}
 	}
 	if got, err := open().outsideTaskLease(ctx, *held.Locator); got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) || reads.Load() != 0 {
 		t.Fatalf("before launch registration: authority %+v, reads %d, err %v", got, reads.Load(), err)

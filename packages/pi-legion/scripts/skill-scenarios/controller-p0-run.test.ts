@@ -167,6 +167,15 @@ const rigBuilds: readonly RigBuild[] = [
     built: (programs) => ({ SKILL_SCENARIOS_PREBUILT_TEXTS: programs }),
   },
   envoyBuild({ SKILL_SCENARIOS_PREBUILT_DISPATCH: "./cmd/dispatch" }, 68_400),
+  {
+    wait: {
+      part: "building SKILL_SCENARIOS_PREBUILT_LEGION before the rows (go build ./cmd/legion in packages/daemon)",
+      boundMs: COLD_BUILD_ROOM * 68_400,
+    },
+    cwd: path.join(root, "packages/daemon"),
+    argv: (programs) => ["go", "build", "-o", path.join(programs, "legion"), "./cmd/legion"],
+    built: (programs) => ({ SKILL_SCENARIOS_PREBUILT_LEGION: path.join(programs, "legion") }),
+  },
   envoyBuild(
     { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "./internal/testnats/cmd/loopbackhost" },
     18_300
@@ -354,6 +363,13 @@ function dropRunDatabases(work: string) {
   }
 }
 
+const ControllerRoleClaim = z.object({
+  role: z.string(),
+  session: z.string(),
+  at: z.string(),
+  ms: z.number(),
+});
+
 const CardWakeEvidence = z.union([
   z.object({ heldFor: z.number(), at: z.number() }),
   z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
@@ -475,14 +491,10 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   const daemon = readJsonLines<{ at: string; path: string; status: number }>(
     path.join(runEvidenceDir(run), "daemon.log")
   );
-  expect(daemon).toContainEqual(
-    expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
-  );
-  expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-  const ready = daemon.find(
-    ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
-  );
-  if (ready === undefined) throw new Error("the daemon stand-in answered no claims/ready 204");
+  expect(daemon.filter(({ path }) => path.startsWith("/legion/v1/claims/"))).toEqual([]);
+  const claim = ControllerRoleClaim.parse(JSON.parse(read("role-claim.json")));
+  expect(claim.role).toBe(`legion-${project.toLowerCase()}-controller`);
+  expect(paneEnv).toMatch(/^ENVOY_LAUNCHER_SOCKET=\/tmp\/rig-launcher\./m);
 
   const sessions = path.join(run, "sessions");
   const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter((file) =>
@@ -509,10 +521,11 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   for (const { content } of assistants) {
     expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
   }
+  expect(path.basename(transcript)).toContain(claim.session);
   return {
     launch,
     paneEnv,
-    ready,
+    claim,
     rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
     cardWakes: readJsonLines<unknown>(path.join(run, "card-wake.jsonl")).map((step) =>
       CardWakeEvidence.parse(step)
@@ -524,63 +537,23 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
 }
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
+  "controller-p0 T36: the label's controller takes the daemon's start by command, holds its role at Envoy after that turn, then reads the kept tick in the turn the card wake opens, and exits idle",
   () => {
     const work = path.join(workRoot, "kept-tick");
     try {
-      const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
-        scoredControllerRun(work);
-      expect(paneEnv).not.toContain("ENVOY_STARTUP_TURN_CAP_MS=");
-      const held = rpc.find(
-        ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
-      );
+      const { launch, claim, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work);
       const prompts = rpc.filter(({ sent }) => sent?.type === "prompt");
       expect(prompts.map(({ sent }) => sent?.message)).toEqual([launch.start]);
       const [start] = prompts;
-      if (held === undefined || start === undefined)
-        throw new Error("the run lacks the held card or the start");
-      expect(start.ms).toBeGreaterThanOrEqual(Date.parse(ready.at));
-      expect(start.ms).toBeGreaterThanOrEqual(held.ms);
+      if (start === undefined) throw new Error("the run lacks the start");
+      expect(claim.ms).toBeGreaterThan(start.ms);
       expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
       if (assistants.length !== 2)
         throw new Error(`expected two controller replies, got ${assistants.length}`);
       const [startReply, tickReply] = assistants;
-      expect(startReply?.i).toBeGreaterThan(card);
-      expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
-      expect(tickReply?.i).toBeGreaterThan(wake);
-    } finally {
-      dropRunDatabases(work);
-    }
-  }
-);
-
-const T38_STARTUP_TURN_CAP_MS = 3000;
-
-test.skipIf(skip)(
-  "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
-  () => {
-    const work = path.join(workRoot, "start-cap");
-    try {
-      const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
-        SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: String(T38_STARTUP_TURN_CAP_MS),
-      });
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
-      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
-      const releases = cardWakes.filter((step) => "startupReleased" in step);
-      expect(releases).toHaveLength(1);
-      const release = releases[0];
-      if (release === undefined)
-        throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
-      expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
-      expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
-      expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
-        cardWakes.findIndex((step) => "woke" in step && step.woke === 1)
-      );
-      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
-      if (assistants.length !== 1)
-        throw new Error(`expected one controller reply, got ${assistants.length}`);
+      expect(card).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
       expect(wake).toBeGreaterThan(card);
-      expect(assistants[0]?.i).toBeGreaterThan(wake);
+      expect(tickReply?.i).toBeGreaterThan(wake);
     } finally {
       dropRunDatabases(work);
     }

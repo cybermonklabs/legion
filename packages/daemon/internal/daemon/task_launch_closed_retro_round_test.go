@@ -46,7 +46,7 @@ func (p *pacedLaunchRig) podLacksTheRole() *supervision {
 func (p *pacedLaunchRig) supervisionOf(sup *supervisor) *supervision {
 	clock := &heldClock{}
 	return &supervision{cfg: config.Config{Project: "LEGION", Runtime: config.Runtime{Name: "kubernetes"}, PodUpdateGrace: podUpdateGrace},
-		log: p.w.log, runtime: p.rt, supervisor: sup, refreshGate: supervise.NewRefreshGate(0), planRole: planRoleOf(p.st),
+		log: p.w.log, runtime: p.rt, supervisor: sup, planRole: planRoleOf(p.st),
 		plan: plan{clock: clock, project: p.project, orphanSweep: orphanSweepInterval, enqueue: p.w.enqueueOutbox,
 			recordedRepository: recordedRepositoryOf(p.w.recordedIssue), stepStands: p.w.stepStands}}
 }

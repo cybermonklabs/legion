@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
@@ -62,7 +60,7 @@ func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
 			if err != nil {
 				t.Fatalf("read ACME-5768: %v", err)
 			}
@@ -82,7 +80,7 @@ func TestIssueRowKeepsItsLinks(t *testing.T) {
 		writeJSON(t, w, map[string]any{"key": "ACME-1", "external_links": []map[string]any{{"url": "https://github.com/acme/widgets/pull/70", "kind": "github_pr"}, {"url": "https://tracker.example/ACME-1"}}})
 	}))
 	defer server.Close()
-	issue, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-1")
+	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-1")
 	if err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}

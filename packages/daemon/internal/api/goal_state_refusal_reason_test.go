@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -12,13 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// goalStateAt calls the goal state route as goalState does, for a caller that states the contract
-// given.
-func goalStateAt(t *testing.T, options Options, root string, contract int) *httptest.ResponseRecorder {
+func goalStateAt(t *testing.T, options Options, root string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state?view=goal", nil)
 	request.Header.Set(StateClaimHeader, root)
-	request.Header.Set(pluginContractHeader, strconv.Itoa(contract))
 	recorder := httptest.NewRecorder()
 	newServer(options).stateRoute(recorder, request)
 	return recorder
@@ -210,7 +206,7 @@ func TestTheGoalStateRefusalNamesItsCauseBesideTheErrorTheGoalReaderMatches(t *t
 			log := &lockedLog{}
 			options := goalViewOptions(goalViewImportedState(), board, transactions, log)
 
-			got := goalStateAt(t, options, goalViewRoot, DaemonAPIVersion())
+			got := goalStateAt(t, options, goalViewRoot)
 			if got.Code != http.StatusBadGateway {
 				t.Fatalf("the goal state served %d %q, want 502", got.Code, got.Body)
 			}
@@ -246,11 +242,6 @@ func TestTheGoalStateRefusalNamesItsCauseBesideTheErrorTheGoalReaderMatches(t *t
 			}
 			if lines := log.lines("api: goal task source failed", goalRefusalCanary); tc.upstream && len(lines) != 1 {
 				t.Errorf("the log holds %d goal task failures with Dispatch's answer (%s), want one: %s", len(lines), goalRefusalCanary, log.String())
-			}
-
-			older := goalStateAt(t, options, goalViewRoot, entryNumber(planMovesContract)-1)
-			if want := `{"error":"goal task state unavailable"}` + "\n"; older.Code != http.StatusBadGateway || older.Body.String() != want {
-				t.Errorf("the goal state served a caller below plan-moves %d %q, want 502 exactly %q", older.Code, older.Body, want)
 			}
 		})
 	}

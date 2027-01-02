@@ -60,7 +60,7 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			}
 			composers := make(map[prompts.Review]*prompts.Composer, 2)
 			for _, each := range []prompts.Review{prompts.ReviewApprove, prompts.ReviewComment} {
-				if composers[each], err = prompts.NewFor(t.TempDir(), prompts.Options{Review: each}); err != nil {
+				if composers[each], err = prompts.NewFor(t.TempDir(), each); err != nil {
 					t.Fatalf("compose the prompts for %q: %v", each, err)
 				}
 			}

@@ -43,7 +43,7 @@ func heldWordIssues(t *testing.T) State {
 	t.Helper()
 	state := heldIssues(t)
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: childrenIssue, Reason: heldChildrenBeforeRetro, HeldBy: []string{beneath}},
+		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenFirst, HeldBy: []string{beneath}},
 		HeldIssue{Issue: stoppedInMerge, Reason: record.HeldTaskStopped})
 	return state
 }
@@ -74,11 +74,11 @@ func holdsServed(t *testing.T, body []byte) map[string][2]string {
 	return holds
 }
 
-func recordHoldServed(t *testing.T, handler http.Handler, key string, contract int) [2]string {
+func recordHoldServed(t *testing.T, handler http.Handler, key string) [2]string {
 	t.Helper()
-	recorder := recordAsked(t, handler, "192.0.2.1:41000", key, contract)
+	recorder := recordAsked(t, handler, "192.0.2.1:41000", key)
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("the record of %s answered %d to a caller at %d: %s", key, recorder.Code, contract, recorder.Body)
+		t.Fatalf("the record of %s answered %d: %s", key, recorder.Code, recorder.Body)
 	}
 	var served struct {
 		HoldReason string `json:"holdReason"`
@@ -90,45 +90,24 @@ func recordHoldServed(t *testing.T, handler http.Handler, key string, contract i
 	return [2]string{served.HoldReason, served.HeldFrom}
 }
 
-func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
+func TestTheStateAndTheRecordServeEachHoldReason(t *testing.T) {
 	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	state := heldIssues(t)
-	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
-	newer := map[string][2]string{
+	handler := stateServer(t, state, podClaims())
+	want := map[string][2]string{
 		taskStoppedIssue: {"task-stopped", "testing"},
 		childrenIssue:    {"children", "retro"},
 		escalatedIssue:   {"escalated", "implementing"},
 	}
-	older := map[string][2]string{
-		taskStoppedIssue: {"", "testing"},
-		childrenIssue:    {"", "retro"},
-		escalatedIssue:   {"escalated", "implementing"},
-	}
-	for _, tc := range []struct {
-		name   string
-		served map[string][2]string
-		want   map[string][2]string
-	}{
-		{"a caller stating the contract", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract)), newer},
-		{"a caller stating the contract before it", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract-1)), older},
-	} {
-		for key, hold := range tc.want {
-			if tc.served[key] != hold {
-				t.Errorf("%s: %s is served held %q, want %q", tc.name, key, tc.served[key], hold)
-			}
+	served := holdsServed(t, stateAsked(t, handler, remote))
+	for key, hold := range want {
+		if served[key] != hold {
+			t.Errorf("%s is served held %q, want %q", key, served[key], hold)
 		}
-	}
-	for key, hold := range newer {
-		if got := recordHoldServed(t, handler, key, OwnerPlanContract); got != hold {
-			t.Errorf("the record of %s is served to a caller at the contract held %q, want %q", key, got, hold)
+		if got := recordHoldServed(t, handler, key); got != hold {
+			t.Errorf("the record of %s is served held %q, want %q", key, got, hold)
 		}
-		if got := recordHoldServed(t, handler, key, OwnerPlanContract-1); got != older[key] {
-			t.Errorf("the record of %s is served to a caller one contract behind held %q, want %q", key, got, older[key])
-		}
-	}
-	if got := state.Issues[taskStoppedIssue].HoldReason; got != string(record.HoldTaskStopped) {
-		t.Errorf("the state the source answered holds %s's reason as %q after the narrowing, want it kept", taskStoppedIssue, got)
 	}
 }
 
@@ -149,43 +128,18 @@ func heldRowsServed(t *testing.T, body []byte) map[string]map[string]any {
 	return rows
 }
 
-func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
+func TestTheStateServesEachHeldWord(t *testing.T) {
 	t.Parallel()
 	const remote = "192.0.2.1:41000"
-	golden := len(heldIssues(t).Admission.Held)
 	state := heldWordIssues(t)
-	if golden == 0 {
-		t.Fatal("the state golden holds no held row, so nothing here shows a row of another word served as it stands")
-	}
-	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
+	handler := stateServer(t, state, podClaims())
 
-	at := heldRowsServed(t, stateStating(t, handler, remote, OwnerPlanContract))
-	if row := at[childrenIssue]; row["reason"] != string(heldChildrenBeforeRetro) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
-		t.Errorf("%s is served to a caller at the contract as %v, want children_before_retro held by %s", childrenIssue, row, beneath)
+	at := heldRowsServed(t, stateAsked(t, handler, remote))
+	if row := at[childrenIssue]; row["reason"] != string(record.HeldChildrenFirst) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
+		t.Errorf("%s is served as %v, want children_first held by %s", childrenIssue, row, beneath)
 	}
 	if row := at[stoppedInMerge]; row["reason"] != string(record.HeldTaskStopped) {
-		t.Errorf("%s is served to a caller at the contract as %v, want task_stopped", stoppedInMerge, row)
+		t.Errorf("%s is served as %v, want task_stopped", stoppedInMerge, row)
 	}
 
-	for _, tc := range []struct {
-		name string
-		body []byte
-	}{
-		{"a caller stating the contract before it", stateStating(t, handler, remote, OwnerPlanContract-1)},
-	} {
-		below := heldRowsServed(t, tc.body)
-		for _, key := range []string{childrenIssue, stoppedInMerge} {
-			if row := below[key]; !reflect.DeepEqual(row, map[string]any{"issue": key, "reason": string(record.HeldUnclassified)}) {
-				t.Errorf("%s: %s is served as %v, want unclassified with no heldBy", tc.name, key, row)
-			}
-		}
-		for _, row := range state.Admission.Held[:golden] {
-			if served := below[row.Issue]; served["reason"] != string(row.Reason) {
-				t.Errorf("%s: %s is served as %v, want its word %s as it stands", tc.name, row.Issue, served, row.Reason)
-			}
-		}
-	}
-	if got := state.Admission.Held[golden].Reason; got != heldChildrenBeforeRetro {
-		t.Errorf("the state the source answered holds %s's word as %q after the narrowing, want it kept", childrenIssue, got)
-	}
 }

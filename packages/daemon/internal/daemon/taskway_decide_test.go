@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -101,7 +100,6 @@ func TestADaemonThatRunsAgentProgramsRefusesToStartWithoutItsDecisions(t *testin
 func TestABootedDaemonDecidesItsAgentRuns(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	o := fakeRuntime(agentProgramRuntime{Runtime: fake.NewRuntime()}, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	booted := make(chan *taskwayRuns, 1)
@@ -114,7 +112,7 @@ func TestABootedDaemonDecidesItsAgentRuns(t *testing.T) {
 		t.Fatal("the daemon booted and never named its agent runs")
 	}
 	if runs == nil {
-		t.Fatal("the booted daemon holds no agent runs, and acp_roles names the implementer")
+		t.Fatal("the booted daemon holds no agent runs")
 	}
 	if !runs.decides() {
 		t.Fatal("nobody gave the runs of the booted daemon what they decide with")
@@ -123,7 +121,7 @@ func TestABootedDaemonDecidesItsAgentRuns(t *testing.T) {
 
 func TestABootedDaemonHearsOfARegistration(t *testing.T) {
 	t.Parallel()
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.ACPRoles = []claim.Role{claim.RoleImplementer} })
+	r := newPauseDaemonRig(t, nil)
 	r.o.runtime = fakeRuntime(agentProgramRuntime{Runtime: r.rt}, r.built).runtime
 	heard := make(chan claim.Token, 10)
 	r.o.bootAgentRuns = func(runs *taskwayRuns) { runs.registers(func(token claim.Token) { heard <- token }) }

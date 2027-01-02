@@ -109,7 +109,7 @@ func TestTheGoalViewOfARecordAnswersTheSelectedPlanWhileThePlainReadAnswersTheSt
 	log := &lockedLog{}
 	handler := goalViewHandler(goalViewStaleState(), board, readableTaskClaims(), log)
 
-	plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+	plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 	asked := goalRecord(t, handler)
 
 	goalViewLocalRecord(t, "the plain record", goalViewIssueOf(t, "the plain record", plain), plain)
@@ -169,7 +169,7 @@ func TestTheGoalViewOfARecordAnswersTheSelectedPlanWhileThePlainReadAnswersTheSt
 	if lines := log.lines("api: record task source failed"); len(lines) != 0 {
 		t.Errorf("the log holds %d record task failures, want none: %s", len(lines), log.String())
 	}
-	after := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+	after := recordOf(t, handler, goalViewRemote, goalViewIssue)
 	if string(after) != string(plain) {
 		t.Errorf("the plain record after the goal view = %s,\nwant the record it answered before, %s", after, plain)
 	}
@@ -211,7 +211,7 @@ func TestTheGoalViewOfARecordKeepsTheLocalRecordWhereDispatchSelectsNoTaskState(
 			log := &lockedLog{}
 			handler := goalViewHandler(goalViewStaleState(), board, readableTaskClaims(), log)
 
-			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			asked := goalRecord(t, handler)
 
 			if asked.Code != http.StatusOK {
@@ -292,7 +292,7 @@ func TestTheGoalViewOfAnImportedIssueTakesItsPlanAndTasksFromDispatchAlone(t *te
 			options := goalViewOptions(goalViewImportedState(), board, readableTaskClaims(), log)
 			handler := NewServer("127.0.0.1", 8437, options).Handler
 
-			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			if got, want := goalViewTaskIDs(goalViewIssueOf(t, "the plain record", plain).Tasks), goalViewTaskIDs(goalViewStaleState().Issues[goalViewIssue].Tasks); !slices.Equal(got, want) {
 				t.Fatalf("the plain record holds the tasks %v, want the copy the daemon keeps, %v: %s", got, want, plain)
 			}
@@ -426,7 +426,7 @@ func TestTheGoalViewOfAnImportedIssueRefusesRatherThanAnswerTheCopyWhereItReadsN
 			handler := NewServer("127.0.0.1", 8437, options).Handler
 			copied := goalViewTaskIDs(goalViewStaleState().Issues[goalViewIssue].Tasks)
 
-			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			if got := goalViewTaskIDs(goalViewIssueOf(t, "the plain record", plain).Tasks); !slices.Equal(got, copied) {
 				t.Fatalf("the plain record holds the tasks %v, want the copy the daemon keeps, %v: %s", got, copied, plain)
 			}
@@ -466,7 +466,7 @@ func TestTheGoalViewOfAnImportedIssueRefusesRatherThanAnswerTheCopyWhereItReadsN
 			if n := reads.Load(); n != wantReads {
 				t.Errorf("the two goal views read Dispatch %d times, want %d", n, wantReads)
 			}
-			after := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			after := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			if string(after) != string(plain) {
 				t.Errorf("the plain record after the refusals = %s,\nwant the record it answered before, %s", after, plain)
 			}
@@ -493,7 +493,7 @@ func TestTheGoalViewOfAnIssueNeverImportedKeepsItsOwnTasksWhereItReadsNoTaskStat
 			options := goalViewOptions(state, board, readableTaskClaims(), log)
 			handler := NewServer("127.0.0.1", 8437, options).Handler
 
-			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			asked := goalRecord(t, handler)
 			if asked.Code != http.StatusOK {
 				t.Fatalf("the goal view of the record served %d %s, want 200", asked.Code, asked.Body)

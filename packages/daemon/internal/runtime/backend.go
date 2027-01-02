@@ -17,12 +17,9 @@ const (
 	BackendCodex  Backend = "codex"
 )
 
-// BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
-// acp_roles names the role.
+// BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it.
 type BackendInfo struct {
 	Name         string
-	Roles        []claim.Role
-	Why          string
 	Runtimes     []string
 	PromptPart   string
 	AgentProgram string
@@ -31,11 +28,7 @@ type BackendInfo struct {
 var Backends = map[Backend]BackendInfo{
 	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}, AgentProgram: shimwire.AgentProgramOhMyPi},
 	BackendClaude: {
-		Name:  "Claude Code",
-		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
-		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code. " +
-			"The architect and the controller run on it where acp_roles names them",
+		Name:       "Claude Code",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 
@@ -43,8 +36,6 @@ var Backends = map[Backend]BackendInfo{
 	},
 	BackendCodex: {
 		Name:         "Codex",
-		Roles:        []claim.Role{claim.RoleImplementer},
-		Why:          "the daemon's own bridge to Codex serves the implementer alone. Every other role runs on it where acp_roles names them",
 		Runtimes:     []string{"tmux", "kubernetes"},
 		PromptPart:   "codex-mechanics.md",
 		AgentProgram: shimwire.AgentProgramCodex,
@@ -79,19 +70,6 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 		return BackendInfo{}, fmt.Errorf("backend %q is not one of %s", backend, strings.Join(BackendNames(), ", "))
 	}
 	return info, nil
-}
-
-func (b BackendInfo) Runs(role claim.Role) bool {
-	return b.Roles == nil || slices.Contains(b.Roles, role)
-}
-
-// RunsOrdered says that b runs role where the pod's launcher starts its program.
-func (b BackendInfo) RunsOrdered(role claim.Role) bool {
-	return b.Runs(role) || b.AgentProgram != "" && claim.ByCommand(role)
-}
-
-func (b BackendInfo) RunsWhat() string {
-	return JoinRoles(b.Roles)
 }
 
 func (b BackendInfo) LaunchedBy(runtime string) bool {

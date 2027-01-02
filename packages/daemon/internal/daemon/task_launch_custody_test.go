@@ -149,7 +149,7 @@ func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(dispatch.TaskGrant{Task: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt})
 	}))
 	t.Cleanup(s.Close)
-	client := dispatch.New(s.URL, 1, &lostTakeResponse{RoundTripper: s.Client().Transport})
+	client := dispatch.New(s.URL, &lostTakeResponse{RoundTripper: s.Client().Transport})
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
 	ready := dispatch.WorkflowTaskSlot{Key: "build", Ready: true, ReadinessRevision: 7}
@@ -160,7 +160,7 @@ func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
 	if err != nil || pending.Attempt != "" {
 		t.Fatalf("durable take after the reply loss = %+v, %v", pending, err)
 	}
-	restarted := &workflowRuntime{bootStore: st, dispatch: dispatch.New(s.URL, 1, s.Client().Transport), dispatchProject: "LEGION", projectID: "legion"}
+	restarted := &workflowRuntime{bootStore: st, dispatch: dispatch.New(s.URL, s.Client().Transport), dispatchProject: "LEGION", projectID: "legion"}
 	held := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: pending.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 8, LaunchReady: true}
 	if err := restarted.launchSelectedTask(ctx, snapshot, held); err != nil {
 		t.Fatal(err)
@@ -904,7 +904,7 @@ func TestOutsideTaskDoesNotOpenAfterLegacyCloseOmitsARetiredLaunch(t *testing.T)
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{}
 	tryOpen := func() error {
 		closed, owned, err := closeOwnedOutsideTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{
@@ -1011,7 +1011,7 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	}))
 	t.Cleanup(server.Close)
 	loss := &lostTakeResponse{RoundTripper: server.Client().Transport}
-	first := dispatch.New(server.URL, 1, loss)
+	first := dispatch.New(server.URL, loss)
 	work := &workflowRuntime{bootStore: st, dispatch: first}
 	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed, true); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
 		t.Fatalf("Open with a lost execution end response returned %v", err)
@@ -1021,7 +1021,7 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 		after.ExecutionEndedAt == nil || !after.ExecutionEndedAt.Equal(parkedAt) {
 		t.Fatalf("read the distinct durable no-start proof after response loss: %+v, %v", after, err)
 	}
-	retry := dispatch.New(server.URL, 1, server.Client().Transport)
+	retry := dispatch.New(server.URL, server.Client().Transport)
 	restarted := &workflowRuntime{bootStore: st, dispatch: retry}
 	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed, true)
 	mu.Lock()

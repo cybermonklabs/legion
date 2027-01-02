@@ -90,7 +90,6 @@ type Delivery struct {
 	ObservedTaskModel       bool
 	Task                    string
 	Reason                  string
-	MinPluginContract       int
 	OwnerStep               *OwnerStepRun
 	Branch                  string
 	WaitID                  string
@@ -251,7 +250,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 		text += guidance
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
-		text = mergingTask(text, c.Issue, comment, mergeReportOf(d.TaskLaunch != nil))
+		text = MergingTask(text, c.Issue, comment)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -290,68 +289,18 @@ func (c Claim) ReviewContract(comment bool) string {
 	return reviewround.Contract(head, comment) + recorded
 }
 
+// MergingTask is the text of a merger's task. The end of the task's text says how it reports the merge.
 func MergingTask(task, issue string, comment bool) string {
-	return mergingTask(task, issue, comment, mergeHandoff)
-}
-
-// MergingTaskByCommand is the same text for a merger that reads its task and reports it with dispatch
-// commands. The end of its task's text says how it reports the merge.
-func MergingTaskByCommand(task, issue string, comment bool) string {
-	return mergingTask(task, issue, comment, mergeReportByCommand)
-}
-
-// mergeReport is how a merger tells Legion of its work: with a handoff before the merge and a report
-// after it, with the report alone, or with the report command.
-type mergeReport int
-
-const (
-	mergeHandoff mergeReport = iota
-	mergeReportAlone
-	mergeReportByCommand
-)
-
-func mergeReportOf(native bool) mergeReport {
-	if native {
-		return mergeReportAlone
-	}
-	return mergeHandoff
-}
-
-func mergingTask(task, issue string, comment bool, how mergeReport) string {
-	names := "the pull request, the head and any review that a base merge of yours asked for"
 	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it or the pull request holds changes that the earlier review did not cover. " +
 		"If you resolved a conflict by hand, give the architect the pull request and the head, and wait for a passing review of that resolution before you enqueue or submit the head. "
 	if comment {
-		names = "the pull request and the head"
 		freshReview = ""
-	}
-	queued := "For a head already in the queue, record the ordinary handoff below. Continue on success or `HANDOFF_ALREADY_RECORDED`. "
-	handoff := "To record the ordinary handoff, call `handoff_complete` with a summary that names " + names + ". " +
-		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
-		"Record it before a direct merge or submission to a repository or deployment merge route. " +
-		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n"
-	enqueued := "After GitHub accepts an enqueue, record the ordinary handoff and declare a wait on the queue entry.\n\n"
-	if how != mergeHandoff {
-		queued = ""
-		handoff = ""
-		enqueued = "After GitHub accepts an enqueue, declare a wait on the queue entry.\n\n"
-	}
-	confirmed := "If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
-		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
-		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
-		"If Legion cannot verify the merge on a current run, read GitHub again. " +
-		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n"
-	entryWait, routeWait := "Declare a wait on that entry. ", "Declare a wait on the route and head until GitHub confirms the merge. "
-	if how == mergeReportByCommand {
-		enqueued = "After GitHub accepts an enqueue, wait for the next event of the queue entry.\n\n"
-		confirmed = "If GitHub confirms the merge, report it as the end of this text says.\n\n" +
-			"If Dispatch says that your task was replaced or stopped, read `dispatch steps --issue " + issue + "`. " +
-			"End the turn if it shows that the task has passed or ended. Otherwise tell the architect.\n\n"
-		entryWait, routeWait = "Wait for the next event of that entry. ", "Wait for the next event of the route or the head until GitHub confirms the merge. "
 	}
 	return task + "\n\nRead GitHub for each assigned pull request. " +
 		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
-		confirmed +
+		"If GitHub confirms the merge, report it as the end of this text says.\n\n" +
+		"If Dispatch says that your task was replaced or stopped, read `dispatch steps --issue " + issue + "`. " +
+		"End the turn if it shows that the task has passed or ended. Otherwise tell the architect.\n\n" +
 		"For an open pull request, read its head, base rules, checks and queue. " +
 		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
 		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
@@ -360,9 +309,8 @@ func mergingTask(task, issue string, comment bool, how mergeReport) string {
 		"If the read fails or the check has not passed, wait to merge. Only a completed run whose conclusion is `success` has passed. A head with no run of either name has not passed, so it waits. An advisory check adds no gate. " +
 		"The window's check, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
-		queued +
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
-		entryWait + "If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
+		"Wait for the next event of that entry. If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
 		"Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
 		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task or in a repository role file say. " +
 		"Before you enter it again, read its removals on GitHub and your own `dispatch comment`s on the issue. " +
@@ -379,12 +327,11 @@ func mergingTask(task, issue string, comment bool, how mergeReport) string {
 		"If no repository or deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
 		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
 		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
-		handoff +
 		"If the repository or deployment names an alternative route for this base, use that route. Bind the submission to the exact head. " +
-		"Do not fall back to a native call if that route refuses. " + routeWait +
+		"Do not fall back to a native call if that route refuses. Wait for the next event of the route or the head until GitHub confirms the merge. " +
 		"If a native merge queue applies and the routing instructions permit enqueueing, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
 		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
-		enqueued +
+		"After GitHub accepts an enqueue, wait for the next event of the queue entry.\n\n" +
 		"If direct merging applies and the routing instructions permit it, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
 		"Use the pull request title and number as the subject and an empty body. " +
 		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +
@@ -414,7 +361,7 @@ func pendingID(p *Delivery) string {
 }
 
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
-	if request.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
+	if request.TaskLaunch == nil {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrTaskByCommand}
 	}
 	id := request.ID
@@ -580,7 +527,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 }
 
 func (r RequestDeliver) delivery(id string, role claim.Role, at time.Time) Delivery {
-	return Delivery{ID: id, Task: r.Task, Reason: r.Reason, MinPluginContract: r.MinPluginContract, OwnerStep: r.OwnerStep,
+	return Delivery{ID: id, Task: r.Task, Reason: r.Reason, OwnerStep: r.OwnerStep,
 		Phase: r.Phase, Generation: r.Generation, Kept: r.Kept,
 		Resume: r.Resume, News: r.News, NewsOnly: r.NewsOnly, Entry: r.Entry, Role: role,
 		PhaseAssignment: r.PhaseAssignment, PhaseAssignmentEntry: r.PhaseAssignmentEntry,
@@ -670,17 +617,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	if m.gatePluginTask(*p) {
-		return nil
-	}
-	if m.staleRefusesClaim() {
-		if m.staleHeldDelivery != p.ID {
-			m.staleHeldDelivery = p.ID
-			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
-				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
-		}
-		return nil
-	}
 	if m.waitsForProviderError(p.ID) {
 		return nil
 	}
@@ -703,14 +639,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			}
 		}
 		return deliver(ctx, conn)
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
-		return nil
-	}
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
-		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
@@ -1111,14 +1039,15 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 		return AskedTask{}
 	}
 	m.asked = askedTask{delivery: id}
-	return AskedTask{Task: p.Task, DeliveryID: id}
+	return AskedTask{}
 }
 
 func (m *Machine) sentOut(d Delivery) bool {
 	return !d.ConfirmedAt.IsZero() || !d.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
+// RetireQueuedTaskDelivery ends a message that an earlier release queued for the task of this launch.
+func (m *Machine) RetireQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
@@ -1136,18 +1065,7 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if sent {
 		return ErrDeliveryPending
 	}
-	if byCommand {
-		return m.retirePending(ctx)
-	}
-	launch := *request.TaskLaunch
-	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
-		Task: request.Task, PlanTask: request.PlanTask, Kept: pending.Kept, News: pending.News,
-		TaskLaunch: &launch, TaskLaunchProof: request.TaskLaunchProof}
-	if err := m.putDelivery(ctx, next); err != nil {
-		return err
-	}
-	m.claim.Pending = &next
-	return nil
+	return m.retirePending(ctx)
 }
 
 func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
@@ -1418,9 +1336,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}
@@ -1491,7 +1406,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
-	prompted.TaskLaunch = d.TaskLaunch
 	live := m.issued
 	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
 	if err := m.putPending(ctx); err != nil {
@@ -1627,23 +1541,6 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	m.committing = rolePhase{generation: m.claim.Generation, entry: entry, commits: commits, read: true}
 	return commits, nil
-}
-
-func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
-	commits, err := m.roleCommits(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !plan.ReviewWorker(m.claim.Role, commits) {
-		return false, nil
-	}
-	c := m.claim
-	if m.deps.TaskProcessHeld == nil || c.Locator == nil ||
-		(c.Pending != nil && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch()) {
-		return true, nil
-	}
-	held, err := m.deps.TaskProcessHeld(ctx, c)
-	return !held && err == nil, err
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {

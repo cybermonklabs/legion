@@ -44,8 +44,8 @@ go_test(
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",
+        "role_words_test.go",
         "roles_test.go",
-        "task_by_command_test.go",
     ],
     data = [
         "//packages/pi-legion:tree",  # keep

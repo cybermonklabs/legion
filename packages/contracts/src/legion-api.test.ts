@@ -3,13 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
-import {
-  type ContractRecords,
-  composeEntries,
-  type DaemonApiRecords,
-  daemonApiRecords,
-  entryFixtures,
-} from "./daemon-api-records";
 import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
 import { EnvelopeSchema } from "./envelope";
 import * as legionApi from "./legion-api";
@@ -316,10 +309,6 @@ const schemas: Record<string, z.ZodType> = {
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
-  "stale-plugin-refusals.json": z.strictObject({
-    stale: LegionErrorResponse,
-    unrecorded: LegionErrorResponse,
-  }),
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
@@ -355,7 +344,6 @@ const schemas: Record<string, z.ZodType> = {
   "intake-discard.json": LegionIntakeDiscardResponse,
   "defect-report.json": LegionDefectReportResponse,
   "defect-withdraw.json": LegionDefectWithdrawResponse,
-  "released-contracts.json": z.array(z.number().int().positive()).min(1),
   "stall-defaults.json": z.strictObject({
     callGraceMs: z.number().int().positive(),
     callBoundMs: z.number().int().positive(),
@@ -369,49 +357,6 @@ const schemas: Record<string, z.ZodType> = {
   "claim-first-turn-bound.json": z.strictObject({
     claimFirstTurnBoundMs: z.number().int().nonnegative(),
   }),
-  "answers.json": z.array(
-    z.strictObject({
-      id: z.string().min(1),
-      routes: z.array(z.string().min(1)),
-      since: z.number().int().positive(),
-      noBody: z.boolean(),
-      typedSettings: z
-        .array(
-          z.strictObject({
-            key: z.string().min(1),
-            since: z.number().int().positive(),
-            until: z.number().int().positive().optional(),
-          })
-        )
-        .optional(),
-    })
-  ),
-  "enumerated-fields.json": z.array(
-    z.strictObject({
-      answer: z.string().min(1),
-      keyPath: z.string().min(1),
-      values: z.array(
-        z.strictObject({ value: z.string().min(1), since: z.number().int().positive() })
-      ),
-      openFrom: z.number().int().positive().optional(),
-    })
-  ),
-  "contract-shapes.json": z.array(
-    z.strictObject({
-      contract: z.number().int().positive(),
-      answer: z.string().min(1),
-      noBody: z.boolean(),
-      keyPaths: z.array(z.string().min(1)),
-      domains: z.record(z.string().min(1), z.array(z.string().min(1))),
-    })
-  ),
-  "request-shapes.json": z.array(
-    z.strictObject({
-      contract: z.number().int().positive(),
-      route: z.string().min(1),
-      fieldPaths: z.array(z.string().min(1)),
-    })
-  ),
   "failure-causes.json": z.strictObject({ causes: z.array(z.enum(LEGION_FAILURE_CAUSES)) }),
   "project-release-words.json": z.strictObject({
     outcomes: z.array(z.enum(LEGION_RELEASE_OUTCOMES)),
@@ -428,19 +373,6 @@ const messageSchemas: Record<string, z.ZodType> = {
 
 function fixture(name: string): unknown {
   return JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));
-}
-
-let contractShapes: unknown;
-function readContractFixture(name: string): unknown {
-  if (name !== "contract-shapes.json") return fixture(name);
-  if (contractShapes === undefined) contractShapes = fixture(name);
-  return contractShapes;
-}
-
-let daemonRecords: DaemonApiRecords | undefined;
-function readDaemonRecords(): DaemonApiRecords {
-  daemonRecords ??= daemonApiRecords(fixtureDir, readContractFixture);
-  return daemonRecords;
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
@@ -498,7 +430,7 @@ for (const name of goWrittenFixtures) {
   test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
-    const file = readContractFixture(name);
+    const file = fixture(name);
     const parsed = schema?.safeParse(file);
     expect(parsed?.error?.issues ?? [], `${name} failed the schema`).toEqual([]);
     const dropped = firstDroppedKey(file, parsed?.data);
@@ -592,56 +524,6 @@ test("every message of a Go-written run parses to a value equal to its payload, 
   expect(messages).toBeGreaterThan(0);
 });
 
-const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
-  state: LegionStateResponse,
-  "issue-record": LegionIssueRecordResponse,
-  register: LegionRegisterResponse,
-  "intake-replay": LegionIntakeReplayResponse,
-  "agent-action": LegionAgentActionResponse,
-};
-
-const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
-  ...Object.fromEntries(Object.entries(ANSWER_SCHEMAS).map(([id, schema]) => [id, [schema]])),
-  health: [LegionHealthResponse],
-  "register-controller": [LegionControllerRegisterResponse],
-  "controller-notice": [LegionControllerNoticeResponse],
-  grant: [LegionGrantResponse],
-  "handoff-complete": [LegionHandoffCompleteResponse],
-  "review-submit": [LegionReviewSubmitResponse],
-  "empty-object": [LegionEmptyResponse],
-  "fresh-session": [LegionFreshSessionResponse],
-  compact: [LegionCompactResponse],
-  "cancel-turn": [LegionCancelTurnResponse],
-  "issue-retry": [LegionIssueRetryResponse],
-  "pod-delete": [LegionPodDeleteResponse],
-  "turn-outcome": [LegionTurnOutcomeResponse],
-  refusal: [LegionErrorResponse, LegionPauseFailureResponse],
-  "project-pause": [LegionProjectPauseResponse],
-  "project-resume": [LegionProjectResumeResponse],
-  "plan-register": [LegionPlanRegisterResponse],
-  "intake-discard": [LegionIntakeDiscardResponse],
-  "p0-bound": [LegionP0BoundResponse],
-  "check-reschedule": [LegionCheckRescheduleResponse],
-  "pod-update": [LegionPodUpdateResponse],
-  "defect-report": [LegionDefectReportResponse],
-  "defect-withdraw": [LegionDefectWithdrawResponse],
-  owed: [LegionOwedResponse],
-  "claim-task": [LegionClaimTaskResponse],
-  "task-take": [LegionTaskTakeResponse],
-  wait: [LegionWaitResponse],
-  "wait-news": [LegionWaitNewsResponse],
-};
-
-const PLAN_REASONS_STRIPPED =
-  "a refused plan's `error` holds every reason in order, and the `legion` tool hands the refusal to its agent whole, so `LegionErrorResponse` strips the list by design (`LegionPlanRegisterResponse` says so)";
-
-const UNNAMED_KEY_PATHS: Record<string, string> = {
-  "refusal reasons": PLAN_REASONS_STRIPPED,
-  "refusal reasons.*": PLAN_REASONS_STRIPPED,
-  "refusal reasons.*.reason": PLAN_REASONS_STRIPPED,
-  "refusal reasons.*.task": PLAN_REASONS_STRIPPED,
-};
-
 type SchemaStep =
   | { readonly kind: "key"; readonly key: string }
   | { readonly kind: "element" }
@@ -656,15 +538,6 @@ function censusPath(steps: readonly SchemaStep[]): string {
       return step.kind === "element" ? "[]" : "{}";
     })
     .join("");
-}
-
-function recordKeyPath(steps: readonly SchemaStep[]): string {
-  return steps
-    .flatMap((step) => {
-      if (step.kind === "key") return [step.key];
-      return step.kind === "option" ? [] : ["*"];
-    })
-    .join(".");
 }
 
 const CENSUS_LEAF_KINDS: Record<string, true> = {
@@ -715,286 +588,6 @@ function walkSchema(
     );
   }
 }
-
-function enumeratedFields(roots: Record<string, z.ZodType>): {
-  readonly members: ReadonlyMap<string, readonly string[]>;
-  readonly problems: readonly string[];
-} {
-  const members = new Map<string, readonly string[]>();
-  const others = new Map<string, string>();
-  const problems: string[] = [];
-  for (const [answer, schema] of Object.entries(roots)) {
-    walkSchema(answer, schema, (node, steps) => {
-      const field = `${answer} ${recordKeyPath(steps)}`;
-      if (!(node instanceof z.ZodEnum)) {
-        if (!(node instanceof z.ZodUnion) && !(node instanceof z.ZodObject)) {
-          others.set(field, node._zod.def.type);
-        }
-        return;
-      }
-      const words = node.options.filter((member): member is string => typeof member === "string");
-      if (words.length !== node.options.length) {
-        problems.push(`${field} is a z.enum whose members are not all strings`);
-        return;
-      }
-      const before = members.get(field);
-      const sorted = [...words].sort().join(", ");
-      if (before !== undefined && [...before].sort().join(", ") !== sorted) {
-        problems.push(
-          `${field} is read with two enumerations: ${[...before].sort().join(", ")} and ${sorted}`
-        );
-        return;
-      }
-      members.set(field, words);
-    });
-  }
-  for (const [field, kind] of others) {
-    if (members.has(field))
-      problems.push(`${field} is a z.enum in one place and a ${kind} in another`);
-  }
-  return { members, problems };
-}
-
-// If this test fails because it is brittle, delete it.
-test("every enumerated field the daemon declares holds this build's own values", () => {
-  const build = readDaemonRecords();
-  const rows = build.enumeratedFields;
-  expect(rows.length).toBeGreaterThan(0);
-  const { members, problems } = enumeratedFields(ANSWER_SCHEMAS);
-  expect(problems).toEqual([]);
-  expect(members.size).toBeGreaterThan(0);
-  const ownPaths = new Set<string>();
-  const earlierPaths = new Set<string>();
-  for (const record of build.records) {
-    const paths = record.contract === build.contract ? ownPaths : earlierPaths;
-    for (const keyPath of record.keyPaths) {
-      paths.add(`${record.answer} ${keyPath}`);
-    }
-  }
-
-  for (const row of rows) {
-    const field = `${row.answer} ${row.keyPath}`;
-    if (!ownPaths.has(field) && earlierPaths.has(field)) {
-      continue;
-    }
-    expect(
-      ANSWER_SCHEMAS[row.answer],
-      `the daemon declares \`${row.keyPath}\` of the ${row.answer} answer enumerated and ANSWER_SCHEMAS names no schema for that answer`
-    ).toBeDefined();
-    const read = members.get(field);
-    if (row.openFrom !== undefined && row.openFrom <= build.contract) {
-      expect(
-        read,
-        `the daemon opens \`${row.keyPath}\` of the ${row.answer} answer at ${row.openFrom}, at or below this build's contract ${build.contract}, and this module still reads it with a z.enum`
-      ).toBeUndefined();
-      continue;
-    }
-    expect(
-      read,
-      `the daemon declares \`${row.keyPath}\` of the ${row.answer} answer enumerated and this module reads it with no z.enum`
-    ).toBeDefined();
-    if (read === undefined) {
-      continue;
-    }
-    expect(
-      row.values.map((value) => value.value).sort(),
-      `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
-    ).toEqual([...read].sort());
-  }
-
-  const declared = new Set(rows.map((row) => `${row.answer} ${row.keyPath}`));
-  const undeclared = [...members.keys()].filter((field) => !declared.has(field)).sort();
-  expect(
-    undeclared,
-    `this module reads these fields with a z.enum and the daemon's table declares none of them: ${undeclared.join(", ")}`
-  ).toEqual([]);
-});
-
-// If this test fails because it is brittle, delete it.
-test("every key path the daemon serves this build's contract is one its schema names", () => {
-  const build = readDaemonRecords();
-  const newest = build.records.filter((record) => record.contract === build.contract);
-  expect(newest.length).toBeGreaterThan(0);
-  const unnamed: string[] = [];
-  const held = new Set<string>();
-  const named = new Set<string>();
-  for (const record of newest) {
-    if (record.noBody) {
-      continue;
-    }
-    const schemas = RECORD_SCHEMAS[record.answer];
-    expect(schemas, `the ${record.answer} answer has no schema in RECORD_SCHEMAS`).toBeDefined();
-    for (const schema of schemas ?? []) {
-      walkSchema(record.answer, schema, (_node, steps) => {
-        named.add(`${record.answer} ${recordKeyPath(steps)}`);
-      });
-    }
-    for (const keyPath of record.keyPaths) {
-      const field = `${record.answer} ${keyPath}`;
-      held.add(field);
-      if (!named.has(field) && UNNAMED_KEY_PATHS[field] === undefined) {
-        unnamed.push(field);
-      }
-    }
-  }
-  expect(
-    unnamed,
-    `the daemon serves these key paths at contract ${build.contract} and this module's schema of their answer names none of them: ${unnamed.join(", ")}`
-  ).toEqual([]);
-  for (const field of Object.keys(UNNAMED_KEY_PATHS).sort()) {
-    expect(held.has(field), `UNNAMED_KEY_PATHS names ${field}, which no record holds`).toBeTrue();
-    expect(named.has(field), `UNNAMED_KEY_PATHS names ${field}, which a schema names`).toBeFalse();
-  }
-});
-
-test("the example entry fixtures compose the one record expected of them", () => {
-  const examples = path.join(import.meta.dir, "..", "testdata", "entry-fixture-examples");
-  const read = (name: string): ContractRecords =>
-    JSON.parse(readFileSync(path.join(examples, name), "utf8"));
-  const base = read("base.json");
-  const files = entryFixtures(examples, false);
-  expect(files.length).toBeGreaterThan(1);
-  const numbered = (order: typeof files) =>
-    order.map((file, rank) => ({
-      name: file.name,
-      number: base.contract + rank + 1,
-      fixture: file.fixture,
-    }));
-  expect(composeEntries(base, numbered(files)).at(-1)).toEqual(read("expected.json"));
-
-  const reversed = numbered([...files].reverse());
-  expect(() => composeEntries(base, reversed)).toThrow(
-    `entry ${reversed[0]?.name} (contract ${base.contract + 1}) removes the note answer, and the record before it holds no such answer`
-  );
-});
-
-test("an entry row that adds one enumerated value twice is refused, naming the entry", () => {
-  const examples = path.join(import.meta.dir, "..", "testdata", "entry-fixture-examples");
-  const base: ContractRecords = JSON.parse(readFileSync(path.join(examples, "base.json"), "utf8"));
-  expect(base.enumeratedFields.map((row) => row.keyPath)).toEqual([
-    "issues.*.phase",
-    "issues.*.role",
-  ]);
-  for (const keyPath of ["issues.*.phase", "issues.*.kind"]) {
-    const entry = {
-      name: "20261126000000_twice",
-      number: base.contract + 1,
-      fixture: {
-        answers: [],
-        routes: [],
-        answerRows: [],
-        enumeratedRows: [{ answer: "state", keyPath, values: ["merging", "merging"] }],
-      },
-    };
-    expect(() => composeEntries(base, [entry])).toThrow(
-      `entry 20261126000000_twice (contract ${base.contract + 1}) adds \`merging\` to \`${keyPath}\` of the state answer in enumerated-fields.json, and that row holds it already`
-    );
-  }
-});
-
-test("the build's table serves no answer on a route an entry removed", () => {
-  const removed = ["POST /legion/v1/agents/resume", "POST /legion/v1/agents/suspend"];
-  const build = daemonApiRecords(fixtureDir);
-  const served = build.answers.find((row) => row.id === "agent-action")?.routes;
-  expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
-  for (const route of removed) {
-    expect(
-      build.requests
-        .filter((request) => request.contract === build.contract)
-        .map((request) => request.route)
-    ).not.toContain(route);
-  }
-  const base: ContractRecords = {
-    contract: build.last,
-    records: build.records.filter((record) => record.contract === build.last),
-    requests: build.requests.filter((request) => request.contract === build.last),
-    answers: JSON.parse(readFileSync(path.join(fixtureDir, "answers.json"), "utf8")),
-    enumeratedFields: JSON.parse(
-      readFileSync(path.join(fixtureDir, "enumerated-fields.json"), "utf8")
-    ),
-  };
-  const entries = entryFixtures(path.join(fixtureDir, "contracts"), true).map((file, rank) => ({
-    name: file.name,
-    number: build.last + rank + 1,
-    fixture: file.fixture,
-  }));
-  const composedRow = composeEntries(base, entries)
-    .at(-1)
-    ?.answers.find((row) => row.id === "agent-action");
-  for (const route of removed) {
-    expect(composedRow?.routes).toContain(route);
-  }
-});
-
-test("the pod release routes and records are retired without losing their contract history", () => {
-  const build = daemonApiRecords(fixtureDir);
-  const added = build.entries.find((entry) =>
-    entry.name.endsWith("_workspace-release-confirmation")
-  );
-  const retired = build.entries.find((entry) =>
-    entry.name.endsWith("_round-and-close-read-nothing")
-  );
-  if (added === undefined || retired === undefined) {
-    throw new Error("the daemon contract history must contain the consent and removal entries");
-  }
-
-  const answer = "pod-release-records";
-  const route = "POST /legion/v1/issues/pod-release-confirmation";
-  const historical = build.records.filter((record) => record.contract === added.number);
-  const current = build.records.filter((record) => record.contract === retired.number);
-  const requests = build.requests.filter((request) => request.contract === retired.number);
-  expect(
-    build.requests.find((request) => request.contract === added.number && request.route === route)
-      ?.fieldPaths
-  ).toContain("podUid");
-  expect(historical.find((record) => record.answer === answer)?.keyPaths).toContain("observations");
-  expect(requests.some((request) => request.route === route)).toBeFalse();
-  expect(current.some((record) => record.answer === answer)).toBeFalse();
-  expect(build.answers.find((row) => row.id === answer)?.routes).toEqual([]);
-  expect(
-    requests.find((request) => request.route === "POST /legion/v1/claims/ready-for-update")
-      ?.fieldPaths
-  ).toContain("head");
-
-  for (const [id, root] of [
-    ["issue-record", "podReleaseRecords"],
-    ["state", "issues.*.podReleaseRecords"],
-  ] as const) {
-    expect(historical.find((record) => record.answer === id)?.keyPaths).toContain(root);
-    const keys = current.find((record) => record.answer === id)?.keyPaths;
-    expect(keys).toContain(id === "state" ? "issues.*.key" : "key");
-    expect(keys?.some((key) => key === root || key.startsWith(`${root}.`))).toBeFalse();
-  }
-});
-
-test("an entry row that opens no row, or an open one, is refused, naming the entry", () => {
-  const examples = path.join(import.meta.dir, "..", "testdata", "entry-fixture-examples");
-  const base: ContractRecords = JSON.parse(readFileSync(path.join(examples, "base.json"), "utf8"));
-  const opening = (name: string, number: number, keyPath: string) => ({
-    name,
-    number,
-    fixture: {
-      answers: [],
-      routes: [],
-      answerRows: [],
-      enumeratedRows: [{ answer: "state", keyPath, values: [], open: true as const }],
-    },
-  });
-  const first = opening("20261126000000_open", base.contract + 1, "issues.*.role");
-  const opened = composeEntries(base, [first]).at(-1)?.enumeratedFields;
-  expect(opened?.find((row) => row.keyPath === "issues.*.role")?.openFrom).toBe(base.contract + 1);
-  expect(opened?.find((row) => row.keyPath === "issues.*.phase")?.openFrom).toBeUndefined();
-
-  expect(() =>
-    composeEntries(base, [opening("20261126000000_open", base.contract + 1, "issues.*.kind")])
-  ).toThrow(
-    `entry 20261126000000_open (contract ${base.contract + 1}) opens \`issues.*.kind\` of the state answer in enumerated-fields.json, and the rows before it hold no such row`
-  );
-  const again = opening("20261126000001_again", base.contract + 2, "issues.*.role");
-  expect(() => composeEntries(base, [first, again])).toThrow(
-    `entry 20261126000001_again (contract ${base.contract + 2}) opens \`issues.*.role\` of the state answer in enumerated-fields.json, and that row is open from ${base.contract + 1} already`
-  );
-});
 
 test("state preserves new settings and workflow-owned status write fields", () => {
   for (const [name, schema] of [

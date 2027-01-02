@@ -83,7 +83,6 @@ func formerAgentIssue(t *testing.T, agent string, runs *taskway.Registry) *forme
 	}
 	r.w.taskIssues.life = t.Context()
 	if runs != nil {
-		r.w.agentProgramOf = everyRoleOnClaudeCode
 		r.w.agentRuns = newTaskwayRuns()
 		r.w.agentRuns.serve(taskway.NewAgents(), runs, r.sup.post, st, time.Now, quietLogger())
 	}

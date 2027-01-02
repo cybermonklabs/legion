@@ -115,8 +115,7 @@ func readGateCitation(path, text string) bool {
 
 func shellHelpHeader(path string) bool {
 	switch path {
-	case "scripts/daemon-contract.sh", "scripts/daemon-contract-entry.sh", "scripts/daemon-contract-order.sh",
-		"scripts/daemon-contract-convert.sh", "scripts/e2e/admission-pass-load.sh", "scripts/e2e/envoy-session-delivery.sh",
+	case "scripts/daemon-contract.sh", "scripts/e2e/admission-pass-load.sh", "scripts/e2e/envoy-session-delivery.sh",
 		"scripts/e2e/relay-too-large-sessions.sh", "scripts/e2e/with-managed-settings.sh", "packages/pi-legion/scripts/skill-scenarios/rig.sh",
 		"packages/envoy/loadtest/polls-limits.sh", "packages/envoy/loadtest/restart-step.sh", "packages/envoy/loadtest/run-series.sh",
 		"packages/envoy/loadtest/run-step.sh", "packages/envoy/loadtest/stack.sh", "packages/envoy/loadtest/cluster/cluster.sh",

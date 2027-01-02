@@ -3,7 +3,6 @@ package capabilities
 import (
 	"context"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -71,9 +70,9 @@ var Table = []Capability{
 	{Name: DispatchEnvoyTools, Site: SiteLive, Summary: "reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools", Citation: "dispatch://LEGION-663"},
 	{Name: GitHub, Site: SiteLive, Summary: "reads and writes GitHub through its plain `gh` and `git` on its role's App token file", Citation: "dispatch://LEGION-631"},
 	{Name: Secrets, Site: SiteDeployment, Summary: "reads the secrets the deployment grants its pod generation through the agent-secrets broker", MeasuredFrom: "the deployment's configuration and its broker login at boot"},
-	{Name: ModelFallback, Site: SiteDeployment, Summary: "falls back to another model when its own is unavailable (retry.modelFallback)", MeasuredFrom: "the image probe's read at boot, or the plugin gate's under tmux"},
+	{Name: ModelFallback, Site: SiteDeployment, Summary: "falls back to another model when its own is unavailable (retry.modelFallback)", MeasuredFrom: "the image probe's read at boot, or the boot gate's under tmux"},
 	{Name: Toolchain, Site: SiteImage, Summary: "builds and runs with the generic toolchain: go, gcc, curl, wget, python3, node, bun, uv, kubectl, jq, ssh-keygen, flock, psql, redis-cli, sqlite3, nc and dig"},
-	{Name: ClaudeCode, Site: SiteImage, Summary: "runs a phase worker on Claude Code: the claude-envoy plugin that worker loads, which the image carries, and the pin a pod installs Claude Code from at launch and verifies it against"},
+	{Name: ClaudeCode, Site: SiteImage, Summary: "runs a role on Claude Code, which a pod installs at launch from the pin in the image and verifies against it"},
 	{Name: ResourceLimits, Site: SiteDeployment, Summary: "runs within the CPU and memory the deployment's pod resources give it", MeasuredFrom: "the deployment's configuration"},
 	{Name: PoolCapacity, Site: SiteDeployment, Summary: "starts on a cluster whose nodes have room for the image probe's reservation at boot", MeasuredFrom: "the image probe pod's scheduling at boot"},
 	{Name: RepositoryCacheRoom, Site: SiteDeployment, Summary: "fills its workspace from a repository cache with room on its volume to fetch and repack the clone", MeasuredFrom: "each repository cache's last health read"},
@@ -117,8 +116,6 @@ func unanswered(name Name, err error) State {
 
 func Decidable() []Name { return namesAtSite(SiteDeployment) }
 
-func Live() []Name { return namesAtSite(SiteLive) }
-
 func namesAtSite(site Site) []Name {
 	var names []Name
 	for _, row := range Table {
@@ -160,31 +157,6 @@ type Session struct {
 }
 
 const MaxReportDetail = 1024
-
-func Normalize(rows []claim.CapabilityRow) (kept []Row, dropped []string) {
-	live := Live()
-	byName := make(map[Name]Row, len(live))
-	for _, row := range rows {
-		name := Name(row.Name)
-		if !slices.Contains(live, name) {
-			dropped = append(dropped, cleanDetail(row.Name))
-			continue
-		}
-		if _, seen := byName[name]; seen {
-			continue
-		}
-		byName[name] = NewRow(name, row.OK, row.Detail)
-	}
-	kept = make([]Row, 0, len(live))
-	for _, name := range live {
-		row, ok := byName[name]
-		if !ok {
-			row = Row{Name: name, Detail: "not reported by this session"}
-		}
-		kept = append(kept, row)
-	}
-	return kept, dropped
-}
 
 func cleanDetail(text string) string {
 	marked := strings.Map(func(r rune) rune {

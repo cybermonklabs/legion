@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The Legion worker is gone from the plugin: it no longer starts a session as an architect or a
+  phase worker, reports its turns, reminds it of its phase or watches it for a stall. The
+  controller that the daemon launched is gone too. What stays is the controller that a person
+  starts, with `legion controller start` or `/legion-claim-controller`. An entry of this release
+  about a worker's `legion` operations, its reports or its reminders describes code that this
+  release no longer holds.
+time: 2027-01-02T05:25:18Z
+custom:
+    Issue: INFRA-8609

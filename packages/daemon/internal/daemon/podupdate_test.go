@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -57,7 +56,6 @@ type podUpdateRole struct {
 	state      supervise.ClaimState
 	session    bool
 	inPod      bool
-	contract   int
 	round      string
 	reasons    string
 	repository string
@@ -73,7 +71,7 @@ type podUpdateRole struct {
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
-	return podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion()}
+	return podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true}
 }
 
 type podUpdateRig struct {
@@ -131,7 +129,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		tokens[role.role] = token
 		c := supervise.Claim{
 			Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: role.role,
-			Generation: 1, State: role.state, PluginContract: role.contract,
+			Generation: 1, State: role.state,
 			ServingGeneration: role.serving, GivenEntry: role.given,
 		}
 		if role.session {
@@ -190,11 +188,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		cfg: config.Config{Project: "LEGION", Runtime: config.Runtime{Name: "kubernetes"},
 			PodUpdateGrace: podUpdateGrace},
 		log: log,
-		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
+		plan: plan{clock: clock, project: podUpdateProject, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
-		planRole:    planRoleOf(st),
+		planRole: planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
@@ -203,18 +200,14 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	}
 	sup.deps = supervise.Deps{
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
-		StepStands:         w.stepStands,
-		ClaimActivity:      st.ClaimActivity,
-		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: true,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg)(c) },
-		RefreshGate:        supervise.NewRefreshGate(0),
-		WakePace:           pace,
-		Paused:             opts.paused,
-		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		PodRoundWanted:     sup.wantPodRound,
+		StepStands:     w.stepStands,
+		ClaimActivity:  st.ClaimActivity,
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		WakePace:       pace,
+		Paused:         opts.paused,
+		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		PodRoundWanted: sup.wantPodRound,
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
@@ -543,7 +536,7 @@ func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role), PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role)},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_" + string(role)},
 	} {
 		r.handle(role, ev)
@@ -717,9 +710,9 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 	previous := supervise.PodRound(podUpdatePreviousPod)
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
+			round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-			contract: api.DaemonAPIVersion(), round: previous, reasons: podUpdateDrift, left: previous},
+			round: previous, reasons: podUpdateDrift, left: previous},
 	)
 	rig.drifts(podUpdateDrift)
 	rig.reportsBackgroundWork(claim.RoleTester, "subagent")
@@ -792,7 +785,7 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true},
 		readyWorker(claim.RoleTester),
 	)
 	rig.drifts(podUpdateDrift)
@@ -819,11 +812,10 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 
 func TestPodUpdateReplacesThePodWithoutWaitingForAFailedClaim(t *testing.T) {
 	t.Parallel()
-	behind := podUpdateContract - 1
 	answering := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
-	roles := []podUpdateRole{{role: claim.RolePlanner, state: supervise.StateFailed, session: true, contract: 41}}
+	roles := []podUpdateRole{{role: claim.RolePlanner, state: supervise.StateFailed, session: true}}
 	for _, role := range answering {
-		roles = append(roles, podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: behind})
+		roles = append(roles, podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true})
 	}
 	rig := newPodUpdateRig(t, roles...)
 	rig.drifts(podUpdateDrift)
@@ -1213,7 +1205,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role), PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role)},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_" + string(role)},
 	} {
 		r.handle(role, ev)
@@ -1373,8 +1365,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
-		planRole:    planRoleOf(st),
+		planRole: planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)
@@ -1425,7 +1416,7 @@ func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
 func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T) {
 	t.Parallel()
 	queued := podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
-		contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift}
+		round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift}
 
 	t.Run("the round over the gone pod is the queued claim's alone", func(t *testing.T) {
 		t.Parallel()
@@ -1479,8 +1470,7 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateLaunching, session: true,
-			contract: podUpdateContract - 1},
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateLaunching, session: true},
 	)
 	rig.drifts(podUpdateDrift)
 
@@ -1502,8 +1492,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
-			contract: podUpdateContract - 1},
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true},
 	)
 	clocks := rig.replacementClocks()
 	rig.drifts(podUpdateDrift)
@@ -1547,34 +1536,6 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	}
 }
 
-func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			contract: podUpdateContract - 1, round: podUpdateRound, reasons: podUpdateDrift},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-			contract: api.DaemonAPIVersion() + 1, round: podUpdateRound, reasons: podUpdateDrift},
-	)
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the sweep: %v", err)
-	}
-
-	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.settle(role)
-	}
-
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if c := rig.claimOf(role); c.State != supervise.StateReady {
-			t.Errorf("%s is %s, want every claim of the round left to it", role, c.State)
-		}
-	}
-	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
-		t.Fatalf("the sweep started %d processes for claims a round already carries, want none", len(resumes))
-	}
-}
-
 func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -1612,50 +1573,6 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer's round = %q, want it still open: the round waits for its turn to end", c.UpdateRound)
-	}
-}
-
-func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderTmux(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		runtimeName string
-		relaunched  []claim.Role
-		left        []claim.Role
-	}{
-		{runtimeName: "kubernetes", relaunched: []claim.Role{claim.RoleTester}, left: []claim.Role{claim.RoleImplementer}},
-		{runtimeName: "tmux", relaunched: []claim.Role{claim.RoleImplementer, claim.RoleTester}},
-	} {
-		t.Run(tc.runtimeName, func(t *testing.T) {
-			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1, owes: true},
-				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1, owes: true},
-			)
-			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
-			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
-			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-			if err != nil {
-				t.Fatalf("read the claims for the sweep: %v", err)
-			}
-
-			rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
-
-			for _, role := range tc.relaunched {
-				rig.awaitClaim(role, "the worker a relaunch can carry past the contract to be relaunched", func(c supervise.Claim) bool {
-					return c.State == supervise.StateLaunching
-				})
-			}
-			for _, role := range tc.left {
-				if c := rig.claimOf(role); c.State != supervise.StateReady {
-					t.Errorf("the Claude Code worker is %s, want it left running for the round over its pod", c.State)
-				}
-			}
-			if resumes := rig.rt.CallsOf("Resume"); len(resumes) != len(tc.relaunched) {
-				t.Errorf("the sweep started %d processes under %s, want %d: %v",
-					len(resumes), tc.runtimeName, len(tc.relaunched), tc.relaunched)
-			}
-		})
 	}
 }
 
@@ -1769,72 +1686,6 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 	rig.awaitReplacement(1, "once the turn that started in the wait ended")
 	if now := rig.clock.Now(); !now.Before(podUpdateBound) {
 		t.Fatalf("the pod was replaced at %s, want it before %s, one grace period after the round opened: every answer stood", now, podUpdateBound)
-	}
-}
-
-func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			contract: podUpdateContract - 1},
-		readyWorker(claim.RoleTester),
-	)
-	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the sweep: %v", err)
-	}
-
-	rig.s.refreshStalePlugins(context.Background(), claims, "boot")
-	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
-	m, ok := rig.sup.Machine(rig.tokens[claim.RoleImplementer])
-	if !ok {
-		t.Fatal("the Claude Code worker is not supervised")
-	}
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", m.Wait)
-
-	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady {
-		t.Fatalf("the Claude Code worker is %s outside every round, want it left running for the round over its pod", c.State)
-	}
-	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
-		t.Fatalf("the boot pass and the sweep started %d processes, want none: no launch of this deployment installs its plugin", len(resumes))
-	}
-
-	before := rig.claimOf(claim.RoleImplementer)
-	if err := m.Handle(rig.ctx, supervise.RequestRegister{
-		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
-		CapabilityHash: []byte(claim.RoleImplementer), PluginContract: podUpdateContract - 1,
-	}); err != nil {
-		t.Fatalf("the registration of a worker no launch can take past the contract = %v, want it accepted", err)
-	}
-	after := rig.claimOf(claim.RoleImplementer)
-	if after.State != supervise.StateReady {
-		t.Fatalf("the claim after its stale registration is %s, want it left running", after.State)
-	}
-	if after.Budgets != (supervise.Budgets{}) || after.PluginRelaunchFor != 0 {
-		t.Fatalf("the stale registration left budgets %+v and a relaunch mark for %d, want neither charged",
-			after.Budgets, after.PluginRelaunchFor)
-	}
-	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
-		t.Fatalf("the stale registration started %d processes, want none", len(resumes))
-	}
-
-	rig.drifts(podUpdateDrift)
-	rig.tick()
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	asked := rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-	if asked.Pending != nil {
-		t.Fatalf("the Claude Code worker holds %+v, want no task: the round's ask is a message on its topic", asked.Pending)
-	}
-	if notices := rig.stallNotices(); len(notices) != 0 {
-		t.Fatalf("the issue's architect was told %+v about a worker the round carries by itself", notices)
-	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q, want no drain asked of anybody", messages)
-	}
-	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
-		t.Fatalf("%d processes were started for a claim no launch of this deployment can take past the contract, want none",
-			len(resumes))
 	}
 }
 
@@ -2145,9 +1996,9 @@ func TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup(t *testing.T) {
 	const ended = "supervise: the pod this issue's update round was opened over is gone; the round is over"
 	live := supervise.PodRound(podUpdateReplacementPod)
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod, round: live, reasons: podUpdateDrift},
 	)
 	if dead, other := rig.tokens[claim.RoleImplementer], rig.tokens[claim.RoleTester]; dead >= other {
@@ -2186,9 +2037,9 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 		fresh = "ses_implementer_fresh"
 	)
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 	)
 	rig.drifts(podUpdateDrift)
@@ -2203,7 +2054,7 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: fresh,
-			SessionFile: "/sessions/implementer-fresh.jsonl", CapabilityHash: []byte(claim.RoleImplementer), PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/implementer-fresh.jsonl", CapabilityHash: []byte(claim.RoleImplementer)},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: fresh},
 	} {
 		rig.handle(claim.RoleImplementer, ev)
@@ -2247,9 +2098,9 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reasons := recordedReasons(podUpdateDrift)
 			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
 					round: podUpdateRound, reasons: reasons},
-				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
 					round: podUpdateRound, reasons: reasons, signalled: true},
 			)
 			rig.drifts(podUpdateDrift)
@@ -2313,9 +2164,9 @@ func TestPodUpdateKeepsARoundOverTheRecordedPod(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
+					round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift},
+					round: podUpdateRound, reasons: podUpdateDrift},
 			)
 			rig.reportsBackgroundWork(claim.RoleTester, "subagent")
 			rig.tick()

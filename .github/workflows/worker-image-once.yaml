@@ -1,0 +1,141 @@
+name: Worker image of this pull request, built once and not published
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+concurrency:
+  group: worker-image-once-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'infra-8609/worker-image-once'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Show the runner's disk
+        run: df -h / "$RUNNER_TEMP"
+
+      - uses: ./.github/actions/worker-notice-sources
+        id: worker_notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          build-contexts: ${{ steps.worker_notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: false
+          outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILT_SHA }}
+          build-args: |
+            LEGION_REVISION=${{ env.BUILT_SHA }}
+            PI_DISPATCH_VERSION=
+
+      - name: Load the image
+        id: load
+        run: |
+          ls -l "$RUNNER_TEMP/worker.oci.tar"
+          digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
+            jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          echo "DIGEST $digest"
+          skopeo copy "oci-archive:$RUNNER_TEMP/worker.oci.tar" docker-daemon:worker:once
+          docker image inspect worker:once --format 'SIZE {{.Size}}'
+          df -h / "$RUNNER_TEMP"
+
+      # The system test of this head takes the image from here. It goes to no registry from this run, and it is gone after a day.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-oci
+          path: ${{ runner.temp }}/worker.oci.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: List what the image holds
+        run: |
+          docker run --rm --network none --entrypoint /bin/bash worker:once -c '
+            fail=0
+            echo "USER $(id -u):$(id -g)"
+            echo "OPT-LEGION $(ls -m /opt/legion | tr "\n" " ")"
+            echo "BIN $(ls -m /opt/legion/bin | tr "\n" " ")"
+            for plugin in pi-envoy pi-legion claude-envoy codex-envoy; do
+              if [ -e "/opt/legion/$plugin" ]; then echo "FAIL /opt/legion/$plugin is here"; fail=1; else echo "ABSENT /opt/legion/$plugin"; fi
+            done
+            found=$(find / -xdev \( -path /proc -o -path /sys \) -prune -o \( -name "pi-envoy*" -o -name "pi-legion*" -o -name "claude-envoy*" -o -name "codex-envoy*" -o -name "legion.js" -o -name "envoy.js" \) -print 2>/dev/null)
+            echo "NAMES ${found:-none}"
+            for kept in /opt/legion/bin/activate-role /usr/local/bin/node /opt/legion/claude-code-acp /usr/local/bin/bun /opt/omp/bin/omp /opt/legion/claude-code /opt/legion/pi-dispatch; do
+              if [ -e "$kept" ]; then echo "KEPT $kept"; else echo "FAIL $kept is not here"; fail=1; fi
+            done
+            for role in architect planner implementer tester reviewer merger controller; do
+              for host in omp claude codex; do
+                skills=$(ls "/opt/legion/role-files/$role/$host/skills" 2>/dev/null | wc -l)
+                agents=$(ls "/opt/legion/role-files/$role/$host/agents" 2>/dev/null | wc -l)
+                echo "ROLE $role $host skills $skills agents $agents"
+                here=0
+                for skill in using-dispatch asking-well dispatch-writing-specs plain-words envoy agent-secrets; do
+                  if [ -s "/opt/legion/role-files/$role/$host/skills/$skill/SKILL.md" ]; then here=$((here + 1)); else echo "FAIL $role/$host has no $skill"; fail=1; fi
+                done
+                echo "SIX $role $host $here of 6"
+                for skill in thermonuclear-code-quality thermonuclear-deep-review; do
+                  if [ -s "/opt/legion/role-files/$role/$host/skills/$skill/SKILL.md" ]; then has=yes; else has=no; fi
+                  if [ "$role" = reviewer ]; then want=yes; else want=no; fi
+                  if [ "$has" != "$want" ]; then echo "FAIL $role/$host: $skill is here: $has, wanted: $want"; fail=1; fi
+                done
+              done
+            done
+            echo "SKILLS implementer omp: $(ls -m /opt/legion/role-files/implementer/omp/skills | tr "\n" " ")"
+            echo "SKILLS reviewer codex: $(ls -m /opt/legion/role-files/reviewer/codex/skills | tr "\n" " ")"
+            echo "ROLE-TEXT $(ls -m /opt/legion/roles | tr "\n" " ")"
+            echo "AGENTS implementer omp: $(ls -m /opt/legion/role-files/implementer/omp/agents | tr "\n" " ")"
+            for program in dispatch envoy envoy-agent agent-secrets activate-role legion legiond omp; do
+              if path=$(command -v "$program"); then echo "PROGRAM $program $path"; else echo "FAIL no $program"; fail=1; fi
+            done
+            HOME=/tmp dispatch --help >/tmp/d 2>&1; echo "dispatch --help $?"
+            envoy --help >/tmp/e 2>&1; echo "envoy --help $?"
+            legion version 2>&1 | head -n 3
+            echo "CHECKS $fail"
+            exit $fail'
+
+      - name: Run legion probe-image, for its report alone
+        if: always() && steps.load.outcome == 'success'
+        run: |
+          code=0
+          docker run --rm --entrypoint legion worker:once probe-image --skip-agent-models > "$RUNNER_TEMP/probe-image.log" 2>&1 || code=$?
+          echo "PROBE-IMAGE $code"
+          tail -n 80 "$RUNNER_TEMP/probe-image.log" | cut -c1-600
+
+      - name: Check tool shutdown in the worker image
+        if: always() && steps.load.outcome == 'success'
+        run: .github/scripts/worker-image-check.sh "$RUNNER_TEMP/worker.oci.tar"

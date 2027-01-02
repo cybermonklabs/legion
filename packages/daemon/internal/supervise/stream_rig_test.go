@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -17,9 +16,7 @@ import (
 func registerShim(t *testing.T, ctx context.Context, h *harness, rpcTimeout time.Duration, bootToken string) (*stream.Listener, runtime.Conn, net.Conn) {
 	t.Helper()
 	generation := h.generation()
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return h.token, generation, false, token == bootToken, nil
-	}, stream.Options{RPCTimeout: rpcTimeout, Log: h.deps.Log})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: rpcTimeout, Log: h.deps.Log})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func checkWorkerPaneOverlays(t *testing.T, pairs []string, stateDir string, configured ...string) {
@@ -125,27 +124,6 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 			}
 		})
 	}
-	_, ompPairs, err := NewOmpLauncher(nil, "omp").Launch(runtime.SpawnSpec{ResumeSessionFile: "/state/s.jsonl"}, Host{}, "/state/p.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for kind, pairs := range map[string][]string{
-		"a Claude Code pane":      claudeEnvironment("/state/claude/c"),
-		"a resumed Oh My Pi pane": ompPairs,
-	} {
-		if len(pairs) == 0 {
-			t.Errorf("%s carries no pair of its own", kind)
-		}
-		for i := 1; i < len(pairs); i += 2 {
-			name, _, _ := strings.Cut(pairs[i], "=")
-			if refusedPaneVariables(map[string]string{name: "x"}, nil) == nil {
-				t.Errorf("%s is told %s after the operator's variables, and the operator may set it", kind, name)
-			}
-			if refusedProviderKeys(name) == nil {
-				t.Errorf("%s is told %s after the operator's variables, and a provider key may take its name", kind, name)
-			}
-		}
-	}
 	if err := refusedPaneVariables(map[string]string{"WIDGETS_URL": "https://widgets.example/acme", "LEDGER_DSN_FILE": "/etc/legion-ledger/dsn",
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}, nil); err != nil {
 		t.Errorf("CheckOperatorNames with a URL holding no password, a _FILE pointer of the operator's and Claude Code's background tasks: %v", err)
@@ -245,7 +223,7 @@ func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Opti
 	return Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
+		Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
 		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 		PaneEnv: env, PiConfigFiles: overlays,

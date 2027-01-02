@@ -303,9 +303,9 @@ func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	const waiting, waitingPod = "LEGION-483", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 	)
 	rig.drifts(podUpdateDrift)

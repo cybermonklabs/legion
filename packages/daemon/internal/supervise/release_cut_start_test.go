@@ -410,8 +410,6 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 	const why = "the project release stops it to delete its pod"
 	h := newHarness(t)
 	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
 	h.rt.OnSpawn = func(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return cutBeforeAnyProcess(ctx)
@@ -428,7 +426,7 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 	})
 	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
+		CapabilityHash: []byte("capability"),
 	})
 	testwait.Receive(t, "the early answer", answered)
 	written()

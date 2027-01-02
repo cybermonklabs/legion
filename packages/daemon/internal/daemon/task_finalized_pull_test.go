@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -28,7 +27,7 @@ func TestTaskIssueQueueRereadsTheIssueForItsFinalizedPullRequest(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
 	applied := make(chan dispatch.WorkflowSnapshot, 1)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {

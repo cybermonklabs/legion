@@ -66,5 +66,5 @@ func (s *server) releaseNames(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: operator released a claim's names", "claim", token, "freed", len(answer.Freed), "checked", answer.Checked, "abandoned", answer.Abandoned)
 	s.operatorDone(r, token)
-	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }

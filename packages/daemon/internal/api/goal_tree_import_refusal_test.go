@@ -105,7 +105,7 @@ func TestTheGoalStateOfATreeRefusesWholeWhereOneImportedMemberReadsNoTaskStateFr
 				}
 
 				// The hook's fallback reads the root's plain record for the goal.
-				plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+				plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 				var root Issue
 				if err := json.Unmarshal(plain, &root); err != nil {
 					t.Fatalf("decode the root's plain record %s: %v", plain, err)

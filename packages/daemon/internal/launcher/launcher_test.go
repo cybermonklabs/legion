@@ -599,7 +599,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 	command := shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
 		Argv: []string{"/bin/sh", "-c", `printf '%s' "` + expansion + `" > "$TOLD.tmp" && mv "$TOLD.tmp" "$TOLD"; exec sleep 600`},
-		Env:  append([]string{"TOLD=" + told}, env...), ResumeFile: resume,
+		Env:  append([]string{"TOLD=" + told}, env...),
 	}
 	if got := g.start(command); !got.OK {
 		g.t.Fatalf("start of generation %d = %#v", generation, got)

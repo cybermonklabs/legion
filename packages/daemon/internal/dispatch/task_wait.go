@@ -11,7 +11,6 @@ import (
 
 type TaskWaitClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
-	DeclareTaskWait(context.Context, string, string, report.TaskWaitDeclaration) (report.TaskWait, error)
 	EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error)
 }
 

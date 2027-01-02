@@ -118,7 +118,7 @@ func TestEveryContainerOfEveryPodIsGuaranteed(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := reservations()
-	probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
+	probe := r.probeManifest(probeSandboxName, ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
 	for name, tc := range map[string]struct {
 		pod        corev1.PodSpec
 		want       corev1.ResourceRequirements
@@ -190,7 +190,7 @@ func TestARequestBelowItsLimitRendersABurstablePod(t *testing.T) {
 	if qos := podQOS(podOf(t, r, controllerSpec(t))); qos != corev1.PodQOSGuaranteed {
 		t.Errorf("the controller's pod is %s, want %s", qos, corev1.PodQOSGuaranteed)
 	}
-	probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
+	probe := r.probeManifest(probeSandboxName, ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
 	if qos := podQOS(probe.Spec.PodTemplate.Spec); qos != corev1.PodQOSGuaranteed {
 		t.Errorf("the probe pod is %s, want %s", qos, corev1.PodQOSGuaranteed)
 	}
@@ -516,7 +516,7 @@ func TestTheOperatorsPodIsSentInFieldsTheSandboxCRDDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe, err := encodeProbe(r.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)))
+	probe, err := encodeProbe(r.probeManifest("legion-probe", ImageProbe{RoleReferences: testRoleReferences}, time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1754,7 +1754,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if !strings.Contains(joined, strings.Join(want, "\x00")) || strings.Index(joined, "--agent-secrets-key-dir") > strings.Index(joined, "\x00--\x00") {
 				t.Fatalf("shim command %v, want the three flags before --", worker.Command)
 			}
-			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
+			probe := r.probeManifest("legion-probe-test", ImageProbe{}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
 				if v.Name == agentSecretsTokenVolume || v.Name == roleBrokerKeysVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
 					t.Fatalf("the probe pod carries %s", v.Name)
@@ -1926,7 +1926,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probeSpec := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
+	probeSpec := r.probeManifest("legion-probe", ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec
 	for _, tc := range []struct {
 		name  string
 		pod   corev1.PodSpec
@@ -2008,7 +2008,7 @@ func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) 
 				"root":             podOf(t, r, rootSpec(t)),
 				"worker":           podOf(t, r, workerSpec(t)),
 				"implementer":      podOf(t, r, childSpec(t)),
-				"image probe":      r.probeManifest(probeSandboxName, ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec,
+				"image probe":      r.probeManifest(probeSandboxName, ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec,
 				"repository cache": r.cachePodTemplate(CacheSandboxName(testProject, cacheRepo), cacheRepo).Spec,
 			}
 			for pod, spec := range others {
@@ -2063,7 +2063,7 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 				t.Errorf("the claim's Secret carries NATS_NKEY_SEED: %v", slices.Sorted(maps.Keys(l.secrets)))
 			}
 			worker := r.podTemplate(l).Spec
-			probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
+			probe := r.probeManifest("legion-probe", ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec
 			workerProcess := workerOf(t, r, spec)
 			for _, pod := range []struct {
 				spec      corev1.PodSpec
@@ -2195,7 +2195,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					spec.Env, spec.Secrets = nil, nil
 					carry(podOf(t, r, spec), workerOf(t, r, spec))
 				}
-				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
+				probe := r.probeManifest("legion-probe", ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
@@ -2243,7 +2243,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	t.Parallel()
 	paths := []string{
-		defaultAgent, envoyPlugin, legionPlugin, testOptions().Tools.Legion,
+		defaultAgent, testOptions().Tools.Legion,
 		ompProfileDir + "/plugins/node_modules", ompAgentDir + "/agent.db", ompAgentDir + "/models.db",
 		claudeBun, claudePluginDir,
 	}
@@ -2280,7 +2280,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 			gVisor := sandboxRuntime(t, SandboxConfig{}, func(o *Options) { o.Scheduling = gVisorScheduling })
 			microVM := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, func(o *Options) { o.Scheduling = microVMScheduling })
 			probe := func(r *Runtime) corev1.PodSpec {
-				return r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
+				return r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
 			}
 			for what, tc := range map[string]struct {
 				pod   corev1.PodSpec
@@ -2870,7 +2870,7 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: tc.block})
-			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			probe := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
 			for what, pod := range map[string]struct {
 				template podTemplate
 				class    string
@@ -2923,7 +2923,7 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := sandboxRuntime(t, tc.sandbox)
-			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			probe := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
 			for what, pod := range map[string]struct {
 				template      podTemplate
 				memory, class string
@@ -3069,7 +3069,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				{"controller", controller},
 				{"issue", r.podTemplate(launchOf(t, r, issue))},
 				{"cache", r.cacheManifest(cacheRepo).Spec.PodTemplate},
-				{"probe", r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate},
+				{"probe", r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate},
 			}
 			for _, pod := range pods {
 				spec := pod.template.Spec
@@ -3500,9 +3500,6 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 			}
 		})
 	}
-	if start := launcherCommand(l, r); start.ResumeFile != spec.ResumeSessionFile {
-		t.Errorf("the start command resumes %q, want the recorded transcript %s", start.ResumeFile, spec.ResumeSessionFile)
-	}
 	stale := claudeWorkerSpec(t)
 	stale.Generation, stale.BootToken, stale.ResumeSessionFile = 2, "boot-g2", resumeSession
 	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), resumeSession) {
@@ -3563,19 +3560,19 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 		want []string
 	}{
 		{"a launch that starts a session", fresh, append(slices.Clone(r.agent),
-			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--model", "@default",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(fresh.spec.Generation))},
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
-			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--model", "@default",
 			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
 		{"a fresh reviewer", reviewerFresh, append(slices.Clone(r.agent),
-			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--model", "@default",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
 		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
-			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--model", "@default",
 			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
 		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
-			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
+			"--model", "checker-model",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},
 	} {
 		if got := tc.l.agentArgv(r.agent); !slices.Equal(got, tc.want) {

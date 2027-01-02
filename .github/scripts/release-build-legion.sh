@@ -11,17 +11,9 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# build: it reads six variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this binary links (carried
-# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
-# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, which the plan
-# job runs, carried in the same plan output), and $GITHUB_SHA and $GITHUB_WORKSPACE, which the
-# runner sets. It writes out/ and assets/ of the checkout, and refuses a target that is not listed.
-#
-# The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
-# rank, so a released daemon gives each entry the number every older build of main gave it. The
-# build refuses to start without one, before it reads the targets: an unstamped binary numbers its
-# entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
+# build: it reads three variables of the step's environment: $VERSION, the version this run
+# releases, and $GITHUB_SHA and $GITHUB_WORKSPACE, which the runner sets. It writes out/ and
+# assets/ of the checkout, and refuses a target that is not listed.
 #
 # list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
@@ -30,7 +22,7 @@
 # each main module: in workspace mode each module the go.work uses, whose require lines all feed
 # the one version selection the binary is built with, whether or not a package of it is linked.
 # link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
-# The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
+# The inspection modes read none of the build's variables.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".
@@ -49,12 +41,12 @@ for_target() {
 release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
 
 release_ldflags() {
-  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  printf '%s' "-X main.revision=$1 -X main.release=$2"
 }
 
 daemon_ldflags() {
   local app=github.com/sjawhar/legion/daemon/internal/app
-  printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  printf '%s' "-X $app.revision=$1 -X $app.release=$2"
 }
 
 go_build() {
@@ -68,15 +60,13 @@ refuse() {
 
 build() {
   local target=$1 list dir flags daemon_flags command
-  # The stamp, here and not at the top: the other modes have none and need none.
-  : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   # grep takes each line of its pattern as a pattern of its own.
   if [[ $target == *$'\n'* ]] || ! grep -Fxq -- "$target" <<<"$list"; then
     refuse ".github/go-release-targets.json does not list the legion target ${target@Q}"
   fi
-  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
-  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
+  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION")
+  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION")
   dir="legion-${target%/*}-${target#*/}"
   mkdir -p "out/$dir" assets
   for command in "${release_commands[@]}"; do
@@ -110,10 +100,10 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "$mode takes a target alone"
       if [ "$mode" = link ]; then
-        flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 v1:)
         go_build "$target" "$flags" /dev/null ./cmd/legion
       else
-        flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 v1:)
         go_build "$target" "$flags" /dev/null ./cmd/legiond
       fi
     fi

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -91,7 +90,7 @@ func mergeClosesRootBoard(t *testing.T, root record.Issue, at time.Time) *dispat
 		}
 	}))
 	t.Cleanup(server.Close)
-	return dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	return dispatch.New(server.URL, nil)
 }
 
 // queuedTaskFinishedRows reads the ids of the task-finished notice rows the daemon has queued for

@@ -1,7 +1,7 @@
 # lib/omp-home.sh
 
 The run's own `HOME` for Oh My Pi, so a stage proof's isolated profile lives in its work directory and the operator's `~/.omp/profiles` is never written or deleted.
-`claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it, and so do the two model-route libraries ([`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) and [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)) for `omp_setup_wizard_off`.
+`lib/tmux-proof.sh`, `single-node-acceptance.sh`, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it, and so do the two model-route libraries ([`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) and [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)) for `omp_setup_wizard_off`.
 
 ```bash
 . "$root/scripts/e2e/lib/omp-home.sh"     # sourced, never run

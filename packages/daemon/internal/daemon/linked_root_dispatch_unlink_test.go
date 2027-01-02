@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -43,7 +42,7 @@ func newScratchCloseRoot(t *testing.T, linked bool) (*scratchDispatch, *dispatch
 		issue = createScratchDispatchIssue(t, board.base, "legion")
 	}
 	row := movedByPerson(t, board.base, issue, "in_progress")
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	before, err := client.WorkflowSnapshot(t.Context(), issue)
 	if err != nil || !before.Open || !before.Labeled || before.Parent != nil || before.Revision != row.LastSeq ||
 		intake.ParentKey(row.Parent) != intake.ParentKey(parent) {

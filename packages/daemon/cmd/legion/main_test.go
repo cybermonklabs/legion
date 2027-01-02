@@ -200,7 +200,7 @@ func TestMain(m *testing.M) {
 		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
 			beforeLauncherRun = func() { holdLauncherRun(gate) }
 		}
-		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		ghIsAgent = func(env map[string]string, pid int) bool { return env[testGhAgentPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
 	testtransport.Install()
@@ -573,36 +573,6 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	got := out.String()
 	if !strings.HasPrefix(got, "legion ") || !strings.HasSuffix(got, " commit "+revision+"\n") {
 		t.Fatalf("stdout = %q, want \"legion <version> commit %s\\n\"", got, revision)
-	}
-}
-
-//nolint:paralleltest // it sets the package variables piEnvoyVersion and piLegionVersion.
-func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
-	linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
-	t.Cleanup(func() { piLegionVersion, piEnvoyVersion = linkedLegion, linkedEnvoy })
-
-	for _, tc := range []struct {
-		name            string
-		legion, envoy   string
-		wantPluginsLine bool
-	}{
-		{"neither linked", "", "", false},
-		{"pi-legion alone", "9.7.0", "", false},
-		{"pi-envoy alone", "", "9.6.1", false},
-		{"both linked", "9.7.0", "9.6.1", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "version"}, &out, &errb); code != 0 {
-				t.Fatalf("exit %d: %s", code, errb.String())
-			}
-			lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
-			hasPlugins := len(lines) == 2 && lines[1] == "plugins @sjawhar/pi-legion "+tc.legion+" @sjawhar/pi-envoy "+tc.envoy
-			if hasPlugins != tc.wantPluginsLine || (!tc.wantPluginsLine && len(lines) != 1) {
-				t.Fatalf("stdout = %q, want a plugins line: %t", out.String(), tc.wantPluginsLine)
-			}
-		})
 	}
 }
 
@@ -1389,57 +1359,6 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
-func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
-	legiontest.LegionState(t)
-	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
-		"a plugin-contract change for such a role is answered by a new image, not by an install."
-	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
-	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
-	const pluginSignature = "madeUpSignature0123"
-	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct {
-		name, extra string
-		linked      bool
-		want        string
-	}{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false,
-			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", true,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true,
-			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, false,
-			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
-				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config := legiontest.KubernetesCheckConfig(t, tc.extra)
-			var out, errb bytes.Buffer
-			binary := filepath.Join(filepath.Dir(buildLegion(t)), "legiond")
-			if tc.linked {
-				binary = fixtureExecutable(t, "LEGION_TEST_FIXTURE_DAEMON_PLUGINS")
-			}
-			code := runCommandBinary(t, context.Background(), binary, []string{"config", "check", "--config", config}, &out, &errb)
-
-			want := demoCheckConfigOK + defaultCacheLine + tc.want
-			if code != 0 || out.String() != want || errb.Len() != 0 {
-				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-			}
-			pluginUser, pluginPassword, _ := strings.Cut(pluginCredential, ":")
-			for _, credential := range []string{pluginUser, pluginPassword, pluginSignature} {
-				if strings.Contains(out.String(), credential) {
-					t.Errorf("legion config check printed %q, which holds %q", out.String(), credential)
-				}
-			}
-		})
-	}
-}
-
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	legiontest.LegionState(t)
@@ -2213,81 +2132,25 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	}
 }
 
-func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAssignments(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	fields := func(key, group, mode string) string {
-		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"implementing","status":"in_progress"` +
-			`,"memoryGroup":"` + group + `","memoryDrawMode":"` + mode + `","memoryDrawnAt":"2026-10-25T10:00:00Z"}`
-	}
-	undrawn := `"LEGION-500":{"key":"LEGION-500","generation":1,"phase":"implementing","status":"in_progress"}`
-	rolledBack := `{` + fields("LEGION-208", "memory", "on") + `,` + fields("LEGION-209", "memory", "random") + `,` +
-		fields("LEGION-210", "memory", "random") + `,` + fields("LEGION-300", "none", "off") + `,` +
-		fields("LEGION-301", "none", "random") + `,` + undrawn + `}`
-	both := `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress"` +
-		`,"memoryGroup":"memory","memoryDrawMode":"random","memoryDrawnAt":"2026-10-25T10:00:00Z"` +
-		`,"assignments":[{"experiment":"memory","variant":"memory","mode":"random","drawnAt":"2026-10-25T10:00:00Z"}]}}`
-	for _, tc := range []struct {
-		name, issues, settings, want string
-	}{
-		{
-			name:     "a daemon at contract 94",
-			issues:   rolledBack,
-			settings: `,"settings":{"projects":{"LEGION":{"memory":{"mode":"random","config_files":[]},"deploys":[]}}}`,
-			want:     "memory: 5 issues — 1 memory (on), 2 memory (random), 1 none (off), 1 none (random)\n",
-		},
-		{
-			name:   "a daemon that serves no settings",
-			issues: rolledBack,
-			want:   "memory: 5 issues — 1 memory (on), 2 memory (random), 1 none (off), 1 none (random)\n",
-		},
-		{
-			name:     "an issue that carries both",
-			issues:   both,
-			settings: `,"settings":{"projects":{"LEGION":{"memory":{"mode":"random","config_files":[]},"experiments":[]}}}`,
-			want:     "memory: 1 issue — 1 memory (random)\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + tc.issues + tc.settings + "}"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
 func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	waiting := `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
-		`"architect":{"session":"ses_legion-208_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"implementer":{"claim":{"session":"","state":"queued","pluginContract":0,"wake":{"kind":"launch","dueAt":"2026-09-23T00:00:08Z"}}}}},` +
+		`"architect":{"session":"ses_legion-208_architect","state":"ready"},` +
+		`"workers":{"implementer":{"claim":{"session":"","state":"queued","wake":{"kind":"launch","dueAt":"2026-09-23T00:00:08Z"}}}}},` +
 		`"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"reviewing","status":"needs_review","tree":"LEGION-210",` +
-		`"architect":{"session":"ses_legion-210_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"reviewer":{"claim":{"session":"ses_legion-210_reviewer","state":"idle","pluginContract":48,"wake":{"kind":"plugin-refresh","dueAt":"2026-09-23T00:00:15Z"}}}}}}`
+		`"architect":{"session":"ses_legion-210_architect","state":"ready"},` +
+		`"workers":{"reviewer":{"claim":{"session":"ses_legion-210_reviewer","state":"idle","wake":{"kind":"catch-up","dueAt":"2026-09-23T00:00:15Z"}}}}}}`
 	for _, tc := range []struct {
 		name, issues, wakes, want string
 	}{
 		{
-			name:   "a launch and a stale-plugin relaunch",
+			name:   "a launch and a catch-up",
 			issues: waiting,
 			wakes: `[{"claim":"legion-legion-legion-208-implementer","issue":"LEGION-208","role":"implementer","kind":"launch","dueAt":"2026-09-23T00:00:08Z"},` +
-				`{"claim":"legion-legion-legion-210-reviewer","issue":"LEGION-210","role":"reviewer","kind":"plugin-refresh","dueAt":"2026-09-23T00:00:15Z"}]`,
+				`{"claim":"legion-legion-legion-210-reviewer","issue":"LEGION-210","role":"reviewer","kind":"catch-up","dueAt":"2026-09-23T00:00:15Z"}]`,
 			want: "wakes waiting: 2 — legion-legion-legion-208-implementer launch due 2026-09-23T00:00:08Z; " +
-				"legion-legion-legion-210-reviewer plugin-refresh due 2026-09-23T00:00:15Z\n",
+				"legion-legion-legion-210-reviewer catch-up due 2026-09-23T00:00:15Z\n",
 		},
 		{name: "none", issues: `{}`, wakes: `[]`, want: ""},
 	} {

@@ -91,9 +91,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	defer releaseReader()
 	log := slog.New(&pausingHandler{Handler: quietLogger().Handler(), msg: "worker-stream: ignoring a line that is not a JSON object",
 		reached: readerHeld, release: readerRelease, once: &sync.Once{}})
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return planner, generation, false, token == boot, nil
-	}, stream.Options{RPCTimeout: 15 * time.Second, Log: log, NegotiateModelTotalsOnConnect: true})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: 15 * time.Second, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

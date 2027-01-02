@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
@@ -136,7 +135,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		t.Fatalf("the captured artifact reads are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
 	read := func(t *testing.T, id string, body []byte) (Approval, sentRequest) {
 		t.Helper()
 		server.serve(body)
@@ -167,7 +166,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
 		"draft":             {state: "draft", latest: 1},
 	}
-	allowed := []string{"Accept", "Accept-Encoding", "Authorization", DaemonContractHeader, "User-Agent"}
+	allowed := []string{"Accept", "Accept-Encoding", "Authorization", "User-Agent"}
 	reads := map[string]approvalRead{}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -259,7 +258,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
 	at := func(seconds int) time.Time {
 		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
 	}

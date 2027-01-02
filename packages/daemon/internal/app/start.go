@@ -58,7 +58,6 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	applyLinkedPlugins(&cfg)
 	cfg.Revision = revision
 	absoluteConfig, err := filepath.Abs(configPath)
 	if err != nil {

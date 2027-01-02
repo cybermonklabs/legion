@@ -8,14 +8,12 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
@@ -23,25 +21,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const disabledPluginRefusal = "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
+const gateRefusal = `the OMP launch command "omp" loaded no extension that --extension names`
 
 func TestABootUnderAPaneUserGoesOnWhereItsGateRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.gate = func(context.Context) error { return errors.New(disabledPluginRefusal) }
+	o.gate = func(context.Context) error { return errors.New(gateRefusal) }
 	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
 	var logged syncBuffer
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
 
-	lines := loggedLines(t, logged.String(), disabledPluginRefusal)
+	lines := loggedLines(t, logged.String(), gateRefusal)
 	if len(lines) != 1 {
 		t.Fatalf("the boot logged the gate's refusal in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
 	}
-	if lines[0]["level"] != slog.LevelWarn.String() || lines[0]["error"] != disabledPluginRefusal {
-		t.Errorf("the boot's line of the gate's refusal is %v, want a warning whose error is the gate's reason %q", lines[0], disabledPluginRefusal)
+	if lines[0]["level"] != slog.LevelWarn.String() || lines[0]["error"] != gateRefusal {
+		t.Errorf("the boot's line of the gate's refusal is %v, want a warning whose error is the gate's reason %q", lines[0], gateRefusal)
 	}
 }
 
@@ -49,12 +47,12 @@ func TestABootWithNoPaneUserStopsWhereItsGateRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.gate = func(context.Context) error { return errors.New(disabledPluginRefusal) }
+	o.gate = func(context.Context) error { return errors.New(gateRefusal) }
 
 	err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
 
-	if err == nil || err.Error() != disabledPluginRefusal {
-		t.Fatalf("the boot with no pane user answered %v, want the gate's refusal %q", err, disabledPluginRefusal)
+	if err == nil || err.Error() != gateRefusal {
+		t.Fatalf("the boot with no pane user answered %v, want the gate's refusal %q", err, gateRefusal)
 	}
 }
 
@@ -62,7 +60,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	t.Setenv("OMP_PROFILE", "gate")
-	f := newFakeOmp(t, "no", "no", "yes-then-die", "yes-resolved")
+	f := newFakeOmp(t, "silent", "silent", "yes-then-die", "yes-resolved")
 	getenv := func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return f.path
@@ -70,7 +68,6 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 		return os.Getenv(name)
 	}
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-	linkPlugins(t, account.Home, `{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
 	helper := &theHelpersWork{t: t}
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
@@ -90,14 +87,14 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 		t.Fatalf("the boot logged its gate's refusal in %d lines, want one; the log reads:\n%s", len(refused), logged.String())
 	}
 	booted, _ := refused[0]["error"].(string)
-	if !strings.Contains(booted, "is installed but not loaded by omp") {
-		t.Fatalf("the boot's gate over a profile that does not load pi-legion logged %q, want its not-loaded refusal", booted)
+	if !strings.Contains(booted, "loaded no extension that --extension names") {
+		t.Fatalf("the boot's gate over an Oh My Pi that loads no extension logged %q, want its refusal", booted)
 	}
 	if p.launchGate == nil {
 		t.Fatal("a boot under a pane user built no gate for its launches")
 	}
 	if err := p.launchGate(ctx); err == nil || !strings.Contains(err.Error(), booted) {
-		t.Fatalf("a launch while the profile does not load pi-legion = %v, want it refused with the boot gate's reason %q", err, booted)
+		t.Fatalf("a launch while Oh My Pi loads no extension = %v, want it refused with the boot gate's reason %q", err, booted)
 	}
 	if err := p.launchGate(ctx); err == nil {
 		t.Fatal("a launch whose one attempt Oh My Pi died in passed, want it refused: a launch waits out no transient failure")
@@ -106,7 +103,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 		t.Fatalf("Oh My Pi made %d load attempts for the boot and two launches, want one each", n)
 	}
 	if err := p.launchGate(ctx); err != nil {
-		t.Fatalf("a launch once the profile loads the plugins again = %v, want it to pass", err)
+		t.Fatalf("a launch once Oh My Pi loads extensions again = %v, want it to pass", err)
 	}
 	if n := f.attempts(t); n != 4 {
 		t.Errorf("Oh My Pi made %d load attempts for the boot and three launches, want one each", n)
@@ -144,8 +141,8 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gate := pluginGate{
-				env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(), invocation: "omp", contract: 1,
+			gate := ompGate{
+				env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(), invocation: "omp",
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
@@ -188,7 +185,7 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
+	bound := ompGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
 	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)

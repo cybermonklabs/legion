@@ -5,7 +5,6 @@ import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
-import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
@@ -18,11 +17,8 @@ import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier, SAVES_AT_STOP_MS } from "../src/codex/codex-server"
-import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
-  type ChannelNotification,
-  type ChannelNotificationOutcome,
-  type ChannelNotifier,
   type ChannelSessionOptions,
   claudeNotifier,
   type OpenHostRecords,
@@ -71,20 +67,6 @@ export const claudeTranscript = (directory: string): string =>
   join(directory, "home", "projects", "workspace", `${SESSION}.jsonl`)
 
 const second = () => jest.advanceTimersByTime(1_000)
-
-function managedAcceptance(): NonNullable<CodexUserTurnOptions["managedAcceptance"]> {
-  const requests = new Map<string, RetainedUserTurnRequest>()
-  return () => ({
-    request: async ({ id, attempt }, create) => {
-      const key = `${id}#${attempt}`
-      const request = requests.get(key) ?? create?.()
-      if (request !== undefined) requests.set(key, request)
-      return request
-    },
-    forget: async ({ id, attempt }) => void requests.delete(`${id}#${attempt}`),
-    handoff: async () => undefined,
-  })
-}
 
 async function settle(): Promise<void> {
   for (let turns = 4; turns > 0; turns -= 1) await turn()
@@ -281,30 +263,20 @@ export function useAnsweringSessions() {
     machine: Machine,
     standIn: DirectReplyStandIn,
     {
-      linked = true,
-      inPane = false,
       unread = 0,
-      turnEnd,
       runCommand = async () => "",
       ask = async () => ANSWER,
       nats = new FakeNats(),
-      givesBack = [],
       listener = {},
-      managed = false,
       queueRefuses = () => false,
     }: {
-      readonly linked?: boolean
-      readonly inPane?: boolean
       readonly unread?: number
-      readonly turnEnd?: Promise<void>
       readonly runCommand?: () => Promise<string>
       readonly ask?: () => Promise<string>
       readonly nats?: FakeNats
-      readonly givesBack?: readonly (() => Promise<ChannelNotificationOutcome>)[]
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
       >
-      readonly managed?: boolean
       readonly queueRefuses?: (content: string) => boolean
     } = {},
   ) {
@@ -320,9 +292,7 @@ export function useAnsweringSessions() {
     globalThis.fetch = standIn.fetchImpl
     const identity = new SessionIdentity(SESSION, "/tmp")
     const shown: Shown[] = []
-    const heldRows: string[] = []
     const queuedCards: (HandledIdentity | undefined)[] = []
-    const isLinked = linked
     let asked = 0
     let ran = 0
     let reads = 0
@@ -348,19 +318,15 @@ export function useAnsweringSessions() {
       },
       "session.message": async ({ message }) => {
         const isRow = message.kind === "status"
-        if (isRow && inPane) {
-          heldRows.push(message.text)
-          return { as: "row", uuid: "row-held-until-the-next-turn" }
-        }
         await show(isRow ? "row" : "turn", message.text)
         return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
       },
     }
     const claude = modSession({
       link: {
-        connected: () => isLinked,
+        connected: () => true,
         request: <N extends ModCallName>(call: N, args: ModCallArguments[N]) =>
-          ((isLinked ? answers[call]?.(args) : undefined) ??
+          (answers[call]?.(args) ??
             Promise.reject(new Error(`unexpected mod call: ${call}`))) as Promise<
             ModCallResults[N]
           >,
@@ -383,26 +349,12 @@ export function useAnsweringSessions() {
       warn: () => undefined,
     })
     const queued = codexCardNotifier(codex.deliver)
-    const atBridge: ChannelNotification[] = []
-    const pane: ChannelNotifier = {
-      notification: async (notification) => {
-        atBridge.push(notification)
-        await turnEnd
-        const refusal = givesBack[atBridge.length - 1]
-        if (refusal !== undefined) return await refusal()
-        await show("card", notification.content)
-        return "taken"
-      },
-    }
     const dispatch = (ms: number) => userTurnDispatchClient(identity, configFile, ms)
     const common = {
       ...listener,
       configFile,
       connection: nats,
-      notifier:
-        host === "Codex"
-          ? queued
-          : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
+      notifier: host === "Codex" ? queued : claudeNotifier(claude),
     }
     let hasEnded = false
     const watched =
@@ -450,7 +402,6 @@ export function useAnsweringSessions() {
                     },
                     deliver: codex.deliver,
                     dispatch,
-                    ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
                     records,
                     reply: watched(reply),
                     runningSession: () => identity.id,
@@ -475,10 +426,8 @@ export function useAnsweringSessions() {
     jest.useFakeTimers()
     let relayed = 0
     return {
-      atBridge,
       asked: () => asked,
       end,
-      heldRows,
       identity,
       notices: () =>
         shown.filter(({ text }) => !text.startsWith("envoy:") || /^ {2}notice: /m.test(text)),

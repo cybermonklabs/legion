@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -139,7 +138,7 @@ func TestScratchDispatchControllerTodoRecoversAnUnboundChildsMissedPark(t *testi
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	parent := createScratchDispatchIssue(t, board.base, dispatch.LegionLabel)
 	parentRunning := movedByPerson(t, board.base, parent, "in_progress")
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	if _, err := client.PutTaskPlan(ctx, parent, workflow.PlanID(parent, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner",
 		Tasks: []dispatch.WorkflowTask{{ID: "another-task", Role: "implementer", Needs: []string{}}},

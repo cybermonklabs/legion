@@ -31,7 +31,6 @@ the HTTPS address with the certificate's host name, and make the signing authori
 your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled.
 A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
 and verifies the daemon's name and certificate with the PEM certificate bundle at
-`LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
 Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
 used by Agent Sandbox pods or the Unix socket used by tmux.
 
@@ -644,9 +643,7 @@ Dispatch read them, delete the files, then install every App from
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container.
-  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
-  but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
-  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead, and a launch under `codex_issues` creates no Sandbox: it waits, without a charge to its claim, and starts once the count leaves room.
+  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead.
   The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept.
   The pass of `repository_renames` at a pod's end does not wait for that disk, but the pass at boot still keeps an issue's stored names while the runtime holds its Sandbox, a limited one included (`bootKeep` and `podEndKeep` in `internal/daemon/rename_pass.go`).
   The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record (`legion.dev/kept-volume-refused`), as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
@@ -723,8 +720,8 @@ Dispatch read them, delete the files, then install every App from
 
 ## The worker image
 
-Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
-(`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
+Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, the skills and task
+agents of each role, the `legion` and `dispatch` commands, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
 gcloud, bq and gke-gcloud-auth-plugin, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
 the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
@@ -1159,21 +1156,18 @@ What each part is for:
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
   Under Kubernetes, use a daemon and worker image from the same release for `model_key_command`.
-  Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+  Existing issue pods keep their original worker binary until the pod is replaced.
   `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
   Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
 
   ```sh
   kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
     -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
-  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
-  kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
-  kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
+  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version
   ```
 
   Compare each `roles` container's actual image digest to the matching worker release for its platform.
-  In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
-  The Claude plugin's contract and build commit must match that release.
+  `legion version` prints the release and the commit of the pod's `legion`, which must be the daemon's own.
   Enable the helper after the affected pods pass these checks.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
@@ -1365,8 +1359,8 @@ What each part is for:
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
-  budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
-  For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
+  budgets `launch_failure_limit` (3).
+  `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
   of an agent may take before the launcher cancels the turn.
   A tool call that gives a longer time limit of its own may take that long and five minutes more.
@@ -1470,17 +1464,15 @@ What each part is for:
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
-  default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
-  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
-  other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
-  Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
-  server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
-  `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
-  resolves none of the three: the worker image carries the plugin and the `bun` it runs on at
-  fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no redistribution.
-  Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
-  and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
+  default), `claude` or `codex`. The loader refuses any other value. The controller takes a program other
+  than Oh My Pi only with `controller: daemon`, because a controller that a person starts runs on Oh My Pi.
+  A tmux daemon running a Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the
+  `bun` its MCP server runs on from `LEGION_BUN_PATH` (else `PATH`), `claude-agent-acp` from
+  `LEGION_CLAUDE_AGENT_ACP_PATH` (else `PATH`), `activate-role` from `LEGION_ACTIVATE_ROLE_PATH` (else
+  `PATH`), and a built `packages/claude-envoy` from `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot
+  without any of them. A Kubernetes daemon resolves none of these: the worker image carries Claude
+  Code's pin but no Claude Code, whose licence grants no redistribution. Such a role's pod installs the pinned Claude Code at every launch, verifies it against
+  the pin, and the role's launcher runs it through the ACP adapter in place of Oh My Pi; a fetch that fails
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
@@ -1682,7 +1674,7 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer that the agent of each pane presents) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
@@ -1793,9 +1785,8 @@ legion start --config legion.yaml
 ```
 
 The daemon runs in the foreground and logs JSON lines to standard error. At every boot it checks
-that Agent Sandbox is installed and runs the worker image's plugin load probe and capability check
-in a probe Sandbox (`legion-probe-<project>-<digest prefix>`). The image's Legion plugin must speak
-this daemon's contract and load with its Envoy plugin. Each subagent that Legion's role prompts
+that Agent Sandbox is installed and runs the worker image's capability check
+in a probe Sandbox (`legion-probe-<project>-<digest prefix>`). Each subagent that Legion's role prompts
 dispatch and that names a model must resolve to it, with a key that works. A model only a role's
 settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
 so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
@@ -1805,17 +1796,14 @@ through a local control socket; if it does not answer, the commands signal no pr
 daemon from the previous release, use its supervisor once.
 
 The `legion` and `legiond` binaries the daemon runs and the worker image must come from the same
-commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, and
-Legion's two Oh My Pi plugins at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, so you can
-take all four from the image you pinned:
+commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, so you can
+take them from the image you pinned:
 
 ```sh
 image=ghcr.io/cybermonklabs/legion-worker@sha256:<digest>
 id=$(docker create --platform linux/amd64 "$image")
 docker cp "$id:/opt/legion/bin/legion" ./legion
 docker cp "$id:/opt/legion/bin/legiond" ./legiond
-docker cp "$id:/opt/legion/pi-envoy" ./pi-envoy
-docker cp "$id:/opt/legion/pi-legion" ./pi-legion
 docker rm "$id"
 ```
 
@@ -1902,7 +1890,7 @@ Before the release that runs the controller in namespaces of its own (dispatch:/
 So a rollback across that release goes image first, then daemon, or both together.
 A daemon from before it starts the launcher of a newer image without that flag: in a microVM whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and otherwise it runs the controller with no memory guard or guest memory watch, and no line says so.
 
-The release that runs the controller's pod in the project's sandbox, daemon API contract 217, whose entry names `dispatch://INFRA-4567`, refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
+The release that runs the controller's pod in the project's sandbox (`dispatch://INFRA-4567`) refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
 In that release the path is the daemon's own: a microVM controller pod mounts the metadata endpoint's token there.
 The path is free again since the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), whose pod mounts that token in the roles directory.
 A deployment that mounts a volume there since then moves it to another path before it rolls back to a release that reserves the path.
@@ -1914,9 +1902,10 @@ its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/control
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
 1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
-   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
-   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
-   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from
+   npm (`omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion`).
+   `@sjawhar/pi-legion` must speak the daemon's contract: the `legion.daemonApiVersion` of its
+   `package.json` is the first line of `legion version --contracts`. Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -1941,7 +1930,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Upgrade
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
+   `legion` and `legiond` binaries from it. Keep `legiond` in the same directory as
    `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
    beside `legion`.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
@@ -2013,12 +2002,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    An unavailable repository cache holds the replacement too if the new pod needs it.
    Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
    Either way, have the roles of those issues push before you take the release.
-   At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
-   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, stop its claim between its turns and retry it:
+   A new release restarts no agent.
+   To move a long-running agent to the release's image, stop its claim between its turns and retry it:
 
    ```sh
    legion claims list  --config legion.yaml --operator-token-file operator-token
@@ -2052,7 +2037,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
    If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
    It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
-5. **Restart the controller** with the new binary and plugins.
+5. **Restart the controller** with the new binary and, where you run it on your machine, the plugins of
+   the same release.
 
 ## Observe
 
@@ -2241,10 +2227,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   own for an issue experiment, so one count serves both kinds. A count of trees would fit a tree
   experiment alone, and even there it would not count draws: a child handed over as a tree of its
   own takes its old tree's draw verbatim, so two trees hold one draw.
-  A daemon older than contract 141, which is the daemon the documented rollback leaves, serves
-  no `assignments`, so the `memory` line counts an issue that carries none from its
-  `memoryGroup` and `memoryDrawMode`, wherever `memoryGroup` is set, and reads as the
-  earlier release's own `legion state` prints it.
 
   **The same answers in `legion state --json`.** Each issue carries `assignments`, one
   `{experiment, variant, mode, drawnAt, plan?}` per answer that applies to it, in that same declared
@@ -2308,8 +2290,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake
   (`worker_wakes_per_minute`, above): how many wait, and
   each by claim token with the kind of wake it is — `launch`, a role process about to start;
-  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
-  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
+  `catch-up`, the notice a start
   writes to an architect that is already running — and the
   pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
   (`wakes waiting: 2 —
@@ -2319,7 +2300,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A returned kept place can also move the estimate. A controller's or operator's
   stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
+  Nothing else waits outside a restart or a re-admission, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
   the pacing's estimate of when the last of that wave goes.
@@ -2329,15 +2310,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
-
-  The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
-  does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
-  not taken. A new release alone restarts no agent.
-  The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
-  share of that count the pacing holds now, not a second number beside it: a claim keeps its place
-  in the count until the wake it is reserved for has run.
-  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
@@ -2379,8 +2351,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
   `priority` (the issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for none; absent on an
-  issue the workflow does not record, and absent, with the `priority` of each member of the line
-  below, for a caller below contract 250), `resolvedPriority` (the priority Dispatch resolves for
+  issue the workflow does not record), `resolvedPriority` (the priority Dispatch resolves for
   the issue, 0 to 3 or null; absent when Dispatch sent none), `priorityFrom` (the issue key
   `resolvedPriority` comes from; absent when own or none),
   `architect` and `workers` (each claim's `state`, and on the implementer `backwardMoves`, one
@@ -2439,11 +2410,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   each role App's installation on it, once GitHub answered both reads; `readError`, why GitHub's
   last read did not name it; and `cache`, its repository cache under the Kubernetes runtime, each
   left out while it holds nothing — `withoutWebhookApp`, `{repo, reason}` for each of those
-  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order and in
-  contract 152's shape, the block's one report of the webhook App, which `legion state` reads its
-  `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
-  the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
-  of an earlier contract is served the block in the shape it reads),
+  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order, the
+  block's one report of the webhook App, which `legion state` reads its `webhook App missing`
+  lines from — and `caches`, the caches of repositories no live record names, each kept until its
+  `retainedUntil`),
   `consumers` (one entry for each durable consumer that has a `consumer` line, in the order of those
   lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
@@ -2466,11 +2436,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its
-  process for registration (contract entry `20261225163406_claim-registration-view`):
+  process for registration:
 
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
-    registered and said it is ready by then. The first shim hello moves the deadline from the
-    launch's provisioning bound to the base registration bound.
+    registered and said it is ready by then.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
     claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
@@ -2494,7 +2463,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   ```sh
   kubectl -n legion get sandboxes,pods -l legion.dev/tree=WIDGETS-12
-  kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
+  kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher and its agent
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
 
@@ -2525,7 +2494,7 @@ deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
 A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
-outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+outside its pod. The architect of an issue hears this for an
 agent of the issue, and the controller has no architect. Its key names the agent and the first save
 that failed. An agent causes at most one such alert an hour.
 
@@ -2617,7 +2586,7 @@ The exceptions are a root that Dispatch closed as verified, where a person's `to
 
 Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
 The two `legion issue` commands that read a pod's release records and recorded that confirmation are removed, and `legion issue` has no command left under it.
-Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key (daemon API contract entry `20261228072956_round-and-close-read-nothing`).
+Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key.
 
 The daemon keeps no pod because no reader can read its workspace.
 It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.

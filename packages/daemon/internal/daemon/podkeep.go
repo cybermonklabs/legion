@@ -34,17 +34,15 @@ type podWaitKey struct {
 }
 
 type podWaiter struct {
-	role          claim.Role
-	slot          claim.Agent
-	lack          runtime.PodLack
-	reviewCommits bool
-	held          bool
-	unasked       bool
+	role    claim.Role
+	slot    claim.Agent
+	lack    runtime.PodLack
+	unasked bool
 }
 
 func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot} }
 
-func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds) []podWaiter {
+func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) []podWaiter {
 	var waiters []podWaiter
 	named := func(key podWaitKey) bool {
 		return slices.ContainsFunc(waiters, func(w podWaiter) bool { return w.key() == key })
@@ -60,22 +58,6 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
 		if !named(podWaitKey{role: a.claim.Role, slot: a.slot}) {
 			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack, unasked: runtime.OtherSlot(a.slot, a.claim.Role)})
-		}
-	}
-	for _, c := range group {
-		slot := c.Slot()
-		if named(podWaitKey{role: c.Role, slot: slot}) || podOf(podLocator(c)) != pod {
-			continue
-		}
-		if _, held := holds[c.Token]; c.Locator != nil && !held {
-			continue
-		}
-		_, reviewCommits := reviewCommitsLack(s.runtime, issue, pod, c.Role, plans)
-		if !reviewCommits {
-			_, reviewCommits = sha256ReviewHeadLack(s.runtime, issue, pod, c)
-		}
-		if reviewCommits {
-			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, reviewCommits: true, held: c.Locator != nil})
 		}
 	}
 	return waiters
@@ -101,16 +83,16 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 	return claims
 }
 
-func (s *supervision) logLimitHeldWait(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
+func (s *supervision) logLimitHeldWait(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, limit podUpdateLimit, number int, now time.Time) {
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
-		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
+		since: waitBegan(s.runtime, issue, pod, group, waiting, plans)}
 	told := s.podWaitHeldTold[issue]
 	if !told.marks(holder) {
 		told = holder
 	}
 	var pending []podWaiter
 	var keys []podWaitKey
-	for _, w := range s.waitingRoles(issue, pod, group, waiting, plans, holds) {
+	for _, w := range s.waitingRoles(issue, pod, group, waiting, plans) {
 		if key := w.key(); !slices.Contains(told.waits, key) {
 			pending = append(pending, w)
 			keys = append(keys, key)
@@ -154,49 +136,18 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 }
 
 func podWaitLead(issue, pod string, waiters []podWaiter) string {
-	both := func(w podWaiter) bool {
-		return slices.ContainsFunc(waiters, func(other podWaiter) bool { return other.role == w.role && other.held != w.held })
+	var starting []string
+	for _, role := range waiterRoles(waiters) {
+		starting = append(starting, string(role))
 	}
-	var starting, held []string
-	for _, w := range waiters {
-		name := string(w.role)
-		if both(w) {
-			name = fmt.Sprintf("%s of the agent %s", w.role, w.slot)
-		}
-		into := &starting
-		if w.held {
-			into = &held
-		}
-		if !slices.Contains(*into, name) {
-			*into = append(*into, name)
-		}
-	}
-	var lead []string
-	if len(starting) > 0 {
-		lead = append(lead, fmt.Sprintf("%s of %s cannot start.", strings.Join(starting, ", "), issue))
-	}
-	switch len(held) {
-	case 0:
-	case 1:
-		lead = append(lead, fmt.Sprintf("%s of %s runs in the pod %s, but the daemon holds each new task and message for it there.", held[0], issue, pod))
-	default:
-		lead = append(lead, fmt.Sprintf("%s of %s run in the pod %s, but the daemon holds each new task and message for them there.", strings.Join(held, ", "), issue, pod))
-	}
-	lead = append(lead, fmt.Sprintf("The pod %s of %s was made %s.", pod, issue, podMadeList(waiters)))
-	return strings.Join(lead, " ")
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s.", strings.Join(starting, ", "), issue, pod, issue, podMadeList(waiters))
 }
 
 func podMadeList(waiters []podWaiter) string {
 	var slotMissing []string
-	var roleOnly, reviews []claim.Role
+	var roleOnly []claim.Role
 	unnamed := false
 	for _, w := range waiters {
-		if w.reviewCommits {
-			if !slices.Contains(reviews, w.role) {
-				reviews = append(reviews, w.role)
-			}
-			continue
-		}
 		switch {
 		case w.lack.Slot:
 			if names := w.lack.Names(w.slot, w.role); !slices.Contains(slotMissing, names) {
@@ -217,9 +168,6 @@ func podMadeList(waiters []podWaiter) string {
 	}
 	if len(roleOnly) > 0 {
 		made = append(made, "before the issue's plan named "+runtime.JoinRoles(roleOnly))
-	}
-	if len(reviews) > 0 {
-		made = append(made, "before it could prepare the recorded review commits of "+runtime.JoinRoles(reviews))
 	}
 	if unnamed {
 		made = append(made, "without a slot or a role this start needs")

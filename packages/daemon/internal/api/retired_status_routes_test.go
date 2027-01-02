@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,72 +87,6 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 	}
 }
 
-func TestStatusWritesAreNotInTheServingContract(t *testing.T) {
-	requests := pluginRequests()
-	for _, route := range []string{
-		"POST /legion/v1/issues/status",
-		"POST /legion/v1/waves/release",
-		"POST /legion/v1/children/rerun",
-	} {
-		if _, ok := requests[route]; ok {
-			t.Errorf("the current contract still accepts a request at %s", route)
-		}
-		if _, removed := RemovedRoutes()[route]; !removed {
-			t.Errorf("RemovedRoutes holds no %s", route)
-		}
-	}
-}
-
-func TestStatusRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten")
-	}
-	composed := buildRecords(t)
-	number := entryNumber(retiredStatusRoutesContract)
-	at := slices.IndexFunc(composed, func(record contractRecords) bool { return record.Contract == number })
-	if at < 1 {
-		t.Fatalf("contract %d and its preceding entry are not in the fixture records", number)
-	}
-	before, after := composed[at-1], composed[at]
-	for _, route := range []string{"POST /legion/v1/issues/status", "POST /legion/v1/waves/release", "POST /legion/v1/children/rerun"} {
-		hasRequest := func(request requestShape) bool { return request.Route == route }
-		if !slices.ContainsFunc(before.Requests, hasRequest) {
-			t.Errorf("contract %d lost the historical request for %s", before.Contract, route)
-		}
-		if slices.ContainsFunc(after.Requests, hasRequest) {
-			t.Errorf("contract %d still lists a request for %s", after.Contract, route)
-		}
-	}
-}
-
-func TestTaskStopRemovalKeepsEarlierContractRequests(t *testing.T) {
-	const route = "POST /legion/v1/tasks/stop"
-	if _, exists := pluginRequests()[route]; exists {
-		t.Errorf("the current contract still accepts a request at %s", route)
-	}
-	number := entryNumber(retiredTaskStopContract)
-	if got := RemovedRoutes()[route]; got != number {
-		t.Errorf("RemovedRoutes[%q] = %d, want %d", route, got, number)
-	}
-	if rewritingFixtures() {
-		return
-	}
-	composed := buildRecords(t)
-	at := slices.IndexFunc(composed, func(record contractRecords) bool { return record.Contract == number })
-	if at < 1 {
-		t.Fatalf("contract %d and its preceding entry are not in the fixture records", number)
-	}
-	before, after := composed[at-1], composed[at]
-	matches := func(request requestShape) bool { return request.Route == route }
-	previous := slices.IndexFunc(before.Requests, matches)
-	if previous < 0 || !slices.Equal(before.Requests[previous].FieldPaths, []string{"grantId", "issue", "task"}) {
-		t.Errorf("contract %d does not preserve the original request shape for %s", before.Contract, route)
-	}
-	if slices.ContainsFunc(after.Requests, matches) {
-		t.Errorf("contract %d still lists a request for %s", after.Contract, route)
-	}
-}
-
 func TestRetiredTaskStopRefusesWithoutReadingTheBody(t *testing.T) {
 	t.Parallel()
 	handler := NewServer("127.0.0.1", 0, Options{}).Handler
@@ -173,7 +105,7 @@ func TestRetiredTaskStopLeavesFallbackAttemptRunning(t *testing.T) {
 	const issue, task = "LEGION-208", "build"
 	board := &taskStopDispatch{issue: issue, task: task}
 	h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories}, func(options *Options) {
-		options.Dispatch = dispatch.New("http://dispatch.test", DaemonAPIVersion(), board)
+		options.Dispatch = dispatch.New("http://dispatch.test", board)
 		options.DispatchProject = testDispatchProject
 	})
 	seedIssueAt(t, h, issue, phase.Admitted)
@@ -264,7 +196,7 @@ func TestRetiredTaskStopLeavesNativeAttemptRunning(t *testing.T) {
 		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}},
 		Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt},
 	}}
-	client := dispatch.New("http://dispatch.test", DaemonAPIVersion(), board)
+	client := dispatch.New("http://dispatch.test", board)
 	opts := rig.h.pauseOptions(rig.h.svc)
 	facts := &factRecorder{}
 	opts.Dispatch = client
@@ -321,8 +253,7 @@ func checkRetiredTaskStop(t *testing.T, h *harness, architect, worker liveClaim,
 	beforeIssue := readIssue(t, h, worker.issue)
 	beforeOutbox := outboxRows(t, h, worker.issue)
 	header := http.Header{
-		"Content-Type":       {"application/json"},
-		pluginContractHeader: {strconv.Itoa(entryNumber(retiredStatusRoutesContract))},
+		"Content-Type": {"application/json"},
 	}
 	request := func() *httptest.ResponseRecorder {
 		return h.requestUnsettled(http.MethodPost, "/legion/v1/tasks/stop",

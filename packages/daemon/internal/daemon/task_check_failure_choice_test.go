@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -787,7 +787,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	generation := m.Claim().Generation
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: named, Generation: generation, Session: namedSession.session,
-			SessionFile: "/sessions/named-checker.jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/named-checker.jsonl"},
 		supervise.RequestReady{Claim: named, Generation: generation, Session: namedSession.session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {
@@ -1066,40 +1066,39 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		briefSnapshot.Checks = nil
 	}
 	brief, err := renderTaskLaunchBrief(briefSnapshot, attempt, launch, report.Confirmation{Placement: placement},
-		taskTextOptions{TaskByCommand: tc.olderDispatch})
+		taskTextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	namedBrief := strings.Count(brief, summary)
-	if tc.olderDispatch {
-		r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == named }
-		binder := &ciFailureBriefBinding{text: report.SavedTaskText{BoundAt: new(now)}}
-		binding := report.Binding{BindingID: launch.BindingID, TeamRun: launch.TeamRun}
-		if tc.briefWriteFault {
-			if _, err := st.Pool().Exec(ctx, `create sequence brief_write_attempt;
-				create function reject_first_brief_write() returns trigger language plpgsql as $$
-				begin
-					if nextval('brief_write_attempt') = 1 then raise exception 'brief write unavailable'; end if;
-					return new;
-				end $$;
-				create trigger reject_first_brief_write before update of prepared_task_brief on task_agent_launches
-					for each row execute function reject_first_brief_write()`); err != nil {
-				t.Fatal(err)
-			}
-			_, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief)
-			if err == nil || !strings.Contains(err.Error(), "brief write unavailable") || binder.confirmations != 0 {
-				t.Fatalf("failed reservation returned %v after %d confirmations", err, binder.confirmations)
-			}
-			w = &workflowRuntime{bootStore: st}
-		}
-		if _, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief); err != nil {
+	binder := &ciFailureBriefBinding{text: report.SavedTaskText{BoundAt: new(now)}}
+	binding := report.Binding{BindingID: launch.BindingID, TeamRun: launch.TeamRun}
+	if tc.briefWriteFault {
+		if _, err := st.Pool().Exec(ctx, `create sequence brief_write_attempt;
+			create function reject_first_brief_write() returns trigger language plpgsql as $$
+			begin
+				if nextval('brief_write_attempt') = 1 then raise exception 'brief write unavailable'; end if;
+				return new;
+			end $$;
+			create trigger reject_first_brief_write before update of prepared_task_brief on task_agent_launches
+				for each row execute function reject_first_brief_write()`); err != nil {
 			t.Fatal(err)
 		}
-		board.launch, board.proof, board.session = key, launch.TaskLaunchProof, namedSession.session
-		saved := binder.text
-		namedBrief = strings.Count(saved.Text, summary)
-		saved.Text, saved.ReadAt = "", new(now)
-		board.text = saved
+		_, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief)
+		if err == nil || !strings.Contains(err.Error(), "brief write unavailable") || binder.confirmations != 0 {
+			t.Fatalf("failed reservation returned %v after %d confirmations", err, binder.confirmations)
+		}
+		w = &workflowRuntime{bootStore: st}
+	}
+	if _, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief); err != nil {
+		t.Fatal(err)
+	}
+	board.launch, board.proof, board.session = key, launch.TaskLaunchProof, namedSession.session
+	saved := binder.text
+	namedBrief = strings.Count(saved.Text, summary)
+	saved.Text, saved.ReadAt = "", new(now)
+	board.text = saved
+	if tc.olderDispatch {
 		down := errors.New("brief read unavailable")
 		if tc.briefMarkFault {
 			runner.records = &ciBriefReadFailsOnce{Store: runner.records, err: down}
@@ -1115,21 +1114,8 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{0, 0})
 		board.err = nil
 		now = now.Add(time.Hour)
-	} else {
-		if err := m.Handle(ctx, supervise.RequestDeliver{Claim: named, ID: launch.BindingID, Task: brief, PlanTask: task,
-			TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Returns(t, "the named checker to receive its brief", m.Wait)
-		prompts := conn.Prompts()
-		if len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID {
-			t.Fatalf("named checker's prompt was not delivered: %+v", prompts)
-		}
-		if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: named, DeliveryID: launch.BindingID}); err != nil {
-			t.Fatal(err)
-		}
-		namedBrief = strings.Count(prompts[0].Message, summary)
 	}
+
 	if tc.vacant {
 		register(genericSession, generic)
 	}

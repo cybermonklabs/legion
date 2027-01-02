@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -746,7 +745,7 @@ func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool
 	}))
 	t.Cleanup(server.Close)
 	boot := func(ctx context.Context) error {
-		w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), engine: new(workflow.Engine)}
+		w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(server.URL, nil), engine: new(workflow.Engine)}
 		return w.prepareTaskWorkflow(ctx, issue)
 	}
 	pending := func(want ...string) {
@@ -905,7 +904,7 @@ func TestTaskWorkflowImportRecoversAnExactPositionalReportReceipt(t *testing.T) 
 					Session: row.session, Launch: queued.Launch, Facts: row.facts, Status: report.Accepted})
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			kept, err := existingLegacyReport(t.Context(), client, issue, queued, submitted, refusal)
 			if row.accept {
 				if err != nil || kept.ID != id {
@@ -1008,7 +1007,7 @@ func TestTaskWorkflowImportRecapturesEarlierWritesOnceAfterRollback(t *testing.T
 	t.Cleanup(server.Close)
 	boot := func() {
 		t.Helper()
-		w := workflowRuntime{pool: st.Pool(), engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		w := workflowRuntime{pool: st.Pool(), engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, nil)}
 		if err := w.prepareTaskWorkflow(ctx, issue); err != nil {
 			t.Fatal(err)
 		}
@@ -1187,7 +1186,7 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	}))
 	t.Cleanup(server.Close)
 	boot := func() error {
-		w := workflowRuntime{pool: st.Pool(), bootStore: st, engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		w := workflowRuntime{pool: st.Pool(), bootStore: st, engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, nil)}
 		return w.prepareTaskWorkflow(ctx, issue)
 	}
 	if err := boot(); err == nil {

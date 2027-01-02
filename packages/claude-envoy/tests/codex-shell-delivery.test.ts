@@ -6,27 +6,6 @@ import { codexConversations } from "./codex-record-fixture"
 const open = codexConversations()
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 
-test("a managed Codex worker gets a person's shell line as text in its native queue", async () => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  const env = { ...run.managedRole(journal), ...run.nativeQueue() }
-  await run.start(journal, { env })
-  const marker = join(run.home, "unexpected-shell")
-  const body = `!printf x > ${marker}`
-  const id = crypto.randomUUID()
-  run.send(run.person(id, body, { issuedAt: Date.now() }))
-  await run.until(
-    "the native queue or a command answer",
-    () => run.firstNativeInput() !== undefined || run.dispatch.replies.length > 0,
-  )
-  const queued = run.firstNativeInput()
-  expect(existsSync(marker)).toBe(false)
-  expect(run.dispatch.accepts).toEqual([`${id}#1`])
-  expect(run.dispatch.replies).toEqual([])
-  expect(queued?.thread).toBe(THREAD)
-  expect(queued?.message).toBe(body)
-})
-
 const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
 
 test("a resumed Codex thread runs a shell line in its own directory", async () => {

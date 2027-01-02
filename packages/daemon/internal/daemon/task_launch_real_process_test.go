@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -94,10 +93,9 @@ func newRealTaskPanes(t *testing.T, project string) *realTaskPanes {
 	t.Cleanup(func() { _, _ = p.tmux("kill-server") })
 	cfg := config.Config{StateDir: p.stateDir, DaemonURL: "http://127.0.0.1:9", EnvoyURL: "http://127.0.0.1:9",
 		WorkerStopTimeout: 5 * time.Second, ProbeInterval: time.Minute}
-	launchers := map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, agent)}
+	launchers := map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, agent, agent)}
 	p.opts = tmuxOptions(cfg, project, launchers, "", "", tmuxReads{environ: p.environ, tmuxPath: tmuxPath}, quietLogger(), shim)
 	p.opts.StreamAddress = "unix://" + filepath.Join(dir, "no-stream.sock")
-	p.opts.Conns = fake.NewConns()
 	return p
 }
 

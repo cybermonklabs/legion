@@ -246,16 +246,6 @@ export async function copiedRowsScenario(
     },
     {
       check: event(
-        "workspace recreation notice",
-        rowsOperation,
-        "Legion workspace notice",
-        custom("legion-workspace-recreated"),
-        customBody
-      ),
-      marker: `${context}-WORKSPACE-NOTICE`,
-    },
-    {
-      check: event(
         "Dispatch ask reminder",
         rowsOperation,
         "Envoy Dispatch ask reminder",

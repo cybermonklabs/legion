@@ -108,7 +108,6 @@ type readFrames struct{ request, result string }
 
 var (
 	workspaceWorkFrames = readFrames{shimwire.TypeWorkspaceWork, shimwire.TypeWorkspaceWorkResult}
-	readUnpushedFrames  = readFrames{shimwire.TypeReadUnpushed, shimwire.TypeReadUnpushedResult}
 )
 
 type requestHeads struct {

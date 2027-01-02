@@ -227,7 +227,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
-	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
+	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)
 	}
 	if n := dispatched.Load(); n != 0 {
@@ -248,7 +248,7 @@ func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
 	key := bootProbeIdentity{
 		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
 		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
-		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
+		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion",
 	}
 	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}
 	liveFailure := errors.New("the live probe refused the worker")

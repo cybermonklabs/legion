@@ -7,22 +7,19 @@ the writer's pi-envoy and pi-legion with its own frozen lockfile: the one action
 network, as the release source's own fetch does.
 
 The candidate's legion and legiond are the archives Bazel already keeps of this tree, linked again
-with the driver's order of the API contract entries and with the commit of a Git repository that
-holds their sources, which the test clones as the client's tree.
+with the commit of a Git repository that holds their sources, which the test clones as the client's
+tree.
 
-The writers' release-order stamps were read with scripts/daemon-contract-order.sh --stamp from main's
-history at _MAIN_BASIS. v35.2.2's entries begin with v34.1.0's, and the candidate's with v35.2.2's
-(packages/daemon/internal/daemon/owner_order.txt), so all three number them alike.
+The writers' release-order stamps were read with each release's scripts/daemon-contract-order.sh
+--stamp from main's history at _MAIN_BASIS. The candidate has no such order.
 """
 
-load("@owner_order//:order.bzl", "OWNER_ORDER")
 load("@rules_go//go:def.bzl", "GoArchive", "go_context")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:variant.bzl", "go_variant_rule")
 load("//packages/envoy/scripts:release_builds.bzl", "DispatchReleaseSourceInfo", "UNPACK_RELEASE")
 load(":plugin_pack.bzl", "plugin_pack")
 
-_API = "github.com/sjawhar/legion/daemon/internal/api"
 _APP = "github.com/sjawhar/legion/daemon/internal/app"
 _CLIENT_KEY = "STABLE_LEGION_UPGRADE_CLIENT_COMMIT"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -117,9 +114,7 @@ listing=$1
 bundle=$PWD/$2
 identity=$PWD/$3
 key=$4
-stamp=$5
-main_basis=$6
-shift 6
+shift 4
 work=$identity.work
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tree" "$work/home"
@@ -139,8 +134,7 @@ commit=$(git rev-parse HEAD)
 tree=$(git rev-parse 'HEAD^{tree}')
 git bundle create "$bundle" HEAD main 2>/dev/null
 printf '%s %s\\n' "$key" "$commit" >"$identity.status"
-jq -n --arg commit "$commit" --arg tree "$tree" --arg stamp "$stamp" --arg mainBasis "$main_basis" \\
-  '{commit:$commit,tree:$tree,stamp:$stamp,mainBasis:$mainBasis}' >"$identity"
+jq -n --arg commit "$commit" --arg tree "$tree" '{commit:$commit,tree:$tree}' >"$identity"
 """
 
 def _tools(ctx):
@@ -246,7 +240,7 @@ def _client_impl(ctx):
     status = ctx.actions.declare_file(ctx.label.name + "/identity.json.status")
     ctx.actions.run_shell(
         command = _CLIENT_TREE,
-        arguments = [listing.path, bundle.path, identity.path, _CLIENT_KEY, ctx.attr.stamp, ctx.attr.main_basis] + _tools(ctx),
+        arguments = [listing.path, bundle.path, identity.path, _CLIENT_KEY] + _tools(ctx),
         inputs = depset([listing, ctx.file._git, ctx.file._jq] + files, transitive = _tool_inputs(ctx)),
         outputs = [bundle, identity, status],
         env = {"PATH": "/usr/bin:/bin"},
@@ -262,7 +256,6 @@ def _client_impl(ctx):
             stamped,
             archive = struct(**(_fields(archive) | {"x_defs": archive.x_defs | {
                 revision: "{%s}" % _CLIENT_KEY,
-                _API + ".contractOrder": ctx.attr.stamp,
             }})),
             executable = executable,
             version_file = status,
@@ -276,9 +269,7 @@ _client = go_variant_rule(
     attrs = {
         "legion": attr.label(mandatory = True, providers = [GoArchive]),
         "legiond": attr.label(mandatory = True, providers = [GoArchive]),
-        "main_basis": attr.string(mandatory = True, doc = "Where stamp comes from."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The files of the client's tree."),
-        "stamp": attr.string(mandatory = True),
         "_git": attr.label(default = "//bazel/tools:git", allow_single_file = True, cfg = "exec"),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
     },
@@ -491,13 +482,10 @@ def composed_upgrade(name, recipes):
         srcs = [
             ":%s_client_go_srcs" % name,
             "//:go_work",
-            "//packages/contracts:daemon_api_fixtures",
             "//scripts:daemon-contract.sh",
         ],
         legion = _LEGION,
         legiond = _LEGIOND,
-        stamp = OWNER_ORDER,
-        main_basis = "packages/daemon/internal/daemon/owner_order.txt",
     )
     return struct(
         data = built + [":%s_client" % name, ":%s_plugins" % name, "//scripts/e2e/lib:reads_composed_upgrade"],

@@ -41,10 +41,14 @@ func (r *ownerStepsRig) childHoldsTheRoot() string {
 
 func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state record.PullRequestState) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%s's pull request #%d recorded %s", child, number, state), r.d.stateMeets(func(s api.State) bool {
-		pr := s.Issues[child].PullRequest
-		return pr != nil && pr.Number == number && pr.State == string(state)
-	}))
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%s's pull request #%d recorded %s", child, number, state), func() bool {
+		var recorded bool
+		if err := r.st.Pool().QueryRow(context.Background(), "select exists (select 1 from pull_requests where issue = $1 and number = $2 and state = $3)",
+			child, number, string(state)).Scan(&recorded); err != nil {
+			r.t.Fatalf("read %s's pull request #%d: %v", child, number, err)
+		}
+		return recorded
+	})
 }
 
 func (r *ownerStepsRig) personSetsChildDone(child string) {

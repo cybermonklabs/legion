@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -146,7 +145,7 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 			board := newLiveDispatch(t, project)
 			board.show(issueKey, "todo")
 			board.trackStatusWrites(issueKey, 2)
-			var client dispatch.Client = dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+			var client dispatch.Client = dispatch.New(board.url, nil)
 			var reads *interleaving
 			if tc.moveAfter {
 				reads = &interleaving{Client: client, act: func() {

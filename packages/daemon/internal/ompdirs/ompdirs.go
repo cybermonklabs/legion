@@ -42,10 +42,6 @@ func SessionsDir(env map[string]string, workDir string) (string, error) {
 	return filepath.Join(root, "agent", "sessions"), nil
 }
 
-func StateRoot(env map[string]string, workDir string) (root, profile string, err error) {
-	return xdgRoot(env, workDir, "XDG_STATE_HOME")
-}
-
 func StateRootCandidate(env map[string]string) (dir string, ok bool, err error) {
 	profile, err := profileOf(env)
 	if err != nil {

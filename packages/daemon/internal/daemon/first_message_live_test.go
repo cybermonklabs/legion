@@ -3,13 +3,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -25,67 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // startRig restores the operator's environment for this run.
-func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
-	r := startFirstMessageRig(t, "scripts/e2e/first-message-receipt.sh", "First-message proof", nil)
-	issue := firstMessageIssue(t, r, "First-message proof", true)
-	implementer := r.token(issue, claim.RoleImplementer)
-	tester := r.token(issue, claim.RoleTester)
-	reviewer := r.token(issue, claim.RoleReviewer)
-	client := firstMessageTaskClient(t, r, r.scratch.base)
-	seedFirstMessageTasks(t, r, client, issue, firstMessageLiveRepository, false)
-	assertNoFirstMessageClaim(t, r, tester)
-	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
-	assertNoFirstMessageClaim(t, r, reviewer)
-	r.boot()
-	r.awaitReady(implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
-	r.await("the seeded implementer to hold its Envoy role", 3*time.Minute, func() bool {
-		holder, _, err := r.roleHolder(implementer)
-		if err != nil {
-			t.Fatalf("control: read the implementer's role holder: %v", err)
-		}
-		return holder != "" && holder == r.claim(implementer).Session
-	})
-	assertNoFirstMessageClaim(t, r, tester)
-	assertNoFirstMessageClaim(t, r, reviewer)
-
-	testText := "FIRST-ENVOY-INPUT-" + issue
-	reviewText := "FIRST-DISPATCH-INPUT-" + issue
-	r.step("messages-are-kept-before-their-tasks-can-start", func() {
-		testWake := firstMessageLastWake(r, tester, true)
-		reviewWake := firstMessageLastWake(r, reviewer, true)
-		for range 2 {
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), testText, nil, "first-envoy-"+issue, rigLaunchSession); err != nil {
-				t.Fatal(err)
-			}
-		}
-		postFirstMessageComment(t, r.scratch.base, issue, reviewer, reviewText)
-		firstMessageAwaitWakeAck(t, r, tester, true, testWake)
-		firstMessageAwaitWakeAck(t, r, reviewer, true, reviewWake)
-		assertNoFirstMessageClaim(t, r, tester)
-		assertNoFirstMessageClaim(t, r, reviewer)
-	})
-	r.step("the-exact-report-makes-the-kept-message-recipients-ready", func() {
-		firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
-		_, testLaunch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
-		_, reviewLaunch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleReviewer)
-		firstMessageAwaitKeptTaskInput(t, r, tester, testText)
-		firstMessageAwaitKeptTaskInput(t, r, reviewer, reviewText)
-		if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
-			t.Fatal("the kept inputs did not reach the sessions Dispatch confirmed for the tasks")
-		}
-	})
-}
-
 const firstMessagePullRequest = 86
 
 type firstMessageRepository struct {
 	name, branch, base, head string
-}
-
-var firstMessageLiveRepository = firstMessageRepository{
-	name: liveRepo, branch: "main", base: liveBaseSHA, head: "1111111111111111111111111111111111111111",
 }
 
 var firstMessagePodRepository = firstMessageRepository{
@@ -148,17 +89,6 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	return true
 }
 
-func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
-	t.Helper()
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
-			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: repo.head,
-			State: record.PullRequestOpen, Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record %s's pull request: %v", issue, err)
-	}
-}
-
 func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -202,27 +132,6 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 	}
 }
 
-func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
-	t.Helper()
-	if _, found := firstMessageRecordedClaim(t, r, token); found {
-		t.Fatalf("claim %s exists, want none", token)
-	}
-	holder, _, err := r.roleHolder(token)
-	if err != nil || holder != "" {
-		t.Fatalf("role holder %s: holder=%q error=%v, want none", token, holder, err)
-	}
-	if pane := r.rt.current(token); pane != nil {
-		t.Fatalf("process for %s: pid %d, want none", token, pane.pid)
-	}
-}
-
-func assertFirstMessageClaimVisible(t *testing.T, r *rig, token claim.Token) {
-	t.Helper()
-	if _, found := firstMessageRecordedClaim(t, r, token); !found {
-		t.Fatalf("control: seeded claim %s not found, want present", token)
-	}
-}
-
 func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervise.Claim, bool) {
 	t.Helper()
 	c, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token)
@@ -245,99 +154,4 @@ func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
 		}
 		return true
 	})
-}
-
-func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string) {
-	t.Helper()
-	r.await("the original first message in the worker's transcript", 3*time.Minute, func() bool {
-		view, found := r.heldClaim(token)
-		if !found || view.SessionFile == "" {
-			return false
-		}
-		body, err := os.ReadFile(view.SessionFile)
-		if err != nil {
-			return false
-		}
-		inputs := sessionsReadTranscript(body).inputs
-		if len(inputs) == 0 {
-			return false
-		}
-		first := inputs[0]
-		if !strings.Contains(first, text) {
-			t.Fatalf("the first work input of %s was %q, want the message %q", token, first, text)
-		}
-		return true
-	})
-}
-
-func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string) int {
-	t.Helper()
-	view, found := r.heldClaim(token)
-	if !found || view.SessionFile == "" {
-		t.Fatalf("read %s's transcript: no claim with a session file", token)
-	}
-	body, err := os.ReadFile(view.SessionFile)
-	if err != nil {
-		t.Fatalf("read %s's transcript: %v", token, err)
-	}
-	count := 0
-	for _, input := range sessionsReadTranscript(body).inputs {
-		if strings.Contains(input, text) {
-			count++
-		}
-	}
-	return count
-}
-
-func waitFirstMessageStartSettled(t *testing.T, r *rig, issue string, token claim.Token) {
-	t.Helper()
-	r.await("the first-message start and its replays to finish", 3*time.Minute, func() bool {
-		var count int
-		err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox
-			where issue = $1 and kind = 'supervise' and coalesce((payload->>'firstMessage')::boolean, false)
-			and payload->>'wakeDetail' = $2`,
-			issue, string(token)).Scan(&count)
-		if err != nil {
-			t.Fatalf("read the first-message starts: %v", err)
-		}
-		return count == 0
-	})
-}
-
-func assertOneFirstMessageProcess(t *testing.T, r *rig, token claim.Token) {
-	t.Helper()
-	r.rt.mu.Lock()
-	defer r.rt.mu.Unlock()
-	count := 0
-	for _, pane := range r.rt.started {
-		if pane.spec.Claim == token {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("%s started %d processes, want one", token, count)
-	}
-}
-
-func postFirstMessageComment(t *testing.T, base, issue string, role claim.Token, text string) {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"body": text, "mentions": []map[string]any{{"target": "role:" + string(role)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/api/v1/issues/"+issue+"/comments", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Dispatch-User", "smoke")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("post the role mention: %v", err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusCreated {
-		data, _ := io.ReadAll(res.Body)
-		t.Fatalf("post the role mention = %d %s, want 201", res.StatusCode, data)
-	}
 }

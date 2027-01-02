@@ -107,7 +107,7 @@ esac
 	return path
 }
 
-var thisBinarysContract = strconv.Itoa(api.DaemonAPIVersion())
+var thisBinarysContract = strconv.Itoa(api.DaemonAPIVersion)
 
 type image struct{ legion, envoy, claude, pin, bin, lock string }
 

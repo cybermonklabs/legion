@@ -140,7 +140,6 @@ tool_harness_test(
     src = "e2e-sign-in-files.test.sh",
     data = [
         "e2e/approved-version-news.sh",
-        "e2e/claude-backend-tmux.sh",
         "e2e/clean-session-stop-tmux.sh",
         "e2e/envoy-session-delivery.sh",
         "e2e/envoy-session-states.sh",
@@ -680,28 +679,6 @@ tool_harness_test(
     ],
 )
 
-harness_test(
-    name = "daemon_contract_order_test",
-    size = "small",
-    src = "daemon-contract-order.test.sh",
-    data = [
-        "daemon-contract-order.sh",
-        "//bazel/go:contract-order-status.sh",
-    ],
-)
-
-harness_test(
-    name = "daemon_api_contract_checker_test",
-    size = "small",
-    src = "check-daemon-api-contract.test.sh",
-    cacheable = True,
-    data = [
-        "check-daemon-api-contract.sh",
-        "//bazel:fetch-main-history.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",
@@ -765,27 +742,6 @@ _HOST_RECORDS_POD_KIND_PARTS = 33
     for part in range(
         1,
         _HOST_RECORDS_POD_KIND_PARTS + 1,
-    )
-]
-
-_FIRST_MESSAGE_POD_KIND_PARTS = 34
-
-[
-    harness_test(
-        name = "first_message_pod_kind_test_part_%d" % part,
-        size = "small",
-        src = "first-message-pod-kind.test.sh",
-        args = ["%d/%d" % (part, _FIRST_MESSAGE_POD_KIND_PARTS)],
-        data = [
-            "e2e/first-message-pod-kind.sh",
-            "//bazel/sh:test-lib.sh",
-            "//scripts/e2e/lib:kind-broker.sh",
-            "//scripts/e2e/lib:kind-sandbox.sh",
-        ],
-    )
-    for part in range(
-        1,
-        _FIRST_MESSAGE_POD_KIND_PARTS + 1,
     )
 ]
 
@@ -1077,6 +1033,43 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_role_agents",
+    size = "small",
+    srcs = ["role-agents.test.ts"],
+    bun_args = ["scripts/role-agents.test.ts"],
+    data = [
+        "codex-skill-transform.ts",
+        "role-agents.ts",
+        "//packages/pi-legion:agents",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_stage_role_files",
+    size = "small",
+    srcs = ["stage-role-files.test.ts"],
+    bun_args = ["scripts/stage-role-files.test.ts"],
+    data = [
+        "codex-skill-transform.ts",
+        "generate-role-files.ts",
+        "install-role-files.sh",
+        "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
+        "role-agents.ts",
+        "stage-role-files.sh",
+        "//packages/pi-legion:agents",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
@@ -1157,14 +1150,6 @@ exports_files(
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = [
-        "//:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 exports_files(

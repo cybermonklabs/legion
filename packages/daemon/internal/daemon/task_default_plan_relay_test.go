@@ -65,7 +65,7 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{Source: "owner", Generation: 1})
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}

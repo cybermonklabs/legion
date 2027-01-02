@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -38,7 +37,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	board.place(key, "in_progress", "", true)
 	board.place(blocker, "todo", "", true)
 	board.block(key, []string{blocker})
-	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(board.url, nil)
 
 	read := func(what string) map[string]any {
 		t.Helper()

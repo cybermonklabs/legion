@@ -11,7 +11,7 @@
   - When a task changes any of these, use that task to update the package's `ARCHITECTURE.md`.
   - When a task changes a component's code layout or dependencies, update its `.dispatch/architecture/<id>.md` front matter (`paths`, `parent`, `depends_on`) in that task. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
-- **Daemon API change:** Include a task that adds one contract entry. Give it `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
+- **Daemon API change:** Give the task that makes it `go test ./internal/api -update` in `packages/daemon`. Say in the task whether `DaemonAPIVersion` rises (`CONTRIBUTING.md`).
 
 - **Fast loop:** Give each task a targeted command, such as `go -C packages/daemon test ./internal/<package> -run '^TestName$'` or `(cd packages/<package> && bun test <file> -t '<test name>')`.
 

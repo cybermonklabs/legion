@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -387,16 +386,13 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 			t.Errorf("resolveClaude logged %q, want %s", logged.String(), want)
 		}
 	}
-	if read.launcher.Marker() != " claude-bridge -- " || read.invocation != "" {
-		t.Errorf("resolveClaude = marker %q, invocation %q", read.launcher.Marker(), read.invocation)
-	}
 
-	acp := config.Config{ACPRoles: []claim.Role{claim.RoleImplementer}}
+	acp := config.Config{}
 	_, err = resolveClaude(acp, lookup, nil)
 	want = "worker_backends runs a role on claude, and boot is missing activate-role (set LEGION_ACTIVATE_ROLE_PATH to an absolute executable path), " +
 		"claude-agent-acp (set LEGION_CLAUDE_AGENT_ACP_PATH to an absolute executable path)"
 	if err == nil || err.Error() != want {
-		t.Fatalf("resolveClaude for a role of acp_roles = %v\nwant %s", err, want)
+		t.Fatalf("resolveClaude = %v\nwant %s", err, want)
 	}
 	adapter := executable(t, onPath, "claude-agent-acp")
 	env["LEGION_ACTIVATE_ROLE_PATH"] = executable(t, t.TempDir(), "activate-role")
@@ -407,7 +403,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	read.log(slog.New(slog.NewTextHandler(&logged, nil)))
 	for _, want := range []string{textAttr("adapter", adapter), textAttr("skill_installer", env["LEGION_ACTIVATE_ROLE_PATH"])} {
 		if !strings.Contains(logged.String(), want) {
-			t.Errorf("resolveClaude for a role of acp_roles logged %q, want %s", logged.String(), want)
+			t.Errorf("resolveClaude logged %q, want %s", logged.String(), want)
 		}
 	}
 

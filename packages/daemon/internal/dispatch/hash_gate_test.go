@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func hashGateFixture(t *testing.T, name string) []byte {
@@ -73,7 +71,7 @@ func TestHashGateApprovalReadsTheVerdict(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
 	read := func(t *testing.T, id string) Approval {
 		t.Helper()
 		approval, err := client.Approval(context.Background(), id)

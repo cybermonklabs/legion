@@ -64,7 +64,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		{"the outbox prepares a reviewer's launch commits", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			r := &outbox{
 				stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""),
-				supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+				supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 				now: time.Now,
 			}
@@ -80,9 +80,9 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 			}
 		}},
 		{"the boot gate verifies the plugins", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			gate := pluginGate{
+			gate := ompGate{
 				env: map[string]string{"PATH": filepath.Dir(rig.tools["omp"])}, workDir: rig.stateDir,
-				invocation: rig.tools["omp"], contract: 1, timeout: time.Minute, log: log, pane: pane,
+				invocation: rig.tools["omp"], timeout: time.Minute, log: log, pane: pane,
 			}
 			if err := gate.verify(ctx); err != nil {
 				t.Fatalf("the gate whose helper flooded its log: %v", err)

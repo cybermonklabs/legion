@@ -3,102 +3,11 @@ package ompsessions
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
-
-const evidenceTable = `CREATE TABLE IF NOT EXISTS public.legion_session_evidence (
-    session_id TEXT NOT NULL,
-    launch_id UUID NOT NULL,
-    sequence BIGINT NOT NULL,
-    kind TEXT NOT NULL,
-    captured_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    payload BYTEA NOT NULL,
-    PRIMARY KEY (session_id, launch_id, sequence),
-    CHECK ((sequence = 0 AND kind = 'composed_prompt') OR (sequence > 0 AND kind = 'agent_end'))
-)`
-
-const hasEvidenceTable = `SELECT EXISTS (
-    SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relname = 'legion_session_evidence' AND c.relkind = 'r'
-)`
-
-type Evidence struct {
-	conn     *Conn
-	session  string
-	launch   string
-	sequence int64
-}
-
-func OpenEvidence(ctx context.Context, dsnFile, session string, prompt []byte) (*Evidence, error) {
-	launch, err := uuid.NewRandom()
-	if err != nil {
-		return nil, errors.New("cannot choose its evidence launch ID")
-	}
-	dsn, err := ReadDSN(dsnFile)
-	if err != nil {
-		return nil, errors.New("cannot read its evidence database URL")
-	}
-	conn, err := connectSessionURL(ctx, dsn, abortEvidenceSocket)
-	if err != nil {
-		return nil, errors.New("cannot connect to its evidence database")
-	}
-	e := &Evidence{conn: conn, session: session, launch: launch.String()}
-	err = inTransaction(ctx, conn, false, func(tx pinned) error {
-		var present bool
-		if err := tx.queryRow(ctx, hasEvidenceTable).Scan(&present); err != nil {
-			return err
-		}
-		if !present {
-			if err := tx.lockEvidenceTable(ctx); err != nil {
-				return err
-			}
-			if _, err := tx.exec(ctx, evidenceTable); err != nil {
-				return err
-			}
-			if err := tx.queryRow(ctx, hasEvidenceTable).Scan(&present); err != nil {
-				return err
-			}
-			if !present {
-				return errors.New("session evidence relation is not a table")
-			}
-		}
-		return e.insert(ctx, tx, "composed_prompt", prompt)
-	})
-	if err != nil {
-		_ = e.Close(ctx)
-		return nil, errors.New("cannot persist its composed prompt in the evidence database")
-	}
-	return e, nil
-}
-
-func (p pinned) lockEvidenceTable(ctx context.Context) error {
-	return pg.TakeLock(ctx, p.tx, pg.KeyEvidenceTable)
-}
-
-func (e *Evidence) insert(ctx context.Context, tx pinned, kind string, payload []byte) error {
-	_, err := tx.exec(ctx, `INSERT INTO public.legion_session_evidence
-		(session_id, launch_id, sequence, kind, payload) VALUES ($1, $2::uuid, $3, $4, $5)`,
-		e.session, e.launch, e.sequence, kind, payload)
-	return err
-}
-
-func (e *Evidence) AgentEnd(ctx context.Context, raw []byte) error {
-	e.sequence++
-	if err := inTransaction(ctx, e.conn, false, func(tx pinned) error {
-		return e.insert(ctx, tx, "agent_end", raw)
-	}); err != nil {
-		return errors.New("cannot persist its agent_end in the evidence database")
-	}
-	return nil
-}
-
-func (e *Evidence) Close(ctx context.Context) error { return e.conn.Close(ctx) }
 
 type evidenceSocket struct {
 	transport net.Conn

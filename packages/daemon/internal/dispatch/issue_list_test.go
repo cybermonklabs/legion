@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 type issuePage struct {
@@ -42,7 +40,7 @@ func listedKeys(t *testing.T, serve func(query string) (issuePage, bool)) ([]str
 		writeJSON(t, w, map[string]any{"items": items, "total": page.total, "limit": 250, "offset": 0})
 	}))
 	defer server.Close()
-	issues, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ListIssues(context.Background(), "ACME", nil)
+	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ListIssues(context.Background(), "ACME", nil)
 	keys := make([]string, len(issues))
 	for i, issue := range issues {
 		keys[i] = issue.Key

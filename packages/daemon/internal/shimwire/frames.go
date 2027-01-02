@@ -22,21 +22,9 @@ import (
 )
 
 const (
-	TypeHello                        = "hello"
-	TypeHelloAck                     = "hello_ack"
-	TypeNegotiateProtocol            = "negotiate_protocol"
-	TypePrompt                       = "prompt"
-	TypeResponse                     = "response"
-	TypeGetState                     = "get_state"
-	TypeHandoff                      = "handoff"
 	TypeAgentStart                   = "agent_start"
 	TypeAgentEnd                     = "agent_end"
 	TypeToolExecutionStart           = "tool_execution_start"
-	TypeToolExecutionEnd             = "tool_execution_end"
-	TypePromptResult                 = "prompt_result"
-	TypeShutdown                     = "shutdown"
-	TypeRPCChunk                     = "rpc_chunk"
-	TypeHello2                       = "hello2"
 	TypeAgentSecretsEnrollment       = "agent-secrets-enrollment"
 	TypeAgentSecretsEnrollmentResult = "agent-secrets-enrollment-result"
 	TypeAgentSecretsToken            = "agent-secrets-token"
@@ -49,8 +37,6 @@ const (
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
-	TypeReadUnpushed                 = "read-unpushed"
-	TypeReadUnpushedResult           = "read-unpushed-result"
 	TypeWorkspaceWork                = "workspace-work"
 	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
@@ -64,16 +50,11 @@ const (
 	TypeLauncherSavedList            = "launcher_saved_list"
 	TypeLauncherSavedListResult      = "launcher_saved_list_result"
 	TypeLauncherDrain                = "launcher_drain"
-	TypeTurnEndAck                   = "turn_end_ack"
 )
 
-const SyntheticModel = "<synthetic>"
-
 const (
-	MaxFrameBytes       = 1 << 20
-	ChunkPayloadBytes   = 256 << 10
-	MaxReassembledBytes = 64 << 20
-	MaxHelloBytes       = 4096
+	MaxFrameBytes = 1 << 20
+	MaxHelloBytes = 4096
 )
 
 var (
@@ -85,26 +66,13 @@ type Frame interface {
 	FrameType() string
 }
 
-type Hello struct {
-	BootToken string `json:"bootToken"`
-}
-
 type AgentSecretsHello struct {
 	Thumbprint string `json:"thumbprint"`
 	PodToken   string `json:"podToken"`
 }
 
-type Hello2 struct {
-	BootToken    string             `json:"bootToken"`
-	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
-	ModelTotals  bool               `json:"modelTotals,omitempty"`
-	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
-	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
-	TurnEnds bool `json:"turnEnds,omitempty"`
-}
-
 // AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
-// and a launcher refuses one that is not its present run. A daemon that speaks to a shim omits it.
+// and a launcher refuses one that is not its present run.
 type AgentSecretsEnrollment struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
@@ -503,10 +471,6 @@ type LauncherStart struct {
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
-	ResumeFile       string                    `json:"resumeFile,omitempty"`
-	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
-	ResumeSession    string                    `json:"resumeSession,omitempty"`
-	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
@@ -577,122 +541,10 @@ type LauncherStopResult struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered
-// turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
-// on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
-type HelloAck struct {
-	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
-	TurnEndAcks        bool `json:"turnEndAcks,omitempty"`
-}
-
-type NegotiateProtocol struct {
-	ID              string `json:"id"`
-	ProtocolVersion int    `json:"protocolVersion"`
-}
-
-type Prompt struct {
-	ID         string            `json:"id"`
-	DeliveryID string            `json:"deliveryId"`
-	Message    string            `json:"message"`
-	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
-}
-
-type Response struct {
-	ID      string          `json:"id"`
-	Command string          `json:"command"`
-	Success bool            `json:"success"`
-	Error   string          `json:"error,omitempty"`
-	Code    string          `json:"code,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-const CodeSessionBusy = "session_busy"
-
-type StateData struct {
-	IsStreaming *bool `json:"isStreaming"`
-}
-
-type GetState struct {
-	ID string `json:"id"`
-}
-
-type Handoff struct {
-	ID                 string `json:"id"`
-	CustomInstructions string `json:"customInstructions"`
-}
-
-type AgentStart struct {
-	DeliveryID string `json:"deliveryId,omitempty"`
-}
-
-// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
-// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
-// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
-// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
-// from a shim that numbers no turn end.
-type AgentEnd struct {
-	TurnEnd    uint64 `json:"turnEnd,omitempty"`
-	IsTerminal *bool  `json:"isTerminal,omitempty"`
-	Yielded    *bool  `json:"yielded,omitempty"`
-}
-
-// Continues reports whether the agent goes on with its own work after this end, as it does for a
-// retry or a switch to another model, so the end is no turn's. An agent that waits for a
-// background job, or has queued input to read, has yielded: that end is its turn's, although
-// isTerminal is false. An agent that sends no isTerminal ends its turn with each agent_end.
-func (f AgentEnd) Continues() bool {
-	return f.IsTerminal != nil && !*f.IsTerminal && (f.Yielded == nil || !*f.Yielded)
-}
-
-// TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
-// lower, so the shim no longer holds them to send again.
-type TurnEndAck struct {
-	TurnEnd uint64 `json:"turnEnd"`
-}
-
 const (
 	PromptStatusCompleted = "completed"
 	PromptStatusAborted   = "aborted"
 )
-
-type PromptResult struct {
-	ID           string       `json:"id"`
-	AgentInvoked bool         `json:"agentInvoked"`
-	Status       string       `json:"status,omitempty"`
-	Error        *PromptError `json:"error,omitempty"`
-	TurnSequence uint64       `json:"turnSequence,omitempty"`
-}
-
-type PromptError struct {
-	Message    string `json:"message"`
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model,omitempty"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Retryable  bool   `json:"retryable"`
-	Code       string `json:"code,omitempty"`
-}
-
-func (f PromptResult) Reason() string {
-	if f.Error == nil {
-		return ""
-	}
-	return f.Error.Message
-}
-
-type ToolExecutionStart struct {
-	ToolCallID string          `json:"toolCallId"`
-	ToolName   string          `json:"toolName"`
-	Args       json.RawMessage `json:"args"`
-	Intent     string          `json:"intent"`
-}
-
-type ToolExecutionEnd struct {
-	ToolCallID string `json:"toolCallId"`
-	ToolName   string `json:"toolName"`
-	IsError    bool   `json:"isError"`
-}
-
-type Shutdown struct{}
 
 type WorkspaceWork struct {
 	ID          string   `json:"id"`
@@ -725,25 +577,6 @@ type LauncherRestored struct {
 	Error   string `json:"error,omitempty"`
 }
 
-const MaxReadUnpushedSessions = 256
-
-type ReadUnpushed struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	Merged      bool     `json:"merged"`
-	Sessions    []string `json:"sessions,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-	TimeoutMs   int      `json:"timeoutMs"`
-}
-
-type ReadUnpushedResult struct {
-	ID                 string `json:"id"`
-	OK                 bool   `json:"ok"`
-	Commits            int    `json:"commits"`
-	WorkingCopyChanged bool   `json:"workingCopyChanged"`
-	Error              string `json:"error,omitempty"`
-}
-
 type LauncherLeakCheck struct {
 	ID      string `json:"id"`
 	Index   int    `json:"index"`
@@ -761,35 +594,12 @@ type LauncherLeakCheckResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-type RPCChunk struct {
-	ChunkID    string `json:"chunkId"`
-	Index      int    `json:"index"`
-	Count      int    `json:"count"`
-	ByteLength int    `json:"byteLength"`
-	Data       string `json:"data"`
-}
-
 type Raw struct {
 	Type string
 	JSON json.RawMessage
 }
 
-func (Hello) FrameType() string                        { return TypeHello }
-func (HelloAck) FrameType() string                     { return TypeHelloAck }
-func (NegotiateProtocol) FrameType() string            { return TypeNegotiateProtocol }
-func (Prompt) FrameType() string                       { return TypePrompt }
-func (Response) FrameType() string                     { return TypeResponse }
-func (GetState) FrameType() string                     { return TypeGetState }
-func (Handoff) FrameType() string                      { return TypeHandoff }
-func (AgentStart) FrameType() string                   { return TypeAgentStart }
-func (AgentEnd) FrameType() string                     { return TypeAgentEnd }
-func (ToolExecutionStart) FrameType() string           { return TypeToolExecutionStart }
-func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
-func (PromptResult) FrameType() string                 { return TypePromptResult }
-func (Shutdown) FrameType() string                     { return TypeShutdown }
-func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
 func (r Raw) FrameType() string                        { return r.Type }
-func (Hello2) FrameType() string                       { return TypeHello2 }
 func (AgentSecretsEnrollment) FrameType() string       { return TypeAgentSecretsEnrollment }
 func (AgentSecretsEnrollmentResult) FrameType() string { return TypeAgentSecretsEnrollmentResult }
 func (AgentSecretsToken) FrameType() string            { return TypeAgentSecretsToken }
@@ -804,8 +614,6 @@ func (LauncherStopResult) FrameType() string           { return TypeLauncherStop
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
-func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
-func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -817,90 +625,7 @@ func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefr
 func (LauncherSavedList) FrameType() string            { return TypeLauncherSavedList }
 func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
 func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
-func (ModelTotals) FrameType() string                  { return TypeModelTotals }
-func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
-func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
-func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
-func (TurnEndAck) FrameType() string                   { return TypeTurnEndAck }
-
-func (f Hello) MarshalJSON() ([]byte, error) {
-	type plain Hello
-	return marshalFrame(TypeHello, plain(f))
-}
-
-func (f HelloAck) MarshalJSON() ([]byte, error) {
-	type plain HelloAck
-	return marshalFrame(TypeHelloAck, plain(f))
-}
-
-func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
-	type plain NegotiateProtocol
-	return marshalFrame(TypeNegotiateProtocol, plain(f))
-}
-
-func (f Prompt) MarshalJSON() ([]byte, error) {
-	type plain Prompt
-	return marshalFrame(TypePrompt, plain(f))
-}
-
-func (f Response) MarshalJSON() ([]byte, error) {
-	type plain Response
-	return marshalFrame(TypeResponse, plain(f))
-}
-
-func (f GetState) MarshalJSON() ([]byte, error) {
-	type plain GetState
-	return marshalFrame(TypeGetState, plain(f))
-}
-
-func (f Handoff) MarshalJSON() ([]byte, error) {
-	type plain Handoff
-	return marshalFrame(TypeHandoff, plain(f))
-}
-
-func (f AgentStart) MarshalJSON() ([]byte, error) {
-	type plain AgentStart
-	return marshalFrame(TypeAgentStart, plain(f))
-}
-
-func (f AgentEnd) MarshalJSON() ([]byte, error) {
-	type plain AgentEnd
-	return marshalFrame(TypeAgentEnd, plain(f))
-}
-
-func (f TurnEndAck) MarshalJSON() ([]byte, error) {
-	type plain TurnEndAck
-	return marshalFrame(TypeTurnEndAck, plain(f))
-}
-
-func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
-	type plain ToolExecutionStart
-	return marshalFrame(TypeToolExecutionStart, plain(f))
-}
-
-func (f ToolExecutionEnd) MarshalJSON() ([]byte, error) {
-	type plain ToolExecutionEnd
-	return marshalFrame(TypeToolExecutionEnd, plain(f))
-}
-
-func (f PromptResult) MarshalJSON() ([]byte, error) {
-	type plain PromptResult
-	return marshalFrame(TypePromptResult, plain(f))
-}
-
-func (Shutdown) MarshalJSON() ([]byte, error) { return marshalFrame(TypeShutdown, struct{}{}) }
-
-func (f RPCChunk) MarshalJSON() ([]byte, error) {
-	type plain RPCChunk
-	return marshalFrame(TypeRPCChunk, plain(f))
-}
-
-func (r Raw) MarshalJSON() ([]byte, error) { return r.JSON, nil }
-
-func (f Hello2) MarshalJSON() ([]byte, error) {
-	type plain Hello2
-	return marshalFrame(TypeHello2, plain(f))
-}
+func (r Raw) MarshalJSON() ([]byte, error)             { return r.JSON, nil }
 
 func (f AgentSecretsEnrollment) MarshalJSON() ([]byte, error) {
 	type plain AgentSecretsEnrollment
@@ -970,16 +695,6 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
-}
-
-func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushed
-	return marshalFrame(TypeReadUnpushed, plain(f))
-}
-
-func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushedResult
-	return marshalFrame(TypeReadUnpushedResult, plain(f))
 }
 
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
@@ -1086,56 +801,6 @@ func (f LauncherDrain) Validate() error {
 		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
 	case f.ActiveTurns < 0:
 		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
-	}
-	return nil
-}
-
-func (f Hello) Validate() error {
-	if f.BootToken == "" {
-		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f Handoff) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: handoff carries no id", ErrMalformedFrame)
-	case f.CustomInstructions == "":
-		return fmt.Errorf("%w: handoff carries no customInstructions", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f ReadUnpushed) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.Sessions) > MaxReadUnpushedSessions:
-		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
-	}
-	for _, session := range f.Sessions {
-		if !claim.SessionIDRule.MatchString(session) {
-			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
-		}
-	}
-	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
-}
-
-func (f ReadUnpushedResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
-	case f.Commits < 0:
-		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
-	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
-		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1284,13 +949,6 @@ func GitHubTokenDigest(token string) string {
 
 var thumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-func (f Hello2) Validate() error {
-	if f.BootToken == "" {
-		return fmt.Errorf("%w: hello2 carries no bootToken", ErrMalformedFrame)
-	}
-	return validateAgentSecrets("hello2", f.AgentSecrets)
-}
-
 // Validate reads the login of a child, which the daemon acts on. The rest of a state is a report.
 func (f LauncherState) Validate() error {
 	if f.Child == nil {
@@ -1365,24 +1023,6 @@ func (f LauncherStart) Validate() error {
 		hostsFile := credential.HostsFile
 		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
 			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
-		}
-	}
-	if f.ResumeSession != "" {
-		if f.ResumeFile != "" {
-			return fmt.Errorf("%w: launcher_start names both resumeFile and resumeSession", ErrMalformedFrame)
-		}
-		if strings.ContainsAny(f.ResumeSession, "/\x00") {
-			return fmt.Errorf("%w: launcher_start resumeSession %q is not a single path element", ErrMalformedFrame, f.ResumeSession)
-		}
-		resume := "--resume=" + f.ResumeSession
-		held := 0
-		for _, arg := range f.Argv {
-			if arg == resume {
-				held++
-			}
-		}
-		if held != 1 {
-			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
 	return f.validateAgent()
@@ -1562,36 +1202,6 @@ func Decode(line []byte) (Frame, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNotAFrame, err)
 	}
 	switch head.Type {
-	case TypeHello:
-		return decodeInto[Hello](trimmed)
-	case TypeHelloAck:
-		return decodeInto[HelloAck](trimmed)
-	case TypeNegotiateProtocol:
-		return decodeInto[NegotiateProtocol](trimmed)
-	case TypePrompt:
-		return decodeInto[Prompt](trimmed)
-	case TypeResponse:
-		return decodeInto[Response](trimmed)
-	case TypeGetState:
-		return decodeInto[GetState](trimmed)
-	case TypeHandoff:
-		return decodeInto[Handoff](trimmed)
-	case TypeAgentStart:
-		return decodeInto[AgentStart](trimmed)
-	case TypeAgentEnd:
-		return decodeInto[AgentEnd](trimmed)
-	case TypeToolExecutionStart:
-		return decodeInto[ToolExecutionStart](trimmed)
-	case TypeToolExecutionEnd:
-		return decodeInto[ToolExecutionEnd](trimmed)
-	case TypePromptResult:
-		return decodeInto[PromptResult](trimmed)
-	case TypeShutdown:
-		return Shutdown{}, nil
-	case TypeRPCChunk:
-		return decodeInto[RPCChunk](trimmed)
-	case TypeHello2:
-		return decodeInto[Hello2](trimmed)
 	case TypeAgentSecretsEnrollment:
 		return decodeInto[AgentSecretsEnrollment](trimmed)
 	case TypeAgentSecretsEnrollmentResult:
@@ -1620,10 +1230,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
-	case TypeReadUnpushed:
-		return decodeInto[ReadUnpushed](trimmed)
-	case TypeReadUnpushedResult:
-		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:
@@ -1646,16 +1252,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherSavedListResult](trimmed)
 	case TypeLauncherDrain:
 		return decodeInto[LauncherDrain](trimmed)
-	case TypeModelTotals:
-		return decodeInto[ModelTotals](trimmed)
-	case TypeModelTotalsResult:
-		return decodeInto[ModelTotalsResult](trimmed)
-	case TypeModelTotalsFinal:
-		return decodeInto[ModelTotalsFinal](trimmed)
-	case TypeLegionSetModel:
-		return decodeInto[LegionSetModel](trimmed)
-	case TypeTurnEndAck:
-		return decodeInto[TurnEndAck](trimmed)
 	case TypeLauncherTurnEnded:
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:

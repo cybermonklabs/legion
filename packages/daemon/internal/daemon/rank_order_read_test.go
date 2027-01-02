@@ -312,7 +312,7 @@ func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve 
 		transport.CloseIdleConnections()
 		server.Close()
 	})
-	r.readOrder(limit, dispatch.New(server.URL, 0, transport).RankOrder)
+	r.readOrder(limit, dispatch.New(server.URL, transport).RankOrder)
 }
 
 func orderThatHangs(t *testing.T) orderReader {

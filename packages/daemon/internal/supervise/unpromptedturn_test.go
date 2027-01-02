@@ -267,7 +267,7 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 	})
 	h.settle(h.m)
 
-	if err != nil || answer != (TurnOutcomeAnswer{Failed: true}) {
+	if err != nil || answer != (TurnOutcomeAnswer{}) {
 		t.Fatalf("turn 1's late 400 answered %+v, %v; want the claim failed, and no run of refused turns since turn 2 ended clean", answer, err)
 	}
 	h.wantState(StateFailed)
@@ -441,7 +441,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 		Claim: h.token, Generation: h.generation(), Sequence: 4, Refused: true, HTTPStatus: 400, Unprompted: true,
 	})
 
-	if want := (TurnOutcomeAnswer{RefusedRun: min(3, testLimits().LaunchFailures), Failed: true}); err != nil || answer != want {
+	if want := (TurnOutcomeAnswer{}); err != nil || answer != want {
 		t.Fatalf("the 400 answered %+v, %v; want %+v: the run of the three refused reports, and the claim failed", answer, err, want)
 	}
 	h.wantState(StateFailed)

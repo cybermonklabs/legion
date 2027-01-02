@@ -41,7 +41,6 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
-        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
@@ -49,10 +48,7 @@ go_library(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/issuelock",
-        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
@@ -68,17 +64,12 @@ go_library(
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
-        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
-        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
-        "//packages/envoy/requestproof",
-        "//packages/envoy/steprecord",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
@@ -94,11 +85,9 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:schemas/daemon-state/observed-state.schema.json",  # keep
         "//packages/contracts:schemas/daemon-state/state.schema.json",  # keep
         "//packages/contracts:schemas/daemon-state/state-message.schema.json",  # keep
@@ -179,7 +168,6 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/steprecord",
-        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -210,25 +198,6 @@ alias(
     testonly = True,
     actual = ":api_test_inner",
     visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
-go_test_part(
-    name = "api_merge_order_test",
-    size = "small",
-    timeout = "short",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
-        ]),
-    ],
-    deadline = 60,
-    services = [],
-    tags = ["x86_64"],
-    tools = ["jj"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # The settings' leaving out of the TLS file paths runs in a small part, since PR ci runs no medium
@@ -283,23 +252,18 @@ exports_files(
 )
 
 # keep
+exports_files(
+    ["version.go"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test_shard_1"],
 )
-
-_CLI_CONTRACT_IDS = [
-    src.split("_")[1]
-    for src in glob(
-        ["contract_*_*.go"],
-        exclude = ["*_test.go"],
-    )
-    if len(src.split("_")[1]) == 14 and src.split("_")[1].isdigit()
-]
-
-_CLI_CONTRACT_STAMP = "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS))
 
 # keep
 go_binary(
@@ -308,19 +272,7 @@ go_binary(
     embed = ["//packages/daemon/cmd/legion:legion_lib"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
     x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
         "main.release": "v9.9.9",
         "main.revision": "0123456789abcdef0123456789abcdef01234567",
-    },
-)
-
-# keep
-go_binary(
-    name = "legion_invalid_contract_fixture",
-    testonly = True,
-    embed = ["//packages/daemon/cmd/legion:legion_lib"],
-    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
-    x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
     },
 )

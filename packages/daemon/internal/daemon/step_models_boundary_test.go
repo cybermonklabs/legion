@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -112,9 +111,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 		}}); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return planner, 2, false, token == "model-count-fixture", nil
-	}, stream.Options{RPCTimeout: 15 * time.Second, Log: quietLogger(), NegotiateModelTotalsOnConnect: true})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: 15 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,13 +377,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 				arrived <- final
 				<-keep
 			}},
-			finalKept: func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.CountLateFinal(ctx, tx); err != nil {
-					return err
-				}
-				pg.OnCommit(ctx, func() { counted <- struct{}{} })
-				return nil
-			}}
+		}
 		go supervision.pump()
 		peer.send(shimwire.ModelTotalsFinal{Totals: finalTotals})
 		if err := peer.conn.Close(); err != nil {

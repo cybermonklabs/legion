@@ -19,7 +19,6 @@ _PLUGIN_PACK = [
     "TestTheGateTakesNoOverlayFromTheHomesEnvFile",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
     "TestThePromptReferenceProbeOnTheRealOhMyPi",
-    "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
 _NATS_GRANT_SERVERS = [
@@ -31,7 +30,6 @@ _KEPT_PROPERTY = [
 ]
 
 _STEP_MODELS_CHAIN = [
-    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
@@ -710,13 +708,11 @@ def daemon_test_parts(daemon_test_env):
             anchored(_PLUGIN_PACK),
         ],
         data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
-            ":daemon_plugin_releases",
             ":rig_binary",
         ],
         deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
-            "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
         } | plugin_pack_caps.env,
         services = [],
         tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),

@@ -89,7 +89,7 @@ func TestNoPodManifestCarriesTheLaunchRule(t *testing.T) {
 	}
 	words := []string{omprules.Dir, description}
 	manifests := map[string]any{
-		"the image probe's pod": r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now()),
+		"the image probe's pod": r.probeManifest(probeSandboxName, ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now()),
 	}
 	for name, spec := range map[string]runtime.SpawnSpec{"a worker's issue pod": workerSpec(t), "the controller pod": controllerSpec(t)} {
 		l := launchOf(t, r, spec)
@@ -249,7 +249,7 @@ func TestOhMyPiLoadsTheLaunchRuleTheAgentArgvNames(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, made := range []string{work, filepath.Join(gen, omprules.Dir), filepath.Join(dir, "envoy"), filepath.Join(dir, "legion")} {
+			for _, made := range []string{work, filepath.Join(gen, omprules.Dir)} {
 				if err := os.MkdirAll(made, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -257,8 +257,6 @@ func TestOhMyPiLoadsTheLaunchRuleTheAgentArgvNames(t *testing.T) {
 			argv := l.agentArgv([]string{omp})
 			for from, to := range map[string]string{
 				generationDir(l.spec.Generation) + "/" + omprules.Dir: filepath.Join(gen, omprules.Dir),
-				envoyPlugin:  filepath.Join(dir, "envoy"),
-				legionPlugin: filepath.Join(dir, "legion"),
 			} {
 				at := slices.Index(argv, from)
 				if at < 0 {

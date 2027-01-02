@@ -98,7 +98,7 @@ func observeSwapPullSnapshot(t *testing.T, f *composedOutside, issue string, tak
 		ModifyResponse: func(response *http.Response) error {
 			req := response.Request
 			if req.Method != http.MethodGet || req.URL.Path != route ||
-				req.Header.Get(dispatch.DaemonContractHeader) == "" || !strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") {
+				!strings.HasPrefix(req.Header.Get("User-Agent"), "legion-daemon/") || !strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") {
 				return nil
 			}
 			body, err := io.ReadAll(response.Body)

@@ -54,7 +54,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("api: "+callerName(target.by)+"'s fresh session did not start an agent that runs nothing",
 			"claim", target.token, "issue", target.issue, "role", target.role, "phaseNotRestarted", notRestarted)
 	}
-	s.writeAnswer(w, r, AnswerFreshSession, http.StatusOK, FreshSessionResponse{PhaseNotRestarted: notRestarted})
+	writeAnswer(w, http.StatusOK, FreshSessionResponse{PhaseNotRestarted: notRestarted})
 }
 
 type freshOutcome int
@@ -163,7 +163,7 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 				s.log.Info("api: a fresh session started a claim whose phase was not restarted",
 					"claim", token, "refusal", refusal)
 			case waits != nil:
-				notRestarted = s.waitNamed(r, token, waits.runs(token))
+				notRestarted = waits.runs(token)
 			}
 		}
 	}
@@ -308,28 +308,3 @@ func (s *server) refusedAfterTheStop(m *supervise.Machine, token claim.Token, er
 		"claim", token, "state", state, "error", err)
 	return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
 }
-
-func (s *server) answersAsBefore(r *http.Request) (placement, bool) {
-	at := s.contractsFor(r)
-	return at, at.restore < entryNumber(claimStartContract)
-}
-
-func (s *server) waitNamed(r *http.Request, token claim.Token, sentence string) string {
-	if at, below := s.answersAsBefore(r); below {
-		s.servedAsBefore(r, at, token, servedNoWait)
-		return ""
-	}
-	return sentence
-}
-
-func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token, served string) {
-	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr,
-		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
-		"claim", token, "served", served)
-}
-
-const (
-	servedAClaimStartAsBefore = "api: answered a claim's start to the caller's plugin contract"
-	servedNoWait              = "no phaseNotRestarted for a start that waits for its issue's admission slot, as before claimStartContract"
-	servedTheRefusal          = "the refusal of a start after the fresh session's forget, as before claimStartContract, in place of the 200 with phaseNotRestarted"
-)

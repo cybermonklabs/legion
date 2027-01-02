@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -582,7 +581,7 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 	issue := createScratchDispatchIssue(t, board.base, "legion")
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": original}, nil)
 	setDispatchStatus(t, board.base, issue, "in_progress")
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, "LEGION", nil))
 	db, err := pgx.Connect(ctx, board.database)
 	if err != nil {
 		t.Fatal(err)

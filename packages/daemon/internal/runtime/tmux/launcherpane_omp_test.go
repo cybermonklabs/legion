@@ -89,7 +89,7 @@ func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(
 	elsewhere := "http://" + testport.Refused(t)
 	l.environ = append(l.environ, "OMP_PROFILE=legion", "AWS_EC2_METADATA_DISABLED=true", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1")
 	l.adjust = append(l.adjust, func(o *Options) {
-		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(omp), omp)
+		o.Launchers[runtime.BackendOmp] = NewOmpLauncher(nil, shellprefix.Word(omp), omp)
 	})
 	l.restart(t)
 
@@ -180,7 +180,7 @@ func TestRealTmuxAStopEndsOhMyPiAndItsBackgroundWorkWithItsLauncher(t *testing.T
 	l.environ = append(l.environ, "XDG_STATE_HOME="+stateHome)
 	l.dispatchURL, l.dispatchTokenFile = "http://127.0.0.1:18766", filepath.Join(l.dir, "dispatch-token")
 	l.adjust = append(l.adjust, func(o *Options) {
-		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(program), self)
+		o.Launchers[runtime.BackendOmp] = NewOmpLauncher(nil, shellprefix.Word(program), self)
 	})
 	l.restart(t)
 	spec := l.ompSpec("LEGION-35", claim.RoleImplementer)

@@ -26,13 +26,3 @@ for manifest in packages/claude-envoy/package.json \
   jq --arg v "$VERSION" '.version = $v' "$manifest" > tmp.json
   mv tmp.json "$manifest"
 done
-
-# Claude Envoy's manifest takes `legion.daemonApiVersion`, the contract of this tree
-# (scripts/daemon-contract.sh), which no committed manifest names: the daemon built from the same
-# commit requires it of the installed manifest, and verify-build.sh, which runs next, bundles this
-# manifest into dist/, so the code the plugin runs states the same number. The other four
-# manifests carry no contract.
-contract=$(bash scripts/daemon-contract.sh)
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' \
-  packages/claude-envoy/package.json > tmp.json
-mv tmp.json packages/claude-envoy/package.json

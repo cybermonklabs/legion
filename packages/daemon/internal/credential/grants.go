@@ -26,8 +26,6 @@ type Grant struct {
 	ID         string
 	Issue      string
 	Project    string
-	Tree       string
-	Role       claim.Role
 	Claim      claim.Token
 	ExpiresAt  time.Time
 	Controller bool
@@ -62,11 +60,10 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 		return Grant{}, err
 	}
 	grant := Grant{
-		ID:             id,
-		Issue:          c.Issue,
-		Project:        c.Project,
-		Tree:           c.Tree,
-		Role:           c.Role,
+		ID:      id,
+		Issue:   c.Issue,
+		Project: c.Project,
+
 		Claim:          c.Token,
 		Session:        c.Session,
 		ExpiresAt:      g.now().Add(ttl),

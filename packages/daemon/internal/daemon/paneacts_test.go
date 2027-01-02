@@ -196,9 +196,9 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the boot gate verifies the plugins", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		gate := pluginGate{
+		gate := ompGate{
 			env: map[string]string{"PATH": filepath.Dir(rig.tools["omp"])}, workDir: rig.stateDir,
-			invocation: rig.tools["omp"], contract: 1, timeout: time.Minute, log: quietLogger(), pane: rig.pane,
+			invocation: rig.tools["omp"], timeout: time.Minute, log: quietLogger(), pane: rig.pane,
 		}
 		_ = gate.verify(ctx)
 		rig.held(t, "gate")

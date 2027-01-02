@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -886,23 +885,21 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerStatingTheFloorWithTheStoppedClaim(t *testing.T) {
+func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersWithTheStoppedClaim(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
-		contract := shapedAnswersContract
-		t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
+		t.Run(door.name, func(t *testing.T) {
 			t.Parallel()
 			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
-				http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
 			if recorder.Code != http.StatusOK {
-				t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
-					contract, recorder.Code, recorder.Body)
+				t.Fatalf("the fresh session = %d, want the 200 of a claim that was stopped; body %s",
+					recorder.Code, recorder.Body)
 			}
 			if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
 				t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)

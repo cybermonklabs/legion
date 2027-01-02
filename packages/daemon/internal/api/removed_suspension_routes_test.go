@@ -40,13 +40,4 @@ func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
 			}
 		})
 	}
-	for _, route := range []string{
-		"POST /legion/v1/agents/suspend", "POST /legion/v1/agents/resume",
-		"POST /legion/v1/operator/claims/{token}/suspend", "POST /legion/v1/operator/claims/{token}/resume",
-		"POST /legion/v1/operator/claims/{token}/forget-session",
-	} {
-		if _, removed := RemovedRoutes()[route]; !removed {
-			t.Errorf("RemovedRoutes holds no %s", route)
-		}
-	}
 }

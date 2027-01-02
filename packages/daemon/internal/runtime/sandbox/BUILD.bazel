@@ -11,7 +11,6 @@ go_library(
         "addresses.go",
         "busy.go",
         "callers.go",
-        "claude_plugins.go",
         "cleanup.go",
         "clients.go",
         "codex.go",
@@ -36,7 +35,6 @@ go_library(
         "observe.go",
         "operatorpod.go",
         "origin_held.go",
-        "plugins.go",
         "podcontract.go",
         "podfailure.go",
         "podimage.go",
@@ -193,7 +191,6 @@ go_test(
         "kept_round_volume_test.go",
         "keptlimit_cases_test.go",
         "keptlimit_test.go",
-        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -240,8 +237,6 @@ go_test(
         "memory_guard_test.go",
         "memory_kill_queue_test.go",
         "memory_test.go",
-        "merged_head_retry_test.go",
-        "merged_heads_pod_test.go",
         "model_omp_test.go",
         "moved_child_sandbox_test.go",
         "names_test.go",
@@ -289,7 +284,6 @@ go_test(
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
-        "rolesession_omp_test.go",
         "schema_test.go",
         "session_fault_test.go",
         "session_store_test.go",
@@ -327,7 +321,6 @@ go_test(
         "//packages/daemon:docker/bazel.bazelrc",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/cmd/legion",  # keep
-        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     embed = [":sandbox"],
     env = {
@@ -384,7 +377,6 @@ go_test(
         "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/stream",
@@ -393,7 +385,6 @@ go_test(
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testcapture",
-        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

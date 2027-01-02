@@ -9,15 +9,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type requesterKey struct{}
 
 type requester struct {
-	mu    sync.Mutex
-	claim claim.Token
+	mu sync.Mutex
 }
 
 func noteRequesters(handler http.Handler) http.Handler {
@@ -30,46 +28,11 @@ func noteRequester(ctx context.Context, token claim.Token) {
 	if held, ok := ctx.Value(requesterKey{}).(*requester); ok {
 		held.mu.Lock()
 		defer held.mu.Unlock()
-		held.claim = token
 	}
-}
-
-func requesterOf(ctx context.Context) claim.Token {
-	held, ok := ctx.Value(requesterKey{}).(*requester)
-	if !ok {
-		return ""
-	}
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	return held.claim
 }
 
 func (s *server) apply(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
-	s.waitForRequester(ctx, fact)
 	return s.applyThrough(ctx, source, eventID, fact, ahead...)
-}
-
-func (s *server) waitForRequester(ctx context.Context, fact intake.Fact) {
-	token := requesterOf(ctx)
-	if token == "" || s.awaitStream == nil || s.pool == nil {
-		return
-	}
-	var runs bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, named := intake.IssueOf(fact); named {
-			runs, err = record.RunsAStepOn(ctx, tx, string(token), issue)
-		} else {
-			runs, err = record.RunsAStep(ctx, tx, string(token))
-		}
-		return err
-	})
-	if err != nil {
-		s.log.Warn("api: could not read whether the requester runs a step the fact may end; waiting for its stream", "claim", token, "error", err)
-	}
-	if runs || err != nil {
-		s.awaitStream(ctx, token)
-	}
 }
 
 func (s *server) applyThrough(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {

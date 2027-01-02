@@ -63,21 +63,21 @@ const (
 
 func (s *server) projectP0Bound(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a change of the P0 bound requires a controller grant"); ok {
-		s.setP0Bound(w, r, AnswerP0Bound, p0BoundRoute, req.Bound, req.Unbounded, by, req.Reason)
+		s.setP0Bound(w, r, p0BoundRoute, req.Bound, req.Unbounded, by, req.Reason)
 	}
 }
 
 func (s *server) projectP0BoundClear(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundClearRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a change of the P0 bound requires a controller grant"); ok {
-		s.changeP0Bound(w, r, AnswerP0Bound, p0BoundClearRoute,
+		s.changeP0Bound(w, r, p0BoundClearRoute,
 			store.P0BoundChange{Mode: store.P0BoundCleared, By: by, Reason: req.Reason})
 	}
 }
@@ -87,7 +87,7 @@ func (s *server) operatorProjectP0Bound(w http.ResponseWriter, r *http.Request) 
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	s.setP0Bound(w, r, answerUnparsed, operatorP0BoundRoute, req.Bound, req.Unbounded,
+	s.setP0Bound(w, r, operatorP0BoundRoute, req.Bound, req.Unbounded,
 		store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
 }
 
@@ -96,11 +96,11 @@ func (s *server) operatorProjectP0BoundClear(w http.ResponseWriter, r *http.Requ
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	s.changeP0Bound(w, r, answerUnparsed, operatorP0BoundClearRoute,
+	s.changeP0Bound(w, r, operatorP0BoundClearRoute,
 		store.P0BoundChange{Mode: store.P0BoundCleared, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: req.Reason})
 }
 
-func (s *server) setP0Bound(w http.ResponseWriter, r *http.Request, answer AnswerID, route string, bound *int, unbounded bool,
+func (s *server) setP0Bound(w http.ResponseWriter, r *http.Request, route string, bound *int, unbounded bool,
 	by store.PauseActor, why string,
 ) {
 	switch {
@@ -111,16 +111,16 @@ func (s *server) setP0Bound(w http.ResponseWriter, r *http.Request, answer Answe
 		s.writeFailure(w, r, http.StatusBadRequest, invalidP0Bound,
 			"a set of the P0 bound names bound, "+store.P0BoundRange+", or unbounded, for no bound, and this one names neither; a clear, which returns to legion.yaml's admission_p0_bound, is its own route; nothing changed")
 	case unbounded:
-		s.changeP0Bound(w, r, answer, route, store.P0BoundChange{Mode: store.P0BoundUnbounded, By: by, Reason: why})
+		s.changeP0Bound(w, r, route, store.P0BoundChange{Mode: store.P0BoundUnbounded, By: by, Reason: why})
 	case !store.ValidP0Bound(*bound):
 		s.writeFailure(w, r, http.StatusBadRequest, invalidP0Bound, fmt.Sprintf(
 			"bound is how many P0 issues may hold a slot at once, %s, and %d is not; unbounded sets no bound; nothing changed", store.P0BoundRange, *bound))
 	default:
-		s.changeP0Bound(w, r, answer, route, store.P0BoundChange{Mode: store.P0BoundSet, Bound: *bound, By: by, Reason: why})
+		s.changeP0Bound(w, r, route, store.P0BoundChange{Mode: store.P0BoundSet, Bound: *bound, By: by, Reason: why})
 	}
 }
 
-func (s *server) changeP0Bound(w http.ResponseWriter, r *http.Request, answer AnswerID, route string, change store.P0BoundChange) {
+func (s *server) changeP0Bound(w http.ResponseWriter, r *http.Request, route string, change store.P0BoundChange) {
 	if strings.TrimSpace(change.Reason) == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, p0BoundReasonRequired,
 			"a change of the P0 bound needs a reason: say in reason why the bound changes; nothing changed")
@@ -149,7 +149,7 @@ func (s *server) changeP0Bound(w http.ResponseWriter, r *http.Request, answer An
 			"the change of the P0 bound was applied, and reading the bound back failed: "+err.Error())
 		return
 	}
-	s.writeAnswer(w, r, answer, http.StatusOK, view)
+	writeAnswer(w, http.StatusOK, view)
 }
 
 func P0BoundStateTx(ctx context.Context, tx pgx.Tx, project string, configured *int) (P0BoundView, error) {

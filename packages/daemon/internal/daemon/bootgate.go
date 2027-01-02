@@ -4,18 +4,15 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon/foreground"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -33,36 +31,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-//go:embed probe.mjs
-var pluginLoadProbe []byte
+//go:embed names-probe.mjs
+var promptNamesProbe []byte
 
 //go:embed agents-probe.mjs
 var agentsProbe []byte
 
 const (
-	loadedMarker             = "LEGION_PLUGIN_LOADED=yes"
-	notLoadedMarker          = "LEGION_PLUGIN_LOADED=no"
-	loadedFromMarker         = "LEGION_PLUGIN_LOADED_FROM="
-	speaksMarker             = "LEGION_PLUGIN_ENVOY_INTERFACE="
-	envoyMarker              = "LEGION_ENVOY_INTERFACE="
-	envoyNone                = "none"
-	envoyFromMarker          = "LEGION_ENVOY_LOADED_FROM="
-	publisherMarker          = "LEGION_ENVOY_PUBLISHER="
-	legacyFromMarker         = "LEGION_LEGACY_PLUGIN_LOADED_FROM="
+	probeLoadedMarker        = "LEGION_LAUNCH_PROBE=loaded"
+	promptRootsVariable      = "LEGION_PROMPT_ROOTS"
 	agentsMarker             = "LEGION_OMP_AGENTS=available"
 	noAgentsMarker           = "LEGION_OMP_AGENTS=missing"
-	pluginPackage            = runtime.PiLegionPackage
-	envoyPackage             = runtime.PiEnvoyPackage
-	legacyPackage            = runtime.PluginScope + "/pi-legion-envoy"
 	maxProbeStderr           = 2048
 	sessionStorageVariable   = "OMP_SESSION_STORAGE"
 	sessionStorageProbeValue = "legion-launch-probe"
 )
 
-type pluginGate struct {
+// ompGate starts Oh My Pi as a role's agent starts it, with a small extension that answers for the check.
+// roleFiles is the directory of each role's skills and task agents, <role>/omp. Where it is empty, a role has
+// what the profile of its Oh My Pi gives it.
+type ompGate struct {
 	env             map[string]string
 	workDir         string
 	probeTempDir    string
@@ -71,10 +61,7 @@ type pluginGate struct {
 	timeout         time.Duration
 	expire          func(ctx context.Context) (context.Context, context.CancelFunc)
 	retry           bootprobe.Retry
-	contract        int
-	pluginRoot      string
-	envoyPluginRoot string
-	claudeRoot      string
+	roleFiles       string
 	claudeCodePin   string
 	roleReferences  promptrefs.Names
 	skipAgentModels bool
@@ -100,7 +87,7 @@ func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux
 	if providerEnvDir == "" {
 		return env, nil
 	}
-	pairs, err := workershim.ReadProviderEnv(providerEnvDir, func(name string) (string, bool) {
+	pairs, err := launcher.ReadProviderEnv(providerEnvDir, func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	})
@@ -122,48 +109,111 @@ func environPairs(env map[string]string) []string {
 	return pairs
 }
 
-func (g pluginGate) label() string {
+func (g ompGate) label() string {
 	if g.name == "" {
 		return "boot gate"
 	}
 	return g.name
 }
 
-func (g pluginGate) verify(ctx context.Context) error {
+func (g ompGate) verify(ctx context.Context) error {
 	if g.pane != nil {
 		return g.verifyAsThePaneUser(ctx)
 	}
-	lane, err := g.lane()
+	files, err := g.readRoleFiles()
 	if err != nil {
 		return err
 	}
-	plugin, err := readPluginManifest(lane.manifest, lane.installInto, g.contract)
+	files.names.Merge(g.roleReferences)
+	check := promptCheck{names: files.names, skipAgentModels: g.skipAgentModels}
+	dir, probe, err := g.writeProbe("legion-names-probe-", promptNamesProbe)
 	if err != nil {
 		return err
 	}
-	names, err := promptReferences(lane.manifest, plugin.skills)
-	if err != nil {
+	defer os.RemoveAll(dir)
+	if err := bootprobe.Run(ctx, "OMP launch", g.retry, g.log, func(ctx context.Context) bootprobe.Outcome {
+		return g.probeNames(ctx, probe, files, check)
+	}); err != nil {
 		return err
 	}
-	names.Merge(g.roleReferences)
-	check := promptCheck{names: names, skipAgentModels: g.skipAgentModels}
-	from, err := g.loadedFrom(ctx, lane, plugin.version, check)
-	if err != nil {
-		return err
-	}
-	if err := lane.verifyLoadedFrom(from.legion, g.contract); err != nil {
-		return err
-	}
-	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
-		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
-		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
+	g.log.Info("boot gate: Oh My Pi starts, and finds each skill and task agent that the prompts of the roles name", "looked", files.described)
 	return nil
 }
 
-func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
+func (g ompGate) probeNames(ctx context.Context, probe string, files roleFiles, check promptCheck) bootprobe.Outcome {
+	script := `exec ` + omplaunch.WithPrefix(g.prefix, g.invocation) + ` models --extension "$1" --json >/dev/null`
+	exports := check.assignments()
+	if len(files.roots) > 0 {
+		exports = append(exports, promptRootsVariable+"="+shellprefix.Word(strings.Join(files.roots, ":")))
+	}
+	if len(exports) > 0 {
+		script = "export " + strings.Join(exports, " ") + "; " + script
+	}
+	r, err := g.run(ctx, script, probe)
+	if err != nil {
+		return bootprobe.Outcome{Refusal: fmt.Errorf("%s: run the OMP launch probe: %w", g.label(), err)}
+	}
+	shown := omplaunch.WithPrefixShown(g.prefix, g.invocation)
+	loaded := strings.Contains(r.output, probeLoadedMarker)
+	switch {
+	case r.timedOut:
+		return bootprobe.Outcome{Detail: r.killed(shown, g.timeout)}
+	case r.exit == 0 && loaded:
+		if err := check.refusal(r.output, files.described); err != nil {
+			return bootprobe.Outcome{Refusal: err}
+		}
+		return bootprobe.Outcome{Passed: true}
+	case loaded:
+		return bootprobe.Outcome{Detail: r.tail}
+	case r.exit != 0:
+		return bootprobe.Outcome{Refusal: errors.New(r.quoting(fmt.Sprintf("OMP launch probe failed (%s) for launch command %q", r.end, shown)))}
+	}
+	return bootprobe.Outcome{Refusal: errors.New(r.quoting(fmt.Sprintf("the OMP launch command %q loaded no extension that --extension names", shown)))}
+}
+
+// roleFiles are the directories that hold what each role has in its Oh My Pi, and the names that the texts in
+// them use. Each has skills and agents below it.
+type roleFiles struct {
+	roots     []string
+	names     promptrefs.Names
+	described string
+}
+
+func (g ompGate) readRoleFiles() (roleFiles, error) {
+	read := roleFiles{names: promptrefs.New()}
+	if g.roleFiles == "" {
+		_, profile, err := ompdirs.ProfileRoot(g.env, g.workDir)
+		if err != nil {
+			return roleFiles{}, err
+		}
+		read.described = "in a pane of " + profileWords(profile)
+		return read, nil
+	}
+	staged, err := filepath.Abs(g.roleFiles)
+	if err != nil {
+		return roleFiles{}, fmt.Errorf("%s: resolve the role files %s: %w", g.label(), g.roleFiles, err)
+	}
+	if read.roots, err = filepath.Glob(filepath.Join(staged, "*", "omp")); err != nil {
+		return roleFiles{}, fmt.Errorf("%s: look for role files in %s: %w", g.label(), staged, err)
+	}
+	if len(read.roots) == 0 {
+		return roleFiles{}, fmt.Errorf("%s: %s holds no <role>/omp, where a role's Oh My Pi gets its skills and task agents from: build the worker image from this daemon's commit", g.label(), staged)
+	}
+	for _, root := range read.roots {
+		for _, kind := range [...]string{"skills", "agents"} {
+			if err := read.names.Collect(staged, filepath.Join(root, kind)); err != nil {
+				return roleFiles{}, fmt.Errorf("%s: the role files in %s have %s that cannot be read: %w", g.label(), root, kind, err)
+			}
+		}
+	}
+	read.described = "with the role files in " + staged + ", as a role in a pod has them"
+	return read, nil
+}
+
+func (g ompGate) verifyAsThePaneUser(ctx context.Context) error {
 	asked := paneuser.GateRequest{
 		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,
-		Timeout: g.timeout, Attempts: g.retry.Attempts, Contract: g.contract,
+		Timeout: g.timeout, Attempts: g.retry.Attempts, RoleFiles: g.roleFiles,
 	}
 	if !g.roleReferences.Zero() {
 		asked.RoleReferences = g.roleReferences.Encode()
@@ -178,11 +228,11 @@ func init() {
 	programbound.Register(&launchProbeSpare)
 }
 
-func (g pluginGate) launchProbeBound() time.Duration {
+func (g ompGate) launchProbeBound() time.Duration {
 	return g.timeout + programbound.Of(&launchProbeSpare)
 }
 
-func (g pluginGate) verifyBeforeLaunch(ctx context.Context) error {
+func (g ompGate) verifyBeforeLaunch(ctx context.Context) error {
 	g.retry.Attempts = 1
 	ctx, cancel := paneuser.WithBoundOf(ctx, paneuser.OpGate, g.launchProbeBound())
 	defer cancel()
@@ -197,8 +247,6 @@ func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.L
 		return errors.New("the gate request names no working directory: the daemon names the directory this user may write, since the one a helper inherits is the daemon's own")
 	case asked.Timeout <= 0:
 		return errors.New("the gate request names no probe budget (slow_command_timeout_seconds)")
-	case asked.Contract <= 0:
-		return errors.New("the gate request names no daemon API contract for the plugin to declare")
 	}
 	var references promptrefs.Names
 	if asked.RoleReferences != "" {
@@ -210,121 +258,17 @@ func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.L
 	}
 	retry := bootprobe.Daemon
 	retry.Attempts = asked.Attempts
-	return pluginGate{
+	return ompGate{
 		env:            asked.Env,
 		workDir:        asked.WorkDir,
 		invocation:     asked.Invocation,
 		prefix:         asked.Prefix,
 		timeout:        asked.Timeout,
 		retry:          retry,
-		contract:       asked.Contract,
+		roleFiles:      asked.RoleFiles,
 		roleReferences: references,
 		log:            log,
 	}.verify(ctx)
-}
-
-type pluginLane struct {
-	manifest      string
-	installInto   string
-	described     string
-	flags         string
-	roots         []string
-	exports       []string
-	envoyRoot     string
-	notLoaded     func(version string) error
-	elsewhere     func(owner, read string, contract int) error
-	envoyAbsent   func(legionVersion string) error
-	envoyMismatch func(found, expected int, from string) error
-	legacyLoaded  func(from string) error
-	loadedTwice   func(publishers []string) error
-}
-
-const discoveryFlags = `--extension "$1"`
-
-func (g pluginGate) lane() (pluginLane, error) {
-	if g.pluginRoot != "" {
-		root, err := filepath.Abs(g.pluginRoot)
-		if err != nil {
-			return pluginLane{}, fmt.Errorf("%s: resolve the plugin root %s: %w", g.label(), g.pluginRoot, err)
-		}
-		envoyRoot, err := filepath.Abs(g.envoyPluginRoot)
-		if err != nil {
-			return pluginLane{}, fmt.Errorf("%s: resolve the Envoy plugin root %s: %w", g.label(), g.envoyPluginRoot, err)
-		}
-		return pluginLane{
-			manifest:    filepath.Join(root, "package.json"),
-			installInto: "the plugin root " + root + ", which a pod loads as an explicit extension beside the Envoy plugin root " + envoyRoot,
-			described:   "loading the plugins from " + envoyRoot + " and " + root + " with discovery on, as a pod does",
-			flags:       `--extension "$1" --extension "$2" --extension "$3"`,
-			roots:       []string{envoyRoot, root},
-			exports:     []string{`LEGION_PROMPT_ROOTS="$1:$2"`},
-			envoyRoot:   envoyRoot,
-			notLoaded: func(version string) error {
-				return fmt.Errorf("pi-legion %s at %s did not load with %s as one of Oh My Pi's two explicit extensions, discovery on, as a pod loads it: the plugin root holds no plugin Oh My Pi can load; build the worker image from this daemon's commit",
-					version, root, root)
-			},
-			elsewhere: func(owner, read string, contract int) error {
-				return fmt.Errorf("pi-legion loads from %s, but the probe passed %s as one of Oh My Pi's two explicit extensions, discovery on, and held its manifest %s to daemon API contract %d: the OMP invocation, or its launch prefix, loads another copy of the plugin",
-					owner, root, read, contract)
-			},
-			envoyAbsent: func(legionVersion string) error {
-				return fmt.Errorf("pi-legion %s loaded from %s, but no pi-envoy loaded from %s, the other explicit extension a pod passes: the worker image is incomplete; build it from this daemon's commit",
-					legionVersion, root, envoyRoot)
-			},
-			envoyMismatch: func(found, expected int, from string) error {
-				return fmt.Errorf("pi-envoy at %s publishes plugin interface %d; the pi-legion at %s speaks %d: build the worker image from this daemon's commit",
-					from, found, root, expected)
-			},
-			legacyLoaded: func(from string) error {
-				return fmt.Errorf("the worker image loads %s from %s beside pi-legion: build the worker image from this daemon's commit", legacyPackage, from)
-			},
-			loadedTwice: func(publishers []string) error {
-				return fmt.Errorf("pi-envoy loaded %d times (%s): the worker image's profile links it beside the explicit root %s, so a pod would load it twice — build the worker image from this daemon's commit",
-					len(publishers), strings.Join(publishers, ", "), envoyRoot)
-			},
-		}, nil
-	}
-	manifest, profile, err := pluginManifestPath(g.env, g.workDir)
-	if err != nil {
-		return pluginLane{}, err
-	}
-	omp := "omp"
-	if profile != "" {
-		omp = "OMP_PROFILE=" + profile + " omp"
-	}
-	return pluginLane{
-		manifest:    manifest,
-		installInto: profileWords(profile),
-		described:   "in a pane of " + profileWords(profile),
-		flags:       discoveryFlags,
-		notLoaded: func(version string) error {
-			return fmt.Errorf("pi-legion %s is installed but not loaded by omp (disabled or unregistered): run %s plugin list", version, omp)
-		},
-		elsewhere: func(owner, read string, contract int) error {
-			return fmt.Errorf("pi-legion loads in a pane from %s, but the manifest this gate held to daemon API contract %d is %s, at the plugin root of %s in the pane environment: the launch prefix, or a dotenv file Oh My Pi reads, selects another plugin root. Select the OMP profile in the daemon's own environment, which every pane inherits",
-				owner, contract, read, profileWords(profile))
-		},
-		envoyAbsent: func(legionVersion string) error {
-			return fmt.Errorf("pi-legion %s is loaded in a pane of %s, but no pi-envoy is: install the %s release built from this daemon's commit into %s",
-				legionVersion, profileWords(profile), envoyPackage, profileWords(profile))
-		},
-		envoyMismatch: func(found, expected int, from string) error {
-			return fmt.Errorf("pi-envoy at %s publishes plugin interface %d; pi-legion speaks %d: install both releases built from this daemon's commit into %s",
-				from, found, expected, profileWords(profile))
-		},
-		legacyLoaded: func(from string) error {
-			return fmt.Errorf("a pane of %s still loads %s from %s: run `%s plugin uninstall %s`",
-				profileWords(profile), legacyPackage, from, omp, legacyPackage)
-		},
-	}, nil
-}
-
-func pluginManifestPath(env map[string]string, workDir string) (string, string, error) {
-	root, profile, err := ompdirs.ProfileRoot(env, workDir)
-	if err != nil {
-		return "", "", err
-	}
-	return filepath.Join(root, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"), profile, nil
 }
 
 func profileWords(profile string) string {
@@ -334,243 +278,7 @@ func profileWords(profile string) string {
 	return "OMP profile " + profile
 }
 
-type pluginManifest struct {
-	version string
-	skills  []string
-}
-
-func readDeclaredContract(manifest, name string, contract int, remedy string) (map[string]any, error) {
-	raw, err := os.ReadFile(manifest)
-	var parsed any
-	if err == nil {
-		err = json.Unmarshal(raw, &parsed)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s manifest at %s could not be read (%v); this daemon requires a plugin speaking daemon API contract %d. %s",
-			name, manifest, err, contract, remedy)
-	}
-	record, _ := parsed.(map[string]any)
-	legion, _ := record["legion"].(map[string]any)
-	declared, present := legion["daemonApiVersion"]
-	if number, ok := declared.(float64); ok && number == float64(contract) {
-		return record, nil
-	}
-	version, ok := record["version"].(string)
-	if !ok {
-		version = "unknown"
-	}
-	spoken := "none"
-	if present {
-		encoded, _ := json.Marshal(declared)
-		spoken = string(encoded)
-	}
-	return nil, fmt.Errorf("%s at %s (package %s) speaks daemon API contract %s; this daemon requires %d. %s",
-		name, manifest, version, spoken, contract, remedy)
-}
-
-func readPluginManifest(manifest, installInto string, contract int) (pluginManifest, error) {
-	install := fmt.Sprintf("Install the %s release built from this daemon's commit into %s.", pluginPackage, installInto)
-	record, err := readDeclaredContract(manifest, "pi-legion", contract, install)
-	if err != nil {
-		return pluginManifest{}, err
-	}
-	version, ok := record["version"].(string)
-	if !ok {
-		version = "unknown"
-	}
-	plugin := pluginManifest{version: version}
-	legion, _ := record["legion"].(map[string]any)
-	listed, isList := legion["skills"].([]any)
-	if value := legion["skills"]; value != nil && !isList {
-		return pluginManifest{}, fmt.Errorf("pi-legion manifest at %s has a `legion.skills` that is not a list of directories (%v). %s", manifest, value, install)
-	}
-	for _, entry := range listed {
-		dir, ok := entry.(string)
-		if !ok {
-			return pluginManifest{}, fmt.Errorf("pi-legion manifest at %s lists a skills entry %v that is not a directory name. %s", manifest, entry, install)
-		}
-		plugin.skills = append(plugin.skills, dir)
-	}
-	return plugin, nil
-}
-
-type loaded struct {
-	legion         string
-	envoyInterface int
-	envoy          string
-}
-
-func (g pluginGate) loadedFrom(ctx context.Context, lane pluginLane, version string, check promptCheck) (loaded, error) {
-	dir, probe, err := g.writeProbe("legion-plugin-probe-", pluginLoadProbe)
-	if err != nil {
-		return loaded{}, err
-	}
-	defer os.RemoveAll(dir)
-	launch := omplaunch.WithPrefix(g.prefix, g.invocation)
-	var from loaded
-	err = bootprobe.Run(ctx, "pi-legion load", g.retry, g.log, func(ctx context.Context) bootprobe.Outcome {
-		outcome, passed := g.probeLoad(ctx, launch, probe, lane, version, check)
-		from = passed
-		return outcome
-	})
-	return from, err
-}
-
-func (l pluginLane) verifyLoadedFrom(location string, contract int) error {
-	owner, err := loadedManifest(location, pluginPackage)
-	if err != nil {
-		return err
-	}
-	read, err := filepath.EvalSymlinks(l.manifest)
-	if err != nil {
-		return fmt.Errorf("boot gate: resolve the manifest %s the contract probe read: %w", l.manifest, err)
-	}
-	if owner == read {
-		return nil
-	}
-	return l.elsewhere(owner, read, contract)
-}
-
-func (l pluginLane) verifyEnvoyLoadedFrom(location string) error {
-	owner, err := loadedManifest(location, envoyPackage)
-	if err != nil {
-		return err
-	}
-	if l.envoyRoot == "" {
-		return nil
-	}
-	read, err := filepath.EvalSymlinks(filepath.Join(l.envoyRoot, "package.json"))
-	if err != nil {
-		return fmt.Errorf("boot gate: resolve the Envoy plugin root's manifest under %s: %w", l.envoyRoot, err)
-	}
-	if owner == read {
-		return nil
-	}
-	return fmt.Errorf("pi-envoy loads from %s, but the probe passed %s as one of Oh My Pi's two explicit extensions, discovery on: the OMP invocation, its launch prefix, or what discovery finds loads another copy of the plugin in the root's place",
-		owner, l.envoyRoot)
-}
-
-func loadedManifest(location, pkg string) (string, error) {
-	parsed, err := url.Parse(location)
-	if err != nil || parsed.Scheme != "file" || parsed.Path == "" {
-		return "", fmt.Errorf("the load probe reported %s loaded from %q, which is not a file the gate can hold to a manifest", pkg, location)
-	}
-	owner, err := owningManifest(parsed.Path, pkg)
-	if err != nil {
-		return "", fmt.Errorf("%s loads from %s, and the gate cannot hold it to a manifest: %w", pkg, parsed.Path, err)
-	}
-	return owner, nil
-}
-
-func owningManifest(file, pkg string) (string, error) {
-	for dir := filepath.Dir(file); ; {
-		candidate := filepath.Join(dir, "package.json")
-		if raw, err := os.ReadFile(candidate); err == nil {
-			var manifest struct {
-				Name string `json:"name"`
-			}
-			if json.Unmarshal(raw, &manifest) == nil && manifest.Name == pkg {
-				return filepath.EvalSymlinks(candidate)
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", fmt.Errorf("no %s package.json above %s", pkg, file)
-		}
-		dir = parent
-	}
-}
-
-type loadAnswer struct {
-	legion, speaks, envoy, envoyFrom, legacyFrom string
-	publishers                                   []string
-}
-
-func readLoadAnswer(output string) loadAnswer {
-	var answer loadAnswer
-	for line := range strings.Lines(output) {
-		line = strings.TrimSpace(line)
-		if from, ok := strings.CutPrefix(line, publisherMarker); ok {
-			answer.publishers = append(answer.publishers, from)
-			continue
-		}
-		for _, field := range [...]struct {
-			marker string
-			into   *string
-		}{
-			{loadedFromMarker, &answer.legion}, {speaksMarker, &answer.speaks}, {envoyMarker, &answer.envoy},
-			{envoyFromMarker, &answer.envoyFrom}, {legacyFromMarker, &answer.legacyFrom},
-		} {
-			if rest, ok := strings.CutPrefix(line, field.marker); ok {
-				*field.into = rest
-			}
-		}
-	}
-	return answer
-}
-
-func (g pluginGate) probeLoad(ctx context.Context, launch, probe string, lane pluginLane, version string, check promptCheck) (bootprobe.Outcome, loaded) {
-	script := `exec ` + launch + ` models ` + lane.flags + ` --json >/dev/null`
-	if exports := append(check.assignments(), lane.exports...); len(exports) > 0 {
-		script = "export " + strings.Join(exports, " ") + "; " + script
-	}
-	args := append(slices.Clone(lane.roots), probe)
-	r, err := g.run(ctx, script, args...)
-	if err != nil {
-		return bootprobe.Outcome{Refusal: fmt.Errorf("%s: run the pi-legion load probe: %w", g.label(), err)}, loaded{}
-	}
-	shown := omplaunch.WithPrefixShown(g.prefix, g.invocation)
-	if r.timedOut && !strings.Contains(r.output, notLoadedMarker) {
-		return bootprobe.Outcome{Detail: r.killed(shown, g.timeout)}, loaded{}
-	}
-	isLoaded := strings.Contains(r.output, loadedMarker)
-	if r.exit == 0 && isLoaded {
-		from, err := lane.judgeLoaded(readLoadAnswer(r.output), version)
-		if err == nil {
-			err = check.refusal(r.output, lane.described)
-		}
-		if err != nil {
-			return bootprobe.Outcome{Refusal: err}, loaded{}
-		}
-		return bootprobe.Outcome{Passed: true}, from
-	}
-	if r.exit != 0 && isLoaded {
-		return bootprobe.Outcome{Detail: r.tail}, loaded{}
-	}
-	if r.exit != 0 && !strings.Contains(r.output, notLoadedMarker) {
-		return bootprobe.Outcome{Refusal: errors.New(r.quoting(fmt.Sprintf("OMP launch probe failed (%s) for launch command %q", r.end, shown)))}, loaded{}
-	}
-	return bootprobe.Outcome{Refusal: lane.notLoaded(version)}, loaded{}
-}
-
-func (l pluginLane) judgeLoaded(answer loadAnswer, version string) (loaded, error) {
-	if answer.legacyFrom != "" {
-		return loaded{}, l.legacyLoaded(answer.legacyFrom)
-	}
-	if answer.envoy == envoyNone {
-		return loaded{}, l.envoyAbsent(version)
-	}
-	expected, err := strconv.Atoi(answer.speaks)
-	if err != nil {
-		return loaded{}, fmt.Errorf("the load probe answered %q on the Envoy plugin interface pi-legion speaks, which the gate cannot read", speaksMarker+answer.speaks)
-	}
-	found, err := strconv.Atoi(answer.envoy)
-	if err != nil {
-		return loaded{}, fmt.Errorf("the load probe answered %q on the Envoy plugin interface pi-envoy publishes, which the gate cannot read", envoyMarker+answer.envoy)
-	}
-	if found != expected {
-		return loaded{}, l.envoyMismatch(found, expected, answer.envoyFrom)
-	}
-	if l.loadedTwice != nil && len(answer.publishers) > 1 {
-		return loaded{}, l.loadedTwice(answer.publishers)
-	}
-	if err := l.verifyEnvoyLoadedFrom(answer.envoyFrom); err != nil {
-		return loaded{}, err
-	}
-	return loaded{legion: answer.legion, envoyInterface: found, envoy: answer.envoyFrom}, nil
-}
-
-func (g pluginGate) verifyAgentsCapability(ctx context.Context) error {
+func (g ompGate) verifyAgentsCapability(ctx context.Context) error {
 	dir, probe, err := g.writeProbe("legion-omp-probe-", agentsProbe)
 	if err != nil {
 		return err
@@ -597,7 +305,7 @@ func (g pluginGate) verifyAgentsCapability(ctx context.Context) error {
 	})
 }
 
-func (g pluginGate) verifySessionStorage(ctx context.Context) error {
+func (g ompGate) verifySessionStorage(ctx context.Context) error {
 	launch, shown := omplaunch.WithPrefix(g.prefix, g.invocation), omplaunch.WithPrefixShown(g.prefix, g.invocation)
 	script := "export " + sessionStorageVariable + "=" + sessionStorageProbeValue + "; exec " + launch +
 		" --mode rpc --no-session --no-extensions --no-skills --no-rules --no-lsp --no-tools </dev/null >/dev/null"
@@ -619,39 +327,26 @@ func (g pluginGate) verifySessionStorage(ctx context.Context) error {
 	})
 }
 
-func (g pluginGate) verifyClaude(ctx context.Context) error {
-	if g.claudeRoot == "" {
+func (g ompGate) verifyClaude(ctx context.Context) error {
+	if g.claudeCodePin == "" {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, err := filepath.Abs(g.claudeRoot)
-	if err != nil {
-		return fmt.Errorf("%s: resolve the claude-envoy root %s: %w", g.label(), g.claudeRoot, err)
-	}
 	pin, err := filepath.Abs(g.claudeCodePin)
 	if err != nil {
 		return fmt.Errorf("%s: resolve the Claude Code pin %s: %w", g.label(), g.claudeCodePin, err)
 	}
-	rebuild := "build the worker image from this daemon's commit"
-	if err := capabilities.CheckClaudePlugin(root); err != nil {
-		return fmt.Errorf("%w; %s", err, rebuild)
-	}
-	manifest := filepath.Join(root, "package.json")
-	if _, err := readDeclaredContract(manifest, "claude-envoy", g.contract, "Build the worker image from this daemon's commit."); err != nil {
-		return err
-	}
 	version, err := capabilities.ReadClaudeCodePin(pin)
 	if err != nil {
-		return fmt.Errorf("%w: a pod on the `claude` backend installs Claude Code from that pin at launch and verifies what it installed against it, so none could start; %s", err, rebuild)
+		return fmt.Errorf("%w: a pod on the `claude` backend installs Claude Code from that pin at launch and verifies what it installed against it, so none could start; build the worker image from this daemon's commit", err)
 	}
-	g.log.Info("boot gate: the claude-envoy root speaks this daemon's contract and the Claude Code pin is one a pod can install and verify",
-		"root", root, "manifest", manifest, "daemonApiVersion", g.contract, "pin", pin, "claudeCodeVersion", version)
+	g.log.Info("boot gate: the Claude Code pin is one a pod can install and verify", "pin", pin, "claudeCodeVersion", version)
 	return nil
 }
 
-func (g pluginGate) writeProbe(pattern string, source []byte) (string, string, error) {
+func (g ompGate) writeProbe(pattern string, source []byte) (string, string, error) {
 	dir, err := os.MkdirTemp(g.probeTempDir, pattern)
 	if err != nil {
 		return "", "", fmt.Errorf("%s: create a probe directory: %w", g.label(), err)
@@ -695,7 +390,7 @@ func (r ran) killed(launch string, budget time.Duration) string {
 	return detail
 }
 
-func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran, error) {
+func (g ompGate) run(ctx context.Context, script string, args ...string) (ran, error) {
 	attempt, cancel := g.budget(ctx)
 	defer cancel()
 	job := foreground.Of(g.stdin, g.echo)
@@ -734,22 +429,21 @@ func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran
 	}, nil
 }
 
-func (g pluginGate) budget(ctx context.Context) (context.Context, context.CancelFunc) {
+func (g ompGate) budget(ctx context.Context) (context.Context, context.CancelFunc) {
 	if g.expire != nil {
 		return g.expire(ctx)
 	}
 	return context.WithTimeout(ctx, g.timeout)
 }
 
+// ImageProbe is the check of a worker image. RoleFiles and ClaudeCodePin are the directories in the image
+// that a role's skills and task agents, and its Claude Code, come from.
 type ImageProbe struct {
 	Omp             string
-	Contract        int
 	Env             map[string]string
 	WorkDir         string
 	Log             *slog.Logger
-	PluginRoot      string
-	EnvoyPluginRoot string
-	ClaudeRoot      string
+	RoleFiles       string
 	ClaudeCodePin   string
 	RoleReferences  promptrefs.Names
 	SkipAgentModels bool
@@ -760,22 +454,15 @@ type ImageProbe struct {
 const defaultProbeTimeout = 300 * time.Second
 
 func ProbeImage(ctx context.Context, p ImageProbe) error {
-	if p.PluginRoot == "" {
-		return errors.New("image probe: ImageProbe.PluginRoot is required: the Legion plugin directory a pod loads as an explicit extension")
-	}
-	if p.EnvoyPluginRoot == "" {
-		return errors.New("image probe: ImageProbe.EnvoyPluginRoot is required: the Envoy plugin directory a pod loads as its other explicit extension")
+	if p.RoleFiles == "" {
+		return errors.New("image probe: ImageProbe.RoleFiles is required: the directory of the skills and task agents that each role of a pod gets")
 	}
 	if p.RoleReferences.Zero() {
 		return errors.New("image probe: ImageProbe.RoleReferences is required: the references of the role prompts a pod is handed")
 	}
-	if (p.ClaudeRoot == "") != (p.ClaudeCodePin == "") {
-		return errors.New("image probe: ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together: the Claude lane checks the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs both of")
-	}
-	g := pluginGate{
+	g := ompGate{
 		env: p.Env, workDir: p.WorkDir, probeTempDir: p.probeTempDir, invocation: p.Omp, timeout: defaultProbeTimeout,
-		retry: bootprobe.Image, contract: p.Contract,
-		pluginRoot: p.PluginRoot, envoyPluginRoot: p.EnvoyPluginRoot, claudeRoot: p.ClaudeRoot, claudeCodePin: p.ClaudeCodePin,
+		retry: bootprobe.Image, roleFiles: p.RoleFiles, claudeCodePin: p.ClaudeCodePin,
 		roleReferences: p.RoleReferences, skipAgentModels: p.SkipAgentModels,
 		log: p.Log,
 	}
@@ -785,7 +472,7 @@ func ProbeImage(ctx context.Context, p ImageProbe) error {
 	return g.verifyImage(ctx)
 }
 
-func (g pluginGate) verifyImage(ctx context.Context) error {
+func (g ompGate) verifyImage(ctx context.Context) error {
 	if err := g.verifyAgentsCapability(ctx); err != nil {
 		return err
 	}
@@ -796,61 +483,4 @@ func (g pluginGate) verifyImage(ctx context.Context) error {
 		return err
 	}
 	return g.verifyClaude(ctx)
-}
-
-type ControllerProbe struct {
-	Omp      string
-	Prefix   []string
-	Env      map[string]string
-	WorkDir  string
-	Stdin    io.Reader
-	Stderr   io.Writer
-	Contract int
-	Log      *slog.Logger
-}
-
-var controllerProbeRetry = bootprobe.Retry{Initial: 2 * time.Second, Max: 10 * time.Second, Attempts: 3}
-
-func ProbeController(ctx context.Context, p ControllerProbe) error {
-	g := pluginGate{
-		env: p.Env, workDir: p.WorkDir, invocation: p.Omp, prefix: p.Prefix, timeout: defaultProbeTimeout,
-		retry: controllerProbeRetry, contract: p.Contract, stdin: p.Stdin, echo: p.Stderr,
-		name: "controller probe", log: p.Log,
-	}
-	launch := omplaunch.WithPrefixShown(p.Prefix, p.Omp)
-	where := fmt.Sprintf("Oh My Pi, launched as the controller launches it (%q, in %s),", launch, p.WorkDir)
-	runs := p.Omp
-	if len(p.Prefix) > 0 {
-		runs = "<your omp_launch_prefix> " + p.Omp
-	}
-	check := fmt.Sprintf("`cd %s && %s plugin", shellprefix.Word(p.WorkDir), runs)
-	lane := pluginLane{
-		flags: discoveryFlags,
-		notLoaded: func(string) error {
-			return fmt.Errorf("%s did not load pi-legion (not installed, disabled, or unregistered). Install the %s release built from this daemon's commit into the Oh My Pi the controller runs, and check it with %s list` under the controller's environment: a .env or a project plugin root there applies",
-				where, pluginPackage, check)
-		},
-		envoyAbsent: func(string) error {
-			return fmt.Errorf("%s loaded pi-legion but no pi-envoy. Install the %s release built from this daemon's commit into the Oh My Pi the controller runs, and check it with %s list`",
-				where, envoyPackage, check)
-		},
-		envoyMismatch: func(found, expected int, from string) error {
-			return fmt.Errorf("%s loaded pi-envoy from %s, which publishes plugin interface %d, and a pi-legion that speaks %d. Install both releases built from this daemon's commit into the Oh My Pi the controller runs, and check them with %s list`",
-				where, from, found, expected, check)
-		},
-		legacyLoaded: func(from string) error {
-			return fmt.Errorf("%s loaded %s from %s beside pi-legion. Run %s uninstall %s` under the controller's environment",
-				where, legacyPackage, from, check, legacyPackage)
-		},
-	}
-	from, err := g.loadedFrom(ctx, lane, "", promptCheck{})
-	if err != nil {
-		return err
-	}
-	manifest, err := loadedManifest(from.legion, pluginPackage)
-	if err != nil {
-		return err
-	}
-	_, err = readPluginManifest(manifest, "the Oh My Pi installation it loaded from", p.Contract)
-	return err
 }

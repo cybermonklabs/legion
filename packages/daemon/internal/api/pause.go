@@ -93,21 +93,21 @@ const projectPaused = "PROJECT_PAUSED"
 
 func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 	var req ProjectPauseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a pause of the project requires a controller grant"); ok {
-		s.pauseProject(w, r, AnswerProjectPause, by, req.Reason)
+		s.pauseProject(w, r, by, req.Reason)
 	}
 }
 
 func (s *server) projectResume(w http.ResponseWriter, r *http.Request) {
 	var req ProjectResumeRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a resume of the project requires a controller grant"); ok {
-		s.resumeProject(w, r, AnswerProjectResume, by)
+		s.resumeProject(w, r, by)
 	}
 }
 
@@ -116,7 +116,7 @@ func (s *server) operatorProjectPause(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	s.pauseProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
+	s.pauseProject(w, r, store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
 }
 
 func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +124,7 @@ func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
 	if !s.readOptionalBody(w, r, &req) {
 		return
 	}
-	s.resumeProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator})
+	s.resumeProject(w, r, store.PauseActor{Kind: store.PauseByOperator})
 }
 
 func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID, refusal string) (store.PauseActor, bool) {
@@ -145,7 +145,7 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}, true
 }
 
-func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string) {
+func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, by store.PauseActor, reason string) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "pause")
 		return
@@ -157,13 +157,13 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	)
 	switch {
 	case err == nil:
-		s.writeAnswer(w, r, answer, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
+		writeAnswer(w, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
 	case errors.Is(err, pause.ErrReasonRequired):
 		s.writeFailure(w, r, http.StatusBadRequest, pause.CodeReasonRequired,
 			"a pause needs a reason: say in reason why the project is paused; nothing was paused")
 	case errors.As(err, &standing):
 		view := pauseViewOf(standing.Standing)
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{
+		writeAnswer(w, http.StatusConflict, PauseFailure{
 			Failure: Failure{Code: pause.CodeAlreadyPaused, Error: fmt.Sprintf(
 				"the project is already paused (%s); this pause changed nothing", describePause(standing.Standing))},
 			Pause: &view,
@@ -180,7 +180,7 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	}
 }
 
-func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor) {
+func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, by store.PauseActor) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "resume")
 		return
@@ -189,7 +189,7 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 	var notPaused *store.NotPausedError
 	switch {
 	case err == nil:
-		s.writeAnswer(w, r, answer, http.StatusOK, ProjectResumeResponse{Pause: pauseViewOf(ended), Released: len(released)})
+		writeAnswer(w, http.StatusOK, ProjectResumeResponse{Pause: pauseViewOf(ended), Released: len(released)})
 	case errors.As(err, &notPaused):
 		body := PauseFailure{Failure: Failure{Code: pause.CodeNotPaused,
 			Error: "the project is not paused, and no pause of it has ended; this resume changed nothing"}}
@@ -204,7 +204,7 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 			body.Error = fmt.Sprintf("the project is not paused: its last pause (%s) ended %s by %s; this resume changed nothing",
 				describePause(last), last.EndedAt.UTC().Format(time.RFC3339), describeActor(last.EndedBy))
 		}
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
+		writeAnswer(w, http.StatusConflict, body)
 	default:
 		s.logRequestFailure(r, err, "api: the project's resume failed", "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RESUME_FAILED", "the project's resume failed: "+err.Error())
@@ -212,7 +212,7 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 }
 
 func (s *server) refuseWithoutPause(w http.ResponseWriter, r *http.Request, act string) {
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{Failure: Failure{Code: pause.CodeUnavailable, Error: fmt.Sprintf(
+	writeAnswer(w, http.StatusConflict, PauseFailure{Failure: Failure{Code: pause.CodeUnavailable, Error: fmt.Sprintf(
 		"this daemon cannot %s its project: it runs no workflow (legion.yaml names no dispatch_url), and the workflow's outbox holds task delivery during a pause",
 		act)}})
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -79,7 +78,7 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 		}
 		return false
 	})
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	a2Ran := make(chan bool, 1)
 	bRan := make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(t.Context())
@@ -181,7 +180,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 		}
 		return false
 	})
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
@@ -227,7 +226,7 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -315,7 +314,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
@@ -355,7 +354,7 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 		}
 		return false
 	})
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	read := make(chan struct{}, 1)
 	ctx, cut := context.WithCancel(t.Context())
@@ -444,7 +443,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
@@ -543,7 +542,7 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
 	applied := make(chan dispatch.WorkflowSnapshot, 2)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -595,7 +594,7 @@ func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	applied := make(chan dispatch.WorkflowSnapshot, 1)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -639,7 +638,7 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project,
 		log: quietLogger(), now: time.Now, records: record.NewStore()}
 	applying := make(chan dispatch.WorkflowSnapshot, 1)

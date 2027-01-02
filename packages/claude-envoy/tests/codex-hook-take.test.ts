@@ -43,13 +43,6 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { hostFileSteps } from "../src/host-file-records"
-import {
-  completeCodexHookNews,
-  confirmCodexHookTake,
-  prepareCodexHookNews,
-  readCodexPhaseNews,
-  releaseCodexHookTake,
-} from "../src/legion/codex-phase-news"
 import { procStat } from "../src/session-identity"
 import { StartupDeferral } from "../src/startup-deferral"
 import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
@@ -57,7 +50,6 @@ import {
   codexConversations,
   hookContextRow,
   inputRows,
-  MANAGED_ROLE,
   type RolloutRow,
   TOOL_USE,
   toolCallRow,
@@ -607,7 +599,7 @@ test("a Retry waits for the hook that has its first attempt, but not for a row o
 
     const retry = { ...person, dispatchAttempt: 2, identity: personAttempt(2) }
     const { settle } = f.takes()
-    const ask = () => settle(THREAD, retry, { ...settleAlone, isOwned: async () => true })
+    const ask = () => settle(THREAD, retry, { ...settleAlone, isOwned: () => true })
     expect(await ask()).toMatchObject({
       kind: "join",
       held: { thread: THREAD, item: person, isSame: false },
@@ -1021,126 +1013,35 @@ test("a later delivery clears the notes of a row that was already found", async 
   }
 })
 
-test.each([
-  ["a session", false],
-  ["a managed worker", true],
-] as const)(
-  "a person's message to %s whose hook ended without its note reaches the running turn at the next tool step",
-  async (_session, managed) => {
-    const run = openConversation(THREAD, { managed })
-    const journal = run.rollout({ made: 1 })
-    journal.append(turnStarted, toolCallRow())
-    const env = managed ? run.managedRole(journal) : {}
-    await run.start(journal, { env })
-    const sent = run.send(run.person("019c0000-0000-7000-8000-000000000001", "Ship it."))
-    expect(await run.postToolUse(env)).toContain("Ship it.")
-    rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
-    const context = await run.postToolUse(env)
-    expect(context.split("Ship it.")).toHaveLength(2)
-    journal.append(hookContextRow(context))
-    await run.until("the shown message's answer", () => sent.answers().includes("done"))
-    expect(run.queuedRuns()).toBe(0)
-    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-  },
-)
-
-async function managedConversation() {
-  const run = openConversation(THREAD, { managed: true })
+test("a person's message whose hook ended without its note reaches the running turn at the next tool step", async () => {
+  const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted, toolCallRow())
-  const queue = run.nativeQueue()
-  const env = { ...run.managedRole(journal), ...queue }
-  await run.start(journal, { env })
-  const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
-  const source = {
-    home: run.home,
-    sessionID: THREAD,
-    claimToken: MANAGED_ROLE,
-    generation: 1,
-    retryLockedUntil: new AbortController().signal,
-  }
-  return { run, journal, queue, env, message, source }
-}
-
-test("a managed worker's message whose hook moved it after a new lifecycle released its reservation reaches the running turn at the next tool step", async () => {
-  const { run, journal, env, message, source } = await managedConversation()
-  const sent = run.send(message)
-  await run.until("the message to wait for a hook", () => run.waiting() === 1)
-  const inbox = codexInboxDirectory(run.state, THREAD)
-  const reservation = crypto.randomUUID()
-  const taken = await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, async (name) => {
-    expect(
-      await prepareCodexHookNews(source, inbox, name, {
-        messageId: "019c0000-0000-7000-8000-000000000001",
-        turnId: TURN,
-        reservation,
-      }),
-    ).toBe(true)
-    await noteHookTake(inbox, name, {
-      id: crypto.randomUUID(),
-      hook: processes.ended,
-      codex: processes.running,
-      turnId: TURN,
-      toolUseId: TOOL_USE,
-    })
-    await releaseCodexHookTake(source, inbox, name, reservation)
-  })
-  expect(taken).toHaveLength(1)
-
-  const context = await run.postToolUse(env)
+  await run.start(journal)
+  const sent = run.send(run.person("019c0000-0000-7000-8000-000000000001", "Ship it."))
+  expect(await run.postToolUse()).toContain("Ship it.")
+  rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
+  const context = await run.postToolUse()
   expect(context.split("Ship it.")).toHaveLength(2)
   journal.append(hookContextRow(context))
   await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(0)
   expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
 })
-
-test.each([
-  ["the turn", false],
-  ["a restart of Envoy in the next generation", true],
-] as const)(
-  "a managed worker's message whose hook Codex reported, but whose row it never wrote, shows once after %s",
-  async (_, isRestarted) => {
-    const { run, journal, queue, env, message, source } = await managedConversation()
-    run.send(message)
-    expect(await run.postToolUse(env)).toContain("Ship it.")
-    const [news] = (await readCodexPhaseNews(source, true)).hooks
-    if (news === undefined) throw new Error("the hook kept no news of its take")
-    expect(await confirmCodexHookTake(source, news)).toBe(true)
-    await completeCodexHookNews(source, news)
-    if (isRestarted) await run.kill()
-    journal.append(turnEnded)
-    if (isRestarted) {
-      await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
-      run.send(message)
-    }
-    const again = await run.nextNativeRun()
-    expect(again.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
-    journal.append(...inputRows(again.message, again.clientId))
-    await run.kill()
-
-    await run.start(journal, { env: { ...run.managedRole(journal, 3), ...queue } })
-    expect(await run.relay(message)).toBe("done")
-    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toContain("Tag it.")
-    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-  },
-)
 
 test.each([
   ["after the turn's end, as from a tool inside a script", [turnStarted], true],
   ["just before its process is killed", [turnStarted, toolCallRow()], false],
 ] as const)(
-  "a managed worker's message whose row comes %s shows once over the next generation",
+  "a message whose row comes %s shows once over the next start of its server",
   async (_, begun, isLate) => {
-    const run = openConversation(THREAD, { managed: true })
+    const run = openConversation(THREAD)
     const journal = run.rollout({ made: 1 })
     journal.append(...begun)
-    const queue = run.nativeQueue()
-    const env = { ...run.managedRole(journal), ...queue }
-    await run.start(journal, { env })
+    await run.start(journal)
     const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
     const sent = run.send(message)
-    const context = await run.postToolUse(env)
+    const context = await run.postToolUse()
     expect(context).toContain("Ship it.")
     if (isLate) {
       journal.append(turnEnded, hookContextRow(context))
@@ -1148,11 +1049,13 @@ test.each([
     } else journal.append(hookContextRow(context), turnEnded)
     await run.kill()
 
-    await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
+    await run.start(journal)
     const again = run.send(message)
     run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toContain("Tag it.")
-    await run.until("the answer of the next generation", () => again.answers().includes("done"))
+    const next = await run.nextRun()
+    next.end()
+    expect(next.message).toContain("Tag it.")
+    await run.until("the answer of the next start", () => again.answers().includes("done"))
     expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
   },
 )

@@ -122,12 +122,6 @@ func repoints(c *letGoCell) {
 	c.h.observe(runtime.StaleAddress)
 }
 
-func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
-	c.h.t.Helper()
-	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
-	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
-}
-
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
@@ -313,7 +307,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady, died: true}
 		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady, died: true}
 		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
-		stalePlugin       = letGoKind{name: "a stale-plugin relaunch", drive: relaunchesOntoTheCurrentPlugin, next: relaunchedToReady}
 		operatorsRetry    = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
 		theDaemonsEnd     = letGoKind{name: "the daemon's end", drive: ends, next: startedByTheOperator}
 	)
@@ -342,13 +335,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: repoint, state: resultToComeQuiet, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
-
-		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stalePlugin, state: compaction, keeps: StateWorking},
-		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},
 
 		{kind: operatorsRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},

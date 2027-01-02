@@ -1170,7 +1170,6 @@ ln -s -- "$1.old" "$1"`, marker)
 			WorkDir:    paneDir(t, row, "panes", 0o777),
 			Invocation: shellprefix.Word(omp),
 			Timeout:    testwait.Bounded(t, 30*time.Second, time.Minute),
-			Contract:   theGatesContract,
 		}
 		var kept keptRecords
 		gate := func() error {

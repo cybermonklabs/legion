@@ -93,7 +93,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 			tokens[fleetClaim{issue: issue.key, role: role}] = token
 			seeded := supervise.Claim{
 				Token: token, Project: podUpdateProject, Tree: issue.key, Issue: issue.key, Role: role,
-				Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
+				Generation: 1, State: supervise.StateReady,
 				Session: "ses_" + issue.key + "_" + string(role), SessionFile: "/sessions/" + issue.key + "-" + string(role) + ".jsonl",
 				CapabilityHash: []byte(issue.key + ":" + string(role)), ServingGeneration: 1,
 				Locator: podUpdateLocator(token, issue.key, issue.pod),
@@ -101,7 +101,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 			switch {
 			case slices.Contains(issue.unregistered, role):
 				seeded.State, seeded.Session, seeded.SessionFile = supervise.StateLaunching, "", ""
-				seeded.PluginContract, seeded.CapabilityHash, seeded.ServingGeneration = 0, nil, 0
+				seeded.CapabilityHash, seeded.ServingGeneration = nil, 0
 			case slices.Contains(issue.failed, role):
 				seeded.State, seeded.Locator = supervise.StateFailed, nil
 			default:
@@ -128,11 +128,9 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -163,15 +161,14 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
-		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
+		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, orphanSweep: orphanSweepInterval,
 			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
 		runtime: rt, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
+		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION",
 		Pool: pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(pool, engine), Record: records,
 		Grants: rig.grants, Log: quietLogger(),
 		Dispatch: rig.handoffs,
@@ -244,12 +241,11 @@ func (r *fleetRig) restart() *fleetRig {
 		noPod: maps.Clone(r.noPod)}
 	next.s = &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
+		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION",
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: next.grants, Log: quietLogger(),
 		Dispatch: next.handoffs,
@@ -648,7 +644,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestRegister{
 		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
-		CapabilityHash: []byte("previous-contract"), PluginContract: api.DaemonAPIVersion() - 1,
+		CapabilityHash: []byte("previous-contract"),
 	}); err != nil {
 		t.Fatalf("register the planner on the previous contract: %v", err)
 	}

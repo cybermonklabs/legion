@@ -128,7 +128,7 @@ func (r *keeperOrderRig) newKeeper(resumes bool) *claudeKeeper {
 	if resumes {
 		resume = r.paths[0]
 	}
-	k, err := newClaudeKeeper([]string{"CLAUDE_CONFIG_DIR=" + r.dir, claudelaunch.SessionVariable + "=" + claudeSession,
+	k, err := newKeeper(claudeProgram, []string{"CLAUDE_CONFIG_DIR=" + r.dir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + r.dsnFile}, resume, "", io.Discard)
 	if err != nil {
 		r.t.Error(err)

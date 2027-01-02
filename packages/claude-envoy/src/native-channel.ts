@@ -496,9 +496,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           return (await own?.ids?.()) ?? []
         },
         noteRefused: () => own?.noteRefused?.(),
-        finish(withdrawn, withdrawnInputs) {
+        finish(withdrawn) {
           marked.named.resolve(withdrawn)
-          return own?.finish(withdrawn, withdrawnInputs) ?? []
+          return own?.finish(withdrawn) ?? []
         },
       }
     },

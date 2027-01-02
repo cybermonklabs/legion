@@ -186,11 +186,6 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		{"the root's exit", func(h *harness, _ *lifecycleStore) Event {
 			return RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"}
 		}},
-		{"a stale plugin found once launches are allowed again", func(h *harness, store *lifecycleStore) Event {
-			store.reserved = false
-			h.m.deps.PluginContract = 25
-			return StalePlugin{Claim: h.token, Trigger: "sweep"}
-		}},
 	}
 	for _, retirement := range retirements {
 		for _, refusal := range refusals {

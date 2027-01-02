@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -34,7 +33,7 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 	if payload.RetroWake {
 		generation, id = 0, supervise.RetroWakeTaskID(id)
 	}
-	task := supervise.RequestDeliver{Claim: token, Task: payload.Task, MinPluginContract: payload.MinPluginContract,
+	task := supervise.RequestDeliver{Claim: token, Task: payload.Task,
 		Phase: payload.Phase, Generation: generation,
 		Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: payload.RoundNamed,
 		LookID:   payload.LookID,
@@ -117,24 +116,6 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	}
 	message.CreatedAt = row.CreatedAt
 	return &finishedWith{successor: message}
-}
-
-// takesTasksByCommand answers from the record, because the look at the news holds the tree lock and may take no machine's.
-func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
-	held := agent.Run.Claim
-	if held == nil {
-		return false
-	}
-	c := supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending}
-	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) {
-		// A process that still runs keeps its way when its role leaves the setting.
-		c.Locator = &runtime.Locator{}
-	}
-	return r.claimByCommand(c)
-}
-
-func (r *outbox) claimByCommand(c supervise.Claim) bool {
-	return r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil && r.supervisor.deps.TaskByCommand(c)
 }
 
 // waitingStarts says of the messages of an agent's starts, beside message row: whether one that carries news is not

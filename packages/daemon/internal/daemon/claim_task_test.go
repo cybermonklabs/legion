@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,7 +24,7 @@ func (r *fleetRig) registerSecret(issue string, role claim.Role, secret string) 
 	c := r.claimOf(issue, role)
 	hash := sha256.Sum256([]byte(secret))
 	r.handle(issue, role, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session,
-		SessionFile: c.SessionFile, CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()})
+		SessionFile: c.SessionFile, CapabilityHash: hash[:]})
 }
 
 func (r *fleetRig) askTask(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {

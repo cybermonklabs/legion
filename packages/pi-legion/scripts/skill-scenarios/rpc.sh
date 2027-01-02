@@ -14,6 +14,9 @@ rpc_answered=''
 rpc_ended=''
 rpc_controller_start=''
 rpc_card_wakes=''
+rpc_claim_role=''
+rpc_claim_url=''
+rpc_claim_token_file=''
 
 rpc_now() {
   local t=$EPOCHREALTIME
@@ -178,12 +181,6 @@ rpc_settled() {
   [[ $activity == "false null"* ]]
 }
 
-rpc_card_held() {
-  rpc_records "$R/rpc-events.jsonl" prefix required \
-    'any(.[]; (.got | type) == "object" and .got.type == "message_end"
-      and (try .got.message.details.handOver catch null) == "startup")' >/dev/null
-}
-
 rpc_woke() {
   rpc_records "$rpc_card_wakes" prefix pending 'any(.[]; .woke == 1)' >/dev/null
 }
@@ -200,32 +197,61 @@ rpc_await() {
   done
 }
 
-rpc_start_controller() {
-  local id answer status
-  rpc_await "$2" "Oh My Pi exited before the kept tick's card was held; see $R/omp-stderr.txt" \
-    "the kept tick's card was not held by the run's deadline: $R/rpc-events.jsonl holds no message_end of a card with handOver \"startup\", so the controller's start was not sent" \
-    rpc_card_held || return "$?"
-  id=prompt-${EPOCHREALTIME/./}
-  rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')" || return 2
-  answer=$(rpc_answer "$id" success "$2") || {
-    status=$?
-    [ "$status" = 1 ] || return 2
-  }
-  [ "$answer" = true ] ||
-    fail "Oh My Pi took no controller's start before it exited or the run's deadline passed; see $R/rpc-events.jsonl and $R/omp-stderr.txt"
+rpc_turn_idle() {
+  local -A turn=()
+  local answer status=0
+  rpc_pending rpc_snapshot turn "$1" || status=$?
+  case $status in 0) ;; 3) return 1 ;; *) return 2 ;; esac
+  [ "${turn[state]}" = ended ] && [ -z "${turn[continuation]}" ] || return 1
+  answer=$(rpc_pending rpc_state) || status=$?
+  case $status in 0) [ "$answer" = false ] || return 1 ;; 3) return 1 ;; *) return 2 ;; esac
 }
 
-rpc_claim_ready() {
-  rpc_records "$evidence/daemon.log" prefix pending \
-    'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' >/dev/null
+rpc_listener() {
+  printf 'Authorization: Bearer %s' "$(<"$rpc_claim_token_file")" |
+    curl -fsS -m 10 -H @- "$@" 2>>"$R/role-claim.log"
+}
+
+rpc_role_claimed() {
+  local holder now
+  rpc_listener -o /dev/null -H 'Content-Type: application/json' \
+    -d "$(jq -cn --arg session "$rpc_session" --arg role "$rpc_claim_role" '{session_id: $session, role: $role}')" \
+    "$rpc_claim_url/v1/roles/set" || return 1
+  holder=$(rpc_listener "$rpc_claim_url/v1/roles/$rpc_claim_role" | jq -r .holder) || return 1
+  [ "$holder" = "$rpc_session" ] || return 1
+  now=$(rpc_now)
+  jq -cn --arg role "$rpc_claim_role" --arg session "$holder" --arg at "${now% *}" --argjson ms "${now#* }" \
+    '{role: $role, session: $session, at: $at, ms: $ms}' >"$R/role-claim.json" || return 2
+}
+
+rpc_start_controller() {
+  local since
+  since=$(rpc_now)
+  since=${since#* }
+  rpc_prompt "$1" "$2" || {
+    [ "$?" = 1 ] || return 2
+    fail "Oh My Pi took no controller's start before the run's deadline passed; see $R/rpc-events.jsonl and $R/omp-stderr.txt"
+  }
+  rpc_await "$2" "Oh My Pi exited before the turn of the controller's start ended; see $R/omp-stderr.txt" \
+    "the turn of the controller's start did not end by the run's deadline; see $R/rpc-events.jsonl" \
+    rpc_turn_idle "$since" || return "$?"
+  rpc_await "$2" "Oh My Pi exited before Envoy named its session the holder of $rpc_claim_role; see $R/omp-stderr.txt" \
+    "Envoy did not name the session $rpc_session the holder of $rpc_claim_role by the run's deadline; see $R/role-claim.log" \
+    rpc_role_claimed
+}
+
+rpc_answers() {
+  local status=0
+  rpc_state >/dev/null || status=$?
+  case $status in 0 | 1) return "$status" ;; *) return 2 ;; esac
 }
 
 rpc_ready() {
   [[ ${LEGION_PROOF_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] ||
     fail "rpc_ready needs LEGION_PROOF_DEADLINE_MS, epoch milliseconds, not '${LEGION_PROOF_DEADLINE_MS:-}'"
-  rpc_await "$LEGION_PROOF_DEADLINE_MS" "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt" \
-    "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt" \
-    rpc_claim_ready
+  rpc_await "$LEGION_PROOF_DEADLINE_MS" "Oh My Pi exited before it answered; see $R/omp-stderr.txt" \
+    "Oh My Pi did not answer by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS); see $R/rpc-events.jsonl and $R/omp-stderr.txt" \
+    rpc_answers
 }
 
 rpc_rest() {

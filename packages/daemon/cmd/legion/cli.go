@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -54,18 +53,14 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "controller", Short: "start the controller, give an agent its orders, or run a command in an issue pod"},
 			append(controllerOrders(stdout, own), newControllerExecCommand(stderr))...,
 		),
-		newWorkerShimCommand(stdout, own),
 		newPaneHostCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
-		newClaudeBridgeCommand(stdout, stderr),
-		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),
 		newProbeImageCommand(stdout, own, sandbox.VWSDBinary, launcher.AgentPreloadModule),
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
 		newCIHistoryCommand(stdout, own),
 		newWorkingCopyCommand(stdout, ws),
-		newCodexWorkspaceJjCommand(stdout, ws),
 		passThrough("git-credential", "git's credential helper in every shared clone: answers git with the token of the owner the repository's path names, or of a fork's parent's or source's owner where the path's owner has no gh directory (git runs it, never a person)", runGitCredential, stdout, own),
 		passThrough("git", "the commit half of a pod's git and the git first on a tmux pane's PATH: adds a git commit's Omp-Session and Legion-Role trailers and runs the real git (a git wrapper runs it, never a person)", runGit, stdout, own),
 		passThrough("jj", "the jj first on a tmux pane's PATH and the push half of a pod's jj: sets the author of a commit a push sends from its Legion-Role trailer, where its rules let it, then runs the real jj (a jj wrapper runs it, never a person)", runJJ, stdout, own),
@@ -147,10 +142,6 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 
 func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws workspaceProcess) int {
 	args := argv[1:]
-	if err := api.ContractRegistryError(); err != nil {
-		fmt.Fprintf(redact.Writer(stderr), "legion: %v\n", err)
-		return 1
-	}
 	root := newRoot(stdout, stderr, ws)
 	if message, moved := movedForm(args); moved {
 		fmt.Fprintln(root.ErrOrStderr(), message)

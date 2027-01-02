@@ -48,17 +48,13 @@ func (h releaseDuringRetryLog) Handle(ctx context.Context, entry slog.Record) er
 
 func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 	t.Parallel()
-	at := entryNumber(projectReleaseContract)
 	for _, tc := range []struct {
-		name     string
-		contract int
-		inTurn   bool
-		want     string
+		name   string
+		inTurn bool
+		want   string
 	}{
-		{"stopped, below the claim words", at, false, string(supervise.StateQueued)},
-		{"in a turn, below the claim words", at, true, string(supervise.StateWorking)},
-		{"stopped", DaemonAPIVersion(), false, string(ClaimQueued)},
-		{"in a turn", DaemonAPIVersion(), true, string(ClaimRunning)},
+		{"stopped", false, string(ClaimQueued)},
+		{"in a turn", true, string(ClaimRunning)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
@@ -94,7 +90,7 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 			}).Handler
 			grant := controllerGrant(t, h)
 			answer := h.request(http.MethodPost, "/legion/v1/agents/retry",
-				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, stating(tc.contract))
+				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)
 			if answer.Code != http.StatusAccepted || !overlapped {
 				t.Fatalf("retry = %d (overlapped=%t): %s", answer.Code, overlapped, answer.Body)
 			}

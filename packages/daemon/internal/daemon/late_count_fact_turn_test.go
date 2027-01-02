@@ -70,9 +70,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	s := &supervision{
 		log:        quietLogger(),
 		supervisor: sup,
-		finalKept: func(context.Context, pgx.Tx) error {
-			return nil
-		},
 	}
 
 	var done sync.WaitGroup
@@ -169,7 +166,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
-	s := &supervision{log: quietLogger(), supervisor: sup, finalKept: engine.CountLateFinal}
+	s := &supervision{log: quietLogger(), supervisor: sup}
 	agent, err := claim.NewToken("legion", "LEGION-208", claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)

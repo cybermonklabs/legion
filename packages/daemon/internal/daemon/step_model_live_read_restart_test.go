@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -121,9 +120,8 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	oldSupervisor := newSupervisor(oldCtx, r.st, r.project, r.cfg.Project, r.cfg.StateDir, log)
 	rt := fake.NewRuntime()
 	machine, err := supervise.NewMachine(oldCtx, supervise.Deps{Clock: clock, Runtime: rt, Log: log,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: planner.PluginContract, RefreshGate: supervise.NewRefreshGate(0)}, planner)
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond}}, planner)
 	if err != nil {
 		t.Fatalf("load the planner's generation-2 machine: %v", err)
 	}
@@ -131,8 +129,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	oldSupervisor.deps.Runtime = rt
 	close(oldSupervisor.restored)
 	listener, err := stream.Listen(oldCtx, "tcp://"+testport.LoopbackIP().String()+":0",
-		oldSupervisor.helloResolver(api.NewBootTokens(r.st), 15*time.Second),
-		stream.Options{RPCTimeout: 15 * time.Second, Log: log, NegotiateModelTotalsOnConnect: true})
+		stream.Options{RPCTimeout: 15 * time.Second, Log: log})
 	if err != nil {
 		t.Fatalf("listen for the original worker stream: %v", err)
 	}

@@ -180,7 +180,7 @@ func TestTheImageProbeProvesTheTestPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
+		probe := r.probeManifest("legion-probe", ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec
 		command := probe.Containers[0].Command
 		flag := slices.Index(command, "--test-postgres")
 		if (flag >= 0) != want {
@@ -387,7 +387,6 @@ func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaun
 	}
 
 	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	tester.Plugins = &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	moved, err := g.r.Resume(g.ctx, &testerLoc, tester)
 	if err != nil {
 		t.Fatalf("Resume the tester: %v", err)

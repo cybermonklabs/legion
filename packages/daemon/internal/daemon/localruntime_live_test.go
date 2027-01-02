@@ -157,21 +157,6 @@ func (r *localRuntime) holding(token claim.Token) *localHold {
 	return r.held[token]
 }
 
-func (r *localRuntime) killProcessGroup(loc runtime.Locator) int {
-	r.t.Helper()
-	pane, ok := r.pane(loc)
-	if !ok {
-		r.t.Fatalf("this runtime records no process at %s for %s", loc.Incarnation, loc.Claim)
-	}
-	if err := syscall.Kill(-pane.pid, syscall.SIGKILL); err != nil {
-		r.t.Fatalf("kill the process group of %s (pid %d): %v", loc.Claim, pane.pid, err)
-	}
-	if !waitGone(pane, localStopGrace) {
-		r.t.Fatalf("the worker of %s (pid %d) did not end after SIGKILL; its log is %s", loc.Claim, pane.pid, pane.log)
-	}
-	return pane.pid
-}
-
 func (r *localRuntime) killEverything() {
 	r.mu.Lock()
 	r.stopped = true
@@ -412,7 +397,7 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 	if r.claude.Binary == "" {
 		return nil, nil, fmt.Errorf("spawn %s: its role runs on claude, and this proof gave the runtime no Claude Code launch", spec.Claim)
 	}
-	inner, tmuxPairs, err := tmux.NewClaudeLauncher(r.claude).Launch(spec, tmux.Host{StateDir: r.stateDir, Legion: r.legion}, promptFile)
+	inner, tmuxPairs, err := tmux.NewClaudeLauncher(r.claude).Launch(spec, tmux.Host{StateDir: r.stateDir}, promptFile)
 	if err != nil {
 		return nil, nil, err
 	}

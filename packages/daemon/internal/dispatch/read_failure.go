@@ -24,10 +24,6 @@ func failedRead(path, cause string, err error) error {
 	return &readFailure{path: path, cause: cause, err: err}
 }
 
-func InvalidRead(path, cause string) error {
-	return failedRead(path, cause, errors.New(cause))
-}
-
 func ReadFailureDetail(err error) string {
 	var failure *readFailure
 	if errors.As(err, &failure) {

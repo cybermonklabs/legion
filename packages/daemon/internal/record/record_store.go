@@ -206,10 +206,6 @@ type Store interface {
 
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
 
-	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
-	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
-	CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
-
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
 
 	NewestProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
@@ -248,8 +244,6 @@ type Store interface {
 
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
-	ServesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error)
-	ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error)
 	FailedRetroAgents(ctx context.Context, tx pgx.Tx, project string) ([]FailedRetroAgent, error)
 
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
@@ -313,13 +307,6 @@ type Store interface {
 
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error)
-
-	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
-	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
-	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
-	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
-	CompletedReviewsForPull(ctx context.Context, tx pgx.Tx, review SubmittedReview) ([]SubmittedReview, error)
-	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 

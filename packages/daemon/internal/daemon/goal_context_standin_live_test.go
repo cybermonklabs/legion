@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,8 +15,6 @@ import (
 	"testing"
 	"time"
 )
-
-const archArchitectAPI = "arch-architect"
 
 type archRequest struct {
 	n      int
@@ -57,23 +54,6 @@ type archStandin struct {
 	mu     sync.Mutex
 	seen   []*archRequest
 	policy map[string]func(*archRequest) archAnswer
-}
-
-func newArchStandin(t *testing.T, dir string) *archStandin {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s := &archStandin{t: t, dir: dir, policy: map[string]func(*archRequest) archAnswer{}}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the stand-in: %v", err)
-	}
-	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = server.Close(); s.writeIndex() })
-	s.url = "http://" + listener.Addr().String()
-	return s
 }
 
 func (s *archStandin) provider(name, path string) string {
@@ -206,32 +186,6 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 	}
 	got.first, got.recent = strings.Join(opening, "\n\n"), strings.Join(recent, "\n\n")
 	return got
-}
-
-func (s *archStandin) seenOf(pane string) []*archRequest {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []*archRequest
-	for _, got := range s.seen {
-		if got.pane == pane {
-			out = append(out, got)
-		}
-	}
-	return out
-}
-
-func (s *archStandin) writeIndex() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var lines bytes.Buffer
-	for _, got := range s.seen {
-		line, _ := json.Marshal(map[string]any{"n": got.n, "pane": got.pane, "kind": got.kind, "at": got.at.UTC().Format(time.RFC3339Nano),
-			"bytes": got.bytes, "first": archHead(got.first, 200), "last": archHead(got.last, 300), "answer": archHead(got.answer, 300)})
-		lines.Write(append(line, '\n'))
-	}
-	if err := os.WriteFile(filepath.Join(s.dir, "index.jsonl"), lines.Bytes(), 0o600); err != nil {
-		s.t.Errorf("keep the stand-in's request index: %v", err)
-	}
 }
 
 func archHead(text string, n int) string {

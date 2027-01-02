@@ -413,7 +413,7 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 }
 
 func (d *webhookDispatch) serve(w *workflowRuntime) {
-	w.dispatch = dispatch.New(d.url, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
+	w.dispatch = dispatch.New(d.url, dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 func (d *webhookDispatch) install(repo string) {

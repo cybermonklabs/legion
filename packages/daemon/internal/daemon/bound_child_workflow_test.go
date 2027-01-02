@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -63,7 +62,7 @@ func TestAParentStartsNoWorkerForATaskBoundToItsChild(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	delegated := dispatch.WorkflowTask{ID: bound, Role: "implementer", ChildIssue: child, Needs: []string{}, Merges: new(false)}
@@ -175,7 +174,7 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}

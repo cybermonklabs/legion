@@ -13,7 +13,6 @@ import {
 const VERSION_LOGS = [
   "packages/daemon/internal/api/version.go",
   "packages/contracts/fixtures/daemon-api/version.json",
-  "packages/contracts/fixtures/daemon-api/released-contracts.json",
 ];
 const ENTRY_SLUG = "[a-z0-9]+(-[a-z0-9]+)*";
 const VERSION_LOG_ENTRIES = [

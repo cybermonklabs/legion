@@ -271,7 +271,6 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		}
 	}
 	state.Daemon.SchemaVersion, state.Daemon.StateID = stateGoldenSchemaVersion, stateGoldenStateID
-	state.Contract = nil
 	for key, issue := range state.Issues {
 		if issue.Slot != nil {
 			issue.Slot.Since = r.onFixedClock(t, issue.Slot.Since)

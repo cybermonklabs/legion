@@ -14,7 +14,6 @@ import {
   runLegionPane,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { caseHookTimeout } from "../../../bazel/bun/case-hook";
 
 const guard = ompNatsGuard();
 
@@ -46,13 +45,9 @@ const SUPERPOWERS_EXTENSION = path.resolve(
   "../node_modules/superpowers/.pi/extensions/superpowers.ts"
 );
 
-const DOGFOOD = path.resolve(
-  import.meta.dir,
-  "../node_modules/compound-engineering/skills/ce-dogfood"
-);
-const DOGFOOD_REFERENCE = "references/agent-browser-driver.md";
 const FAST_FEEDBACK_FILE = "legion-fast-feedback/SKILL.md";
 const GOAL_CHECK_REFERENCE = "legion-goal-check/assets/goal-check.md";
+const PARALLEL_AGENTS_FILE = "dispatching-parallel-agents/SKILL.md";
 
 function stringField(value: unknown, name: string): string {
   if (typeof value !== "object" || value === null || !(name in value)) return "";
@@ -125,12 +120,15 @@ const SHIPPED_AGENTS = readdirSync(AGENTS_DIR)
 async function pane(
   binary: string,
   nats: string,
-  who: "architect" | "tester" | "person"
+  who: "controller" | "person"
 ): Promise<LegionPane> {
   const person = who === "person";
   const read: Reply =
-    who === "tester"
-      ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
+    who === "controller"
+      ? [
+          call("read", { path: "skill://legion-fast-feedback" }),
+          call("read", { path: `skill://${PARALLEL_AGENTS_FILE}:raw` }),
+        ]
       : [
           call("read", { path: "skill://sdd" }),
           call("read", { path: `skill://${FAST_FEEDBACK_FILE}:raw` }),
@@ -142,9 +140,6 @@ async function pane(
     [read, settle],
     {
       name: `role-skills-${who}`,
-      role: person ? "implementer" : who,
-      tree: "LEGION-1",
-      issue: who === "architect" ? "LEGION-1" : "LEGION-2",
       nats,
       dispatch: true,
       skills: true,
@@ -159,20 +154,17 @@ async function pane(
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(guard.skip)(
-  "a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
+  "the controller lists every skill of its row alone and reads a listed skill's file through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
-    useRowGuard(
-      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
-    );
+    useRowGuard(60_000);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
     const ours = new Set(Object.values(every).flat());
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
-    const [personPane, architectPane, testerPane] = await Promise.all([
+    const [personPane, controllerPane] = await Promise.all([
       pane(binary, nats, "person"),
-      pane(binary, nats, "architect"),
-      pane(binary, nats, "tester"),
+      pane(binary, nats, "controller"),
     ]);
 
     const person = firstTurn(personPane);
@@ -187,108 +179,35 @@ test.skipIf(guard.skip)(
     const skills = path.resolve(import.meta.dir, "../../../skills");
     const feedbackText = readFileSync(path.join(skills, FAST_FEEDBACK_FILE), "utf8");
     const goalCheckText = readFileSync(path.join(skills, GOAL_CHECK_REFERENCE), "utf8");
-    for (const [who, run] of [
-      ["person", personPane],
-      ["architect", architectPane],
-    ] as const) {
-      const [missing, feedback, reference] = run.toolResults();
-      expect(missing?.is_error, who).toBe(true);
-      expect(missing?.text, who).toContain("Unknown skill: sdd");
-      expect(feedback?.is_error, who).toBe(false);
-      expect(feedback?.text, who).toContain(feedbackText);
-      expect(reference?.is_error, who).toBe(false);
-      expect(reference?.text, who).toContain(goalCheckText);
-    }
+    const [missing, feedback, reference] = personPane.toolResults();
+    expect(missing?.is_error).toBe(true);
+    expect(missing?.text).toContain("Unknown skill: sdd");
+    expect(feedback?.is_error).toBe(false);
+    expect(feedback?.text).toContain(feedbackText);
+    expect(reference?.is_error).toBe(false);
+    expect(reference?.text).toContain(goalCheckText);
 
-    for (const [role, run] of [
-      ["architect", architectPane],
-      ["tester", testerPane],
-    ] as const) {
-      const turn = firstTurn(run);
-      const row = Object.values(roleSkills(role)).flat().sort();
-      expect(
-        listedSkills(turn).filter((name) => ours.has(name)),
-        role
-      ).toEqual(row);
-      if (role === "tester") {
-        const [reference] = run.toolResults();
-        expect(reference?.is_error, role).toBe(false);
-        expect(reference?.text, role).toContain(
-          readFileSync(path.join(DOGFOOD, DOGFOOD_REFERENCE), "utf8")
-        );
-      }
-      expect(theirs(turn), role).toEqual(theirs(person));
-      const body = JSON.stringify(turn.body);
-      expect(body, role).not.toContain(SUPERPOWERS_START_MARKER);
-      expect(body, role).toContain(DISPATCH_FIRST_MARKER);
-      expect(toolNames(turn), role).not.toContain("ask");
-      expect(taskAgents(turn), role).toEqual(catalog);
-    }
-  },
-  600_000
-);
+    const [notInRow, parallelAgents] = controllerPane.toolResults();
+    expect(notInRow?.is_error).toBe(true);
+    expect(notInRow?.text).toContain("Unknown skill: legion-fast-feedback");
+    expect(parallelAgents?.is_error).toBe(false);
+    expect(parallelAgents?.text).toContain(
+      readFileSync(
+        path.resolve(import.meta.dir, "../node_modules/superpowers/skills", PARALLEL_AGENTS_FILE),
+        "utf8"
+      )
+    );
 
-test.skipIf(guard.skip)(
-  "a generated retrospective can read its skill and both references through skill://",
-  async () => {
-    useRowGuard(60_000);
-    const { binary, nats } = guard.setup();
-    const pluginDirectory = process.env.LEGION_TEST_PLUGIN_DIR;
-    const files = ["references/before-you-complete.md", "references/update-body.md"];
-    const uri = "skill://legion-retro";
-    const reads = [uri, ...files.map((file) => `${uri}/${file}:raw`)];
-    const implementerSkill = "skill://legion-fast-feedback";
-    const settle: Reply = [{ type: "text", text: "Done for now." }];
-    const launch = (name: string, role: string, paths: readonly string[], generated = false) =>
-      runLegionPane(
-        binary,
-        [paths.map((path) => call("read", { path })), settle],
-        {
-          name,
-          role,
-          tree: "LEGION-1",
-          issue: "LEGION-2",
-          nats,
-          dispatch: true,
-          skills: true,
-          ...(pluginDirectory === undefined ? {} : { pluginDirectory }),
-          env: {
-            LEGION_ROLE_TYPE: "review",
-            ...(generated ? { LEGION_GENERATED_RETRO: "1" } : {}),
-          },
-          prompt: "Your task.",
-          answer: toollessAnswers(),
-        },
-        cleanup
-      );
-
-    const [retro, authored, reviewer] = await Promise.all([
-      launch("generated-retro", "retro", [...reads, implementerSkill], true),
-      launch("authored-retro", "retro", [uri, "skill://requesting-code-review"]),
-      launch("ordinary-reviewer", "reviewer", [uri]),
-    ]);
-
-    const [skill, ...references] = retro.toolResults();
-    expect(skill?.is_error, skill?.text).toBe(false);
-    const skills =
-      pluginDirectory === undefined
-        ? path.resolve(import.meta.dir, "../../../skills")
-        : path.join(pluginDirectory, "pi-legion", "dist", "skills");
-    for (const [index, file] of files.entries()) {
-      const contents = readFileSync(path.join(skills, "legion-retro", file), "utf8");
-      expect(references[index]?.text, file).toContain(contents);
-      expect(references[index]?.is_error, file).toBe(false);
-    }
-    const [authoredMissing, fallback] = authored.toolResults();
-    for (const [missing, name] of [
-      [references[files.length], "legion-fast-feedback"],
-      [authoredMissing, "legion-retro"],
-      [reviewer.toolResults()[0], "legion-retro"],
-    ] as const) {
-      expect(missing?.text).toContain(`Unknown skill: ${name}`);
-      expect(missing?.is_error).toBe(true);
-    }
-    expect(fallback?.is_error, fallback?.text).toBe(false);
+    const turn = firstTurn(controllerPane);
+    expect(listedSkills(turn).filter((name) => ours.has(name))).toEqual(
+      Object.values(roleSkills("controller")).flat().sort()
+    );
+    expect(theirs(turn)).toEqual(theirs(person));
+    const body = JSON.stringify(turn.body);
+    expect(body).not.toContain(SUPERPOWERS_START_MARKER);
+    expect(body).toContain(DISPATCH_FIRST_MARKER);
+    expect(toolNames(turn)).not.toContain("ask");
+    expect(taskAgents(turn)).toEqual(catalog);
   },
   60_000
 );

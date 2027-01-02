@@ -169,13 +169,6 @@ type Plan struct {
 }
 
 type AuthoredTask struct {
-	Role        string
-	Agent       string
-	Model       string
-	Attests     []string
-	Workspace   *string
-	Merge       *bool
-	PullRequest string
 }
 
 func (p Plan) TaskForm() bool {

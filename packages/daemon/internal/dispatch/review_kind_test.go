@@ -51,7 +51,7 @@ func capturedDocument(t *testing.T, reviews, artifact []byte) (*HTTPClient, stri
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), head.ID
+	return New(server.URL, BearerTransport(dispatchToken, nil)), head.ID
 }
 
 func changedCapture(t *testing.T, body []byte, at func(capture any) (map[string]any, bool), key string, value json.RawMessage) []byte {

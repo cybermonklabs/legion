@@ -36,8 +36,7 @@ func codexAuthModel(t *testing.T) CodexModel {
 // of the start is the same for both.
 func TestACodexCredentialCommandStartsAWorkerWithNoCredentialFile(t *testing.T) {
 	t.Parallel()
-	install := CodexInstall{Binary: "/opt/codex/bin/codex", Bun: "/opt/bun/bin/bun", Plugin: "/opt/codex-envoy",
-		RoleEntry: "/opt/legion/codex-role-server.js"}
+	install := CodexInstall{Binary: "/opt/codex/bin/codex"}
 	model := codexAuthModel(t)
 	file := install.Argv(codexAuthLegion, codexAuthBase, model, codexAuthPrompt, codexAuthToken, "/legion/workspaces")
 	if with := install.ArgvWith(codexAuthLegion, codexAuthBase, model, codexAuthPrompt, CodexFileAuth(codexAuthToken),
@@ -102,8 +101,7 @@ func TestACodexStartupShellWithACredentialCommandStartsWithNoFile(t *testing.T) 
 	write(filepath.Join(plugin, "hooks", "hooks.json"), "{}", 0o600)
 	write(filepath.Join(plugin, "dist", "envoy-channel.js"), "", 0o600)
 	install := CodexInstall{
-		Binary: "/bin/true", Bun: write(filepath.Join(dir, "bun"), "#!/bin/sh\n", 0o700), Plugin: plugin,
-		RoleEntry: write(filepath.Join(dir, "codex-role-server.js"), "", 0o600),
+		Binary: "/bin/true",
 	}
 	prompt := write(filepath.Join(dir, "system-prompt.md"), "Implement the current phase.", 0o600)
 	legion := write(filepath.Join(dir, "legion"), `#!/bin/sh

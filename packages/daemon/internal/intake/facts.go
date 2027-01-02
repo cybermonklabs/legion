@@ -1359,15 +1359,6 @@ type KeptNotice struct {
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
-type OlderPluginTask struct {
-	Issue string
-	Role  claim.Role
-	Claim claim.Token
-	Run   uint64
-}
-
-func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
-
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
 }
@@ -1529,11 +1520,6 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 	}
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
-}
-
-func TaskOfNoPlan(issue, task string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
-		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
 }
 
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {

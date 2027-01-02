@@ -60,16 +60,8 @@ export interface ShellCommandOutcome {
 
 const runningCommands = new Map<string, RunningShellCommand>();
 
-function legacyWorker(env: Readonly<Record<string, string | undefined>>): boolean {
-  return (
-    env["LEGION_CODEX_THREAD_FILE"] !== undefined ||
-    env["LEGION_CODEX_QUEUE_REMOTE"] !== undefined ||
-    env["LEGION_CLAUDE_INBOX"] !== undefined
-  );
-}
-
 export function terminalShellCommand(text: string): string | undefined {
-  return legacyWorker(process.env) ? undefined : shellCommandFrom(text);
+  return shellCommandFrom(text);
 }
 
 export function isCommandBody(text: string): boolean {
@@ -77,11 +69,8 @@ export function isCommandBody(text: string): boolean {
 }
 
 function managedShellRefusal(env: Readonly<Record<string, string | undefined>>, line: string) {
-  const launcher = env[LAUNCHER_SOCKET_VARIABLE];
-  if (!launcher && !legacyWorker(env)) return undefined;
-  const why = launcher
-    ? "the launcher runs shell commands for this session."
-    : "the plugin cannot run shell commands in a managed worker.";
+  if (!env[LAUNCHER_SOCKET_VARIABLE]) return undefined;
+  const why = "the launcher runs shell commands for this session.";
   return { reason: "managed", refusal: shellCommandRefusal(line, why) } as const;
 }
 

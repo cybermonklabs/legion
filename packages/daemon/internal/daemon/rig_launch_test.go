@@ -162,11 +162,14 @@ func TestRigLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "roles", "controller.md"))
+		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "roles-task-by-command", "controller.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		controllerHeading, _, _ := strings.Cut(string(part), "\n")
+		if !strings.Contains(string(prompt), "`legion controller state`") {
+			t.Errorf("the prompt file %s is not the text of a controller that works by command: it names no `legion controller state`", got.SystemPromptFile)
+		}
 		for _, line := range []string{controllerHeading, rigPlantedInstructions} {
 			if held := strings.Count(string(prompt), line); held != 1 {
 				t.Errorf("the prompt file %s holds %q %d times, want once", got.SystemPromptFile, line, held)
@@ -453,6 +456,10 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if err != nil {
 		t.Fatalf("compose the label's prompts: %v", err)
 	}
+	byCommand, err := prompts.NewFor(req.StateDir, prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatalf("compose the label's prompts of roles that work by command: %v", err)
+	}
 	envoyToken, err := config.ReadSecretPointer("envoyTokenFile", req.EnvoyTokenFile)
 	if err != nil {
 		t.Fatal(err)
@@ -471,8 +478,11 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	owner := strings.ToLower(repo.Owner())
 	s := specs{
 		stateDir: req.StateDir, project: project, prompts: composer, instructions: req.InstructionsFile,
-		planGuidance: guidance,
-		designSteps:  config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
+		commandPrompts: byCommand,
+		agentRole:      func(claim.Role) bool { return role == claim.RoleController },
+		backendFor:     func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+		planGuidance:   guidance,
+		designSteps:    config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},

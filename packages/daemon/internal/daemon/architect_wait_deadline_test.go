@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -70,7 +69,7 @@ func newArchitectWaitRig(t *testing.T) *architectWaitRig {
 		},
 		Handle: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
 	})
-	r.client = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	r.client = dispatch.New(server.URL, nil)
 	r.work = &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatch: r.client,
 		dispatchProject: "LEGION", projectID: "legion", log: quietLogger(), now: r.clock, githubAPI: githubAPI,
 		requestClose: func(_ context.Context, issue string, _ dispatch.CloseRequest) (dispatch.CloseRecord, error) {

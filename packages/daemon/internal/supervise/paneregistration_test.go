@@ -51,7 +51,7 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 			h.m.deps.AgentRun = func(claim.Token, uint64) bool { return tc.launcherRuns }
 
 			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: tc.file,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 
 			if tc.want == (claim.Refusal{}) {
 				if err != nil {
@@ -83,10 +83,10 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 		h.launch()
 		h.connect()
 		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: recorded,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: outside,
-			CapabilityHash: []byte("again"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("again")})
 
 		var refusal claim.Refusal
 		if want := claim.SessionFileOutsideThePanesData(outside, ompDirs); !errors.As(err, &refusal) || refusal != want {
@@ -156,7 +156,7 @@ func TestSessionAdoptionIsRuntimeAgnosticAndPrecedesRegistrationNotice(t *testin
 	}}
 	h.start(c)
 	req := RequestRegister{Claim: c.Token, Generation: 7, Session: native, SessionFile: transcript,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
+		CapabilityHash: []byte("capability")}
 	stale := req
 	stale.Generation = 6
 	if err := h.handle(stale); !errors.Is(err, claim.StaleGeneration) {

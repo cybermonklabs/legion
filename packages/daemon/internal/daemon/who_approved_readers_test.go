@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -69,7 +68,7 @@ func (m whoMaker) fact(key, artifact string, version int) intake.DispatchArtifac
 
 func (m whoMaker) approval(version, latest int) dispatch.Approval {
 	return dispatch.Approval{State: "approved", Version: new(version), LatestVersion: latest, By: m.actor, Kind: m.kind, CarriesVersion: m.carries,
-		CarryKnown: true, At: basisAt(9), Seq: 9, Primary: true}
+		CarryKnown: true, At: basisAt(9), Seq: 9}
 }
 
 func (m whoMaker) line(version int) string {
@@ -279,7 +278,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 					_, _ = io.WriteString(w, history)
 				}))
 				t.Cleanup(server.Close)
-				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))}
+				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))}
 				if err := rig.reconcile(0); err != nil {
 					t.Fatalf("reconcile the tree's news: %v", err)
 				}

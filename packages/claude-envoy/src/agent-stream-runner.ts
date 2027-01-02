@@ -33,7 +33,8 @@ import {
   readClaudeChildRows,
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
-import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import type { waitForTranscript } from "./claude-session"
+import { type ClaudeStop, type ClaudeTurn, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import { claudeToolDescriber, claudeToolRecord, claudeToolRecords } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
@@ -42,8 +43,6 @@ import {
 } from "./claude-transcript-events"
 import { ClaudeWork, isSubagentRow } from "./claude-work"
 import { controlSubscription } from "./control-subscription"
-import type { waitForTranscript } from "./legion-claim"
-import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
@@ -83,13 +82,11 @@ export interface AgentStreamOptions {
   readonly followsSessionId: boolean
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
-  readonly isPane?: boolean
-  readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
   readonly startedAt?: number
   readonly warn: (text: string) => void
-  readonly observe?: (event: ModEvent, paneCard: boolean) => void
+  readonly observe?: (event: ModEvent) => void
   readonly tagFor?: (row: string) => string | undefined
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
@@ -113,14 +110,12 @@ interface RestoreAttempt {
 
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
   const { link, turnStop, warn } = options
-  const isPane = options.isPane === true
   const now = options.now ?? Date.now
   const processStarted = options.startedAt ?? now()
   let session = options.sessionId
   let runtimeSession = options.followsSessionId
     ? session
     : (link.sessionId() ?? options.transcript?.sessionId)
-  options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
   let firstRead: { readonly done: PromiseWithResolvers<void>; awaitedUntil?: number } | undefined
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
@@ -135,7 +130,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let restoredKeys: ReadonlyMap<string, string> | undefined
   let restoring: RestoreAttempt | undefined
   let observedSession = session
-  let turn: BridgeTurn | { readonly running: false; readonly reset: true } | undefined
+  let turn: ClaudeTurn | { readonly running: false; readonly reset: true } | undefined
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
@@ -211,7 +206,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
   })
   const stream = createClaudeAgentStream({
-    isPane,
     now,
     record: (subject, message, streaming, dispatchId, source) => {
       const row: ProjectedRow = [
@@ -535,16 +529,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   function unavailableReason(): string | undefined {
     const capability = turnStop?.capability
-    if (!isPane && !link.connected()) {
+    if (!link.connected()) {
       turn = undefined
       if (capability?.stoppable === true) return "this session has no reachable Claude Code mod"
     }
     if (capability === undefined) return NO_CLAUDE_STOP_PATH
     if (!capability.stoppable) return stopReason(capability.reason)
     if (turn !== undefined) return undefined
-    return isPane
-      ? "this session has no current turn state from the Legion bridge"
-      : "this session has no current turn state from the Claude Code mod"
+    return "this session has no current turn state from the Claude Code mod"
   }
 
   function publishTurn(): void {
@@ -565,8 +557,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     )
   }
 
-  function reportTurn(next: BridgeTurn | undefined): void {
-    if (!isPane && options.followsSessionId && observedSession !== session) return
+  function reportTurn(next: ClaudeTurn | undefined): void {
+    if (options.followsSessionId && observedSession !== session) return
     if (next?.running === true) {
       if (next.turn === discardedTurnId) return
       lastTurnId = next.turn
@@ -742,7 +734,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const sameSubject = !options.followsSessionId
     stopTranscript(sameSubject)
     runtimeSession = next
-    options.paneCards?.move(next)
     if (options.followsSessionId) session = next
     seenRows.clear()
     lastStepTurn = undefined
@@ -773,7 +764,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     moveTo(next)
   })
   follow()
-  if (!isPane && options.liveView !== false) {
+  if (options.liveView !== false) {
     link.onConnected(() => {
       turn = undefined
       publishTurn()
@@ -791,14 +782,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
-      if (!isPane && options.liveView !== false) observeTurnEvent(event)
-      const paneCard =
-        control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
-      const named: ModEvent =
-        paneCard?.dispatchMessageId !== undefined && event.kind === "append"
-          ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
-          : event
-      options.observe?.(named, paneCard !== undefined)
+      if (options.liveView !== false) observeTurnEvent(event)
+      options.observe?.(event)
       if (control.stopped) continue
       if (event.kind === "hello" || event.kind === "session-id") {
         awaitsSessionEvent = event.sessionId !== runtimeSession
@@ -818,16 +803,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (event.door === "response") placement.anchorResponse(event.uuid)
       }
       const runtimeDelivery =
-        paneCard !== undefined ||
-        (event.kind === "append" &&
-          event.door === "delivery" &&
-          event.origin.kind !== "composer" &&
-          event.origin.kind !== "peer")
+        event.kind === "append" &&
+        event.door === "delivery" &&
+        event.origin.kind !== "composer" &&
+        event.origin.kind !== "peer"
       if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
         readThrough()
       }
       if (event.kind === "append" && placement.transcriptHolds(event.uuid)) continue
-      stream.record(framesSubject(), named, paneCard?.text)
+      stream.record(framesSubject(), event)
       if (event.kind === "step" || event.kind === "model") publishSettings()
     }
   })()
@@ -836,10 +820,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       try {
         stopTranscript()
       } finally {
-        if (!isPane) {
-          turn = undefined
-          publishTurn()
-        }
+        turn = undefined
+        publishTurn()
       }
     })
     .catch((error: unknown) => {
@@ -867,7 +849,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       control.stop()
       stopTranscript()
-      options.paneCards?.move(undefined)
       unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {

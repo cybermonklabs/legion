@@ -535,7 +535,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 			r.environ = append(r.environ, entry)
 		}
 	}
-	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
+	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion))
 	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
@@ -563,7 +563,6 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		StopGrace:            5 * time.Second,
 		ProbeInterval:        30 * time.Second,
 		Clock:                r.clock,
-		Conns:                r.stream,
 		Environ:              r.environ,
 		Executable:           func() (string, error) { return r.legion, nil },
 		GitHubBundles:        appauth.BundlesOf(staticCredential),
@@ -883,9 +882,7 @@ func TestRealTmuxShimWithoutKernelChildrenLists(t *testing.T) {
 	addr := "unix://" + filepath.Join(r.dir, "peer.sock")
 	listenCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
-	listener, err := stream.Listen(listenCtx, addr, func(token string) (claim.Token, uint64, bool, bool, error) {
-		return spec.Claim, spec.Generation, false, token == spec.BootToken, nil
-	}, stream.Options{RPCTimeout: testwait.Remaining(t), Log: quietLog()})
+	listener, err := stream.Listen(listenCtx, addr, stream.Options{RPCTimeout: testwait.Remaining(t), Log: quietLog()})
 	if err != nil {
 		t.Fatal(err)
 	}

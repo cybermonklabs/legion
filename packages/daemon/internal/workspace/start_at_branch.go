@@ -12,42 +12,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.
 type WorkingCopyStart struct {
 	Branch, From, Base, MergedHead string
-	AuthorizedRepository           ghrepo.Repository
-	AuthorizedOrigin               string
 	Clock                          Clock
 	Log                            func(line string)
 	Deadline                       time.Time
-}
-
-func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
-	issue, err := layoutWorkspace(issueDir)
-	if err != nil {
-		return Workspace{}, err
-	}
-	copy := issue
-	if dir != issue.Dir {
-		suffix, ok := strings.CutPrefix(dir, issue.Dir+".")
-		if !ok {
-			return Workspace{}, fmt.Errorf("the Codex workspace is outside the retained issue and its tasks")
-		}
-		copy, err = taskLocation(issue, Bookmark(strings.ToUpper(filepath.Base(issue.Dir)))+"."+suffix)
-		if err != nil {
-			return Workspace{}, err
-		}
-		if copy.Dir != dir {
-			return Workspace{}, fmt.Errorf("the Codex workspace is not the retained task working copy")
-		}
-	}
-	if _, err := guardWorkspace(copy.Dir, copy.Clone, true); err != nil {
-		return Workspace{}, err
-	}
-	return copy, nil
 }
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
@@ -78,20 +50,6 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 		return run(append([]string{git, "--git-dir=" + gitDir}, args...)...)
 	}
 	retries := transientRetries{clock: s.Clock, log: s.Log, deadline: s.Deadline}
-	repository := s.AuthorizedRepository
-	checkOrigin := func() error { return checkBranchOrigin(inGit, issue, gitDir) }
-	if repository.IsZero() {
-		repository = issue.Repo
-	} else {
-		effective, err := inGit("remote", "get-url", "origin")
-		if err != nil {
-			return StartedAt{}, err
-		}
-		if effective != s.AuthorizedOrigin {
-			return StartedAt{}, fmt.Errorf("the managed Git origin does not name the authorized repository %s", repository)
-		}
-		checkOrigin = func() error { return nil }
-	}
 	ref := "refs/heads/" + s.Branch
 	startRef := "HEAD"
 	if s.Base != "" {
@@ -127,14 +85,14 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 	var prepare func() error
 	if old == "" {
 		prepare = func() error {
-			if err := checkOrigin(); err != nil {
+			if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
 				return err
 			}
-			alreadyExists, err := create(repository.String(), ref, at)
+			alreadyExists, err := create(issue.Repo.String(), ref, at)
 			if err == nil {
 				return nil
 			}
-			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, repository, err)
+			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
 			if !alreadyExists {
 				return refusal
 			}
@@ -157,7 +115,7 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 		}
 		if move {
 			prepare = func() error {
-				if err := checkOrigin(); err != nil {
+				if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
 					return err
 				}
 				return moveOriginBranch(ctx, inGit, retries, ref, old, at)

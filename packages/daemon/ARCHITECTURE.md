@@ -2,8 +2,8 @@
 
 `packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI.
 The daemon admits issues, reconciles their selected task plans and supervises their agents.
-Agents call its API through the Legion integration of their host: Oh My Pi, Claude Code, or Codex.
-Only a Codex implementer's bound parent thread can act on the daemon claim through its Legion tool.
+Each agent runs under `legion launcher`, which starts Oh My Pi, Claude Code or Codex and speaks ACP to it.
+An agent reads its task and reports with the `dispatch` command.
 `docs/site/src/content/docs/legion/concepts.md` describes the workflow as people see it.
 
 ## Shape
@@ -18,26 +18,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.
   Handlers include admission (`internal/admit`), the blocker mirror (`internal/blockers`) and the retained phase workflow (`internal/workflow`, with its core in `internal/core`).
 
-- Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
-  The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
-  A claim-wide lock stays held by the bridge and native app server until both stop.
-  After interrupted registration, the bridge can resume the recorded thread or retry an empty home.
-  It saves an interrupted first rollout write outside the sessions directory before retrying.
-  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
-  The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
-  The same native filesystem restrictions apply to each process and its descendants.
-  A Codex implementation turn ends without completing its assignment.
-  Only the applicable handoff completes it.
-  The bridge waits for the lifecycle's acknowledgment of each event.
-  A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
-  The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
-  Queued turns report numbered provider outcomes through the claim API.
-  The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
-  Wait news names an exact wait.
-  An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
-  When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
-  A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
+- Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion launcher`, which dials the daemon's worker stream.
 
 - Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
@@ -501,16 +482,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The migration does not exclude older daemon writers that lack this finalizer; their writes have no same-source publication guarantee.
   Removing the binding and baseline schema requires stopping every daemon that shares the database; live schema removal is unsupported.
 
-- Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> pane-host <op>`, and each op and each answer line has a bound.
-  Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and `<legion> pane-host` and nothing else; the daemon never installs it.
+- Under `runtime.tmux.pane_user`, each pane's own command starts its launcher as the pane user, and every act the daemon may not make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> pane-host <op>`, and each op and each answer line has a bound.
+  Both run under the one sudo rule the operator writes, which admits `<legion> pane-host` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
 
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
-  A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
-  The state word of an operator claim answer, and whether it holds `inTurn`, follow only the contract its request states: a request that states none, or an invalid one, is answered the stored state and no `inTurn`, as before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
-  The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
+  An answer has one form, whatever release asks.
+  `DaemonAPIVersion` (`internal/api/version.go`) is the number of that form, and an update round replaces a pod made below `DaemonAPIFloor`.
   The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
   Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
@@ -538,10 +518,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`) and the changes read (`ArtifactChanges`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
-
-- The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
-  Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
-  The period is a fixed constant of the build.
 
 ## Decisions
 
@@ -586,12 +562,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
   Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
 
-- The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
-  It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
-  People and controllers may move issues through their authorized Dispatch status writes.
+- People and controllers may move issues through their authorized Dispatch status writes.
   An architect uses `sign_off`, `close_root` or, from accepting, `request_backward_move`.
   Only an architect grant permits `sign_off` or `close_root`.
-  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`.
+  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself.
   Where Dispatch proves the managing architect's session, that architect can park its started child in `backlog` and, from the same session, move it back to `todo` when the parent is unchanged and the child can run; a person or the project's controller restarts a started child in any other case.
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
@@ -790,15 +764,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   This includes a launch recorded after Resume when an earlier stop cut the worker's start short.
   For a task worker, the roster reads the queued claim before starting the owed launch.
 
-- A phase worker between turns can ask for its task through its plugin (`POST /legion/v1/claims/task`).
-  The daemon answers with the task delivery the claim holds, the phase's resume task or an acceptance owner's owed task.
-  A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.
-  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  Silence alone sends no task.
-  An `owner-step` notice is an Envoy notice and carries no floor.
-
 - A declared wait belongs to the current task attempt and names what the worker waits for and when it wants to wake.
   The daemon checks the claim's session and secret and accepts a wake time up to 24 hours after it records the wait.
   A wake time that has passed is due immediately.
@@ -889,9 +854,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the pod's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
-  A role that the launcher runs itself has no shim.
-  The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`: once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion pane-host warm-codegraph-pod-run <workspace>`).
+- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
+  On tmux the daemon warms it when it provisions a workspace, as the pane user where there is one (`internal/daemon/paneacts.go`).
+  In a pod, the start of each role but the project controller carries `LEGION_WARM_CODEGRAPH=1`: once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion pane-host warm-codegraph-pod-run <workspace>`, `internal/launcher/agentrun.go`).
   A warm-up first looks at a held lease each second until the holder refreshes it, which shows that the holder lives, or until the lease is free or stale: so the warm-up after a killed build waits for at most 60 s and then builds.
   A lease that is a symbolic link to nothing, or a directory with a file in it, is never taken over: no warm-up of that workspace builds the index until someone removes the lease.
   A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
@@ -923,7 +888,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against its role prompt, and the build of a warm-up that itself stood still for more than 60 s.
   A role that the launcher runs has the warm-up under a `role-init` of its own, as a command of the launcher (`legion pane-host warm-codegraph-pod-run`).
   The memory guard protects that `role-init` and that command, and may end the `codegraph` build below them: the command then records the build as `killed`, and the agent runs on.
-  A role that the pod's launcher runs has no worker shim and records no session evidence (`public.legion_session_evidence`).
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
@@ -1058,19 +1022,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where `origin` names such a commit and the read has room for more heads, the daemon reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`): the merged heads and the origin tips share the request's limit of 100 heads.
   A read of `origin` that fails leaves the read's count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
 
-- A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
+- A tmux pane's launcher adopts every orphan of what it starts (`--reap-orphans`) and ends every process below it with the agent run.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
-- First admission fixes whether an issue uses the exact-issue Codex opt-in.
-  Later selection changes cannot switch an admitted issue's implementer backend.
-  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
-  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
-  A terminal or terminating pod can still have a bound scratch disk.
-  An unread pod status or a failed report write keeps the round open.
-  A pod status from a Sandbox or pod store whose list or watch has failed is unread.
-  While the sweep cannot read the pod, the disk block that the Sandbox stores still holds the round, so the sweep records and tries no replacement over that disk.
-  The first scoped role launch fixes ownership of the retained volume.
+- The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.
   If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
   Automatic updates wait for compatible storage before opening another round.
@@ -1101,7 +1057,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The Event's name is the Sandbox's name and UID, so a later daemon that tells the same refusal again finds that Event and writes no second one.
   Once the Event is written, or refused for good with a 4xx answer other than 408 or 429, the daemon writes the annotation `legion.dev/kept-volume-refusal-told` in the background, so no later launch tells the refusal again.
   If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
-  A launch under `codex_issues` that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
+  A launch that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
 
 - An issue's Sandbox belongs to the tree where the issue lives now (`sandboxHome`, `internal/runtime/sandbox/cleanup.go`).
   The cleanup of the tree that the issue left keeps that Sandbox, with its pod and its disk.
@@ -1145,9 +1101,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
   The round asks no agent anything and reads no workspace.
-  An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
-  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
-  An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
+  An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends.
+  A turn and a machine of the issue in a decision hold the pod as well; a report that has not come holds nothing.
+  An agent also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
   The daemon keeps that owed end in its process.
   After a restart, such an agent holds the pod as a turn does until its launcher says its state, which says whether the launcher still holds such an end.
   The launcher also sends the end when Dispatch gave a report an answer that can still change.
@@ -1155,12 +1111,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
   That is not so while an agent of the pod waits in a begun task, by a wait that it declared for something other than a job of its own (`taskEnds.waitsForOthers`): it can wait for such a task, so the tasks begin in the round's pod until the wait is over.
   A round that ends with no replacement wakes that task at once.
-  For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
-  For a role that the launcher runs, it is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
+  That task is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
   The daemon keeps the first in its database, so a daemon that starts again knows it too.
   While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held.
-  A role that the launcher runs sends no activity report, so it gets no hold for background work.
+  An agent sends no activity report, so it gets no hold for background work.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
 
 - A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
@@ -1438,8 +1393,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
   A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
-  For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
-  For a role in `acp_roles`, the launcher writes that file into the private directory of the generation and names it in the request that opens the conversation.
+  For `model_key_command`, the launcher writes Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults, into the private directory of the generation, and names it in the request that opens the conversation.
   The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
   Claude Code still reads the role's other settings and the repository's hooks.
   Repository code runs as the role and can read what the role can.
@@ -1450,8 +1404,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 
-A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
-`LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads `OWNER_FAULTS_FILE`.
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
 The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.

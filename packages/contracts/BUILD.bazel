@@ -70,7 +70,6 @@ bun_test(
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
         "fixtures/launcher/*.json",
-        "testdata/entry-fixture-examples/**",
         "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
@@ -228,7 +227,7 @@ genrule(
 
 filegroup(
     name = "daemon_api_fixtures",
-    srcs = glob(["fixtures/daemon-api/**"]),
+    srcs = glob(["fixtures/daemon-api/**"]) + ["//packages/daemon/internal/api:version.go"],
     visibility = ["//visibility:public"],
 )
 
@@ -241,13 +240,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
-        "fixtures/claude-pane/argv.json",
         "fixtures/claude-pane/moved-sources.ndjson",
-        "fixtures/codex-phase/hook-context.json",
-        "fixtures/codex-phase/observed-wait-7",
-        "fixtures/codex-phase/relay-consumption.json",
-        "fixtures/codex-phase/relay-consumption-zero.json",
-        "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -544,18 +537,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    [
-        "fixtures/codex-phase/hook-context.json",
-        "fixtures/codex-phase/observed-wait-7",
-        "fixtures/codex-phase/relay-consumption.json",
-        "fixtures/codex-phase/relay-consumption-zero.json",
-        "fixtures/codex-phase/wait-declaration-sequence",
-    ],
-    visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
 )
 
 # keep
@@ -970,15 +951,6 @@ filegroup(
 
 # keep
 filegroup(
-    name = "files_fixtures_daemon_api_all",
-    srcs = glob(["fixtures/daemon-api/**"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
     name = "files_fixtures_daemon_api_any",
     srcs = glob(["fixtures/daemon-api/*"]),
     visibility = [
@@ -1100,15 +1072,6 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_testdata_entry_fixture_examples_any",
-    srcs = glob(["testdata/entry-fixture-examples/*"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
     ],
 )
 

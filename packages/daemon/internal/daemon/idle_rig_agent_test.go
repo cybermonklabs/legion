@@ -85,7 +85,6 @@ type idleRigPlan struct {
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
-	ImageContract               int      `json:"imageContract,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -944,12 +943,8 @@ func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
 }
 
 func (p *idleRigRoleProcess) register(bootToken string) error {
-	contract, err := p.pluginContract()
-	if err != nil {
-		return err
-	}
 	if err := p.post(p.rig+"/agent/registering", map[string]any{
-		"pod": p.pod, "role": p.role, "generation": p.generation, "contract": contract, "agent": p.agent,
+		"pod": p.pod, "role": p.role, "generation": p.generation, "contract": api.DaemonAPIVersion, "agent": p.agent,
 	}, nil); err != nil {
 		return err
 	}
@@ -957,7 +952,7 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 	var answer claim.RegisterResponse
 	if err := p.postDaemon(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: p.session, OmpSessionFile: sessionFile,
-		AgentID: "idle-rig-agent", PluginContract: contract,
+		AgentID: "idle-rig-agent", PluginContract: api.DaemonAPIVersion,
 	}, &answer); err != nil {
 		return fmt.Errorf("register: %w", err)
 	}
@@ -966,28 +961,6 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 		"pod": p.pod, "role": p.role, "claim": string(p.claimToken), "secret": p.secret,
 		"session": p.session, "sessionFile": sessionFile, "resume": p.resume,
 	}, nil)
-}
-
-const idleRigImagePiLegion = "/opt/legion/pi-legion"
-
-func (p *idleRigRoleProcess) pluginContract() (int, error) {
-	loaded := ""
-	for i := 0; i+1 < len(p.agent); i++ {
-		if p.agent[i] == "--extension" && strings.HasSuffix(p.agent[i+1], "/pi-legion") {
-			loaded = p.agent[i+1]
-		}
-	}
-	if loaded != idleRigImagePiLegion {
-		return api.DaemonAPIVersion(), nil
-	}
-	plan, err := p.plan()
-	if err != nil {
-		return 0, err
-	}
-	if plan.ImageContract != 0 {
-		return plan.ImageContract, nil
-	}
-	return api.DaemonAPIVersion(), nil
 }
 
 func (p *idleRigRoleProcess) plan() (idleRigPlan, error) {

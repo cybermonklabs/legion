@@ -8,10 +8,6 @@ export function legionSessionTitle(
   switch (session.kind) {
     case "controller":
       return project ? `Legion controller · ${project.toUpperCase()}` : "Legion controller";
-    case "root-architect":
-      return `Legion architect · ${session.tree}`;
-    case "phase-worker":
-      return `Legion ${session.role} · ${session.issue}`;
     case "not-legion":
       return undefined;
   }

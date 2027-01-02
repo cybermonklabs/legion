@@ -120,10 +120,7 @@ describe("Codex replay: command idempotency through recorded path", () => {
 
     const makeRouter = (
       opts?: { body?: string } & Partial<
-        Pick<
-          CodexUserTurnOptions,
-          "shellCommand" | "sessionId" | "runningSession" | "dispatch" | "managedAcceptance"
-        >
+        Pick<CodexUserTurnOptions, "shellCommand" | "sessionId" | "runningSession" | "dispatch">
       >,
     ) => {
       const dispatchFn =
@@ -173,9 +170,6 @@ describe("Codex replay: command idempotency through recorded path", () => {
           warnings.push(text)
         },
         ...(opts?.shellCommand !== undefined ? { shellCommand: opts.shellCommand } : {}),
-        ...(opts?.managedAcceptance !== undefined
-          ? { managedAcceptance: opts.managedAcceptance }
-          : {}),
       })
     }
     return {
@@ -544,94 +538,6 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.commands).toHaveLength(2)
     expect(h.replies).toHaveLength(2)
     expect(h.postCount()).toBe(2)
-  })
-
-  test("lost dispatch response: retained record survives, retry classifies as command", async () => {
-    const h = await replayHarness()
-    let dispatchThrows = true
-    let retainedRecord: Record<string, unknown> | undefined
-    const managedAcceptance: CodexUserTurnOptions["managedAcceptance"] = () =>
-      ({
-        request: async (_d: unknown, create?: () => Record<string, unknown>) => {
-          if (retainedRecord !== undefined) return retainedRecord
-          if (create === undefined) return undefined
-          retainedRecord = create()
-          return retainedRecord
-        },
-        forget: async () => {
-          retainedRecord = undefined
-        },
-        handoff: async () => {
-          retainedRecord = undefined
-        },
-      }) as never
-    const router1 = h.makeRouter({
-      managedAcceptance,
-      dispatch: async () =>
-        ({
-          acceptMessageDelivery: async () => {
-            if (dispatchThrows) throw new Error("lost synthetic answer")
-            return {
-              session_id: SESSION,
-              message_id: MESSAGE_ID,
-              attempt: 1,
-              accepted_at: new Date().toISOString(),
-              accepted_as: "user_turn",
-              body: "!printf synthetic",
-              delivery: "steer",
-            }
-          },
-        }) as never,
-      shellCommand: async (cmd) => {
-        h.commands.push(cmd)
-        return { started: true, report: "recovered" }
-      },
-    })
-    const rendered = delivery("!printf synthetic")
-    const input = await h.freshInput(rendered)
-    await expect(router1.prepareRecorded(input)).rejects.toMatchObject({
-      name: "TakeUnansweredError",
-      cause: new Error("lost synthetic answer"),
-    })
-    expect(retainedRecord).toBeDefined()
-    dispatchThrows = false
-    const router2 = h.makeRouter({
-      managedAcceptance,
-      dispatch: async () =>
-        ({
-          getMessageThread: async (id: string) => ({
-            message: {
-              id,
-              body: "!printf synthetic",
-              deliveries: [{ session_id: SESSION, attempt: 1, state: "sent" }],
-            },
-          }),
-          acceptMessageDelivery: async () => ({
-            session_id: SESSION,
-            message_id: MESSAGE_ID,
-            attempt: 1,
-            accepted_at: new Date().toISOString(),
-            accepted_as: "user_turn",
-            body: "!printf synthetic",
-            delivery: "steer",
-          }),
-        }) as never,
-      shellCommand: async (cmd) => {
-        h.commands.push(cmd)
-        return { started: true, report: "recovered" }
-      },
-    })
-    const input2 = await h.freshInput(rendered)
-    const p2 = await router2.prepareRecorded(input2)
-    expect(p2?.kind).toBe("command")
-    const w2 = startTurn(p2)
-    await w2.admitted
-    await w2.effect
-    await router2.idle()
-    expect(h.commands).toHaveLength(1)
-    expect(h.replies).toHaveLength(1)
-    expect(h.postCount()).toBe(1)
-    expect(h.replies[0]?.command_outcome).toBe("ran")
   })
 
   for (const body of ["!printf private_argument", "/ private_argument"]) {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/engine"
@@ -30,7 +29,7 @@ func TestOutsideTaskSourceEventsUseTheExistingIssueWorker(t *testing.T) {
 	r := newBusRig(t)
 	team, run := seedOutsideTaskQueueTeam(t, r)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true)
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
 	defer consumers.Close()
 	if err := queue.readRoster(t.Context()); err != nil {
@@ -59,7 +58,7 @@ func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.
 		writeOutsideTaskTestJSON(t, w, map[string]any{"grants": []any{}})
 		return true
 	})
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
 	defer consumers.Close()
 	if err := queue.readRoster(t.Context()); err != nil {
@@ -290,7 +289,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 		}
 		return true
 	})
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	applied := make(chan dispatch.WorkflowSnapshot, 4)
 	records, log := record.NewStore(), quietLogger()
 	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
@@ -348,7 +347,7 @@ func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
 	r := newBusRig(t)
 	team, run := seedOutsideTaskQueueTeam(t, r)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true)
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
 	defer consumers.Close()
 	if queue.tracksOutsideIssue("SOURCE-102") {

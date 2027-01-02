@@ -124,7 +124,7 @@ func TestAttestingImplementerUsesTheSharedCheckerReport(t *testing.T) {
 	}
 	launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: "check", Attempt: attempt.ID, Launch: 1}}
 	confirmed := report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}}
-	brief, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{TaskByCommand: true})
+	brief, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

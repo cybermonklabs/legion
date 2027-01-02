@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,14 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -118,7 +115,6 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	second := roots.launchInPod(pod, claim.RoleReviewer, 2, moved[0], base, &first, moved[1])
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved[0]+" Resume generation=2 session="+moved[1])
 	roots.resumeDirectoryInPod(env["LEGION_E2E_RESUME_DIRECTORY"], pod, second, moved[0], base)
-	roots.unsupportedResumeDirectory(cfg, log, env["LEGION_E2E_RESUME_DIRECTORY"], env["LEGION_E2E_IMAGE"])
 	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the final reviewer observation at B")
 }
 
@@ -132,15 +128,14 @@ func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uin
 }
 
 type podLaunch struct {
-	rt              *sandbox.Runtime
-	issue           string
-	role            claim.Role
-	generation      uint64
-	head, base      string
-	prev            *runtime.Locator
-	session         string
-	env             map[string]string
-	inPlaceOfResume bool
+	rt         *sandbox.Runtime
+	issue      string
+	role       claim.Role
+	generation uint64
+	head, base string
+	prev       *runtime.Locator
+	session    string
+	env        map[string]string
 }
 
 func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locator, error) {
@@ -156,7 +151,7 @@ func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locat
 	spec := liveRootSpec(l.project, launch.issue, token, bootToken, l.prompt, l.repo, l.defaultBranch)
 	spec.Role, spec.Generation, spec.ReviewHead, spec.ReviewBase = launch.role, launch.generation, launch.head, launch.base
 	spec.PhaseCommits = builtinCommits(launch.role)
-	spec.Env, spec.InPlaceOfResume = launch.env, launch.inPlaceOfResume
+	spec.Env = launch.env
 	if launch.session != "" {
 		spec.ResumeSession, spec.ResumeByAgent = launch.session, true
 	}
@@ -215,88 +210,6 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 	}
 }
 
-func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logger, dir, image string) {
-	t := l.t
-	t.Helper()
-	issue := sharedReviewUnsupportedIssue
-	entry := api.DaemonAPITaskBranchAdoption()
-	maker := entry - 1
-	if maker < 1 {
-		t.Fatalf("the task-branch-adoption entry is %d: no contract stands one below it", entry)
-	}
-	listening, endListener := context.WithCancel(l.ctx)
-	defer endListener()
-	makerStream, makerStreamEnded := l.listen(listening, cfg, log, "tcp://"+cfg.Bind+":0")
-	making, endMaker := context.WithCancel(l.ctx)
-	defer endMaker()
-	makerRT, _, err := burstableLiveRuntime(making, cfg, l.restConfig, makerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
-		func(o *sandbox.Options) { o.Contracts.Daemon, o.Contracts.Floor = maker, maker })
-	if err != nil {
-		t.Fatalf("the maker runtime at contract %d: %v", maker, err)
-	}
-	pod := l.spawnRoot(makerRT, issue)
-	stood, err := l.startInPod(pod, podLaunch{rt: makerRT, issue: issue, role: claim.RoleReviewer, generation: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSharedReviewLiveFile(t, filepath.Join(dir, "unsupported-pod"), fmt.Sprintf("%s/%s maker=%d entry=%d floor=%d", pod.Namespace, pod.Name, maker, entry, api.DaemonAPIFloor()))
-	sessionsFile := filepath.Join(dir, "unsupported-sessions")
-	recorded := strings.Fields(awaitLiveFile(l.ctx, t, sessionsFile, sharedReviewLiveWait,
-		"the wrapper and the sessions recorded in the launch directory and in the former workspace of "+issue))
-	if len(recorded) != 3 {
-		t.Fatalf("%s holds %q, want `<wrapper> <launch directory session> <former workspace session>`", sessionsFile, recorded)
-	}
-	wrapper := recorded[0]
-
-	address := makerStream.Addr()
-	endMaker()
-	endListener()
-	testwait.Receive(t, "the maker's stream to end", makerStreamEnded)
-	resuming, endResumer := context.WithCancel(l.ctx)
-	defer endResumer()
-	resumerStream, _ := l.listen(resuming, cfg, log, address)
-	other := imageByAnotherReference(t, image)
-	resumer, _, err := burstableLiveRuntime(resuming, cfg, l.restConfig, resumerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
-		func(o *sandbox.Options) { o.Image = other })
-	if err != nil {
-		t.Fatalf("the resumer runtime on %s: %v", other, err)
-	}
-	made, live := resumer.IssuePodContract(issue)
-	if !live || !made.Present || made.Recorded != strconv.Itoa(maker) || made.Pod != string(pod.UID) {
-		t.Fatalf("the resumer reads the pod of %s as %+v (live %t); want pod %s recording its maker at %d", issue, made, live, pod.UID, maker)
-	}
-	fmt.Printf("   the resumer, at contract %d on %s, reads pod %s as made at contract %s, below the entry %d\n",
-		api.DaemonAPIVersion(), other, pod.UID, made.Recorded, entry)
-	token, err := claim.NewToken(l.project, issue, claim.RoleReviewer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := awaitConn(l.ctx, t, resumerStream, token, "the stand-in reviewer's shim to dial the restarted daemon")
-	env := map[string]string{realOmpVariable: wrapper, realOmpModeVariable: "lacks-resume-in-cwd"}
-	prev, running, generation := stood, uint64(1), uint64(1)
-	for i, recordedIn := range []string{"launch-directory", "former-workspace"} {
-		generation++
-		_, err := l.startInPod(pod, podLaunch{rt: resumer, issue: issue, role: claim.RoleReviewer, generation: generation, prev: &prev,
-			session: recorded[1+i], env: env})
-		if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-			t.Fatalf("the resume of the session recorded in the %s = %v; want runtime.ErrResumeDirectoryUnknown", recordedIn, err)
-		}
-		if now := connSequence(resumerStream, token); now != after {
-			t.Fatalf("the refused resume of the session recorded in the %s moved the reviewer's connection from %d to %d; want nothing started", recordedIn, after, now)
-		}
-		l.handshake(dir, "refused-"+recordedIn, fmt.Sprintf("%s/%s generation=%d running=%d cause=%s error=%s",
-			pod.Namespace, pod.Name, generation, running, supervise.SessionLossResumeDirectoryUnknown, err))
-		generation++
-		fresh, err := l.startInPod(pod, podLaunch{rt: resumer, issue: issue, role: claim.RoleReviewer, generation: generation, env: env, inPlaceOfResume: true})
-		if err != nil {
-			t.Fatalf("the fresh Spawn in place of the resume of the session recorded in the %s: %v", recordedIn, err)
-		}
-		after = awaitAgentState(l.ctx, t, resumerStream, token, after, "the fresh agent in place of the "+recordedIn+" resume")
-		l.handshake(dir, "fresh-"+recordedIn, fmt.Sprintf("%s/%s generation=%d", pod.Namespace, pod.Name, generation))
-		prev, running = fresh, generation
-	}
-}
-
 func (l *liveRoots) spawnRoot(rt *sandbox.Runtime, issue string) *corev1.Pod {
 	l.t.Helper()
 	token, err := claim.NewToken(l.project, issue, claim.RoleArchitect)
@@ -338,7 +251,7 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 	var listener *stream.Listener
 	var err error
 	if !testwait.Holds(30*time.Second, time.Second, func() bool {
-		listener, err = stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+		listener, err = stream.Listen(ctx, addr, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
 		return err == nil
 	}) {
 		l.t.Fatalf("the worker stream at %s: %v", addr, err)

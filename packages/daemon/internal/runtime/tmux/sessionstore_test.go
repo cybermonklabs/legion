@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -32,7 +31,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Environ:    []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
 		TmuxPath: filepath.Join(bin, "tmux"),
 	})
@@ -233,7 +232,7 @@ func TestAResumeWhoseSessionDatabaseDoesNotAnswerFails(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Environ:    []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
 		TmuxPath: filepath.Join(bin, "tmux"),
 	})

@@ -150,30 +150,23 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 	c := unfinishedLaunch(r.t, n)
 	token := r.token(issue, claim.RoleImplementer)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, r.project, issue, issue, claim.RoleImplementer
-	c.ServingGeneration, c.PluginContract = 1, api.DaemonAPIVersion()
+	c.ServingGeneration = 1
 	c.Session, c.SessionFile = "ses_"+string(token), "/sessions/"+string(token)+".jsonl"
 	return c
 }
 
-func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
+func (r *pacingLive) idle(n int, issue string) supervise.Claim {
 	r.t.Helper()
-	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
+	return r.idleRole(n, issue, issue, claim.RoleImplementer)
 }
 
-func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contract int) supervise.Claim {
+func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	token := r.token(issue, role)
-	c := liveClaim(n, token, contract)
+	c := liveClaim(n, token)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, r.project, tree, issue, role
 	c.State, c.ServingGeneration = supervise.StateIdle, 1
 	return c
-}
-
-// stale is a claim on an older plugin that owes a task its process has not taken: an older plugin
-// alone moves no process, so only owed work gives the claim a plugin refresh.
-func (r *pacingLive) stale(n int, issue string) supervise.Claim {
-	r.t.Helper()
-	return r.owing(n, r.idle(n, issue, podUpdateContract-1))
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
@@ -665,8 +658,8 @@ func (r *pacingLive) message(w *pacingWake) {
 func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPriority) string {
 	r.t.Helper()
 	parent, child := r.key(parentN), r.key(childN)
-	r.root(parentN, priority, r.idleRole(parentN, parent, parent, claim.RoleArchitect, api.DaemonAPIVersion()),
-		r.idleRole(parentN+2, parent, parent, claim.RoleImplementer, api.DaemonAPIVersion()))
+	r.root(parentN, priority, r.idleRole(parentN, parent, parent, claim.RoleArchitect),
+		r.idleRole(parentN+2, parent, parent, claim.RoleImplementer))
 	approved := 1
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, ArtifactID: "spec-" + parent,
@@ -683,7 +676,7 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 	r.board.place(child, "in_progress", parent, false)
 	r.board.prioritize(child, priority)
 	for i, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
-		c := r.idleRole(childN+2*i, child, parent, role, api.DaemonAPIVersion())
+		c := r.idleRole(childN+2*i, child, parent, role)
 		if _, err := r.st.AdmitClaim(context.Background(), c); err != nil {
 			r.t.Fatalf("seed the running child's %s: %v", role, err)
 		}
@@ -718,18 +711,5 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	}
 	w := r.expect("catch-up raised by the running child's next start", key, issue, pacingSecond, row)
 	r.checkpoint("the child's new catch-up joined behind the old launch places")
-	return w
-}
-
-func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
-	r.t.Helper()
-	turn.endTurn()
-	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
-	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
-		_, waits := r.waitingNow()[key]
-		return waits
-	})
-	w := r.expect("plugin refresh raised by the held turn's end", key, c.Issue, pacingSecond, 0)
-	r.checkpoint("the held turn's refresh joined behind the old launch places")
 	return w
 }

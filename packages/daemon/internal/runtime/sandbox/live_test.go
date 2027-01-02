@@ -72,7 +72,6 @@ var liveChecks = []liveCheck{
 	{"suspend", (*liveRig).checkSuspend, nil},
 	{"role-isolation", (*liveRig).checkRoleIsolation, nil},
 	{"resume", (*liveRig).checkResume, nil},
-	{"stale-plugin-install", (*liveRig).checkStalePluginInstall, stalePluginBlocked},
 	{"same-agent-negative", (*liveRig).checkSameAgentNegative, nil},
 	{"kill-role-init", (*liveRig).checkKillRoleInit, nil},
 	{"stale-incarnation", (*liveRig).checkStaleIncarnation, nil},
@@ -174,7 +173,6 @@ type liveEnv struct {
 	agentSecretsURL, agentSecretsAutoSHA, agentSecretsBin, agentSecretsTokenFile string
 	agentSecretsAudience                                                         string
 	sessionDSNFile, sessionDBAddress, sessionDSNLocalFile                        string
-	piLegionTarball, piEnvoyTarball, piLegionVersion, piEnvoyVersion             string
 	previousHarness, previousImage                                               string
 }
 
@@ -218,10 +216,6 @@ func readLiveEnv(t *testing.T) liveEnv {
 		sessionDSNFile:        get("LEGION_E2E_SESSION_DSN_FILE"),
 		sessionDBAddress:      get("LEGION_E2E_SESSION_DB_ADDRESS"),
 		sessionDSNLocalFile:   get("LEGION_E2E_SESSION_DSN_LOCAL_FILE"),
-		piLegionTarball:       os.Getenv("LEGION_E2E_PI_LEGION_TARBALL"),
-		piEnvoyTarball:        os.Getenv("LEGION_E2E_PI_ENVOY_TARBALL"),
-		piLegionVersion:       os.Getenv("LEGION_E2E_PI_LEGION_VERSION"),
-		piEnvoyVersion:        os.Getenv("LEGION_E2E_PI_ENVOY_VERSION"),
 		previousHarness:       os.Getenv("LEGION_E2E_PREVIOUS_HARNESS"),
 		previousImage:         os.Getenv("LEGION_E2E_PREVIOUS_IMAGE"),
 	}
@@ -754,8 +748,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
-		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor},
-		Conns:                 ln,
+		Contracts:             Contracts{Daemon: api.DaemonAPIVersion, Floor: api.DaemonAPIFloor},
 		Log:                   r.log,
 		SessionStore:          r.sessionStore,
 		RepositoryCache:       liveRepositoryCache(),
@@ -786,7 +779,7 @@ func (r *liveRig) startRuntime() error {
 	}
 	ctx, stop := context.WithCancel(r.ctx)
 	bind := r.streamBindAddress()
-	ln, err := stream.Listen(ctx, bind, r.reg.resolve, stream.Options{RPCTimeout: 30 * time.Second, Log: r.log})
+	ln, err := stream.Listen(ctx, bind, stream.Options{RPCTimeout: 30 * time.Second, Log: r.log})
 	if err != nil {
 		stop()
 		holder, _ := exec.Command("ss", "-Hltnp", "sport = :"+r.env.streamPort).CombinedOutput()
@@ -1086,21 +1079,6 @@ func (r *liveRig) resume(c *liveClaim, file string) (runtime.Locator, error) {
 	}
 	c.bootToken, c.gen = r.reg.mint(c.token, true)
 	loc, err := r.rt.Resume(r.ctx, c.last, r.spec(c, file))
-	if err != nil {
-		return runtime.Locator{}, err
-	}
-	c.loc, c.last, c.state = &loc, &loc, stateRunning
-	return loc, nil
-}
-
-func (r *liveRig) resumeWithPlugins(c *liveClaim, file string, plugins *runtime.PluginInstall) (runtime.Locator, error) {
-	if err := r.startRuntimeOnce(); err != nil {
-		return runtime.Locator{}, err
-	}
-	c.bootToken, c.gen = r.reg.mint(c.token, true)
-	spec := r.spec(c, file)
-	spec.Plugins = plugins
-	loc, err := r.rt.Resume(r.ctx, c.last, spec)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

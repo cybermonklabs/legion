@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -194,8 +193,8 @@ esac
 			}
 			rt, err := tmux.New(tmux.Options{
 				Project: "omp", StateDir: stateDir, TmuxPath: bin, StreamAddress: "unix:///fixture",
-				DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2", Conns: fake.NewConns(),
-				Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp")},
+				DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2",
+				Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp", "omp")},
 				StopGrace: time.Second, ProbeInterval: time.Second, Environ: []string{"PATH=" + stateDir},
 			})
 			if err != nil {

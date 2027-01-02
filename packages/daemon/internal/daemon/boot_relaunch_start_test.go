@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -67,12 +66,12 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 			stoppedPlanner := mustClaimToken(t, stopped, claim.RolePlanner)
 			seedWorkflowTreeIn(t, st, "legion", planning(unfinished), supervise.Claim{
 				Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RolePlanner, Generation: 1,
-				State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
+				State:         supervise.StateLaunching,
 				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 			})
 			seedWorkflowTreeIn(t, st, "legion", planning(stopped), supervise.Claim{
 				Token: stoppedPlanner, Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RolePlanner,
-				Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped",
+				Generation: 1, State: supervise.StateQueued, Session: "ses_stopped",
 			})
 			boards := map[string]*pacedLaunchDispatch{
 				unfinished: launchReadyAtBoot(t, st, unfinished, claim.RolePlanner),
@@ -97,12 +96,10 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: custodyPlacementSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				PluginContract: api.DaemonAPIVersion(),
-				RefreshGate:    supervise.NewRefreshGate(0),
-				Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-				TaskClaim:      st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld, TaskSessionOwed: st.TaskSessionOwed,
+				Limits:    supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Timeouts:  supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+				Worker:    func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+				TaskClaim: st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld, TaskSessionOwed: st.TaskSessionOwed,
 			}
 			t.Cleanup(sup.stop)
 			stored, err := sup.LiveClaims(ctx)
@@ -210,12 +207,12 @@ func TestABootQueuesARuleResumeForAReleaseStoppedArchitectAndNoneForTheOneItsRel
 	relaunched := mustClaimToken(t, unfinished, claim.RoleArchitect)
 	seedWorkflowTreeIn(t, st, "legion", heldAtAcceptance(unfinished), supervise.Claim{
 		Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), ProjectReleaseStopped: true,
+		State: supervise.StateLaunching, ProjectReleaseStopped: true,
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 	})
 	seedWorkflowTreeIn(t, st, "legion", heldAtAcceptance(stopped), supervise.Claim{
 		Token: mustClaimToken(t, stopped, claim.RoleArchitect), Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped", ProjectReleaseStopped: true,
+		Generation: 1, State: supervise.StateQueued, Session: "ses_stopped", ProjectReleaseStopped: true,
 	})
 	holdSlot(t, pool, unfinished, stopped)
 	for _, issue := range []string{unfinished, stopped} {
@@ -227,11 +224,9 @@ func TestABootQueuesARuleResumeForAReleaseStoppedArchitectAndNoneForTheOneItsRel
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.LiveClaims(ctx)
@@ -334,7 +329,7 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 			left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
 				Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation,
-				Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
+				Session: session, SessionFile: "/sessions/implementer.jsonl"}
 			left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
 			if _, err := p.st.PutClaim(p.ctx, left); err != nil {
 				t.Fatal(err)
@@ -631,7 +626,7 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	p.rt.ScriptPodRepository(worker, pacedLaunchRepo)
 	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, Issue: custodyTestIssue,
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation, ServingGeneration: 1,
-		Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
+		Session: session, SessionFile: "/sessions/implementer.jsonl"}
 	left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
 	for _, edit := range change {
 		edit(&left)
@@ -1416,7 +1411,7 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	p.conns.Register(first.Claim, fake.NewConn())
 	c := m.Claim()
 	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: earlier, SessionFile: "/sessions/earlier.jsonl", PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: earlier, SessionFile: "/sessions/earlier.jsonl"},
 		supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: earlier},
 	} {
 		if err := m.Handle(p.ctx, ev); err != nil {

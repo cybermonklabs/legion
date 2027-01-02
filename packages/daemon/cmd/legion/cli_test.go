@@ -137,7 +137,7 @@ var legionCommands = [][]string{
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
 	{"issue"},
 	{"restart"},
-	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"},
+	{"claims"}, {"claims", "spawn"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
 	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
@@ -154,9 +154,9 @@ var legionCommands = [][]string{
 }
 
 var legionHidden = [][]string{
-	{"worker-shim"}, {"pane-host"},
+	{"pane-host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
-	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
+	{"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},

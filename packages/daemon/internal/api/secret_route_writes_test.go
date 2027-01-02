@@ -19,24 +19,11 @@ func TestAReadyWhoseGenerationEndsAfterItsSecretCheckPublishesNothing(t *testing
 	const session = "ses_implementer"
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
-	old := h.registerContract(boot, session, DaemonAPIVersion()-1, false)
+	old := h.registered(boot, session)
 	advanced := false
 	var published []supervise.Claim
 	h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), PluginRelaunchable: true,
-		NoPluginInstall: func(supervise.Claim) bool {
-			if !advanced {
-				advanced = true
-				if current := h.registered(h.relaunch(token), session); current.Generation != old.Generation+1 {
-					t.Fatalf("the relaunch registered generation %d, want %d", current.Generation, old.Generation+1)
-				}
-			}
-			return true
-		},
-		RoleHoldersChanged: func(_ context.Context, c supervise.Claim) error {
-			published = append(published, c)
-			return nil
-		},
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 
 	response := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{

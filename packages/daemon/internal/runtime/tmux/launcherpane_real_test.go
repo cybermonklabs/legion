@@ -142,11 +142,11 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 	var listener *stream.Listener
 	testwait.Eventually(t, "the daemon's socket", func() bool {
 		var err error
-		listener, err = stream.Listen(ctx, "unix://"+l.socket, resolve, stream.Options{RPCTimeout: 5 * time.Second})
+		listener, err = stream.Listen(ctx, "unix://"+l.socket, stream.Options{RPCTimeout: 5 * time.Second})
 		return err == nil
 	})
 	l.rt = l.newRuntime(append([]func(*Options){func(o *Options) {
-		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
+		o.StreamAddress, o.AgentRuns = "unix://"+l.socket, l.runs
 		o.DispatchURL, o.DispatchTokenFile = l.dispatchURL, l.dispatchTokenFile
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
@@ -907,7 +907,7 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 // The sudo rule that an operator writes for runtime.tmux.pane_user admits `legion pane-host *`.
 func TestTheLauncherOfAPaneRunsUnderTheSudoRule(t *testing.T) {
 	t.Parallel()
-	command := launcherShellCommand(shimCommand{sudo: "/usr/bin/sudo", paneUser: "legion-pane", legion: "/usr/local/bin/legion", workspace: "/w"},
+	command := launcherShellCommand(launcherCommand{sudo: "/usr/bin/sudo", paneUser: "legion-pane", legion: "/usr/local/bin/legion", workspace: "/w"},
 		runtime.Locator{Claim: "legion-legion-1-implementer", Tmux: &runtime.TmuxLocator{Generation: 1}}, claim.RoleImplementer, time.Second)
 	if want := " -u legion-pane -- /usr/local/bin/legion pane-host "; !strings.Contains(command, want) {
 		t.Errorf("the command of the pane is %q, want %q in it", command, want)

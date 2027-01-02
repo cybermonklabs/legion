@@ -115,7 +115,6 @@ func testOptions() Options {
 		GitHubBundles:         appauth.BundlesOf(staticCredential),
 		ControllerCredential:  staticControllerCredential,
 		GitHubDirs:            func(ghrepo.Repository, []appauth.AppRole) []string { return staticDirs },
-		Conns:                 fake.NewConns(),
 		RepositoryCache: RepositoryCache{
 			Volume: resource.MustParse("20Gi"), Refresh: 10 * time.Minute, Retain: 168 * time.Hour,
 			Resources: reservations().Controller,
@@ -1029,7 +1028,6 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	opts := testOptions()
 	opts.BootTimeout = 0
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	for _, option := range options {
 		option(g, &opts)

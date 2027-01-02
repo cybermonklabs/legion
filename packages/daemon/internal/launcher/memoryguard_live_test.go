@@ -2557,7 +2557,6 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 			issueLiveDirEnv + "=" + dir, issueLiveHoldEnv + "=" + strconv.Itoa(issueLiveAgentHold),
 			issueLiveCapEnv + "=" + strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE=" + workspace,
 		},
-		AgentExecutable: filepath.Join(dir, issueLiveAgentName),
 	}
 	if r.scenario == "warm-up" {
 		start.Env = append(start.Env, issueLiveScenarioEnv+"=warm-up")

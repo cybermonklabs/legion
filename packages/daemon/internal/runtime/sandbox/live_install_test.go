@@ -300,8 +300,8 @@ func (r *liveRig) checkImageProbe() error {
 	if !ok {
 		return errors.New("ProbeImage returned nil without logging a pass")
 	}
-	if contract := passed["daemon-api-version"]; contract != fmt.Sprint(api.DaemonAPIVersion()) {
-		return fmt.Errorf("the accepted probe contract is %q, want %d", contract, api.DaemonAPIVersion())
+	if contract := passed["daemon-api-version"]; contract != fmt.Sprint(api.DaemonAPIVersion) {
+		return fmt.Errorf("the accepted probe contract is %q, want %d", contract, api.DaemonAPIVersion)
 	}
 	note("runtime", "probe Sandbox %s passed with daemon-api-version=%s", passed["sandbox"], passed["daemon-api-version"])
 	if models := passed["agent-models"]; models != bootprobe.AgentModelsResolved {
@@ -531,7 +531,7 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 
 func (r *liveRig) imageProbe() ImageProbe {
 	p := ImageProbe{
-		Contract: api.DaemonAPIVersion(), Budget: 10 * time.Minute, RoleReferences: prompts.RoleReferences(),
+		Budget: 10 * time.Minute, RoleReferences: prompts.RoleReferences(),
 		Retry:     bootprobe.Retry{Initial: 15 * time.Second, Max: time.Minute, Attempts: 3},
 		Resources: probeReservation(),
 	}

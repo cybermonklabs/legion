@@ -18,13 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"golang.org/x/sync/errgroup"
 )
@@ -41,10 +39,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var client dispatch.Client
 	var tokens appauth.Source
 	var grants *credential.Grants
-	var claimReady func(supervise.Claim)
-	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
-	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
 	var await func(repo, tree, child, parent string) bool
@@ -55,14 +50,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var catchUps *catchUpPacing
 	var pauses api.PauseService
 	var giveUps api.GiveUps
-	var acceptance api.AcceptanceJudge
-	var issueLocks *issuelock.Locks
-	var claimTasks api.ClaimTaskReader
-	var claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
-	var taskDeliveryCheck func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
-	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	var wakeTaskIssue func(context.Context, string) error
 	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
@@ -71,14 +60,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		_, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = func(issue, task string) {
 			if workflow.taskIssues != nil && task == "" {
 				workflow.readAdmittedTask(issue)
 			}
 		}
 		if workflow.taskIssues == nil {
-			claimRegistered = workflow.prepareReport
 		} else {
 			wakeTaskIssue = func(ctx context.Context, issue string) error {
 				return workflow.wakeTaskIssue(ctx, issue, func() {})
@@ -86,7 +74,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
 			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
-		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
@@ -98,13 +85,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
-		claimTasks = workflow.engine
-		claimTaskWorkingCopy = workflow.taskWorkingCopy
-		taskDeliveryCheck = workflow.verifyTaskDeliveryPlacement
+		_, _, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
-		takeTask = s.taskTaker(workflow)
+		_ = s.taskTaker(workflow)
 	}
 	var keeper *controllerKeeper
 	controllerLock := new(sync.Mutex)
@@ -142,14 +126,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		deletePodOf = deleter.DeleteIssuePod
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		WorkerStream:         workerStream,
-		DaemonURL:            cfg.DaemonURL,
+		WorkerStream: workerStream,
+
 		State:                state,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
-		AwaitStream:          s.awaitStream,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
 		DeleteIssuePod:       deletePodOf,
@@ -163,12 +146,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Deployment:           cfg.Deployment(),
 		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
-		ControllerSkills:     p.controllerSkills,
+
 		ControllerLaunched:   keeper != nil,
 		ControllerLock:       controllerLock,
 		ControllerRegistered: s.recorder.Registered,
-		PluginRelaunchable:   p.pluginRelaunchable,
-		NoPluginInstall:      noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		Backend:              cfg.BackendFor,
 		AgentRun:             agentRun,
 		AgentOrders:          agentOrders,
@@ -184,39 +165,32 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AwaitRecovery:        await,
 		Record:               records,
 		Dispatch:             client,
-		TakeTask:             takeTask,
-		Tokens:               tokens,
-		Served:               p.repositories.servesRepository,
-		RepositoryRenames:    cfg.RepositoryRenames,
-		Serving:              p.repositories.serving,
-		LeakCheck:            cfg.LeakCheck,
-		GitHubAPI:            githubAPI,
-		Grants:               grants,
-		Releaser:             s.supervisor.deps.Runtime,
-		Trees:                codexOperatorTrees{TreeLifecycles: st, policy: s.plan.codexIssues},
-		Experiments:          cfg.ExperimentsDeclared(),
-		ClaimReady:           claimReadyHook(keeper, claimReady),
-		ClaimRegistered:      claimRegistered,
-		HandoffCompleted:     handoffCompleted,
-		WorkingCopyArg:       workingCopyArg,
-		PromptAgents:         promptAgents(p.roleReferences),
-		CapabilityReported:   s.capabilityReported,
-		RoleHoldersChanged:   roleHoldersChanged,
-		ClaimActivity:        st,
+
+		Tokens:            tokens,
+		Served:            p.repositories.servesRepository,
+		RepositoryRenames: cfg.RepositoryRenames,
+		Serving:           p.repositories.serving,
+
+		GitHubAPI:   githubAPI,
+		Grants:      grants,
+		Releaser:    s.supervisor.deps.Runtime,
+		Trees:       st,
+		Experiments: cfg.ExperimentsDeclared(),
+
+		HandoffCompleted: handoffCompleted,
+		WorkingCopyArg:   workingCopyArg,
+
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,
 		EndStoppedTaskLaunch: endStoppedTaskLaunch,
-		Acceptance:           acceptance,
-		ClaimTasks:           claimTasks,
-		ClaimTaskWorkingCopy: claimTaskWorkingCopy,
-		TaskDeliveryCheck:    taskDeliveryCheck,
-		Completions:          completions,
-		IssueLocks:           issueLocks,
-		Pause:                pauses,
-		P0BoundConfigured:    cfg.AdmissionP0Bound,
+
+		Completions: completions,
+
+		Pause:             pauses,
+		P0BoundConfigured: cfg.AdmissionP0Bound,
 	})
 
 	group, serving := errgroup.WithContext(ctx)

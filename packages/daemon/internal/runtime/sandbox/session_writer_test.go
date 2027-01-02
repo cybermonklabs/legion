@@ -456,49 +456,10 @@ func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	}
 }
 
-func TestAnOhMyPiStartNamesItsAgentsExecutable(t *testing.T) {
-	t.Parallel()
-	setup := []string{"make", "setup"}
-	for name, tc := range map[string]struct {
-		agent, setup []string
-		spec         func(*testing.T) runtime.SpawnSpec
-		want         string
-		wrapped      bool
-	}{
-		"Oh My Pi":                                   {spec: workerSpec, want: "/opt/omp/bin/omp"},
-		"Oh My Pi under a setup command":             {setup: setup, spec: workerSpec, want: "/opt/omp/bin/omp", wrapped: true},
-		"the controller's Oh My Pi":                  {spec: controllerSpec, want: "/opt/omp/bin/omp"},
-		"the operator's agent":                       {agent: []string{"/opt/agents/bin/omp", "--operator"}, spec: workerSpec, want: "/opt/agents/bin/omp"},
-		"the operator's agent under a setup command": {agent: []string{"/opt/agents/bin/omp", "--operator"}, setup: setup, spec: workerSpec, want: "/opt/agents/bin/omp", wrapped: true},
-		"Claude Code":                                {spec: claudeWorkerSpec, wrapped: true},
-		"Claude Code under a setup command":          {setup: setup, spec: claudeWorkerSpec, wrapped: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			opts := goldenOptions()
-			opts.Agent, opts.Setup = tc.agent, tc.setup
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			start := launcherCommand(launchOf(t, r, tc.spec(t)), r)
-			at := slices.Index(start.Argv, "--")
-			if at < 0 || at+1 >= len(start.Argv) {
-				t.Fatalf("the start command's argv %q carries no agent after --", start.Argv)
-			}
-			if child := start.Argv[at+1]; (child == "/bin/sh") != tc.wrapped {
-				t.Fatalf("the shim's child is %s, want it wrapped %t, so this case proves nothing", child, tc.wrapped)
-			}
-			if start.AgentExecutable != tc.want {
-				t.Errorf("the start command names the agent executable %q, want %q", start.AgentExecutable, tc.want)
-			}
-		})
-	}
-}
-
 func TestTheImageProbeCarriesNoSessionWriterToken(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC)
-	probe := ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}
+	probe := ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}
 	writer := storeRuntime(t, cloudSQLWriterStore).probeManifest(probeSandboxName, probe, at)
 	plain := storeRuntime(t, cloudSQLImpersonatingStore).probeManifest(probeSandboxName, probe, at)
 	checkNoSessionWriter(t, writer.Spec.PodTemplate.Spec)

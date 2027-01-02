@@ -51,22 +51,16 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	carrier := func(defect record.Defect) uint64 {
-		if record.CarriedNow(defect, issue) {
-			return defect.CarriedBy
-		}
-		return issue.Generation + 1
-	}
 	text := foldedDefectText(fact.Text)
 	for _, defect := range open {
 		if defect.Kind == record.DefectKindDefect && foldedDefectText(defect.Text) == text {
-			return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectSame, NextChange: carrier(defect)}}, nil
+			return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectSame}}, nil
 		}
 	}
 	if fact.Check != "" {
 		for _, defect := range open {
 			if defect.Kind == record.DefectKindCheck && defect.Check == fact.Check && checkReasonStands(defect, issue) {
-				return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectJoined, NextChange: carrier(defect)}}, nil
+				return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectJoined}}, nil
 			}
 		}
 	}
@@ -94,7 +88,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	}
 	e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", id, "role", fact.Role,
 		"phase", issue.Phase, "generation", issue.Generation)
-	return intake.Result{Defect: &intake.DefectAnswer{Defect: id, State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
+	return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectRecorded}}, nil
 }
 
 func defectReportedWords(role claim.Role, id int64, issue, head string) string {
@@ -141,7 +135,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
 			"defect %d of %s was carried by change %d, which merged: it is done. This withdrawal changed nothing.", defect.ID, issue.Key, defect.CarriedBy)), nil
 	case defect.WithdrawnAt != nil:
-		return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+		return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectWithdrawn}}, nil
 	case defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson:
 		return refused("DEFECT_REQUEST_OF_A_PERSON", fmt.Sprintf(
 			"Request %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
@@ -159,13 +153,13 @@ func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "kind", defect.Kind, "phase", issue.Phase)
-	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+	return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectWithdrawn}}, nil
 }
 
 func (e *Engine) unmergedHeadWithdrawal(ctx context.Context, tx pgx.Tx, issue record.Issue, reason record.Defect, fact intake.DefectWithdrawal) (intake.Result, error) {
 	switch {
 	case reason.WithdrawnAt != nil:
-		return intake.Result{Defect: &intake.DefectAnswer{Defect: reason.ID, State: intake.DefectWithdrawn}}, nil
+		return intake.Result{Defect: &intake.DefectAnswer{State: intake.DefectWithdrawn}}, nil
 	case reason.HeadProvedAt != nil:
 		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
 			"Reason %d of %s records task commit %s, which a merge was proved to hold: it is done. This withdrawal changed nothing.",

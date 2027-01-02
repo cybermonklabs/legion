@@ -39,7 +39,6 @@ import { RUN_SAVE_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { type CodexTakes, codexAdds } from "../src/codex/codex-takes"
 import { hostFileSteps } from "../src/host-file-records"
-import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { blockedPaths } from "./blocked-paths"
 import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import { QUEUE_FULL, queueAppServer, queuedCalls } from "./codex-queue-standin"
@@ -380,23 +379,16 @@ test("a failed inbox run cache starts no Codex command", async () => {
   }
 })
 
-test("a denied hook index gives every item back through the taker's own way", async () => {
+test("a denied hook index gives every item back", async () => {
   const directory = join(scratch(), "inbox")
   const names = [
     await putInbox(directory, person("first")),
     await putInbox(directory, person("second")),
   ]
   writeFileSync(join(directory, "contexts"), "not a directory")
-  const released: string[] = []
-  await expect(
-    takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, undefined, async (name) => {
-      retryHookTake(directory, name)
-      released.push(name)
-    }),
-  ).rejects.toThrow()
+  await expect(takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)).rejects.toThrow()
   expect((await readdir(join(directory, "waiting"))).sort()).toEqual(names)
   expect(await readdir(join(directory, "taken"))).toEqual([])
-  expect(released.sort()).toEqual(names)
   rmSync(join(directory, "contexts"))
   expect((await takeInbox(directory, "hook")).map(({ name }) => name)).toEqual(names)
   expect(await takeInbox(directory, "hook")).toEqual([])
@@ -420,81 +412,66 @@ test("an item that a hook gives back leaves no note of that hook's end", async (
   expect(await readdir(join(directory, "waiting"))).toEqual([name])
 })
 
-test.each([false, true])(
-  "a denied index prints no context and retries once with managed parent %s",
-  async (managed) => {
-    const f = fixture()
-    const items = [person("first"), person("second")]
-    const marker = join(f.home, "thread.json")
-    const hook = join(import.meta.dir, "../hooks/codex-tool-hook.ts")
-    writeFileSync(marker, JSON.stringify({ threadId: THREAD, transcriptPath: f.rollout.path }), {
-      mode: 0o600,
+test("a denied index prints no context and retries once", async () => {
+  const f = fixture()
+  const items = [person("first"), person("second")]
+  const hook = join(import.meta.dir, "../hooks/codex-tool-hook.ts")
+  const runHook = async () => {
+    const child = Bun.spawn([process.execPath, hook], {
+      env: {
+        ...NO_TRANSPILER_CACHE,
+        PATH: process.env["PATH"] ?? "",
+        PLUGIN_DATA: f.home,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          session_id: THREAD,
+          transcript_path: f.rollout.path,
+          turn_id: "fixture-turn",
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
     })
-    writeFileSync(
-      codexRoleBindingPath(marker),
-      JSON.stringify({ threadId: THREAD, claimToken: "fixture-index-claim" }),
-      { mode: 0o600 },
-    )
-    const runHook = async () => {
-      const child = Bun.spawn([process.execPath, hook], {
-        env: {
-          ...NO_TRANSPILER_CACHE,
-          PATH: process.env["PATH"] ?? "",
-          PLUGIN_DATA: f.home,
-          ...(managed
-            ? { CODEX_HOME: f.home, LEGION_CODEX_THREAD_FILE: marker, LEGION_GENERATION: "1" }
-            : {}),
-        },
-        stdin: new TextEncoder().encode(
-          JSON.stringify({
-            session_id: THREAD,
-            transcript_path: f.rollout.path,
-            turn_id: "fixture-turn",
-          }),
-        ),
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      const [stdout, stderr, exit] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
-      expect(exit).toBe(0)
-      return { stdout, stderr }
-    }
-    try {
-      await accept(f.records, items)
-      const names = []
-      for (const item of items)
-        names.push(
-          await putInbox(f.inbox, {
-            ...item,
-            take: { sessionId: THREAD, messageId: item.dispatchMessageId ?? "" },
-          }),
-        )
-      writeFileSync(join(f.inbox, "contexts"), "not a directory")
-      const failed = await runHook()
-      expect(failed.stdout).toBe("")
-      expect(failed.stderr).toContain("context's record was not kept")
-      expect((await readdir(join(f.inbox, "waiting"))).sort()).toEqual(names)
-      expect(await readdir(join(f.inbox, "taken"))).toEqual([])
-      for (const item of items)
-        expect((await f.records.findRow(binding, item.identity)).kind).toBe("absent")
-      rmSync(join(f.inbox, "contexts"))
-      const retried = await runHook()
-      expect(retried.stderr).toBe("")
-      const context = JSON.parse(retried.stdout).hookSpecificOutput.additionalContext
-      expect(context).toBe(inboxContext(items))
-      f.rollout.append(hookContextRow(context))
-      for (const item of items)
-        expect((await f.records.findRow(binding, item.identity)).kind).toBe("found")
-      expect((await runHook()).stdout).toBe("")
-    } finally {
-      await f.close()
-    }
-  },
-)
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(exit).toBe(0)
+    return { stdout, stderr }
+  }
+  try {
+    await accept(f.records, items)
+    const names = []
+    for (const item of items)
+      names.push(
+        await putInbox(f.inbox, {
+          ...item,
+          take: { sessionId: THREAD, messageId: item.dispatchMessageId ?? "" },
+        }),
+      )
+    writeFileSync(join(f.inbox, "contexts"), "not a directory")
+    const failed = await runHook()
+    expect(failed.stdout).toBe("")
+    expect(failed.stderr).toContain("context's record was not kept")
+    expect((await readdir(join(f.inbox, "waiting"))).sort()).toEqual(names)
+    expect(await readdir(join(f.inbox, "taken"))).toEqual([])
+    for (const item of items)
+      expect((await f.records.findRow(binding, item.identity)).kind).toBe("absent")
+    rmSync(join(f.inbox, "contexts"))
+    const retried = await runHook()
+    expect(retried.stderr).toBe("")
+    const context = JSON.parse(retried.stdout).hookSpecificOutput.additionalContext
+    expect(context).toBe(inboxContext(items))
+    f.rollout.append(hookContextRow(context))
+    for (const item of items)
+      expect((await f.records.findRow(binding, item.identity)).kind).toBe("found")
+    expect((await runHook()).stdout).toBe("")
+  } finally {
+    await f.close()
+  }
+})
 
 test.each(["dropped", "saved"] as const)(
   "a %s hook context is settled by its exact row rather than its rename",

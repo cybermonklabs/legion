@@ -129,58 +129,43 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 	r := newAddressingRig(t)
 	r.architect(addressingRoot, supervise.StateWorking, "")
 	r.architect(addressingChild, supervise.StateWorking, "")
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, commands := range []bool{false, true} {
-		s := r.s
-		s.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
-		s.commandPrompts = commandComposer
-		if commands {
-			s.agentRole = claim.ByCommand
+	s := r.s
+	s.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
+	for _, tc := range []struct {
+		role      claim.Role
+		task      string
+		architect string
+	}{
+		{role: claim.RoleRetro, task: "generated/retro/1/b-change", architect: addressingRoot},
+		{role: claim.RoleMerger, task: "generated/merger/1/b-change", architect: addressingChild},
+		{role: claim.RoleTester, task: "check", architect: addressingChild},
+		{role: claim.RoleReviewer, task: "review", architect: addressingChild},
+	} {
+		worker := supervise.Claim{Token: mustClaimToken(t, addressingChild, tc.role),
+			Project: "legion", Tree: addressingRoot, Issue: addressingChild, Role: tc.role}
+		ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
+			Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
+		})
+		spec, err := s.SpawnSpec(ctx, worker)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.role, err)
 		}
-		for _, tc := range []struct {
-			role      claim.Role
-			task      string
-			architect string
-		}{
-			{role: claim.RoleRetro, task: "generated/retro/1/b-change", architect: addressingRoot},
-			{role: claim.RoleMerger, task: "generated/merger/1/b-change", architect: addressingChild},
-			{role: claim.RoleTester, task: "check", architect: addressingChild},
-			{role: claim.RoleReviewer, task: "review", architect: addressingChild},
-		} {
-			worker := supervise.Claim{Token: mustClaimToken(t, addressingChild, tc.role),
-				Project: "legion", Tree: addressingRoot, Issue: addressingChild, Role: tc.role}
-			wantProgram := ""
-			if commands {
-				wantProgram = shimwire.AgentProgramClaudeCode
-			}
-			ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
-				Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
-				Way:        &agentWay{program: wantProgram},
-			})
-			spec, err := s.SpawnSpec(ctx, worker)
-			if err != nil {
-				t.Fatalf("%s with task commands enabled=%t: %v", tc.role, commands, err)
-			}
-			if spec.AgentProgram != wantProgram {
-				t.Errorf("%s with task commands enabled=%t uses program %q, want %q", tc.role, commands, spec.AgentProgram, wantProgram)
-			}
-			brief, err := runtime.ComposePrompt(spec.Prompt)
-			if err != nil {
-				t.Fatalf("compose the %s brief: %v", tc.role, err)
-			}
-			want := []string{notify.RoleTopicPrefix + string(worker.Token),
-				architectTopic(t, tc.architect), notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))}
-			_, addressing, _ := strings.Cut(brief, "Legion addressing:")
-			if got := roleAddressingTopics(addressing); !slices.Equal(got, want) {
-				t.Errorf("%s with task commands enabled=%t was given topics %q, want %q", tc.role, commands, got, want)
-			}
-			if tc.role == claim.RoleRetro &&
-				(!strings.Contains(brief, "skill://legion-retro") || !strings.Contains(brief, "the root architect of your tree is")) {
-				t.Errorf("retro with task commands enabled=%t was given the wrong role or recipient description: %q", commands, spec.Prompt.Addressing)
-			}
+		if spec.AgentProgram != shimwire.AgentProgramClaudeCode {
+			t.Errorf("%s uses program %q, want %q", tc.role, spec.AgentProgram, shimwire.AgentProgramClaudeCode)
+		}
+		brief, err := runtime.ComposePrompt(spec.Prompt)
+		if err != nil {
+			t.Fatalf("compose the %s brief: %v", tc.role, err)
+		}
+		want := []string{notify.RoleTopicPrefix + string(worker.Token),
+			architectTopic(t, tc.architect), notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))}
+		_, addressing, _ := strings.Cut(brief, "Legion addressing:")
+		if got := roleAddressingTopics(addressing); !slices.Equal(got, want) {
+			t.Errorf("%s was given topics %q, want %q", tc.role, got, want)
+		}
+		if tc.role == claim.RoleRetro &&
+			(!strings.Contains(brief, "skill://legion-retro") || !strings.Contains(brief, "the root architect of your tree is")) {
+			t.Errorf("retro was given the wrong role or recipient description: %q", spec.Prompt.Addressing)
 		}
 	}
 }

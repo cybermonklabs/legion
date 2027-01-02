@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -42,33 +40,7 @@ func taskTextOf(role string) taskTextCase {
 	}
 }
 
-func TestTodaysTaskTextsKeepEveryByte(t *testing.T) {
-	t.Parallel()
-	const golden = "testdata/todays-task-texts.txt"
-	var got strings.Builder
-	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "acceptance", "merger", "retro", "critic"} {
-		c := taskTextOf(role)
-		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&got, "=== %s\n%s\n", role, text)
-	}
-	if *updateStateFixtures {
-		if err := os.WriteFile(golden, []byte(got.String()), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.String() != string(want) {
-		t.Errorf("today's task texts changed:\n%s\nwant:\n%s", got.String(), want)
-	}
-}
-
-func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
+func TestTheTextOfATaskHoldsItsWorkAndEndsWithTheReportCommand(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "merger"} {
@@ -76,40 +48,44 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 		if role == "merger" {
 			c.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{Key: c.attempt.TaskKey, Role: role, Serves: new("default/prepare")}}
 		}
-		today, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		work, _, found := strings.Cut(today, "\n\nTask report identity: ")
-		if !found {
-			t.Fatalf("today's text of the %s names no report identity:\n%s", role, today)
-		}
-		got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+		got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		task := taskway.Task{Role: role, Revision: head, Repository: "acme/widgets", PullRequest: 17, Judges: []string{"prepare"}, Delivers: role == "merger"}
-		rules, ends := strings.CutSuffix(got, "\n\n"+task.ReportSection())
-		rules, starts := strings.CutPrefix(rules, work)
-		if !starts || !ends || (rules != "") != (role == "merger") {
-			t.Errorf("the %s's text of a task by command is:\n%s\nwant today's text with the report command in place of the identity, and only for a merger its rules before it:\n%s", role, got, work)
+		work, ends := strings.CutSuffix(got, "\n\n"+task.ReportSection())
+		if !ends {
+			t.Errorf("the %s's text does not end with its report command:\n%s", role, got)
+		}
+		at := 0
+		for _, part := range []string{
+			"Work on task LEGION-209/plan-md#work@1 of LEGION-209 as " + role + ".", "Use acme/widgets at revision " + head + ".", "Assigned pull request: acme/widgets#17.",
+			"### Role prompt\n\nPreserve caller-visible outcomes.", "### Task instructions\n\nRepair the retry loop.", "### Skills\n\nskill://test-driven-development",
+			"### Docs\n\ndocs/retry.md", "Input default/prepare at " + head + ": Prepared the exact input.", "### Failure round findings",
+			"CI check retry-ci failed in acme/widgets at revision " + head + " on job retry-matrix (linux).", "https://github.com/acme/widgets/actions/runs/304/job/519",
+		} {
+			next := strings.Index(work[at:], part)
+			if next < 0 {
+				t.Fatalf("the %s's text holds no %q in its place:\n%s", role, part, work)
+			}
+			at += next
 		}
 	}
 	for _, role := range []string{"acceptance", "retro", "critic"} {
 		c := taskTextOf(role)
-		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
-		if text != "" || err == nil || !strings.Contains(err.Error(), role) || !strings.Contains(err.Error(), "not ready") {
-			t.Errorf("the %s's text of a task by command = %q, %v; want a refusal that names the role and says its text is not ready", role, text, err)
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
+		if text != "" || err == nil || !strings.Contains(err.Error(), `the role "`+role+`" serves as no role of Legion`) {
+			t.Errorf("the %s's text = %q, %v; want a refusal that names the role", role, text, err)
 		}
 	}
 }
 
-func TestTheArchitectGetsTheTextOfAnAcceptanceByCommand(t *testing.T) {
+func TestTheArchitectGetsTheTextOfAnAcceptance(t *testing.T) {
 	t.Parallel()
 	c := taskTextOf("acceptance")
-	text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true, Runs: claim.RoleArchitect})
-	if err != nil || !strings.Contains(text, "dispatch report --body") || !strings.Contains(text, `"verdict"`) || strings.Contains(text, "Task report identity:") {
-		t.Errorf("the architect's text of an acceptance by command = %q, %v; want its report command with a verdict and no identity of the tool", text, err)
+	text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{Runs: claim.RoleArchitect})
+	if err != nil || !strings.Contains(text, "dispatch report --body") || !strings.Contains(text, `"verdict"`) {
+		t.Errorf("the architect's text of an acceptance = %q, %v; want its report command with a verdict", text, err)
 	}
 }
 
@@ -140,38 +116,33 @@ func TestTaskLaunchBriefUsesOnlyTheSelectedMergeDutyOfAnImplementationAttester(t
 				c.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: selected.ID, Key: c.attempt.TaskKey, Role: tc.role}}
 			}
 			c.snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{selected}}
-			for _, byCommand := range []bool{false, true} {
-				if byCommand && tc.role == "repo-checker" {
-					continue
+			options := taskTextOptions{}
+			if tc.role == "repo-checker" {
+				options.ServesAs = claim.RoleImplementer
+			}
+			render := func(merges bool) string {
+				t.Helper()
+				c.snapshot.Plan.Tasks[0].Merges = &merges
+				brief, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, options)
+				if err != nil {
+					t.Fatal(err)
 				}
-				render := func(merges bool) string {
-					t.Helper()
-					c.snapshot.Plan.Tasks[0].Merges = &merges
-					brief, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: byCommand})
-					if err != nil {
-						t.Fatal(err)
-					}
-					return brief
+				return brief
+			}
+			without, with := render(false), render(true)
+			if !tc.want {
+				if with != without {
+					t.Fatalf("selecting merge duty changed the %s brief:\n%s\nwant:\n%s", tc.role, with, without)
 				}
-				without, with := render(false), render(true)
-				if !tc.want {
-					if with != without {
-						t.Fatalf("selecting merge duty changed the %s brief (by command %t):\n%s\nwant:\n%s", tc.role, byCommand, with, without)
-					}
-					continue
-				}
-				field := "`pull_request`"
-				if byCommand {
-					field = `"pull_request":`
-					if !strings.Contains(with, "This task is bound to the commit in the form, and Dispatch takes no other.") {
-						t.Fatalf("the report no longer states which commit Dispatch takes:\n%s", with)
-					}
-				}
-				if strings.Contains(without, field) || !strings.Contains(with, field) ||
-					!strings.Contains(with, "your own task delivers") || !strings.Contains(with, "whose work you checked") {
-					t.Fatalf("the optional result pull was not shown only for the selected merge (by command %t):\n%s\nwithout merge duty:\n%s",
-						byCommand, with, without)
-				}
+				return
+			}
+			if !strings.Contains(with, "This task is bound to the commit in the form, and Dispatch takes no other.") {
+				t.Fatalf("the report no longer states which commit Dispatch takes:\n%s", with)
+			}
+			const field = `"pull_request":`
+			if strings.Contains(without, field) || !strings.Contains(with, field) ||
+				!strings.Contains(with, "your own task delivers") || !strings.Contains(with, "whose work you checked") {
+				t.Fatalf("the optional result pull was not shown only for the selected merge:\n%s\nwithout merge duty:\n%s", with, without)
 			}
 		})
 	}
@@ -193,7 +164,7 @@ func TestTheTextOfACheckOfSeveralTasksListsTheirIDs(t *testing.T) {
 					Summary: "Finished " + input.task + ".", Commit: strings.Repeat("c", 40), Body: "{}"}}})
 			c.attempt.Inputs = append(c.attempt.Inputs, dispatch.WorkflowInput{Attempt: "input-" + input.task, Attests: input.attests})
 		}
-		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,12 +175,12 @@ func TestTheTextOfACheckOfSeveralTasksListsTheirIDs(t *testing.T) {
 }
 
 // A check of a merge in production has the role of a tester, and its report decides the task alone.
-func TestTheTextOfACheckInProductionByCommandAsksForTheVerdictOnItsMerge(t *testing.T) {
+func TestTheTextOfACheckInProductionAsksForTheVerdictOnItsMerge(t *testing.T) {
 	t.Parallel()
 	c := taskTextOf("tester")
 	c.attempt.TaskKey = "generated/production/LEGION-209%2Fplan-md%23work@1/1"
 	c.attempt.Definition.ID, c.attempt.Definition.BlockID, c.attempt.Definition.Type = c.attempt.TaskKey, c.attempt.TaskKey, "production"
-	got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+	got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,27 +195,25 @@ func TestTheTextOfACheckInProductionByCommandAsksForTheVerdictOnItsMerge(t *test
 	}
 }
 
-// A typed task gives a merger the rules for the queue, the merge bot and a stack beside its brief. An
-// agent that reads its task by command gets no typed task, so its text holds them.
-func TestTheTextOfAMergerByCommandHoldsTheRulesForItsMerge(t *testing.T) {
+func TestTheTextOfAMergerHoldsTheRulesForItsMerge(t *testing.T) {
 	t.Parallel()
 	c := taskTextOf("merger")
-	got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+	got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"expectedHeadOid", "RemovedFromMergeQueueEvent", "`merge-bot`", "`unstack`", "--match-head-commit",
 		"`Dispatch: LEGION-209`", "`dispatch steps --issue LEGION-209`", "ask the reviewer for a fresh review"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("the merger's text by command does not name %s:\n%s", want, got)
+			t.Errorf("the merger's text does not name %s:\n%s", want, got)
 		}
 	}
 	for _, unwanted := range []string{"handoff", "merged_pull_request", "HANDOFF_ALREADY_RECORDED", "eclare a wait", "task_report"} {
 		if strings.Contains(got, unwanted) {
-			t.Errorf("the merger's text by command names %q, which it has no tool for:\n%s", unwanted, got)
+			t.Errorf("the merger's text names %q, which it has no tool for:\n%s", unwanted, got)
 		}
 	}
-	comment, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true, CommentReviews: true})
+	comment, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{CommentReviews: true})
 	if err != nil {
 		t.Fatal(err)
 	}

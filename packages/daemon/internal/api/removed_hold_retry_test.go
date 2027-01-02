@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -44,7 +43,6 @@ func TestRemovedHoldRetryDoesNotReadOrMutate(t *testing.T) {
 	body := bytes.NewReader(encoded)
 	req := httptest.NewRequest(http.MethodPost, "/legion/v1/phase/retry", body)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(pluginContractHeader, strconv.Itoa(ownerActsTaskContract))
 	response := httptest.NewRecorder()
 	h.handler.ServeHTTP(response, req)
 

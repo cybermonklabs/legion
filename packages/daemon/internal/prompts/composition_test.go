@@ -64,7 +64,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source, Options{Review: ReviewApprove})
+	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	reviewType := plan.BuiltinRoles()[string(claim.RoleReviewer)].Type
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
-			composer, err := newComposer(t.TempDir(), source, Options{Review: review})
+			composer, err := newComposer(t.TempDir(), source, review)
 			if err != nil {
 				t.Fatalf("newComposer: %v", err)
 			}
@@ -227,7 +227,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newComposer(t.TempDir(), source, Options{}); err == nil {
+	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
 		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }

@@ -18,7 +18,7 @@ func waitingLineFieldsServed(t *testing.T, body []byte) map[string]map[string]st
 func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
 	t.Parallel()
 	state := waitingLineState()
-	body := stateFrom(t, state, statePodAddr+":4100", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, state, statePodAddr+":4100", podClaims())
 	served := waitingLineFieldsServed(t, body)
 
 	want := map[string]map[string]string{

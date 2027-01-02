@@ -199,7 +199,7 @@ func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDi
 	backend := runtime.Of(spec.Backend)
 	harness := runtime.Backends[backend].Name
 	env := r.paneEnvironment()
-	pane, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+	pane, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, env, workDir)
 	if err != nil {
 		return resumeDirs{}, fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 	}

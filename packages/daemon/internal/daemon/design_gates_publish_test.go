@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -356,7 +355,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}))
 	defer server.Close()
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
-	r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	r.runner.dispatch = dispatch.New(server.URL, nil)
 	r.seedRoot(root, phase.Admitted, "A")
 	r.apply("register", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec, ArtifactID: spec, Version: 1, DispatchVersion: 1})
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
@@ -646,7 +645,7 @@ func TestTheGateADaemonPublishesIsTheOneTheMergeBotReads(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	clock := func() time.Time { return now }
 	runner := &outbox{dispatchProject: gatePublishProject, pool: pool, records: records, now: clock,
-		dispatch:      dispatch.New(d.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, gatePublishProject, nil)),
+		dispatch:      dispatch.New(d.base, signedScratchDaemonTransport(t, gatePublishProject, nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
 	for _, open := range []*bool{new(true), new(false), nil} {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.DesignGatesPublish{Issue: issue, Gates: []record.DesignGateDocument{}, Open: open}, now))

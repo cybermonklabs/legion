@@ -302,7 +302,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 				},
 				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM, Preloads: microVM,
-				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
+				Argv: []string{"omp", "acp", "--approval-mode", "yolo"},
 			}
 			if microVM {
 				written.RoleCover.AdminDir = "/vws/run/admin"

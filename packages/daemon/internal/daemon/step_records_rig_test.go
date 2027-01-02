@@ -1115,8 +1115,8 @@ func (c *stepClaimant) refusedHello(last error) string {
 			break
 		}
 	}
-	return fmt.Sprintf("the daemon at contract %d acknowledged no hello of %s's pane, whose claim records plugin contract %d: the daemon holds the claim %s at generation %d, and %s; the pane holds boot token %s, and the shim's last refusal was %v",
-		api.DaemonAPIVersion(), c.token, held.PluginContract, held.State, held.Generation, launch, c.bootToken, last)
+	return fmt.Sprintf("the daemon at contract %d acknowledged no hello of %s's pane: the daemon holds the claim %s at generation %d, and %s; the pane holds boot token %s, and the shim's last refusal was %v",
+		api.DaemonAPIVersion, c.token, held.State, held.Generation, launch, c.bootToken, last)
 }
 
 func (c *stepClaimant) serve(sh *shim, d *daemon) {
@@ -1589,7 +1589,7 @@ func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bo
 	asked := time.Now()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: session, OmpSessionFile: sessionFile(session),
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if deferQueued && status == http.StatusConflict {
 		var refusal struct {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +51,6 @@ func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carr
 		r.t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(body))
-	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	recorder := httptest.NewRecorder()
 	r.api.ServeHTTP(recorder, request)
 	var answer claimTaskAnswer
@@ -197,15 +195,13 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 	r.t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock.Now, TaskPluginFloor: api.TaskPluginFloor()}, quietLogger(), workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	r.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: r.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
+		Supervisor: r.sup, Project: podUpdateProject, DispatchProject: "LEGION",
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
-		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
+		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, Now: r.clock.Now,
 	}).Handler
-	r.s.olderPluginTasks = (&workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger(),
-		engine: engine, handlers: []intake.Handler{engine}}).olderPluginTasks
 	return engine
 }
 
@@ -220,7 +216,7 @@ func (r *fleetRig) seedQuietWorker(secret string) {
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, supervise.Claim{
 		Token: token, Project: podUpdateProject, Tree: vSilenceIssue, Issue: vSilenceIssue, Role: role,
-		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
+		Generation: 1, State: supervise.StateReady,
 		Session: "ses_" + vSilenceIssue + "_" + string(role), SessionFile: "/sessions/" + vSilenceIssue + "-" + string(role) + ".jsonl",
 		CapabilityHash: capability[:], ServingGeneration: 1, GivenEntry: silenceEntry,
 		Locator: podUpdateLocator(token, vSilenceIssue, vSilencePod),

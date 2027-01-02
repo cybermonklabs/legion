@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,10 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
-
-func slotBaseContract() int { return entryNumber(claimStartContract) - 1 }
-
-func slotNewContract() int { return entryNumber(claimStartContract) }
 
 func waitingTree(t *testing.T, h *harness) {
 	t.Helper()
@@ -108,10 +103,6 @@ func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow 
 	return starts
 }
 
-func stating(contract int) http.Header {
-	return http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
-}
-
 func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -133,17 +124,6 @@ func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 			}
 			if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != spawns+resumes {
 				t.Errorf("the runtime was asked for %d launches, want the %d made before: the start waits for the slot", got, spawns+resumes)
-			}
-		})
-		t.Run(door.name+" stating the base contract", func(t *testing.T) {
-			h, _ := freshSessionWorkflow(t)
-			exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, stating(slotBaseContract()))
-
-			door.wantStartAnswered(t, recorder)
-			if got := freshSessionNote(t, recorder); got != "" {
-				t.Errorf("the answer to a caller at %d says %q, want nothing, as before", slotBaseContract(), got)
 			}
 		})
 	}
@@ -189,16 +169,6 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 		decodeInto(t, recorder, &got)
 		if recorder.Code != http.StatusAccepted || got.PhaseNotRestarted != "" {
 			t.Fatalf("the retry = %d with phaseNotRestarted %q, want 202 and none; body %s", recorder.Code, got.PhaseNotRestarted, recorder.Body)
-		}
-	})
-	t.Run("a caller below the new contract", func(t *testing.T) {
-		h, _ := freshSessionWorkflow(t)
-		exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
-
-		recorder := h.request(http.MethodPost, "/legion/v1/agents/retry",
-			ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, stating(slotBaseContract()))
-		if recorder.Code != http.StatusAccepted || strings.Contains(recorder.Body.String(), "phaseNotRestarted") {
-			t.Fatalf("the retry asked at %d = %d, want 202 and no phaseNotRestarted; body %s", slotBaseContract(), recorder.Code, recorder.Body)
 		}
 	})
 }
@@ -568,51 +538,6 @@ func TestAFreshSessionRefusedForAnEndedClaimLeavesTheClaimAsItWas(t *testing.T) 
 	}
 }
 
-func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
-	t.Parallel()
-	for _, door := range freshSessionDoors() {
-		for _, contract := range []int{slotBaseContract(), slotNewContract()} {
-			t.Run(door.name+": a start that waits for a slot, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				h, _ := freshSessionWorkflow(t)
-				exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, stating(contract))
-
-				door.wantStartAnswered(t, recorder)
-				note := freshSessionNote(t, recorder)
-				if contract == slotBaseContract() && note != "" {
-					t.Errorf("the answer to a caller at %d says %q, want nothing, as before", contract, note)
-				}
-				if contract != slotBaseContract() && !strings.Contains(note, "waits for an admission slot of LEGION-209") {
-					t.Errorf("the answer to a caller at %d says %q, want the wait named", contract, note)
-				}
-			})
-			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				const refusal = "the worker's step is no longer current"
-				facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: refusal}}
-				h, token := exhaustedImplementer(t, facts)
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
-
-				wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
-				if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "" || after.SessionFile != "" {
-					t.Errorf("refused restart left the claim %s recording session %q (%q)", after.State, after.Session, after.SessionFile)
-				}
-				if contract == slotBaseContract() {
-					wantRefusal(t, recorder, http.StatusConflict, refusal)
-					return
-				}
-				if recorder.Code != http.StatusOK {
-					t.Fatalf("the fresh session asked at %d = %d, want 200; body %s", contract, recorder.Code, recorder.Body)
-				}
-				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateExhausted); got != want {
-					t.Errorf("the answer says %q, want %q", got, want)
-				}
-			})
-		}
-	}
-}
-
 type hungStart struct {
 	gate chan struct{}
 	once sync.Once
@@ -848,5 +773,29 @@ func (d freshSessionDoor) wantStartAnswered(t *testing.T, recorder *httptest.Res
 	}
 	if recorder.Code != want {
 		t.Fatalf("the fresh session through %s = %d, want %d; body %s", d.name, recorder.Code, want, recorder.Body)
+	}
+}
+
+func TestARestartRefusedAfterTheForgetIsToldInTheAnswer(t *testing.T) {
+	t.Parallel()
+	for _, door := range freshSessionDoors() {
+		t.Run(door.name, func(t *testing.T) {
+			const refusal = "the worker's step is no longer current"
+			facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: refusal}}
+			h, token := exhaustedImplementer(t, facts)
+
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+
+			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+			if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("refused restart left the claim %s recording session %q (%q)", after.State, after.Session, after.SessionFile)
+			}
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the fresh session = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateExhausted); got != want {
+				t.Errorf("the answer says %q, want %q", got, want)
+			}
+		})
 	}
 }

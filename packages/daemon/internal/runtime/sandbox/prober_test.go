@@ -26,14 +26,14 @@ import (
 
 func proberOptions() Options {
 	opts := testOptions()
-	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.StreamURL = nil, nil, nil, ""
 	return opts
 }
 
 func asProber() rigOption {
 	return func(g *rig, o *Options) {
 		g.prober = true
-		o.Tokens, o.GitHubBundles, o.Store, o.Conns, o.StreamURL = nil, nil, nil, nil, ""
+		o.Tokens, o.GitHubBundles, o.Store, o.StreamURL = nil, nil, nil, ""
 	}
 }
 
@@ -98,7 +98,7 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := goldenOptions()
-	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.StreamURL = nil, nil, nil, ""
 	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 
 func TestAProberProbesTheImage(t *testing.T) {
 	t.Parallel()
-	g := newProbeRig(t, nil, asProber()).succeeds(okLine(3))
+	g := newProbeRig(t, nil, asProber()).succeeds(okLine())
 	if err := g.probe(probeOptions(t)); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
 	}
@@ -163,7 +163,7 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 	for _, daemonFirst := range []bool{true, false} {
 		name := map[bool]string{true: "the daemon's probe in flight", false: "the prober's probe in flight"}[daemonFirst]
 		t.Run(name, func(t *testing.T) {
-			g := newProbeRig(t, nil).succeeds(okLine(3))
+			g := newProbeRig(t, nil).succeeds(okLine())
 			var prober *Prober
 			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts, clock.Real()); return err })
 			proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
@@ -215,7 +215,7 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		g := newBubbleProbeRig(t)
-		g.succeeds(okLine(3))
+		g.succeeds(okLine())
 		g.autoStart.Store(true)
 		g.spawn(rootSpec(t))
 		g.autoStart.Store(false)
@@ -282,7 +282,6 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 		client.PrependReactor("*", "*", g.record)
 	}
 	opts := testOptions()
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	withTestBootTimeout()(g, &opts)
 	g.ctx, g.stop = context.WithCancel(context.Background())

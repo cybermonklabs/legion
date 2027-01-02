@@ -73,13 +73,13 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 		}
 	}))
 	t.Cleanup(server.Close)
-	readClient := dispatch.New(server.URL, 1, server.Client().Transport)
+	readClient := dispatch.New(server.URL, server.Client().Transport)
 	snapshot, err := readClient.WorkflowSnapshot(ctx, custodyTestIssue)
 	if err != nil || len(snapshot.Tasks) != 1 {
 		t.Fatalf("read the initial dependency snapshot: %+v, %v", snapshot.Tasks, err)
 	}
 	lost := &lostTakeResponse{RoundTripper: server.Client().Transport}
-	w := &workflowRuntime{bootStore: st, dispatch: dispatch.New(server.URL, 1, lost), dispatchProject: "LEGION", projectID: "legion"}
+	w := &workflowRuntime{bootStore: st, dispatch: dispatch.New(server.URL, lost), dispatchProject: "LEGION", projectID: "legion"}
 	firstErr := w.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])
 	mu.Lock()
 	firstTakes := append([]takeWire{}, takes...)

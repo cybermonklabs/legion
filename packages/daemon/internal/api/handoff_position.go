@@ -3,13 +3,11 @@ package api
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,32 +18,27 @@ import (
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
-	ownPhase        phase.Phase
 	hold            *record.Hold
 	completion      phase.Phase
 	ran             bool
 	run             record.Run
 	taskID          record.TaskID
 	taskState       record.TaskState
-	treeGeneration  uint64
 	lingers         bool
 	task            string
 	noStep          bool
 	branch          string
 	workerRole      claim.Role
-	pass            int
 	at              record.TaskPlace
 	steps           []record.PlanStep
 	merges          bool
 	rows            []record.PhaseRow
 	pullRequest     *record.PullRequest
 	entries         []record.Run
-	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
 	stepClaim       claim.Token
 	retro           *record.RunRetro
 	plan            *record.StoredPlan
-	refused         []workflowcore.RefusedStart
 }
 
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
@@ -67,27 +60,6 @@ func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
-func (p completionPosition) stands(role claim.Role, entry int64) bool {
-	place, ok := p.runPlace(role)
-	at := place.TaskPlace()
-	var superseding int64
-	for _, r := range p.refused {
-		if ok && r.Task == p.task && r.Place == at && r.Role == role {
-			superseding = max(superseding, r.Entry)
-		}
-	}
-	if p.task == "" || !p.ran || p.completion != p.phase || p.at.Kind != record.PlaceStep {
-		return !coreworkflow.Superseded(superseding, entry)
-	}
-	runs := ok && slices.ContainsFunc(p.issue.Running, func(step record.RunningStep) bool {
-		return step.Task == p.task && step.Role == role && step.At == at
-	})
-	run := p.run.Ref.Place()
-	task := coreworkflow.Task{ID: p.task, At: int64(p.at.Position)}
-	return coreworkflow.StepStands(coreworkflow.ReportPlace{Task: task, Place: int64(place.Place), RunsStep: runs,
-		Own: p.run.Role == role, RunTask: run.Task, RunPlace: int64(run.Place)}, superseding, entry)
-}
-
 func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	if role == claim.RoleArchitect {
 		architect := record.ArchitectRow(p.rows)
@@ -104,11 +76,6 @@ func (p completionPosition) stepWorker(project string, role claim.Role) (claim.T
 		}
 		return record.PlanStep{}, false
 	})
-}
-
-func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
-	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
-	return s.completionLocation().handoffPosition(ctx, key, role, completing, checkOpenedAt, claimSnapshot, owes)
 }
 
 func (s completionLocation) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
@@ -139,7 +106,7 @@ func (s completionLocation) handoffPosition(ctx context.Context, key string, rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
+		_, pos.lingers = root.TreeRun(), root.Lingers()
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}
@@ -167,12 +134,12 @@ func (s completionLocation) handoffPosition(ctx context.Context, key string, rol
 			}
 		}
 		if owes && !pos.noStep && pos.task != "" {
-			if pos.refused, err = workflowcore.RefusedStarts(ctx, tx, s.records, *issue); err != nil {
+			if _, err = workflowcore.RefusedStarts(ctx, tx, s.records, *issue); err != nil {
 				return err
 			}
 		}
 		if checkOpenedAt != nil {
-			if pos.check, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt); err != nil {
+			if _, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt); err != nil {
 				return err
 			}
 		}
@@ -224,7 +191,6 @@ func (s completionLocation) completionStanding(ctx context.Context, tx pgx.Tx, i
 		return completionPosition{}, err
 	}
 	pos := standingOfRun(issue, rows, stored, run, ran)
-	ownPhase := pos.phase
 	if served != nil && ran {
 		entryRun, found, err := s.runOfServedEntry(ctx, tx, pos, *served, completing)
 		if err != nil {
@@ -234,7 +200,6 @@ func (s completionLocation) completionStanding(ctx context.Context, tx pgx.Tx, i
 			pos = standingOfRun(issue, rows, stored, entryRun, true)
 		}
 	}
-	pos.ownPhase = ownPhase
 	if pos.retro, err = s.completionRetro(ctx, tx, *issue, served, pos.run); err != nil {
 		return completionPosition{}, err
 	}
@@ -287,17 +252,16 @@ func (s completionLocation) completionRetro(ctx context.Context, tx pgx.Tx, issu
 func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.StoredPlan, run record.Run, ran bool) completionPosition {
 	pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, branch: claim.IssueBranch(issue.Key), rows: rows, run: run,
 		workerRole: run.Role, plan: stored}
-	counts := record.ImplementerCounts(rows)
+	_ = record.ImplementerCounts(rows)
 	if stored != nil {
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(issue.Key), task.Counts
+			pos.task, pos.taskID, pos.taskState, pos.branch, _ = task.Task, task.ID, task.State, task.BranchOf(issue.Key), task.Counts
 			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.TaskMerges(task.Task)
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
 		}
 	}
-	pos.pass = counts.Pass
 	if !pos.noStep {
 		pos.completion, pos.ran = run.Phase()
 	}
@@ -337,11 +301,4 @@ func onePlannedMerge(stored *record.StoredPlan) string {
 		return merging[0]
 	}
 	return ""
-}
-
-func worksLinks(position completionPosition) bool {
-	if position.plan == nil {
-		return true
-	}
-	return position.task != "" && position.task == onePlannedMerge(position.plan)
 }

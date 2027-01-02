@@ -250,7 +250,6 @@ const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
     locator: legionLocator.optional(),
     capabilities: legionCapabilityReportView.optional(),
     servingGeneration: optionalPositiveInt,
-    pluginContract: optionalNonnegativeInt,
     updateRound: optionalNonEmptyString,
     updateHead: optionalNonEmptyString,
     updateReasons: optionalNonEmptyString,
@@ -296,42 +295,7 @@ const legionPhaseView = /* @__PURE__ */ lazySchema("legionPhaseView", () =>
     handoffCommit: optionalNonEmptyString,
     handoffRecord: legionHandoffRecordView.optional(),
     pass: optionalNonnegativeInt,
-    rounds: optionalNonnegativeInt,
     backwardMoves: z.record(z.string(), positiveInt).optional(),
-  })
-);
-
-const legionMergeState = /* @__PURE__ */ lazySchema("legionMergeState", () =>
-  z.enum(["clean", "unstable", "has_hooks", "blocked", "dirty", "behind", "draft", "unknown"])
-);
-
-const legionPullRequestView = /* @__PURE__ */ lazySchema("legionPullRequestView", () =>
-  z.object({
-    repo: optionalNonEmptyString,
-    number: optionalPositiveInt,
-    head: optionalNonEmptyString,
-    state: z.enum(["open", "merged", "closed"]).optional(),
-    mergeState: legionMergeState.optional(),
-    reviewDecision: optionalNonEmptyString,
-  })
-);
-
-const legionSetPullRequestView = /* @__PURE__ */ lazySchema("legionSetPullRequestView", () =>
-  legionPullRequestView.extend({
-    task: optionalNonEmptyString,
-    linked: optionalBoolean,
-  })
-);
-
-const legionMergeWaitView = /* @__PURE__ */ lazySchema("legionMergeWaitView", () =>
-  z.object({
-    waitsOn: optionalNonEmptyString,
-    mergeState: legionMergeState.optional(),
-    stateReadAt: optionalTimestamp,
-    headUpdatedAt: optionalTimestamp,
-    checkRuns: optionalNonnegativeInt,
-    toldHead: optionalNonEmptyString,
-    toldState: legionMergeState.optional(),
   })
 );
 
@@ -375,16 +339,9 @@ const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
         position: z.number().int().positive().optional(),
       })
       .optional(),
-    pullRequest: legionPullRequestView
-      .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
-      .optional(),
-    mergeWait: legionMergeWaitView
-      .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
-      .optional(),
     counts: z
       .object({
         pass: z.number().int().nonnegative().optional(),
-        rounds: z.number().int().nonnegative().optional(),
       })
       .optional(),
   })
@@ -456,7 +413,6 @@ const legionWaitingLineView = /* @__PURE__ */ lazySchema("legionWaitingLineView"
     partLength: optionalPositiveInt,
     holdsSlot: optionalBoolean,
     since: optionalTimestamp,
-    rootRank: optionalNonEmptyString,
     ownRank: optionalNonEmptyString,
     rootKey: issueKey.optional(),
     priority: dispatchPriority,
@@ -579,95 +535,6 @@ const legionPodHold = /* @__PURE__ */ lazySchema("legionPodHold", () =>
   })
 );
 
-const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", () =>
-  z.object({
-    key: issueKey.optional(),
-    status: z.string().optional(),
-    since: timestamp.optional(),
-  })
-);
-
-const legionCloseWaitPullRequest = /* @__PURE__ */ lazySchema("legionCloseWaitPullRequest", () =>
-  z.object({
-    repo: optionalString,
-    number: optionalPositiveInt,
-    hold: optionalString,
-    since: optionalTimestamp,
-  })
-);
-
-const legionCloseWaitHead = /* @__PURE__ */ lazySchema("legionCloseWaitHead", () =>
-  z.object({
-    task: z.string().optional(),
-    head: z.string().optional(),
-    since: timestamp.optional(),
-  })
-);
-
-const legionCloseWaitProduction = /* @__PURE__ */ lazySchema("legionCloseWaitProduction", () =>
-  z.object({
-    state: optionalString,
-    generation: optionalNonnegativeInt,
-    merge: optionalString,
-    outcome: optionalString,
-    nextLookAt: optionalTimestamp,
-    since: optionalTimestamp,
-  })
-);
-
-const legionCloseWait = /* @__PURE__ */ lazySchema("legionCloseWait", () =>
-  z.object({
-    since: optionalTimestamp,
-    beneath: z.array(legionCloseWaitIssue).optional(),
-    openChildren: z.array(legionCloseWaitIssue).optional(),
-    pullRequests: z.array(legionCloseWaitPullRequest).optional(),
-    inFlight: z.array(legionCloseWaitHead).optional(),
-    checks: z
-      .array(
-        z.object({
-          id: optionalString,
-          when: optionalString,
-          answer: optionalString,
-          reason: optionalString,
-          since: optionalTimestamp,
-        })
-      )
-      .optional(),
-    production: legionCloseWaitProduction.optional(),
-    productionChecks: z
-      .array(legionCloseWaitProduction.extend({ openedAt: optionalTimestamp }))
-      .optional(),
-    defects: z
-      .array(
-        z.object({
-          id: optionalString,
-          kind: optionalString,
-          role: optionalString,
-          text: optionalString,
-          head: optionalString,
-          check: optionalString,
-          since: optionalTimestamp,
-        })
-      )
-      .optional(),
-    nextChanges: optionalNonnegativeInt,
-    unapproved: z
-      .object({ checks: z.array(z.string()).optional(), since: optionalTimestamp })
-      .optional(),
-    unread: z.object({ cause: optionalString, since: optionalTimestamp }).optional(),
-  })
-);
-
-const legionBranchRefused = /* @__PURE__ */ lazySchema("legionBranchRefused", () =>
-  z.object({
-    row: optionalNonnegativeInt,
-    write: optionalString,
-    kind: optionalString,
-    reason: optionalString,
-    at: optionalTimestamp,
-  })
-);
-
 const legionClaimLeft = /* @__PURE__ */ lazySchema("legionClaimLeft", () =>
   z.object({
     holder: optionalNonEmptyString,
@@ -691,20 +558,6 @@ const legionClaimLeft = /* @__PURE__ */ lazySchema("legionClaimLeft", () =>
 );
 
 export const LEGION_REVIEW_EVENTS = ["approve", "request_changes", "comment"] as const;
-
-const legionSubmittedReview = /* @__PURE__ */ lazySchema("legionSubmittedReview", () =>
-  z.object({
-    repo: nonEmptyString.optional(),
-    number: z.number().int().positive().optional(),
-    reviewId: z.number().int().positive().optional(),
-    event: nonEmptyString.optional(),
-    head: nonEmptyString.optional(),
-    claim: nonEmptyString.optional(),
-    session: z.string().optional(),
-    entry: z.number().int().nonnegative().optional(),
-    submittedAt: timestamp.optional(),
-  })
-);
 
 /**
  * The issue fields a root architect's goal context reads (LegionGoalStateResponse). legionIssue
@@ -764,7 +617,6 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     lingerUntil: optionalTimestamp,
     ancestry: z.array(issueKey).optional(),
     waits: z.array(legionWaitView).optional(),
-    submittedReviews: z.array(legionSubmittedReview).optional(),
     architect: legionArchitectClaimView.optional(),
     priority: dispatchPriority,
     resolvedPriority: dispatchPriority,
@@ -776,8 +628,6 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
         z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
       )
       .optional(),
-    pullRequest: legionPullRequestView.optional(),
-    pullRequests: z.array(legionSetPullRequestView).optional(),
     designGate: legionGateView.optional(),
     gatedSteps: z.array(legionGatedStepView).optional(),
     slot: legionSlotView.optional(),
@@ -786,7 +636,6 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     waitingOn: legionWaitingOn.optional(),
     check: legionCheckView.optional(),
     productionChecks: z.array(legionCheckView).optional(),
-    mergeWait: legionMergeWaitView.optional(),
     memoryGroup: z.enum(["memory", "none"]).optional(),
     memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
     memoryDrawnAt: optionalTimestamp,
@@ -799,9 +648,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     quietHours: z.number().nonnegative().optional(),
     assignments: z.array(legionAssignment).optional(),
     podHold: legionPodHold.optional(),
-    closeWait: legionCloseWait.optional(),
     goal: legionGoalIssueFields.goal,
-    branchRefused: legionBranchRefused.optional(),
     claimLeft: legionClaimLeft.optional(),
     startWaitsForPod: z
       .array(
@@ -824,13 +671,6 @@ const daemonInfo = /* @__PURE__ */ lazySchema("daemonInfo", () =>
     stateSeq: z.number().int().nonnegative().optional(),
     stateId: z.uuid().optional(),
     stateRun: z.uuid().optional(),
-  })
-);
-
-const legionContract = /* @__PURE__ */ lazySchema("legionContract", () =>
-  z.object({
-    daemon: z.number().int().positive().optional(),
-    caller: z.number().int().positive().optional(),
   })
 );
 
@@ -1282,13 +1122,11 @@ const legionKeptVolumes = /* @__PURE__ */ lazySchema("legionKeptVolumes", () =>
 export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
   z.object({
     daemon: daemonInfo.optional(),
-    contract: legionContract.optional(),
     admission: legionAdmission.optional(),
     issues: z.record(z.string(), legionIssue),
     pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
     heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
     wakesWaiting: z.array(legionWakeWaiting).optional(),
-    claimsToRefresh: z.number().int().nonnegative().optional(),
     paused: legionPaused.optional(),
     lastPause: legionEndedPause.optional(),
     controllerLocator: legionControllerLocator.optional(),
@@ -1298,7 +1136,6 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     repositories: legionRepositories.optional(),
     settings: legionSettings.optional(),
     consumers: z.array(legionConsumerLag).optional(),
-    lowestPluginContract: z.number().int().positive().optional(),
     intakeGiveUps: legionIntakeGiveUps.optional(),
     projectRelease: LegionProjectReleaseResponse.optional(),
     keptVolumes: legionKeptVolumes.optional(),
@@ -1957,7 +1794,6 @@ export const LegionOperatorClaimResponse = /* @__PURE__ */ lazySchema(
       pending: legionDeliveryView.optional(),
       compacting: z.literal(true).optional(),
       processGone: z.literal(true).optional(),
-      pluginContract: z.number().int().nonnegative(),
       updateRound: nonEmptyString.optional(),
       updateHead: nonEmptyString.optional(),
       lastTurnStart: timestamp.optional(),

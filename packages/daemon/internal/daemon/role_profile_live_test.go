@@ -893,7 +893,7 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 			return nil, err
 		}
 		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log, r.legion)
-		opts.StreamAddress, opts.Conns = address, listener
+		opts.StreamAddress = address
 		rt, err := tmux.New(opts)
 		if err != nil {
 			return nil, err

@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestTakeTaskAuthenticatesTheCurrentArchitect(t *testing.T) {
@@ -43,20 +41,6 @@ func TestTakeTaskUsesTheCurrentSessionOfTheActingIssue(t *testing.T) {
 	replace := false
 	const attempt = "24ba7cc0-9418-4c22-9ce0-52148a4bd885"
 	h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
-		opts.TakeTask = func(_ context.Context, held supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
-			if held.Issue != "LEGION-209" || held.Tree != "LEGION-208" || held.Session != architect.session ||
-				issue != "SOURCE-12" || task != "build" {
-				t.Fatalf("take actor %s of %s in %s, target %s/%s", held.Session, held.Issue, held.Tree, issue, task)
-			}
-			if replace {
-				architect.replaceRegistration(t)
-			}
-			if err := current(); err != nil {
-				return TaskTakeResponse{}, err
-			}
-			calls++
-			return TaskTakeResponse{Issue: issue, Task: "build-block-key", Attempt: attempt}, nil
-		}
 	})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect = newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)

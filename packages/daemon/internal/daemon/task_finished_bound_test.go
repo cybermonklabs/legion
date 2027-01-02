@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -379,7 +378,7 @@ func (r *taskFinishedBoundRig) postComments(stage string) {
 	}
 	attempts, _ := r.publisher.snapshot()
 	lane := record.LaneOf(record.OutboxKindDispatchMessage)
-	r.runner.dispatch = dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(r.t, "LEGION", nil))
+	r.runner.dispatch = dispatch.New(r.board.base, signedScratchDaemonTransport(r.t, "LEGION", nil))
 	r.runner.runs = func(running record.OutboxLane) bool { return running == lane }
 	defer func() { r.runner.dispatch, r.runner.runs = nil, noticeLaneOnly }()
 	r.run(stage + ", posting the queued comments to Dispatch")

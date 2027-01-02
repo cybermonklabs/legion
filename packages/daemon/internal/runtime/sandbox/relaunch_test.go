@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,15 +27,12 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
@@ -494,7 +490,6 @@ func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supe
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
 			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
 	}, c)
 	if err != nil {
 		t.Fatal(err)
@@ -1048,9 +1043,9 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 			start = s
 		}
 	}
-	if start.Generation != 2 || start.Files[bootTokenKey] != "boot-g2" || start.ResumeFile != resumeSession ||
+	if start.Generation != 2 || start.Files[bootTokenKey] != "boot-g2" ||
 		!slices.Contains(start.Argv, "--resume="+resumeSession) {
-		t.Fatalf("the relaunched role's start is generation %d resuming %q with argv %q, want generation 2 resuming the session", start.Generation, start.ResumeFile, start.Argv)
+		t.Fatalf("the relaunched role's start is generation %d with argv %q, want generation 2", start.Generation, start.Argv)
 	}
 }
 
@@ -1065,23 +1060,20 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 			}
 		}
 	}
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
 		spec      func(*testing.T) runtime.SpawnSpec
 		session   string
 		pinned    string
 		stored    func(*corev1.Pod)
-		plugins   *runtime.PluginInstall
 		suspended bool
 		replaced  bool
 		drifted   bool
 	}{
-		"an issue pod on the configured image":                       {workerSpec, resumeSession, testImage, nil, nil, false, false, false},
-		"an issue pod under a release pinning another image":         {workerSpec, resumeSession, nextImage, nil, nil, false, false, true},
-		"an issue pod whose init container alone runs another image": {workerSpec, resumeSession, testImage, olderInit, nil, false, false, true},
-		"the controller's pod under a release pinning another image": {controllerSpec, controllerSession, nextImage, nil, nil, false, true, false},
-		"an installing Resume keeps a drifted pod":                   {workerSpec, resumeSession, nextImage, nil, plugins, false, false, true},
-		"a suspended sandbox under a release pinning another image":  {workerSpec, resumeSession, nextImage, nil, nil, true, true, false},
+		"an issue pod on the configured image":                       {workerSpec, resumeSession, testImage, nil, false, false, false},
+		"an issue pod under a release pinning another image":         {workerSpec, resumeSession, nextImage, nil, false, false, true},
+		"an issue pod whose init container alone runs another image": {workerSpec, resumeSession, testImage, olderInit, false, false, true},
+		"the controller's pod under a release pinning another image": {controllerSpec, controllerSession, nextImage, nil, false, true, false},
+		"a suspended sandbox under a release pinning another image":  {workerSpec, resumeSession, nextImage, nil, true, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -1099,7 +1091,7 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 			if tc.suspended {
 				suspendSandbox(t, g, r2, loc.Sandbox.Name)
 			}
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", tc.session
 			newLoc, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
 				t.Fatalf("Resume: %v", err)
@@ -1113,18 +1105,6 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 			if other, drifted := imageDrift(g.pod(loc.Sandbox.Name), tc.pinned); drifted != tc.drifted {
 				t.Fatalf("the pod the role runs in has a container on image %s (drifted %t), want drifted %t against the configured %s",
 					other, drifted, tc.drifted, tc.pinned)
-			}
-			if tc.plugins != nil && !tc.replaced {
-				var start shimwire.LauncherStart
-				for _, frame := range g.sent(spec.Claim) {
-					if s, ok := frame.(shimwire.LauncherStart); ok {
-						start = s
-					}
-				}
-				i := slices.Index(start.Argv, "--")
-				if i < 0 || i+1 >= len(start.Argv) || start.Argv[i+1] != "/bin/sh" {
-					t.Fatalf("a kept drifted pod's installing Resume argv %q carries no install wrapper", start.Argv)
-				}
 			}
 		})
 	}
@@ -1143,162 +1123,6 @@ func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 		s, err := r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeSuspended
 	})
-}
-
-func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing.T) {
-	t.Parallel()
-	name := SandboxName(workerToken)
-	labels := claimLabels(claim.RoleTester)
-	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-kept", modeSuspended, labels)})
-	g.launcher(workerToken)
-	spec := workerSpec(t)
-	spec.ResumeSessionFile, spec.Plugins = resumeSession, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-	loc, err := g.r.Resume(g.ctx, nil, spec)
-	if err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
-	expectSteps(t, steps(t, g.writes(), name), "create secret", "write template", "run", "record addresses")
-	if g.sandbox(name).UID != "uid-sandbox-kept" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
-		t.Fatalf("locator %+v over sandbox %s", loc, g.sandbox(name).UID)
-	}
-	var start shimwire.LauncherStart
-	for _, frame := range g.sent(workerToken) {
-		if s, ok := frame.(shimwire.LauncherStart); ok {
-			start = s
-		}
-	}
-	i := slices.Index(start.Argv, "--")
-	if i < 0 || i+1 >= len(start.Argv) || start.Argv[i+1] == "/bin/sh" {
-		t.Fatalf("a suspended Sandbox's installing Resume started %q, want a plain agent command", start.Argv)
-	}
-	if !slices.Contains(start.Argv, envoyPlugin) || !slices.Contains(start.Argv, legionPlugin) {
-		t.Fatalf("a replaced pod's Resume argv %q names no image root", start.Argv)
-	}
-}
-
-func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *testing.T) {
-	t.Parallel()
-	pinned := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: testContracts.Daemon}
-	own := &runtime.PluginInstall{PiLegion: "9.7.1", PiEnvoy: "9.6.2", Contract: testContracts.Daemon}
-	daemons, older, newer := strconv.Itoa(testContracts.Daemon), strconv.Itoa(testContracts.Daemon-1), strconv.Itoa(testContracts.Daemon+1)
-	for name, tc := range map[string]struct {
-		spec               func(*testing.T) runtime.SpawnSpec
-		session            string
-		image              string
-		contract           string
-		resumeInCWDUnnamed bool
-		known, plugins     *runtime.PluginInstall
-		suspended          bool
-		refused, replaced  bool
-		installs           *runtime.PluginInstall
-	}{
-		"another image, an older record at or above the resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: older, known: pinned, installs: pinned},
-		"the configured image, an older record": {spec: workerSpec, session: resumeSession,
-			image: testImage, contract: older, known: pinned, installs: pinned},
-		"another image, a newer record a pin moved back leaves": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: newer, known: pinned, installs: pinned},
-		"the configured image, a record that is no number": {spec: workerSpec, session: resumeSession,
-			image: testImage, contract: "v300", known: pinned, installs: pinned},
-		"another image, the daemon's record": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: daemons, known: pinned},
-		"the configured image, the daemon's record": {spec: workerSpec, session: resumeSession,
-			image: testImage, contract: daemons, known: pinned},
-		"the configured image, no record": {spec: workerSpec, session: resumeSession,
-			image: testImage, known: pinned},
-		"another image, no record, contracts naming no resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
-			image: nextImage, resumeInCWDUnnamed: true, known: pinned, installs: pinned},
-		"another image, no record, refused as a resume whose directory is unknown": {spec: workerSpec, session: resumeSession,
-			image: nextImage, known: pinned, refused: true},
-		"a stale claim's own pair": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: older, known: pinned, plugins: own, installs: own},
-		"a replaced pod": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: older, known: pinned, suspended: true, replaced: true},
-		"a Spawn": {spec: workerSpec,
-			image: nextImage, contract: older, known: pinned},
-		"a daemon that pins no pair": {spec: workerSpec, session: resumeSession,
-			image: nextImage, contract: older},
-		"a Claude Code resume": {spec: claudeWorkerSpec, session: claudeTranscript(claim.RoleTester),
-			image: nextImage, contract: older, known: pinned},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			g := newRig(t, nil)
-			spec := tc.spec(t)
-			loc := g.spawn(spec)
-			r2 := secondRuntime(t, g, func(o *Options) {
-				o.Image, o.Plugins = tc.image, tc.known
-				if !tc.resumeInCWDUnnamed {
-					o.Contracts.ResumeInCWD = api.DaemonAPITaskBranchAdoption()
-				}
-			})()
-			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
-			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
-				return connected && state.Child != nil
-			})
-			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
-			if tc.suspended {
-				suspendSandbox(t, g, r2, loc.Sandbox.Name)
-			}
-			before := startsTo(g, spec.Claim)
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
-			var newLoc runtime.Locator
-			var err error
-			if tc.session == "" {
-				newLoc, err = r2.Spawn(g.ctx, spec)
-			} else {
-				newLoc, err = r2.Resume(g.ctx, &loc, spec)
-			}
-			if tc.refused {
-				if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-					t.Fatalf("the launch = %v, want runtime.ErrResumeDirectoryUnknown", err)
-				}
-				if after := startsTo(g, spec.Claim); after != before {
-					t.Fatalf("the refused launch sent %d start commands, want none", after-before)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the launch: %v", err)
-			}
-			if replaced := newLoc.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaced {
-				t.Fatalf("the launch replaced the pod: %t, want %t (pod %s, then %s)", replaced, tc.replaced, loc.Sandbox.PodUID, newLoc.Sandbox.PodUID)
-			}
-			start := lastStart(t, g, spec.Claim)
-			if start.Generation != 2 {
-				t.Fatalf("the last start sent is generation %d's, want the launch's generation 2", start.Generation)
-			}
-			at := slices.Index(start.Argv, "--")
-			if at < 0 {
-				t.Fatalf("the start %q carries no -- before the agent's command", start.Argv)
-			}
-			agent := start.Argv[at+1:]
-			script := ""
-			if len(agent) > 2 && agent[0] == "/bin/sh" && agent[1] == "-c" {
-				script = agent[2]
-			}
-			slot, _ := spec.Claim.Slot()
-			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
-			if tc.installs == nil {
-				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
-					t.Fatalf("the start %q installs a plugin pair, want none", agent)
-				}
-				if runtime.Of(spec.Backend) != runtime.BackendClaude && !slices.Contains(agent, legionPlugin) {
-					t.Fatalf("the start %q loads no pi-legion of the image at %s", agent, legionPlugin)
-				}
-				return
-			}
-			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
-				if !strings.Contains(script, source) {
-					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
-				}
-			}
-			if !slices.Contains(agent, installed) {
-				t.Errorf("the start's agent command %q loads no installed pi-legion at %s", agent, installed)
-			}
-		})
-	}
 }
 
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
@@ -2154,7 +1978,7 @@ func startSupervisedSandboxRole(
 	}
 	for _, event := range []supervise.Event{
 		supervise.StreamHello{Claim: spec.Claim, Generation: 1},
-		supervise.RequestRegister{Claim: spec.Claim, Generation: 1, Session: "ses-tester", SessionFile: sessionFile, PluginContract: 24},
+		supervise.RequestRegister{Claim: spec.Claim, Generation: 1, Session: "ses-tester", SessionFile: sessionFile},
 		supervise.RequestReady{Claim: spec.Claim, Generation: 1, Session: "ses-tester"},
 	} {
 		if err := machine.Handle(g.ctx, event); err != nil {
@@ -2452,8 +2276,6 @@ func loggedSandboxMachine(
 		Timeouts: supervise.Timeouts{
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}, c)
 	if err != nil {
 		t.Fatalf("new Machine: %v", err)

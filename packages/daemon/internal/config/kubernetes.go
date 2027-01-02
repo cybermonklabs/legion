@@ -28,28 +28,25 @@ import (
 )
 
 type Kubernetes struct {
-	Namespace              string
-	Image                  string
-	StorageClass           string
-	IssueVolume            string
-	Kubeconfig             string
-	Context                string
-	Scheduling             Scheduling
-	Sandbox                SandboxConfig
-	Resources              PodResources
-	controllerNamed        bool
-	Pod                    PodConfig
-	AgentSecrets           *AgentSecretsConfig
-	SessionStore           ompsessions.Store
-	CaptureSessionEvidence bool
-	Plugins                *PluginsConfig
-	PluginsFromBinary      bool
-	Setup                  []string
-	RepositoryCache        RepositoryCacheConfig
-	TestPostgres           bool
-	TestPostgresDisk       string
-	MemoryGuard            MemoryGuardConfig
-	VolumeTrim             VolumeTrimConfig
+	Namespace        string
+	Image            string
+	StorageClass     string
+	IssueVolume      string
+	Kubeconfig       string
+	Context          string
+	Scheduling       Scheduling
+	Sandbox          SandboxConfig
+	Resources        PodResources
+	controllerNamed  bool
+	Pod              PodConfig
+	AgentSecrets     *AgentSecretsConfig
+	SessionStore     ompsessions.Store
+	Setup            []string
+	RepositoryCache  RepositoryCacheConfig
+	TestPostgres     bool
+	TestPostgresDisk string
+	MemoryGuard      MemoryGuardConfig
+	VolumeTrim       VolumeTrimConfig
 }
 
 type RepositoryCacheConfig struct {
@@ -107,10 +104,6 @@ type VolumeTrimConfig struct {
 var defaultVolumeTrim = VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 70, MinAgeMinutes: 15, IntervalSeconds: 60}
 
 func DefaultVolumeTrim() VolumeTrimConfig { return defaultVolumeTrim }
-
-type PluginsConfig struct {
-	PiLegion, PiEnvoy string
-}
 
 type Scheduling struct {
 	NodeSelector  map[string]string
@@ -350,70 +343,6 @@ func writerAudienceNamed(audience string) bool {
 
 var gcpProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
-const pluginsKey = kubernetesKey + ".plugins"
-
-var pluginVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
-
-func readPlugins(value *yaml.Node) (*PluginsConfig, error) {
-	if value == nil {
-		return nil, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping", pluginsKey)
-	}
-	fields, err := describedMembers(value, pluginsKey, pluginsKey)
-	if err != nil {
-		return nil, err
-	}
-	block := &PluginsConfig{}
-	if block.PiLegion, err = readPluginSource(fields["pi_legion"], pluginsKey+".pi_legion"); err != nil {
-		return nil, err
-	}
-	if block.PiEnvoy, err = readPluginSource(fields["pi_envoy"], pluginsKey+".pi_envoy"); err != nil {
-		return nil, err
-	}
-	return block, nil
-}
-
-func readPluginSource(value *yaml.Node, key string) (string, error) {
-	source, err := requiredString(value, key, "")
-	if err != nil {
-		return "", err
-	}
-	noHost := fmt.Errorf("%s names no host bun can fetch a tarball from", key)
-	if strings.HasPrefix(source, "//") {
-		return "", noHost
-	}
-	if path.IsAbs(source) {
-		return source, nil
-	}
-	if u, err := url.Parse(source); err == nil && u.IsAbs() && (u.Scheme == "http" || u.Scheme == "https") {
-		if u.Host == "" {
-			return "", noHost
-		}
-		if why := pluginUserinfoPastHost(u); why != "" {
-			return "", fmt.Errorf("%s cannot be read: %s", key, why)
-		}
-		return u.String(), nil
-	}
-	if !pluginVersion.MatchString(source) {
-		return "", fmt.Errorf("%s must be an exact version (N.N.N), an absolute tarball path, or an http(s) URL — never an npm dist-tag or a range: the pair must be one release's exact versions", key)
-	}
-	return source, nil
-}
-
-func pluginUserinfoPastHost(u *url.URL) string {
-	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
-		return `an "@" stands in its query or its fragment, as it does where a credential in its userinfo holds a "?" or "#": write such a credential percent-encoded (%3F, %23), or name a source whose query and fragment hold no "@"`
-	}
-	for _, segment := range strings.Split(u.Path, "/") {
-		if strings.Contains(segment, "@") && segment != runtime.PluginScope {
-			return `an "@" (or "%40") stands in its path other than as the plugins' scope ` + runtime.PluginScope + `, as it does where a credential in its userinfo holds a "/": write such a credential's "/" percent-encoded (%2F), and remove an "@" the path itself holds`
-		}
-	}
-	return ""
-}
-
 func isLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
@@ -534,20 +463,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, err
 	}
 	if block.AgentSecrets, err = readAgentSecrets(fields["agent_secrets"]); err != nil {
-		return nil, err
-	}
-	if enabled, err := readBool(fields["capture_session_evidence"], kubernetesKey+".capture_session_evidence"); err != nil {
-		return nil, err
-	} else if enabled != nil && *enabled {
-		if block.SessionStore.Kind != ompsessions.StorePostgres {
-			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.session_store: postgres")
-		}
-		if block.AgentSecrets == nil || block.AgentSecrets.ExchangeAudience == "" {
-			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.agent_secrets.exchange_audience")
-		}
-		block.CaptureSessionEvidence = true
-	}
-	if block.Plugins, err = readPlugins(fields["plugins"]); err != nil {
 		return nil, err
 	}
 	if block.Setup, err = readSetup(fields["setup"]); err != nil {
@@ -730,6 +645,7 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 
 var retiredKubernetesKeys = map[string]string{
 	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
+	"plugins":      "each role runs the plugins of the worker image, and a start installs none; remove plugins from runtime.kubernetes",
 }
 
 func retiredKubernetesWarnings(value *yaml.Node) []string {
@@ -2367,7 +2283,7 @@ func checkPodReachable(cfg Config) error {
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
 	if isLoopbackHost(host) || isUnspecifiedHost(host) {
-		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
+		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
 	addresses := []struct{ key, value string }{

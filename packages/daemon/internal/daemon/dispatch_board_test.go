@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -727,7 +726,7 @@ func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
 	board.place("ACME-4", "backlog", "ACME-2", true)
 	board.place("ACME-5", "todo", "", true)
 	board.listing()
-	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(board.url, nil)
 	keys := func(issues []dispatch.IssueSummary) []string {
 		listed := []string{}
 		for _, issue := range issues {

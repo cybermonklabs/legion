@@ -5,7 +5,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -140,14 +139,13 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 
 func actorInputOf(r *Runtime, l launch, spec runtime.SpawnSpec) actorstart.Input {
 	in := actorstart.Input{
-		Spec: spec, Project: spec.Project, ActorUID: actorParityUID, StopGrace: r.terminationGrace,
-		Connect: actorParityStream, StreamCAFile: actorParityStreamCA, Workspace: l.workspace,
-		Legion: r.tools.Legion, GH: r.tools.GH, Agent: r.agent, Setup: r.setup,
+		Spec: spec, Project: spec.Project, ActorUID: actorParityUID,
+		Workspace: l.workspace,
+		Legion:    r.tools.Legion, GH: r.tools.GH, Setup: r.setup,
 		BootTimeout: r.bootTimeout, RegistrationIntervals: r.registrationIntervals,
 		DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNATSURLs, DispatchURL: r.dispatchURL,
 		GitHubOwner: l.gitHubDefault, LeakCheck: r.leakCheck, SessionDSNFile: r.sessionDSNFile(l),
-		RoleConfigFiles: r.roleConfigFiles, OMPRules: l.ompRules,
-		ModelToken: actorstart.ModelToken{Route: actorParityRoute},
+		RoleConfigFiles: r.roleConfigFiles,
 	}
 	for _, entry := range r.operatorEnv() {
 		in.Operator = append(in.Operator, entry.Name+"="+entry.Value)
@@ -159,7 +157,6 @@ func actorInputOf(r *Runtime, l launch, spec runtime.SpawnSpec) actorstart.Input
 	case l.runsClaude():
 		in.Session = l.claude.session
 	case l.runsCodex():
-		in.Codex = actorstart.Codex{BaseURL: l.codex.base, Model: r.pod.Env[runtime.CodexModelVariable]}
 	default:
 		in.Session = l.omp.session
 	}
@@ -179,18 +176,6 @@ func startDifferences(pod, actor shimwire.LauncherStart) []startDifference {
 		if at >= 0 && at+1 < len(actorArgv) && podArgv[connect+1] != actorArgv[at+1] {
 			differ("argv --connect", "pod %s, actor %s", podArgv[connect+1], actorArgv[at+1])
 			podArgv[connect+1], actorArgv[at+1] = "<stream>", "<stream>"
-		}
-	}
-	if selector := slices.Index(podArgv, claudePluginSelector); selector >= 2 && selector+5 < len(podArgv) {
-		if n, err := strconv.Atoi(podArgv[selector+5]); err == nil && selector+6+n <= len(podArgv) {
-			podArgv = slices.Concat(podArgv[:selector-2], podArgv[selector+6:selector+6+n])
-			differ("argv claude plugin layout", "the pod chooses a plugin layout at start")
-		}
-	}
-	for _, flag := range []string{"--agent-secrets-key-dir", "--pod-token-file", "--" + shimwire.AgentSecretsBinFlag} {
-		if at := slices.Index(podArgv, flag); at >= 0 && at+1 < len(podArgv) && !slices.Contains(actorArgv, flag) {
-			podArgv = slices.Delete(podArgv, at, at+2)
-			differ("argv agent secrets enrollment", "the pod's shim takes %s", flag)
 		}
 	}
 	if runsCodexBridge(podArgv) && runsCodexBridge(actorArgv) {

@@ -583,12 +583,12 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 	}
 	marked := supervise.Delivery{
 		ID: "outbox:43", Task: "Review the commit.", Phase: phase.Reviewing,
-		QueuedAt: at(1), MinPluginContract: 350,
+		QueuedAt: at(1),
 	}
 	check := func(id string, want int) {
 		t.Helper()
 		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != id || got.MinPluginContract != want {
+		if got == nil || got.ID != id {
 			t.Fatalf("read back delivery = %+v, want %s with minimum plugin contract %d", got, id, want)
 		}
 	}
@@ -621,7 +621,7 @@ func TestADeliveryKeepsOnlyItsOwnOwnerStepRun(t *testing.T) {
 	}
 	run := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 2}
 	carried := supervise.Delivery{ID: "outbox:43", Task: "Accept LEGION-213.", Phase: phase.Accepting,
-		QueuedAt: at(1), MinPluginContract: 350, OwnerStep: &run}
+		QueuedAt: at(1), OwnerStep: &run}
 	check := func(id string, want *supervise.OwnerStepRun) {
 		t.Helper()
 		got := onlyClaim(t, store).Pending
@@ -862,15 +862,11 @@ func TestAClaimsPluginContractRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-pluginholder")
-	want.PluginContract = 23
-	want.PluginRelaunchFor = 24
 	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	want.PluginContract = 24
-	want.PluginRelaunchFor = 0
 	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}

@@ -98,7 +98,7 @@ func TestTakeTaskOfADefaultPlanByItsID(t *testing.T) {
 	ctx := t.Context()
 	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: team, Issue: team,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady, Session: session,
-		CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()}); err != nil {
+		CapabilityHash: hash[:]}); err != nil {
 		t.Fatal(err)
 	}
 	if _, unpin, found, err := sup.MachineOf(ctx, token); err != nil || !found {
@@ -115,7 +115,7 @@ func TestTakeTaskOfADefaultPlanByItsID(t *testing.T) {
 	s.plan.repositoryRoles = w.roleFiles.definedRoles
 	s.cfg.Runtime.Name = "tmux"
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: r.project, DispatchProject: r.cfg.Project,
-		Grants: credential.New(nil), TakeTask: s.taskTaker(w), Log: quietLogger()}).Handler
+		Grants: credential.New(nil), Log: quietLogger()}).Handler
 	post := func(route string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := json.Marshal(body)

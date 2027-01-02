@@ -25,20 +25,7 @@ test("without records, a silent terminal's unread-message read keeps the bound t
       },
       warn: () => undefined,
     })
-    const input = claudeTurnStopParts.stopInput({
-      options: {
-        claudeStop: {
-          inboxSocket: undefined,
-          stopSocket: undefined,
-          tmux: {
-            mod: terminal,
-            pane: { verify: async () => undefined, key: async () => false },
-          },
-        },
-      },
-      terminalMod: terminal,
-    })
-    expect(input.bridgeQueue).toBe(false)
+    const input = claudeTurnStopParts.stopInput({ terminalMod: terminal })
     const read = input.unreadPersonMessages
     if (read === undefined) throw new Error("the terminal has no unread-message reader")
     let refusal: unknown

@@ -41,7 +41,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	ctx := context.Background()
 	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits = limits
 	facts := &claimFailures{}
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
@@ -63,7 +62,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 	for range 3 {
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
-			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
+			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability")}); err == nil {
 			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
 		}
 	}
@@ -104,7 +103,6 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	ctx := context.Background()
 	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits = limits
 	facts := &claimFailures{}
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
@@ -126,7 +124,7 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	}
 	for range 3 {
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
-			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
+			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability")}); err == nil {
 			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
 		}
 	}

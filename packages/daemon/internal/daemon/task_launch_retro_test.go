@@ -167,7 +167,7 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 	}
 	rig.conns.Register(r.spec.Claim, fake.NewConn())
 	registered := r.post("/legion/v1/claims/register", claim.RegisterRequest{BootToken: r.spec.BootToken, SessionID: generatedRetroSession, AgentID: generatedRetroSession,
-		OmpSessionFile: "/sessions/retro.jsonl", PluginContract: api.DaemonAPIVersion()}, http.StatusOK)
+		OmpSessionFile: "/sessions/retro.jsonl", PluginContract: api.DaemonAPIVersion}, http.StatusOK)
 	var answer claim.RegisterResponse
 	if err := json.Unmarshal(registered.Body.Bytes(), &answer); err != nil || answer.Secret == "" {
 		t.Fatalf("read the registered retro's secret from %s: %v", registered.Body, err)

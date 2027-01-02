@@ -6,7 +6,7 @@ import (
 )
 
 func TestControllerP0IsOffUnlessTheFileTurnsItOn(t *testing.T) {
-	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
+	broker := kubernetesWith(dispatchTokenLine, brokerOn)
 	for name, tc := range map[string]struct {
 		body    string
 		on      bool

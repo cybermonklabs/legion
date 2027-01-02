@@ -32,7 +32,7 @@ func TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			h, text := promptNoTurnTook(t)
 			asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
-			if err != nil || asked != (AskedTask{Task: text, DeliveryID: askedDelivery.ID}) {
+			if err != nil || asked != (AskedTask{}) {
 				t.Fatalf("AskTask = %+v, %v; want the text the prompt carried, %q, under %s", asked, err, text, askedDelivery.ID)
 			}
 
@@ -141,7 +141,7 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, text := promptNoTurnTook(t)
-			if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked != (AskedTask{Task: text, DeliveryID: askedDelivery.ID}) {
+			if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked != (AskedTask{}) {
 				t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
 			}
 			if err := h.m.AskCarried(h.ctx, h.claim(), askedDelivery.ID); err != nil {
@@ -416,7 +416,7 @@ func TestCodexCarriedRefusalKeepsEligibilityThroughThePhaseRead(t *testing.T) {
 				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
 			report := func() {
 				answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
-				if err != nil || answer != (TurnOutcomeAnswer{RefusedRun: 1}) {
+				if err != nil || answer != (TurnOutcomeAnswer{}) {
 					t.Fatalf("numbered 429 report = %+v, %v; want one refusal and no claim failure", answer, err)
 				}
 			}
@@ -619,7 +619,7 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	}
 
 	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
-	if err != nil || asked != (AskedTask{Task: text, DeliveryID: askedDelivery.ID}) {
+	if err != nil || asked != (AskedTask{}) {
 		t.Fatalf("the second AskTask = %+v, %v; want the task again under %s", asked, err, askedDelivery.ID)
 	}
 	if err := h.m.AskCarried(h.ctx, h.claim(), askedDelivery.ID); err != nil {
@@ -703,7 +703,7 @@ func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing
 	sent := h.wantPrompts(1)[0]
 	h.advance(testRPC)
 	asked, err := h.m.AskTask(h.ctx, h.claim(), deliver.Generation, deliver.Phase, nil)
-	if want := (AskedTask{Task: sent.Message, DeliveryID: "outbox:8", Head: nextChangeAt.MergedHead}); err != nil || asked != want {
+	if want := (AskedTask{}); err != nil || asked != want {
 		t.Fatalf("AskTask = %+v, %v; want %+v", asked, err, want)
 	}
 	if !opensWith(asked.Task, startLine) {

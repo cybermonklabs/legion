@@ -29,11 +29,11 @@ func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bo
 	return raw, carried
 }
 
-func TestAStateSeqOfZeroIsServedAtItsContract(t *testing.T) {
+func TestAStateSeqOfZeroIsServed(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
 	state.Daemon.StateSeq = new(int64(0))
-	body := stateFrom(t, state, statePodAddr+":41000", podClaims(entryNumber(stateSeqContract)))
+	body := stateFrom(t, state, statePodAddr+":41000", podClaims())
 	if seq, carried := stateSeqServed(t, body); !carried || seq != 0 {
 		t.Fatalf("the state %s carries daemon.stateSeq %d (the key is on the wire = %v), want 0 on the wire", body, seq, carried)
 	}

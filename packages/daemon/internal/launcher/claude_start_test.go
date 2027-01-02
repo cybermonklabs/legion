@@ -252,8 +252,8 @@ func TestClaudeKeeperStartReadsTheLocalFileBeforeItsTransaction(t *testing.T) {
 	if _, err := tx.Exec(ctx, "SELECT FROM public.omp_session_files WHERE path LIKE $1 FOR UPDATE", ompsessions.KeeperMetadataPrefix+"%"); err != nil {
 		t.Fatal(err)
 	}
-	k, err := newClaudeKeeper([]string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
-		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}, c.transcript, "", c.log)
+	k, err := newKeeper(claudeProgram, []string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}, "", c.log)
 	if err != nil {
 		t.Fatal(err)
 	}

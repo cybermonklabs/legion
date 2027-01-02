@@ -102,9 +102,6 @@ func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
 		if _, err := g.r.Resume(g.ctx, &first, byIDSpec(t)); !errors.Is(err, runtime.ErrSessionFileMissing) {
 			t.Errorf("Resume of session %s, which the launcher's table does not hold = %v, want runtime.ErrSessionFileMissing", resumeSessionID, err)
 		}
-		if start := refusing.start(t, 2); start.ResumeSession != resumeSessionID {
-			t.Errorf("the start command resumes session %q, want %s", start.ResumeSession, resumeSessionID)
-		}
 	})
 }
 

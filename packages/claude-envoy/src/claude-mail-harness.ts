@@ -45,9 +45,6 @@ interface Given {
 
 function endOf(shown: Shown) {
   if (typeof shown !== "object") return undefined
-  if ("outcome" in shown) {
-    throw new Error(`the session gave this message back: ${shown.reason}`)
-  }
   if ("settlement" in shown) return shown.settlement
   return "end" in shown ? shown.end : undefined
 }

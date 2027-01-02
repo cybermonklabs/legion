@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,10 +17,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -37,10 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const (
-	oldPodStartLine = "the launcher of this pod is too old to run the role's program"
-	anotherModel    = "a-model-that-the-session-does-not-have"
-)
+const anotherModel = "a-model-that-the-session-does-not-have"
 
 type launcherPods struct {
 	*fake.Runtime
@@ -58,23 +52,11 @@ func (p *launcherPods) replacePod(name string, programs ...string) {
 	p.pod, p.programs = name, programs
 }
 
-func (p *launcherPods) PodLacksProgram(_ claim.Token, program string) (string, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.pod == "" || slices.Contains(p.programs, program) {
-		return "", false
-	}
-	return p.pod, true
-}
-
 func (p *launcherPods) order(spec runtime.SpawnSpec) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pod == "" {
 		p.pod, p.programs = "pod-of-the-image", p.image
-	}
-	if spec.AgentProgram == "" {
-		return nil
 	}
 	if !slices.Contains(p.programs, spec.AgentProgram) {
 		return runtime.NoProcessStarted(errors.Join(supervise.ErrLaunchWaits, runtime.ErrProgramMissing))
@@ -159,17 +141,17 @@ func onClaudeCode(claim.Role) runtime.Backend { return runtime.BackendClaude }
 
 func everyRoleOnClaudeCode(claim.Role) string { return shimwire.AgentProgramClaudeCode }
 
-func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
+func newOldPodRig(t *testing.T) *oldPodRig {
 	t.Helper()
-	return newOldPodRigOn(t, moves, onClaudeCode)
+	return newOldPodRigOn(t, onClaudeCode)
 }
 
-func newOldPodRigOn(t *testing.T, moves bool, backendFor func(claim.Role) runtime.Backend) *oldPodRig {
+func newOldPodRigOn(t *testing.T, backendFor func(claim.Role) runtime.Backend) *oldPodRig {
 	t.Helper()
-	return newOldPodRigWithRegistrar(t, moves, backendFor, nil, nil)
+	return newOldPodRigWithRegistrar(t, backendFor, nil, nil)
 }
 
-func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.Role) runtime.Backend, registrar supervise.Registrar, clock supervise.Clock) *oldPodRig {
+func newOldPodRigWithRegistrar(t *testing.T, backendFor func(claim.Role) runtime.Backend, registrar supervise.Registrar, clock supervise.Clock) *oldPodRig {
 	t.Helper()
 	ctx := t.Context()
 	r := &oldPodRig{issueRig: newIssueRig(t), st: taskCustodyTestStore(t), conn: fake.NewConn(), logs: &testlog.Buffer{},
@@ -182,19 +164,12 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	role := func(claim.Role) bool { return moves }
-	programOf := agentPrograms(role, backendFor)
 	deps := &r.sup.deps
 	r.sup.store, deps.Store = r.st, r.st
-	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods, identity: r.conn})
+	deps.Runtime, deps.Conns = r.pods, taskway.Conns(registry, launcherConnections{pods: r.pods, identity: r.conn})
 	deps.TaskClaim, deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
-	deps.TaskByCommand = taskByCommand(programOf, r.pods, runs)
 	deps.TaskWorkerKeyReady = runs.readsIssuesOf
 	if clock != nil {
 		deps.Clock, deps.Timeouts.Probe = clock, time.Hour
@@ -203,9 +178,8 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.R
 		deps.Secrets, deps.Registrar = enrollsEveryPod{}, registrar
 	}
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
-		stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, log: log,
-		agentRole: role, agentRun: runs.ordered, backendFor: backendFor,
-		runtime: r.pods, oldPods: &sync.Map{}, models: []string{anotherModel},
+		stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, log: log,
+		backendFor: backendFor, models: []string{anotherModel},
 	}}
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
@@ -218,7 +192,7 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.R
 	r.conns.Register(r.token, r.conn)
 	r.board = &oldPodBoard{taskwayRelaunchBoard: &taskwayRelaunchBoard{store: r.st, texts: map[claim.TaskLaunch]*report.SavedTaskText{}}}
 	r.w = &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: r.board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: programOf, log: log}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, log: log}
 	r.w.taskIssues = &taskIssueQueue{work: r.w}
 	r.reserves("build", custodyTestAttempt)
 	return r
@@ -372,75 +346,16 @@ func (r *oldPodRig) wantTask(prompted int, bound ...uint64) {
 	}
 }
 
-const oldWay, newWay = "", shimwire.AgentProgramClaudeCode
-
-func TestARoleMovesInItsConversationWithItsFirstStartInAPodThatRunsItsProgram(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRig(t, true)
-	r.pods.replacePod("pod-old")
-	r.pass()
-	r.wantStarts(oldWay)
-	r.wantUncharged()
-	r.readyThenPass()
-	r.wantTask(1)
-	r.takesTheTask()
-	session := r.machine.Claim().Session
-
-	r.pods.replacePod("pod-new", newWay)
-	r.dies()
-	r.pass()
-	r.wantStarts(oldWay, newWay)
-	r.wantUncharged()
-	resumed := r.rt.CallsOf("Resume")
-	if len(resumed) != 1 || resumed[0].Spec.ResumeSessionID != session {
-		t.Fatalf("the start in the new pod resumed %+v, want the conversation %s", resumed, session)
-	}
-	r.readyThenPass()
-	r.wantTask(1, 2)
-	if c, launch := r.machine.Claim(), r.launch(); c.Session != session || c.Pending != nil || launch.Launch != 2 || launch.Session != session {
-		t.Fatalf("the moved role holds session %s, delivery %+v and launch %+v, want launch 2 in session %s with no delivery",
-			c.Session, c.Pending, launch, session)
-	}
-}
-
-func TestAnOhMyPiImplementerGoesTheOldWayInAPodThatRunsOnlyClaudeCode(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRigOn(t, true, func(claim.Role) runtime.Backend { return runtime.BackendOmp })
-	r.pods.replacePod("pod-old", shimwire.AgentProgramClaudeCode)
-	r.pass()
-	r.wantStarts(oldWay)
-	r.wantUncharged()
-	if logs := r.logs.String(); !strings.Contains(logs, oldPodStartLine) || !strings.Contains(logs, "program="+shimwire.AgentProgramOhMyPi) {
-		t.Errorf("the start in the old pod is not logged as one that waits for a pod that runs %s:\n%s", shimwire.AgentProgramOhMyPi, logs)
-	}
-	r.readyThenPass()
-	r.wantTask(1)
-	r.takesTheTask()
-	session := r.machine.Claim().Session
-
-	r.pods.replacePod("pod-new", shimwire.AgentProgramOhMyPi)
-	r.dies()
-	r.pass()
-	r.wantStarts(oldWay, shimwire.AgentProgramOhMyPi)
-	r.wantUncharged()
-	if resumed := r.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSessionID != session {
-		t.Fatalf("the start in the new pod resumed %+v, want the conversation %s", resumed, session)
-	}
-	r.readyThenPass()
-	r.wantTask(1, 2)
-}
+const newWay = shimwire.AgentProgramClaudeCode
 
 func TestARoleStartsItsProgramWhereItsIssueHasNoPod(t *testing.T) {
 	t.Parallel()
-	r := newOldPodRig(t, true)
+	r := newOldPodRig(t)
 	r.pods.image = []string{newWay}
 	r.pass()
 	r.wantStarts(newWay)
 	r.readyThenPass()
 	r.wantTask(0, 1)
-	if logs := r.logs.String(); strings.Contains(logs, oldPodStartLine) {
-		t.Errorf("a start that made its pod is logged as one in an older pod:\n%s", logs)
-	}
 }
 
 func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testing.T) {
@@ -449,7 +364,7 @@ func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testin
 	broker := &expiringBroker{t: t, clock: clock}
 	server := httptest.NewServer(broker)
 	defer server.Close()
-	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+	r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), nil)
 	worker, expectedKey := r.startConvertedTaskWorker(r.pass)
 	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return", func() bool {
 		c := r.machine.View().Claim
@@ -473,7 +388,7 @@ func TestRegistrationRetryWakesTheTaskThatWaitedForTheWorkerKey(t *testing.T) {
 		broker.ServeHTTP(w, req)
 	}))
 	defer server.Close()
-	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), clock)
+	r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), clock)
 	wakes := make(chan claim.Token, 4)
 	runs := r.w.agentRuns
 	runs.mu.Lock()
@@ -533,7 +448,7 @@ func TestLostKeyedConfirmationRetainsTheOriginalProcessForRetirement(t *testing.
 	broker := &expiringBroker{t: t, clock: newWaveClock()}
 	server := httptest.NewServer(broker)
 	defer server.Close()
-	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+	r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), nil)
 	worker, expectedKey := r.startConvertedTaskWorker(func() {
 		if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
 			t.Fatal(err)
@@ -579,7 +494,7 @@ func TestAWorkerLearnsTheBranchOfEachTaskThatItTakesByItsKey(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(&expiringBroker{t: t, clock: newWaveClock()})
 			defer server.Close()
-			r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+			r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), nil)
 			worker, expectedKey := r.startConvertedTaskWorker(func() {
 				if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
 					t.Fatal(err)
@@ -677,280 +592,34 @@ func (r *oldPodRig) wantRegisteredTaskBinding(worker, expectedKey string) {
 	r.t.Fatal("the daemon never confirmed the real registered session on the task launch")
 }
 
-func TestARoleOutsideACPRolesKeepsTheOldWayInEachPod(t *testing.T) {
+func TestAPodWithoutTheProgramCostsNoLaunchAndTheTaskStartsInTheNextPod(t *testing.T) {
 	t.Parallel()
-	for name, programs := range map[string][]string{"pod that runs the program": {newWay}, "pod that does not": nil} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newOldPodRig(t, false)
-			r.pods.replacePod("pod-1", programs...)
-			r.pass()
-			r.wantStarts(oldWay)
-			r.readyThenPass()
-			r.wantTask(1)
-			if logs := r.logs.String(); strings.Contains(logs, oldPodStartLine) {
-				t.Errorf("a role that does not move is logged as one that waits for a new pod:\n%s", logs)
-			}
-		})
-	}
-}
-
-func TestAnImageWithoutTheProgramCostsNoLaunchAndTheTaskStartsTheOldWay(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRig(t, true)
+	r := newOldPodRig(t)
 	r.pass()
 	r.wantStarts()
 	r.wantUncharged()
 	r.wantNextPassSoon()
+	r.pods.replacePod("pod-new", newWay)
 	r.pass()
-	r.wantStarts(oldWay)
+	r.wantStarts(newWay)
 	r.wantUncharged()
 	r.readyThenPass()
-	r.wantTask(1, 1)
+	r.wantTask(0, 1)
 }
 
 func TestATaskArrivesOnceWhereItsPodIsReplacedBetweenItsLaunchAndItsStart(t *testing.T) {
 	t.Parallel()
-	t.Run("by a pod that runs the program", func(t *testing.T) {
-		t.Parallel()
-		r := newOldPodRig(t, true)
-		r.pods.replacePod("pod-old")
-		r.board.confirming = func() { r.pods.replacePod("pod-new", newWay) }
-		r.pass()
-		r.wantStarts(oldWay)
-		r.readyThenPass()
-		r.wantTask(1)
-	})
-	t.Run("by a pod that does not", func(t *testing.T) {
-		t.Parallel()
-		r := newOldPodRig(t, true)
-		r.pods.replacePod("pod-new", newWay)
-		r.board.confirming = func() { r.pods.replacePod("pod-old") }
-		r.pass()
-		r.wantStarts()
-		r.wantUncharged()
-		r.wantNextPassSoon()
-		r.pass()
-		r.wantStarts(oldWay)
-		r.readyThenPass()
-		r.wantTask(1, 1)
-	})
-}
-
-func TestATaskThatReplacesALivingProgramFollowsTheWayOfItsOwnStart(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                      string
-		living, atLaunch, atStart string
-		want                      string
-		refused                   bool
-	}{
-		{name: "an old program in a pod that is new by now", living: oldWay, atLaunch: newWay, atStart: newWay, want: newWay},
-		{name: "the launcher's program in a pod that is old by now", living: newWay, atLaunch: oldWay, atStart: oldWay, want: oldWay},
-		{name: "a new pod between the launch and the start", living: oldWay, atLaunch: oldWay, atStart: newWay, want: oldWay},
-		{name: "an old pod between the launch and the start", living: newWay, atLaunch: newWay, atStart: oldWay, want: oldWay, refused: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newOldPodRig(t, true)
-			podThatRuns := func(name, program string) {
-				if program == oldWay {
-					r.pods.replacePod(name)
-				} else {
-					r.pods.replacePod(name, program)
-				}
-			}
-			podThatRuns("pod-1", tc.living)
-			if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
-				t.Fatal(err)
-			}
-			r.sayReady(r.token, r.machine)
-			r.wantStarts(tc.living)
-
-			r.model = anotherModel
-			podThatRuns("pod-2", tc.atLaunch)
-			r.board.confirming = func() { podThatRuns("pod-3", tc.atStart) }
-			r.pass()
-			if tc.refused {
-				r.wantStarts(tc.living)
-				r.wantNextPassSoon()
-				r.pass()
-			}
-			r.wantStarts(tc.living, tc.want)
-			r.wantUncharged()
-			r.readyThenPass()
-			switch {
-			case tc.want == newWay:
-				r.wantTask(0, 1)
-			case tc.refused:
-				r.wantTask(1, 1)
-			default:
-				r.wantTask(1)
-			}
-		})
-	}
-}
-
-func TestAMoveDropsWhatTheOldWayStillHeldForTheAgent(t *testing.T) {
-	t.Parallel()
-	t.Run("the task's delivery", func(t *testing.T) {
-		t.Parallel()
-		r := newOldPodRig(t, true)
-		r.pods.replacePod("pod-old")
-		r.pass()
-		r.holdSend.Store(true)
-		r.readyThenPass()
-		if p := r.machine.Claim().Pending; p == nil || p.TaskLaunch == nil {
-			t.Fatalf("the process of the old way holds %+v, want its task's delivery", p)
-		}
-		r.wantTask(0)
-		r.pods.replacePod("pod-new", newWay)
-		r.dies()
-		r.holdSend.Store(false)
-		r.pass()
-		r.wantStarts(oldWay, newWay)
-		r.readyThenPass()
-		r.wantTask(0, r.launch().Launch)
-	})
-	t.Run("the notice of an ended turn", func(t *testing.T) {
-		t.Parallel()
-		r := newOldPodRig(t, true)
-		r.pods.replacePod("pod-old")
-		r.pass()
-		r.readyThenPass()
-		r.takesTheTask()
-		r.dies()
-		r.pass()
-		r.wantStarts(oldWay, oldWay)
-		r.holdSend.Store(true)
-		r.sayReady(r.token, r.machine)
-		if p := r.machine.Claim().Pending; p == nil || !p.Relaunch() {
-			t.Fatalf("the second process of the old way holds %+v, want the notice of the turn that ended", p)
-		}
-		r.pods.replacePod("pod-new", newWay)
-		r.dies()
-		r.holdSend.Store(false)
-		r.pass()
-		r.wantStarts(oldWay, oldWay, newWay)
-		r.readyThenPass()
-		r.wantTask(1, r.launch().Launch)
-	})
-}
-
-func TestARoleThatComesBackToAnOldPodIsToldOfItsEndedTurn(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRig(t, true)
-	r.pods.replacePod("pod-new", newWay)
+	r := newOldPodRig(t)
+	r.pods.replacePod("pod-1", newWay)
+	r.board.confirming = func() { r.pods.replacePod("pod-2") }
 	r.pass()
+	r.wantStarts()
+	r.wantUncharged()
+	r.wantNextPassSoon()
+	r.board.confirming = nil
+	r.pods.replacePod("pod-3", newWay)
+	r.pass()
+	r.wantStarts(newWay)
 	r.readyThenPass()
 	r.wantTask(0, 1)
-	r.handle(supervise.StreamTurnStart{Claim: r.token})
-	r.pods.replacePod("pod-old")
-	r.dies()
-	r.pass()
-	r.wantStarts(newWay, oldWay)
-	r.readyThenPass()
-	r.wantTask(1, 1)
-	if got := r.conn.Prompts()[0].Message; !strings.Contains(got, "The turn you were in was interrupted.") {
-		t.Fatalf("the agent was told %q, want the turn that its relaunch ended", got)
-	}
-}
-
-func TestAnOldPodIsLoggedOnceForEachClaim(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRig(t, true)
-	start := func() {
-		t.Helper()
-		if _, err := r.sup.deps.Specs.SpawnSpec(t.Context(), r.machine.Claim()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, step := range []struct {
-		pod   string
-		lines int
-	}{{"pod-old", 1}, {"pod-old", 1}, {"pod-older", 2}} {
-		r.pods.replacePod(step.pod)
-		start()
-		if got := strings.Count(r.logs.String(), oldPodStartLine); got != step.lines {
-			t.Fatalf("a start in %s left %d lines, want %d:\n%s", step.pod, got, step.lines, r.logs.String())
-		}
-	}
-	for _, want := range []string{"pod=pod-old", "program=" + newWay, fmt.Sprintf("claim=%s", r.token)} {
-		if !strings.Contains(r.logs.String(), want) {
-			t.Errorf("the line names no %s:\n%s", want, r.logs.String())
-		}
-	}
-}
-
-func TestAMessageForARoleFollowsTheWayOfItsNextStart(t *testing.T) {
-	t.Parallel()
-	r := newOldPodRig(t, true)
-	for _, tc := range []struct {
-		pod      string
-		programs []string
-		command  bool
-	}{{"", nil, true}, {"pod-old", nil, false}, {"pod-new", []string{newWay}, true}} {
-		r.pods.replacePod(tc.pod, tc.programs...)
-		next := supervise.Claim{Token: r.token, Role: claim.RoleImplementer}
-		if machine, queued := r.machine.TakesTasksByCommand(), r.w.outbox.claimByCommand(next); machine != tc.command || queued != tc.command {
-			t.Errorf("in the pod %q the machine takes tasks by command %t and the outbox reads %t, want %t", tc.pod, machine, queued, tc.command)
-		}
-	}
-}
-
-func TestTheDaemonAsksItsRuntimeForTheProgramsOfAPod(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		backend runtime.Backend
-		program string
-		old     []string
-	}{
-		{runtime.BackendClaude, shimwire.AgentProgramClaudeCode, nil},
-		{runtime.BackendOmp, shimwire.AgentProgramOhMyPi, []string{shimwire.AgentProgramClaudeCode}},
-	} {
-		t.Run(string(tc.backend), func(t *testing.T) {
-			t.Parallel()
-			st, err := store.Open(t.Context(), isolatedOutboxPool(t).Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(st.Close)
-			cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
-				WorkerRPCTimeout: 5 * time.Second, ACPRoles: []claim.Role{claim.RoleImplementer},
-				WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: tc.backend}}
-			project, err := claim.ProjectToken(cfg.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pods := &launcherPods{Runtime: fake.NewRuntime(), registry: taskway.NewRegistry()}
-			pods.replacePod("pod-old", tc.old...)
-			s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
-				project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
-				newRuntime: fakeRuntime(pods, &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
-				agentProgramOf: agentPrograms(cfg.ACPRole, cfg.BackendFor),
-			}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(s.stop)
-			launches, ok := s.supervisor.deps.Specs.(specs)
-			if !ok {
-				t.Fatalf("the daemon's launch specs are %T", s.supervisor.deps.Specs)
-			}
-			next := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Role: claim.RoleImplementer}
-			if way := launches.wayOfStart(t.Context(), next); way.oldPod != "pod-old" || way.program != "" {
-				t.Errorf("the next start goes the way %+v, want the old way in pod-old", way)
-			}
-			if launches.oldPods == nil {
-				t.Error("the daemon keeps no record of the old pods that it logged")
-			}
-			if s.supervisor.deps.TaskByCommand(next) {
-				t.Error("the supervisor gives a role in an old pod its task by command")
-			}
-			pods.replacePod("pod-new", tc.program)
-			if way := launches.wayOfStart(t.Context(), next); way.program != tc.program || !s.supervisor.deps.TaskByCommand(next) {
-				t.Errorf("the next start in the new pod goes the way %+v, want its program and its task by command", way)
-			}
-		})
-	}
 }

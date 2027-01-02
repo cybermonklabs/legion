@@ -58,11 +58,10 @@ func States() []ClaimState {
 type SessionLoss string
 
 const (
-	SessionLossGone                   SessionLoss = "gone"
-	SessionLossNotResumedByID         SessionLoss = "not-resumed-by-id"
-	SessionLossProfileChanged         SessionLoss = "profile-changed"
-	SessionLossTaskModelChanged       SessionLoss = "task-model-changed"
-	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
+	SessionLossGone             SessionLoss = "gone"
+	SessionLossNotResumedByID   SessionLoss = "not-resumed-by-id"
+	SessionLossProfileChanged   SessionLoss = "profile-changed"
+	SessionLossTaskModelChanged SessionLoss = "task-model-changed"
 
 	SessionLossBackendChanged    = SessionLoss(worksession.BackendChanged)
 	SessionLossClaudeRoleChanged = SessionLoss(worksession.ClaudeRoleChanged)
@@ -154,8 +153,6 @@ type Claim struct {
 	AwaitsPod                    *runtime.Locator
 	AwaitsPodSince               time.Time
 	RegisteredPods               RegisteredPods
-	PluginContract               int
-	PluginRelaunchFor            int
 	AgentResumeGeneration        uint64
 	ReviewLaunchHead             string
 	ReviewLaunchGeneration       uint64
@@ -228,20 +225,13 @@ func (s StepRecord) LastStep() time.Time {
 	return s.At
 }
 
-const (
-	PodRoundPrefix    = "pod:"
-	PluginRoundPrefix = "plugin:"
-)
+const PodRoundPrefix = "pod:"
 
 func PodRound(pod string) string { return PodRoundPrefix + pod }
 
 func (c Claim) InPodRound() bool { return IsPodRound(c.UpdateRound) }
 
-func (c Claim) InPluginRound() bool { return IsPluginRound(c.UpdateRound) }
-
 func IsPodRound(round string) bool { return strings.HasPrefix(round, PodRoundPrefix) }
-
-func IsPluginRound(round string) bool { return strings.HasPrefix(round, PluginRoundPrefix) }
 
 func (c Claim) LeftPodRound(round string) bool {
 	return IsPodRound(round) && c.UpdateRound == round && c.UpdateLeftRound == round
@@ -395,8 +385,6 @@ type Timeouts struct {
 	ClaimWrite            time.Duration
 }
 
-const PendingTaskHold = "the claim's pending task"
-
 type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
@@ -405,7 +393,6 @@ type Deps struct {
 	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
 	AgentRun                func(claim.Token, uint64) bool
-	TaskByCommand           func(Claim) bool
 	Clock                   Clock
 	Log                     *slog.Logger
 	Limits                  Limits
@@ -416,7 +403,6 @@ type Deps struct {
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
-	RefreshGate             RefreshAdmitter
 	PodStarts               *PodStarts
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
@@ -426,8 +412,6 @@ type Deps struct {
 	Registered              func(ctx context.Context, c Claim)
 	TaskWorkerKeyReady      func(claim.Token)
 	RoleCommits             plan.RoleCommits
-	DeliveryWaits           func(c Claim, reviews bool, source string) error
-	DeliveryHoldEnds        func(c Claim, source string)
 	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -458,10 +442,6 @@ type Deps struct {
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract          int
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c Claim) bool
-	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
 	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
@@ -507,7 +487,6 @@ func (d Deps) check() error {
 		{"Limits.PromptFailures", d.Limits.PromptFailures},
 		{"Limits.PromptRetires", d.Limits.PromptRetires},
 		{"Timeouts.RegistrationIntervals", d.Timeouts.RegistrationIntervals},
-		{"PluginContract", d.PluginContract},
 	} {
 		if bound.value < 1 {
 			return fmt.Errorf("supervise: %s must be at least 1, got %d", bound.name, bound.value)
@@ -587,133 +566,126 @@ type Machine struct {
 	taskStartLet *wake
 	pacedRetro   bool
 
-	timers                map[TimerKind]armed
-	seq                   uint64
-	send                  *sending
-	lastSend              *sending
-	helloDuringSend       bool
-	heldSend              string
-	refusedEarly          *StreamLateRefusal
-	unansweredPrompt      unansweredSend
-	asked                 askedTask
-	askConfirmed          string
-	askRetired            *retiredAsk
-	unsaved               bool
-	owedWrite             *owedClaimWrite
-	rowState              ClaimState
-	refusal               *claimRefusal
-	rereadOwed            string
-	rereadDropped         map[eventKind]int
-	registerOwed          uint64
-	readyOwed             uint64
-	writesWaitUntil       time.Time
-	askDelivered          string
-	awaitingRecord        afterRecord
-	sentThrough           uint64
-	markedThrough         uint64
-	prompts               sentPrompts
-	openCalls             map[string]openCall
-	answer                atomic.Pointer[sessionAnswer]
-	sessionFrom           uint64
-	lostCause             SessionLoss
-	launchProfiles        atomic.Pointer[launchProfileAt]
-	refreshCredit         *RefreshCredit
-	committing            rolePhase
-	refusedEarlierRelease uint64
-	outstanding           *awaitedPrompt
-	answeredBusy          string
-	issued                []issuedSend
-	waitedOut             waitedOut
-	shimCopy              shimCopy
-	sends                 []recordedSend
-	owedEvents            []owedEvent
-	ranTask               string
-	completedTask         string
-	passedTask            string
-	endUnreported         bool
-	endWakes              bool
-	workAdvance           WorkAdvance
-	leaving               *leavingSession
-	restoredDoubt         restoredDoubt
-	carryPending          bool
-	turnOutcomeFailed     bool
-	turnOutcomeDecided    func()
-	sendAsked             func()
-	askFirst              bool
-	restoredTurn          bool
-	unnumberedShim        bool
-	unansweredTurnAsks    int
-	staleRelaunch         *heldPluginRefresh
-	floorHeld             string
-	turnRepoint           *runtime.Observation
-	busyTurn              bool
-	turnsDelivery         string
-	turnStartRead         bool
-	turnEndTaken          takenTurnEnd
-	cutTurnOf             string
-	replaced              string
-	carried               sentences
-	compacting            *compacting
-	lostCompaction        *compacting
-	processGone           bool
-	goneDeath             runtime.Observation
-	previous              *runtime.Locator
-	stopUnconfirmed       bool
-	relaunch              *waitingRelaunch
-	launchCheckWaiting    bool
-	bootReleaseRefused    bool
-	startMu               sync.Mutex
-	cancelStart           context.CancelCauseFunc
-	cancelRow             int64
-	startTree             string
-	startStopped          bool
-	startGeneration       uint64
-	cutStartNoProcess     uint64
-	startAttempt          string
-	cutStartAttempt       string
-	stopRow               int64
-	storeFaultTold        time.Time
-	podRoundWaiting       bool
-	podRoundWakeOwed      bool
-	podRoundWakeDue       bool
-	awaitsPod             *podRoundWait
-	credentialWaits       int
-	credentialSince       time.Time
-	registeredPods        RegisteredPods
-	podLoad               *podHold
-	podPark               *podHold
-	wake                  *wake
-	parkedWake            parkedWake
-	pluginRelaunch        *pluginIntent
-	identity              *heldIdentity
-	enrollmentSent        bool
-	heldNames             map[Hold]bool
-	unheldDelivery        string
-	staleHeldDelivery     string
-	commandMessageTold    string
-	taskBlockedTold       string
-	refusalLogged         string
-	unagedSession         string
-	admitted              atomic.Pointer[admittedSession]
-	registration          *podRegistration
-	registrationRefused   registrationKey
-	helloKey              helloKey
-	stale                 map[string]bool
-	endRetires            string
-	pauseOwed             int64
-	cutShortEnd           *RequestEnd
-	endAsk                *EndCause
-	goroutines            int
-	idle                  *sync.Cond
-	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
-	stopping              bool
-	decidingMu            sync.Mutex
-	deciding              Event
-	section               string
-	launchWritten         chan struct{}
-	answering             *answering
-	leftTreeWaitLogged    string
+	timers              map[TimerKind]armed
+	seq                 uint64
+	send                *sending
+	lastSend            *sending
+	helloDuringSend     bool
+	heldSend            string
+	refusedEarly        *StreamLateRefusal
+	unansweredPrompt    unansweredSend
+	asked               askedTask
+	askConfirmed        string
+	askRetired          *retiredAsk
+	unsaved             bool
+	owedWrite           *owedClaimWrite
+	rowState            ClaimState
+	refusal             *claimRefusal
+	rereadOwed          string
+	rereadDropped       map[eventKind]int
+	registerOwed        uint64
+	readyOwed           uint64
+	writesWaitUntil     time.Time
+	askDelivered        string
+	awaitingRecord      afterRecord
+	sentThrough         uint64
+	markedThrough       uint64
+	prompts             sentPrompts
+	openCalls           map[string]openCall
+	answer              atomic.Pointer[sessionAnswer]
+	sessionFrom         uint64
+	lostCause           SessionLoss
+	launchProfiles      atomic.Pointer[launchProfileAt]
+	committing          rolePhase
+	outstanding         *awaitedPrompt
+	answeredBusy        string
+	issued              []issuedSend
+	waitedOut           waitedOut
+	shimCopy            shimCopy
+	sends               []recordedSend
+	owedEvents          []owedEvent
+	ranTask             string
+	completedTask       string
+	passedTask          string
+	endUnreported       bool
+	endWakes            bool
+	workAdvance         WorkAdvance
+	leaving             *leavingSession
+	restoredDoubt       restoredDoubt
+	carryPending        bool
+	turnOutcomeFailed   bool
+	turnOutcomeDecided  func()
+	sendAsked           func()
+	askFirst            bool
+	restoredTurn        bool
+	unnumberedShim      bool
+	unansweredTurnAsks  int
+	turnRepoint         *runtime.Observation
+	busyTurn            bool
+	turnsDelivery       string
+	turnStartRead       bool
+	turnEndTaken        takenTurnEnd
+	cutTurnOf           string
+	replaced            string
+	carried             sentences
+	compacting          *compacting
+	lostCompaction      *compacting
+	processGone         bool
+	goneDeath           runtime.Observation
+	previous            *runtime.Locator
+	stopUnconfirmed     bool
+	relaunch            *waitingRelaunch
+	launchCheckWaiting  bool
+	bootReleaseRefused  bool
+	startMu             sync.Mutex
+	cancelStart         context.CancelCauseFunc
+	cancelRow           int64
+	startTree           string
+	startStopped        bool
+	startGeneration     uint64
+	cutStartNoProcess   uint64
+	startAttempt        string
+	cutStartAttempt     string
+	stopRow             int64
+	storeFaultTold      time.Time
+	podRoundWaiting     bool
+	podRoundWakeOwed    bool
+	podRoundWakeDue     bool
+	awaitsPod           *podRoundWait
+	credentialWaits     int
+	credentialSince     time.Time
+	registeredPods      RegisteredPods
+	podLoad             *podHold
+	podPark             *podHold
+	wake                *wake
+	parkedWake          parkedWake
+	identity            *heldIdentity
+	enrollmentSent      bool
+	heldNames           map[Hold]bool
+	unheldDelivery      string
+	taskBlockedTold     string
+	refusalLogged       string
+	unagedSession       string
+	admitted            atomic.Pointer[admittedSession]
+	registration        *podRegistration
+	registrationRefused registrationKey
+	helloKey            helloKey
+	stale               map[string]bool
+	endRetires          string
+	pauseOwed           int64
+	cutShortEnd         *RequestEnd
+	endAsk              *EndCause
+	goroutines          int
+	idle                *sync.Cond
+	registrationEvents  atomic.Int64
+	view                atomic.Pointer[publishedView]
+	stopping            bool
+	decidingMu          sync.Mutex
+	deciding            Event
+	section             string
+	launchWritten       chan struct{}
+	answering           *answering
+	leftTreeWaitLogged  string
 }
 
 type answering struct {
@@ -800,7 +772,7 @@ func (m *Machine) build(c Claim, event string) {
 		early = nil
 	}
 	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", early, unansweredSend{}, false, nil
-	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
+	m.lostCause, m.awaitingRecord = "", afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
 	m.prompts = restoredPrompts(c.Pending)
@@ -809,23 +781,17 @@ func (m *Machine) build(c Claim, event string) {
 	m.completedTask = ""
 	m.workAdvance, m.leaving = WorkAdvance{}, nil
 	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
-	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
+	m.turnRepoint, m.busyTurn = nil, false
 	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
+	m.wake, m.taskStartLet, m.pacedRetro = nil, nil, false
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
-	if pendingID(c.Pending) != m.staleHeldDelivery {
-		m.staleHeldDelivery = ""
-	}
-	if pendingID(c.Pending) != m.floorHeld {
-		m.floorHeld = ""
-	}
 	m.admitted.Store(nil)
 	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
@@ -863,19 +829,15 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 }
 
 type TurnOutcomeAnswer struct {
-	RefusedRun int
-	Failed     bool
 }
 
 func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (TurnOutcomeAnswer, error) {
 	var answer TurnOutcomeAnswer
 	err := m.handle(ctx, r, func() {
-		c := &m.claim
 		if m.rereadOwed != "" {
-			published := m.Published()
-			c = &published
+			_ = m.Published()
 		}
-		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
+		answer = TurnOutcomeAnswer{}
 		m.turnOutcomeFailed = false
 	}, nil, nil)
 	if m.turnOutcomeDecided != nil {
@@ -1018,9 +980,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	m.answering = answered
 	defer func() { m.answering = nil }()
 	defer m.askEnd(nil)
-	if stale, ok := ev.(StalePlugin); ok && stale.Credit != nil {
-		defer m.settleUntakenCredit(stale.Credit)
-	}
 	if carried := carriedPlace(ev); carried != nil {
 		defer m.leaveUntaken(carried)
 	}
@@ -1719,13 +1678,12 @@ func (m *Machine) endTaskProcessForRecovery(ctx context.Context, why string) err
 func (m *Machine) finishTaskProcessEnd() {
 	m.disarmAll()
 	m.wake, m.relaunch, m.launchCheckWaiting = nil, nil, false
-	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.turnRepoint = nil
 	m.forgetSend()
 	m.forgetOutstanding()
 	if _, open := m.claim.OpenTurn(); open {
 		m.closeEndedTurn()
 	}
-	m.releaseRefresh()
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
@@ -2245,7 +2203,6 @@ func (m *Machine) unlock() {
 	m.armWindowEnd()
 	m.armPauseOwedRetry()
 	m.armRestoredResult()
-	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
@@ -2516,9 +2473,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		delete(m.timers, ev.Kind)
 	case RequestRegister:
 		if pass, err := m.fenceRequest("register", ev.Generation, ev.Session); !pass {
-			if errors.Is(err, claim.SameAgentRefusal) {
-				m.markRollEdge(ev)
-			}
 			return false, err
 		}
 		if m.launchRecordsNoProcess() {
@@ -2651,35 +2605,6 @@ func fenceClaimRequest(c *Claim, request string, generation uint64, session stri
 	return true, nil
 }
 
-func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (error, bool) {
-	if !ClaimOver(c) {
-		return nil, false
-	}
-	if pass, err := fenceClaimRequest(c, "register", generation, session); !pass {
-		return err, true
-	}
-	return retiredRequestRefusal(c, onRegister, "register"), true
-}
-
-func retiredRequestRefusal(c *Claim, kind eventKind, request string) error {
-	r, ok := table[key{c.State, kind}]
-	if !ok || r.ignore == "" {
-		return fmt.Errorf("the %s request of a claim that is over has no refusal in the transition table", request)
-	}
-	return &RefusedError{State: c.State, Request: request, Reason: r.ignore}
-}
-
-func (m *Machine) markRollEdge(ev RequestRegister) {
-	if m.claim.SessionFile != "" || m.deps.PluginContract <= 0 || ev.PluginContract >= m.deps.PluginContract ||
-		m.claim.Generation == m.claim.AgentResumeGeneration || m.refusedEarlierRelease == m.claim.Generation {
-		return
-	}
-	m.refusedEarlierRelease = m.claim.Generation
-	m.log.Warn("supervise: refused the registration of a process an earlier release started for a claim with a session and no file; its end is charged nothing",
-		"session", m.claim.Session, "registeringSession", ev.Session, "pluginContract", ev.PluginContract,
-		"daemonContract", m.deps.PluginContract, "generation", m.claim.Generation)
-}
-
 func (m *Machine) launchRecordsNoProcess() bool {
 	return m.claim.State == StateLaunching && m.claim.Locator == nil
 }
@@ -2731,10 +2656,10 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+		return m.relaunchRefused(ctx, WakeLaunch, again, err)
 	}
 	m.launchCheckWaiting = false
-	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
+	if left, err := m.startLeftWhileParked(ctx, WakeLaunch, again); left {
 		return err
 	}
 	if until, full := m.launchFailuresFull(); full {
@@ -2743,7 +2668,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
 		if err != nil {
-			return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+			return m.retryLaunchAtProbe(ctx, WakeLaunch, again, err)
 		}
 		if retired.Waiting != (ReportWait{}) {
 			return m.waitForReport(ctx, retired.Waiting, again)
@@ -2757,7 +2682,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			case errors.Is(err, ErrStartLeft):
 				return m.endCompletedReportLaunch(ctx, err)
 			case err != nil:
-				return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+				return m.retryLaunchAtProbe(ctx, WakeLaunch, again, err)
 			}
 		}
 	}
@@ -2857,21 +2782,17 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		run := func(ctx context.Context) error {
 			return m.launchNow(ctx, charged, exempt, requested, cause)
 		}
-		return m.pauseGate(ctx, &wake{kind: m.pluginRelaunch.waitsUnder(), state: m.claim.State,
-			paid: true, ran: true, run: run, again: run, pluginMark: m.takePluginRelaunch()}, pause)
+		return m.pauseGate(ctx, &wake{kind: WakeLaunch, state: m.claim.State,
+			paid: true, ran: true, run: run, again: run}, pause)
 	}
-	intent := m.pluginRelaunch
-	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
-	m.refusedEarlierRelease = 0
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
+	return m.launchTries(ctx, launchTry{charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
 
 type launchTry struct {
-	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
 	sessionKept                                            bool
@@ -2952,7 +2873,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return err
 			}
 			if l.charged {
-				if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
+				if left, err := m.startLeftWhileParked(ctx, WakeLaunch, m.launchFromTop(l)); left {
 					return err
 				}
 			}
@@ -3109,7 +3030,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
-	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
+	held := &wake{kind: WakeLaunch, state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
 			return m.launchTries(ctx, l, nil)
@@ -3197,13 +3118,13 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 }
 
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
-	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
+	m.relaunchLater(delay, WakeLaunch, m.launchFromTop(l))
 }
 
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
-	return m.retryHolding(l.intent, func(ctx context.Context) error {
+	return func(ctx context.Context) error {
 		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, false)
-	})
+	}
 }
 
 func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) error {
@@ -3559,11 +3480,6 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	bridge := backend == runtime.BackendCodex && spec.AgentProgram == ""
-	if bridge && m.claim.SessionFile == "" {
-		return runtime.Locator{}, wayFile, spec.Repository, fmt.Errorf("only the launcher goes on with the Codex conversation %s: put the role %s back into acp_roles, or start a new one with `legion claims retry --claim %s --fresh-session`",
-			m.claim.Session, m.claim.Role, m.claim.Token)
-	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
@@ -3573,14 +3489,8 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if bridge {
-		return loc, wayFile, spec.Repository, err
-	}
-	switch {
-	case errors.Is(err, runtime.ErrSessionFileMissing):
+	if errors.Is(err, runtime.ErrSessionFileMissing) {
 		return m.startFresh(ctx, token, SessionLossGone, err)
-	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
 }
@@ -3594,8 +3504,6 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
-	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
@@ -3607,9 +3515,6 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.resumeProcess(ctx, spec)
-	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
-	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
 	}
@@ -3632,16 +3537,6 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 		}
-		if spec.AgentProgram == "" && m.deps.TaskByCommand != nil {
-			next := building
-			next.Pending, next.Locator, next.ProcessEnded = nil, nil, EndedProcess{}
-			if p := building.Pending; p != nil && p.TaskLaunch == nil && !p.Relaunch() &&
-				m.deps.TaskByCommand(next) && m.commandMessageTold != p.ID {
-				m.commandMessageTold = p.ID
-				m.log.Warn("supervise: the held message starts a legacy process before the role takes tasks by command",
-					"claim", building.Token, "delivery", p.ID, "sender", p.Reason, "queuedAt", p.QueuedAt, "issue", building.Issue)
-			}
-		}
 	}
 	m.claim.SessionRun.WorkerModel = spec.Model
 	if runtime.Of(spec.Backend) == runtime.BackendOmp {
@@ -3657,7 +3552,6 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {
 		spec.CodexFreshGeneration = m.claim.SessionRun.CodexFreshGeneration
 	}
-	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
@@ -3759,8 +3653,6 @@ func forgetLine(cause SessionLoss) string {
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossProfileChanged:
 		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
-	case SessionLossResumeDirectoryUnknown:
-		return "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 	case SessionLossBackendChanged, SessionLossClaudeRoleChanged:
 		return "supervise: the launch cannot continue the recorded session on its current backend or Claude Code role, so the claim forgets it"
 	}
@@ -3775,9 +3667,6 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossProfileChanged:
 		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
 			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
-	case SessionLossResumeDirectoryUnknown:
-		return fmt.Sprintf("the pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s was not resumed there: without that option it could run in the directory it was saved in rather than the workspace", session),
-			fmt.Sprintf("the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s this claim recorded was not resumed there, since without that option it could run in the directory it was saved in rather than the workspace; the session and the workspace's files are kept, and it runs a fresh agent in the workspace that has read none of its own earlier turns", session)
 	case SessionLossBackendChanged:
 		why := "the next launch uses a different agent backend, which cannot resume this session"
 		return why, why
@@ -4008,9 +3897,6 @@ func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
 func (m *Machine) endOutcome(named runtime.Outcome, ended string) runtime.Outcome {
 	o := m.processOutcome(named)
 	switch o {
-	case runtime.OutcomeEarlierReleaseProcessEnded:
-		m.log.Info("supervise: the process an earlier release started, whose registration was refused, ended; its end is charged nothing",
-			"session", m.claim.Session, "generation", m.claim.Generation, "ended", ended)
 	case runtime.OutcomeResumeByAgentUnregistered:
 		m.log.Warn("supervise: a start that had Oh My Pi resume the recorded session by its id did not register; its end is charged nothing, and the next try forgets the session",
 			"session", m.claim.Session, "generation", m.claim.Generation, "ended", ended)
@@ -4023,8 +3909,6 @@ func (m *Machine) processOutcome(named runtime.Outcome) runtime.Outcome {
 	switch {
 	case g == 0 || m.claim.SessionFile != "":
 		return named
-	case g == m.refusedEarlierRelease:
-		return runtime.OutcomeEarlierReleaseProcessEnded
 	case g == m.claim.AgentResumeGeneration:
 		return runtime.OutcomeResumeByAgentUnregistered
 	}
@@ -4220,7 +4104,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
 	}
-	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.turnRepoint = nil
 	m.busyTurn = false
 	m.restoredTurn, m.unnumberedShim, m.unansweredTurnAsks = false, false, 0
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
@@ -4936,8 +4820,6 @@ func claimOf(ev Event) claim.Token {
 	case PromptRefused:
 		return ev.Claim
 	case Timer:
-		return ev.Claim
-	case StalePlugin:
 		return ev.Claim
 	case RecordedDeath:
 		return ev.Claim
