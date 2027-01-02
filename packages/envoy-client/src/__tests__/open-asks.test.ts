@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
+import { DISPATCH_AS_OF_ABSENT_HEADER, DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type AskMembers, askListAnswer, askListResponse } from "../../test/ask-answers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
@@ -232,6 +232,28 @@ test("each page of a past time is read at that time, by offset and by the next p
 
     expect(count).toBe(236);
     expect(queries()).toEqual([at, second]);
+  }
+});
+
+test("what a past time leaves out of a later page is named, by offset and by the next page", async () => {
+  const leftOut = "/items/*/question";
+  for (const answer of [
+    (url: URL) => askListResponse(rows(1, 236), url, AS_OF),
+    (url: URL) => pageAfter(rows(1, 236), url),
+  ]) {
+    const { client } = dispatchOf((url, request) => {
+      const response = answer(url);
+      if (request === 2) response.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, leftOut);
+      return response;
+    });
+    const named: string[] = [];
+
+    await client.openAsksForProject("CORE", {
+      asOf: AS_OF,
+      absent: (pointers) => named.push(...pointers),
+    });
+
+    expect(named).toEqual([leftOut]);
   }
 });
 
