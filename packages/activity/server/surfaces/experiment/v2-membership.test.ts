@@ -309,6 +309,31 @@ test("membership proved for one of the experiment's two sources leaves every cou
   expect(unrecorded.total).toMatchObject({ sessions: null, sessions_unknown: notProved });
 });
 
+test("the top-level item counts a session that only a pod's span tag names, and does not call the ID unlaunched", async () => {
+  using model = oneSession();
+  proveMembership(model);
+  // A pod's span names the launch of one more session, which no transcript path holds.
+  model.db.run(
+    `INSERT INTO experiment_memberships
+       (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('forest-exp-a', 'box-1', 'span-only', NULL, 'prover', ?, ?, '["experiment_tag"]')`,
+    [day.from + hour, day.from + 2 * hour]
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('box-1', 'span-only', ?, ?)", [
+    day.from + hour,
+    day.from + 2 * hour,
+  ]);
+  const answer = await get(model, "/api/v2/activity/experiments/forest-exp-a", {
+    ...window,
+    include: "sessions",
+  });
+  expect(answer.total.sessions_unknown).toBe(null);
+  expect(answer.total.sessions).toBe(2);
+  expect(answer.sessions.map(({ session_id }: { session_id: string }) => session_id).sort()).toEqual(
+    ["measured", "span-only"]
+  );
+});
+
 test("while membership is not proved, the collection's counts and total are null with the reason, and it is ordered by label; proved, by sessions", async () => {
   using model = experimentModel();
   withProject(model);

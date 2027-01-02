@@ -935,6 +935,9 @@ test("a first-generation candidate without committed membership gives unknown co
 test("the Experiment page and list count a member that only the span view names, and mark the counts partial", async () => {
   const { page, list, members } = await firstGeneration([member], {
     async *experimentStore(sql, _params, decode) {
+      // The project's label ties are read on their own; this fixture answers the transcript and
+      // span reads, and no row of the label read.
+      if (sql.includes("'issue_label' AS evidence")) return;
       if (sql.includes(defaultSpanView)) {
         yield decode({
           sessionId: "one-call-run",

@@ -1329,11 +1329,12 @@ function invalidationsMissedItem(facts: ItemFacts, reason: string): ItemFacts {
 
 /**
  * An experiment with no membership row at all is NOT_FOUND, whatever the window (API design, the
- * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows of the
- * launcher's transcript path, as the item selects them (`experimentScopeSql`). Any other row of
- * an ID, such as one kept from a repository's folder, proves that the experiment exists but selects
- * no session (decision 10): until the pipeline maps an earlier launch to its sessions, they are
- * unknown, and this gives the reason.
+ * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows the launch
+ * itself names, as the item selects them (`experimentScopeSql`): the launcher's transcript path,
+ * or the `experiment:<id>` tag of a pod's span. Any other row of an ID, such as one kept from a
+ * repository's folder, proves that the experiment exists but selects no session (decision 10):
+ * until the pipeline maps an earlier launch to its sessions, they are unknown, and this gives the
+ * reason.
  */
 function requireExperiment(db: Database, experiment: string): string | null {
   const { found, launched } = db
@@ -1341,7 +1342,8 @@ function requireExperiment(db: Database, experiment: string): string | null {
       `SELECT EXISTS (SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1) AS found,
          instr(?1, '/') > 0 OR EXISTS (
            SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1
-             AND EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path')
+             AND EXISTS (SELECT 1 FROM json_each(evidence)
+               WHERE value IN ('experiment_path', 'experiment_tag'))
          ) AS launched`
     )
     .get(experiment) ?? { found: 0, launched: 0 };
