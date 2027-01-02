@@ -23,7 +23,7 @@ import (
 func (w *workflowRuntime) carryImportedChildWait(ctx context.Context, issue string, stage store.TaskWorkflowImportStage,
 	source legacyTaskWorkflow, input *dispatch.TaskWorkflowImport,
 ) error {
-	if input.Plan != nil || input.PersonWait != nil {
+	if input.Plan != nil || input.PersonWait != nil || stage.ID != "" {
 		return nil
 	}
 	open, err := importedOpenChildren(ctx, w.pool, issue)
