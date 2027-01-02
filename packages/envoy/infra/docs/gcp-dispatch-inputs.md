@@ -1223,7 +1223,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 `deletionProtection` protects the key against deletion or replacement by default.
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect '<urn>'` for the key resource and then `pulumi up --replace '<urn>'` to generate a new key.
 With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
@@ -1844,8 +1844,8 @@ Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of
 runs no Dispatch.
 
 Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until its graph is warm, a project's document or comment slice of more
-than 10,000 copies is left out of searches, whose answers are marked
+built and recorded warm. Until the graph of a large project's issues or asks is warm, a search that
+runs out of its time for walks of such graphs leaves them out, and its answer is marked
 `degraded: "meaning_partial"`.
 
 ### Web search

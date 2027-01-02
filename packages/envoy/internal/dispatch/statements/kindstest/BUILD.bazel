@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kindstest",
+    srcs = ["kindstest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/statements/kindstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/statements",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "kindstest_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["kindstest_test.go"],
+    embed = [":kindstest"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/statements",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

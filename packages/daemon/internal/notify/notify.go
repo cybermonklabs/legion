@@ -247,6 +247,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	undecided := func(answer string, err error) error {
 		return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: err}
 	}
+	// arch: sends id=daemon-envoy-state in="Legion daemon" to="Envoy listener" via="HTTP or HTTPS" crosses="Worker and workflow events, role notices, and published message keys" direction="two-way" when="dispatch_url"
 	response, err := p.client.Do(request)
 	if err != nil {
 		return Published{}, undecided(AnswerNone, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err)))

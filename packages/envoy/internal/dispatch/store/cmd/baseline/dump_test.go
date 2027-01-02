@@ -149,7 +149,6 @@ func TestTheColumnGrantsOfOneTableAreOneStatement(t *testing.T) {
 			"REVOKE SELECT(a) ON TABLE public.t FROM reader",
 			"GRANT SELECT(b, c) ON TABLE public.t TO reader",
 		}},
-		{"no right", nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

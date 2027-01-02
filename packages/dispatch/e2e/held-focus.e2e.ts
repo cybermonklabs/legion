@@ -481,7 +481,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
       `Create issue ${label}`,
       /Creating/,
       "POST",
-      /\/api\/v1\/issues$/,
+      /\/api\/v2\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
         : {
@@ -706,7 +706,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
-        ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
+        ? new RegExp(`/api/v2/asks/${ask.id}/followers/${recipient}$`)
         : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });

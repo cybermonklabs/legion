@@ -6,7 +6,10 @@ go_library(
     name = "readiness",
     srcs = ["readiness.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/readiness",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",

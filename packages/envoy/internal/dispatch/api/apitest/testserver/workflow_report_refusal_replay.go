@@ -331,6 +331,9 @@ func (f *reportObservationReplayFixture) CheckLaunchPull(t *testing.T, number in
 	}
 }
 
+// Submitter is the worker that sends the report of Request.
+func (f *reportObservationReplayFixture) Submitter() TourCaller { return f.submitter }
+
 func (f *reportObservationReplayFixture) Request(t *testing.T, key string) *http.Request {
 	t.Helper()
 	request := f.ReportRequest(t, f.run, f.submitter, nil, key)

@@ -647,10 +647,13 @@ func (c deliveredRecoveryCount) pending(t *testing.T, r *ownerStepsRig) int {
 func (c deliveredRecoveryCount) step(t *testing.T, r *ownerStepsRig) stepRecordRead {
 	t.Helper()
 	read, err := r.readStepsOf(c.Issue)
-	if err != nil || read.Issue != c.Issue {
-		t.Fatalf("read %s's original step: issue %q, error %v", c.Issue, read.Issue, err)
+	if err != nil {
+		t.Fatalf("read %s's original step: %v", c.Issue, err)
 	}
 	for _, step := range read.records() {
+		if step.Issue != c.Issue {
+			t.Fatalf("read %s's original step: step %s is of issue %q", c.Issue, step.ID, step.Issue)
+		}
 		if step.ID == c.Record.ID {
 			return step
 		}
