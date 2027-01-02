@@ -132,7 +132,7 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		sort = "created_at"
 	}
 	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		Issue: in.Issue, Artifact: in.Artifact, State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
+		Issue: in.Issue, Artifact: in.Artifact, Kind: in.Kind, State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
 		Created: sort == "created_at", Descending: descending,
 	}}
 	if placed {
