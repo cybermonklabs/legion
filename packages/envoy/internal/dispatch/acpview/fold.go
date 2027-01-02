@@ -213,6 +213,8 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
+	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
+		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
@@ -391,6 +393,24 @@ func (f *fold) messageState(l line) {
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)
+}
+
+func (f *fold) dropSent(id string) {
+	sent := f.sent[id]
+	delete(f.sent, id)
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
+}
+
+func (f *fold) shell(l line) {
+	u := l.update
+	f.dropSent(u.MessageID)
+	text := "!" + u.Command
+	if u.Kind == legionacp.UpdateShellEnded {
+		text = u.Report(text)
+	}
+	r := f.sentRow(l, u.MessageID)
+	r.id = "u:" + u.MessageID
+	r.add(textPart, "", text)
 }
 
 func (f *fold) event(l line, key, kind, heading, body string) *row {

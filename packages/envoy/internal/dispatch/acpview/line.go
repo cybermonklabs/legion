@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -54,6 +55,8 @@ type update struct {
 	Capabilities      *struct {
 		Rewind json.RawMessage `json:"rewind"`
 	} `json:"capabilities"`
+	Command string `json:"command"`
+	legionacp.ShellResult
 	Meta updateMeta `json:"_meta"`
 }
 
