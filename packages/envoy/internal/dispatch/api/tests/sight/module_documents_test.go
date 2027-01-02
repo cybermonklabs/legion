@@ -13,6 +13,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 	"GET /api/v2/artifacts",
 	"GET /api/v2/artifacts: a project's own",
+	"GET /api/v2/artifacts: the documents of texts, with their questions",
 	"GET /api/v2/artifacts: the named ones",
 	"GET /api/v2/definitions/{id}",
 	"GET /api/v2/definitions/{id}/stream",
