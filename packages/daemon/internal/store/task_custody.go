@@ -366,18 +366,16 @@ func ReadIssueTree(ctx context.Context, pool *Pool, project, issue string) (stri
 type OutstandingOutsideTask struct {
 	Source string
 	Team   string
-	// Launched is false for a take that Dispatch has not answered yet.
-	Launched bool
 }
 
 func OutstandingOutsideTasks(ctx context.Context, pool *Pool, project, source string) ([]OutstandingOutsideTask, error) {
 	return ReadOnly(pg.WithFirst(ctx), pool, "read outside task sources with pending takes or processes", func(ctx context.Context, tx pgx.Tx) ([]OutstandingOutsideTask, error) {
-		rows, err := tx.Query(ctx, `select distinct r.issue, c.issue, false from task_take_requests r
+		rows, err := tx.Query(ctx, `select distinct r.issue, c.issue from task_take_requests r
 			join task_issue_custody c on c.team_run = r.team_run join issues i on i.key = c.issue
 			where r.attempt is null and not r.refused and r.issue <> c.issue
 			  and i.project = $1 and ($2 = '' or r.issue = $2)
 			union
-			select l.issue, c.issue, true from task_agent_launches l
+			select l.issue, c.issue from task_agent_launches l
 			join task_issue_custody c on c.team_run = l.team_run
 			where l.ended_at is null and l.issue <> c.issue
 			  and split_part(c.issue, '-', 1) = upper($1) and ($2 = '' or l.issue = $2)`, project, source)
@@ -388,7 +386,7 @@ func OutstandingOutsideTasks(ctx context.Context, pool *Pool, project, source st
 		var pending []OutstandingOutsideTask
 		for rows.Next() {
 			var task OutstandingOutsideTask
-			if err := rows.Scan(&task.Source, &task.Team, &task.Launched); err != nil {
+			if err := rows.Scan(&task.Source, &task.Team); err != nil {
 				return nil, err
 			}
 			pending = append(pending, task)
