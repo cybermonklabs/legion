@@ -62,7 +62,6 @@ func (s *Server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
-	person := s.CallerHoldsScope(r, model.ScopePerson)
 	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -71,57 +70,71 @@ func (s *Server) retractCheckResultAs(
 	if !s.RequireCallerReads(w, r, missingResultV1(resultID), routing.ProjectPathResult) {
 		return model.CheckResultRetraction{}, false
 	}
+	retraction, err := s.RetractResult(r.Context(), Retraction{
+		ResultID: resultID, Reason: reason, Actor: actor, Person: s.CallerHoldsScope(r, model.ScopePerson),
+		CallerProject: callerProject, Unchanged: unchanged,
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return retraction, err == nil
+}
+
+// Retraction is a request to retract one result. Person says that the caller's credential carries a person, and
+// CallerProject is the project that it is held to. Unchanged, where it is given, says whether the request asks for the
+// retraction that stands already, which is then answered and not recorded again.
+type Retraction struct {
+	ResultID      string
+	Reason        string
+	Actor         model.Actor
+	Person        bool
+	CallerProject core.ProjectTie
+	Unchanged     func(standing model.CheckResultRetracted) bool
+}
+
+// RetractResult records asked, for a caller who reads the result.
+func (s *Server) RetractResult(ctx context.Context, asked Retraction) (model.CheckResultRetraction, error) {
 	var result retractedResult
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if result, err = ReadRetractedResult(ctx, tx, resultID); err != nil {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if result, err = ReadRetractedResult(ctx, tx, asked.ResultID); err != nil {
 			return err
 		}
-		if err := RefuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
+		if err := RefuseRetractionOfUncoveredCheck(ctx, tx, asked.CallerProject, result.CheckIssueKey); err != nil {
 			return err
 		}
 		return store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey))
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return model.CheckResultRetraction{}, err
 	}
-	defer tx.Rollback(r.Context())
-	if err := s.RefuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+	defer tx.Rollback(ctx)
+	if err := s.RefuseRetractionBy(ctx, tx, asked.Actor, asked.Person, result); err != nil {
+		return model.CheckResultRetraction{}, err
 	}
-	repeats, err := RepeatsStandingRetraction(r.Context(), tx, resultID, unchanged)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	if repeats {
-		return model.CheckResultRetraction{}, true
+	if repeats, err := RepeatsStandingRetraction(ctx, tx, asked.ResultID, asked.Unchanged); err != nil || repeats {
+		return model.CheckResultRetraction{}, err
 	}
 
-	event, err := s.AppendEvent(r.Context(), tx, model.ResultRetracted.New(
-		core.IssueOwner(result.CheckIssueKey).Event(actor), actor, model.CheckResultRetractedEventPayload{
-			ResultID: resultID, Issue: result.IssueKey, CheckIssue: result.CheckIssueKey,
-			CheckBlockID: result.CheckBlockID, CommitSHA: result.CommitSHA, Reason: reason,
+	event, err := s.AppendEvent(ctx, tx, model.ResultRetracted.New(
+		core.IssueOwner(result.CheckIssueKey).Event(asked.Actor), asked.Actor, model.CheckResultRetractedEventPayload{
+			ResultID: asked.ResultID, Issue: result.IssueKey, CheckIssue: result.CheckIssueKey,
+			CheckBlockID: result.CheckBlockID, CommitSHA: result.CommitSHA, Reason: asked.Reason,
 		}))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return model.CheckResultRetraction{}, err
 	}
 	seq := int64(event.Seq)
 	retraction := model.CheckResultRetraction{
-		ResultID: resultID, Reason: reason, Session: core.SessionOf(actor), Actor: actor, EventSeq: &seq,
+		ResultID: asked.ResultID, Reason: asked.Reason, Session: core.SessionOf(asked.Actor), Actor: asked.Actor, EventSeq: &seq,
 	}
-	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+	if err := insertCheckResultRetraction(ctx, tx, &retraction); err != nil {
+		return model.CheckResultRetraction{}, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+	if err := tx.Commit(ctx); err != nil {
+		return model.CheckResultRetraction{}, err
 	}
-	s.Publish(r.Context(), event)
-	return retraction, true
+	s.Publish(ctx, event)
+	return retraction, nil
 }
 
 func RetractionReasonRefusal(reason string) error {
