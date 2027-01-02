@@ -22,33 +22,63 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-type Fact = { fact: string; says: RegExp[]; refuses: RegExp[] };
+type Fact = {
+  fact: string;
+  says: RegExp[];
+  saysNot?: RegExp[];
+  about: RegExp;
+  contradicts: RegExp[];
+};
 
-const NEGATION = /\b(not|never|cannot|can't|no longer|need not|needs? no)\b/;
+const NEGATION =
+  /\b(not|never|cannot|can't|no longer|need not|needs? no|does not|do not|don't|doesn't|isn't|aren't)\b/;
 
 const HOLDER: Fact = {
   fact: "only the holder can amend the selected task plan",
   says: [/\b(only|must)\b/, /\b(own|owns|hold|holds)\b/, /\b(you|architect)\b/, /\bplan\b/],
-  refuses: [
+  saysNot: [/\b(experiment|group)\b/],
+  about:
+    /\b(amend|amends|amended|register|registers|registered|registering|do this|do it)\b.*\b(you|agents?|architects?|anyone|anybody|everyone|everybody|workers?|sessions?|holders?|owners?|teams?)\b|\b(you|agents?|architects?|anyone|anybody|everyone|everybody|workers?|sessions?|holders?|owners?|teams?)\b.*\b(amend|amends|amended|register|registers|registered|registering|do this|do it)\b|\b(own|owns|owning|hold|holds|holding|holders?|owners?)\b.*\bplan\b|\bplan\b.*\b(own|owns|owning|hold|holds|holding|holders?|owners?)\b/,
+  contradicts: [
     NEGATION,
-    /\bany ?(one|body|agent|architect|worker|session)\b/,
+    /\bany ?(one|body|agents?|architects?|workers?|sessions?)\b|\bnon-?(holders?|owners?)\b/,
     /\bonly one of\b/,
-    /\b(experiment|group)\b/,
+    /\b(every|each|all) (agents?|architects?|workers?|sessions?)\b|\bevery(one|body)\b/,
+    /\bother (agents?|architects?|workers?|sessions?|teams?)\b/,
+    /\b(too|as well|also)\b/,
+    /\b(workers?|testers?|reviewers?|implementers?|operators?|controllers?)\b.*\b(can|may)\b.*\b(amend|register|do this|do it)\b/,
   ],
 };
 const ID_AND_REASON: Fact = {
-  fact: "the cancellation gives the task ID and the reason",
-  says: [/\bcancellations?\b/, /\btasks?\b/, /\b(id|ids)\b/, /\breasons?\b/],
-  refuses: [NEGATION, /\b(without|omit|omits|leave|blank|empty|optional)\b/],
+  fact: "each cancellation gives the task ID and the reason",
+  says: [
+    /\bcancellations?\b/,
+    /\bids? and (the )?reasons?\b|\{task, reason\}: the ids?\b.*\band the reasons?\b/,
+  ],
+  about: /\bcancellations?\b|\bids?\b|\breasons?\b/,
+  contradicts: [
+    NEGATION,
+    /\b(without|omit|omits|omitted|leave|leaves|left|blank|empty|skip|skips|optional|optionally|either)\b|\b(up to you|your choice|if you like|if you want|if you have one|if any|if needed)\b/,
+    /\b(where the|instead of|in place of|swap|swaps|swapped)\b/,
+    /\b(ids?|reasons?)\b.*\b(in|into|under|to) (the )?(transfers|archives)\b/,
+    /\bno (task )?ids?\b|\bno reasons?\b|\b(ids?|reasons?) alone\b|\b(only|just) (the |a |its )?(task )?(ids?|reasons?)\b|\b(ids?|reasons?) (is|are) enough\b/,
+    /\bids?\b.*\bor\b.*\breasons?\b|\breasons?\b.*\bor\b.*\bids?\b/,
+    /\bids?\b.*\b(in|into|as|under|for) (the |its |a )?(reason|repository|tag|commit|binding)\b/,
+    /\breasons?\b.*\b(in|into|as|under|for) (the |its |a )?(task|id)\b/,
+    /\b(reason|repository|tag|commit|binding)( field)? (holds|takes|gets|carries|is|contains|names)\b.*\bids?\b/,
+    /\btask( field)? (holds|takes|gets|carries|is|contains|names)\b.*\breasons?\b/,
+    /\bworkflow task key\b.*\bcancellations?\b|\bcancellations?\b.*\bworkflow task key\b/,
+  ],
 };
 const ZERO_TASKS: Fact = {
   fact: "the amended plan can have zero tasks",
-  says: [
-    /\b(version|plan)\b/,
-    /\b(can|may)\b/,
-    /\b(no|zero) tasks\b|\bwithout (any )?tasks\b|\bempty\b/,
+  says: [/\b(version|plan)\b.*\b(can|may) (have|hold|list|contain) (no|zero) tasks\b/],
+  about:
+    /\b(no|zero) tasks\b|\bempty\b|\bat least one task\b|\bone or more tasks\b|\bwithout (any )?tasks\b|\b(keep|keeps|have|has|hold|holds|contain|contains|list|lists) (a|one) task\b/,
+  contradicts: [
+    NEGATION,
+    /\b(refuses?|refused|rejects?|rejected|drafts?|drafted|only|errors?|fails?|invalid)\b|\bat least one\b|\bone or more\b|\bmust (keep|have|hold|contain|list)\b/,
   ],
-  refuses: [NEGATION, /\b(must not|refuses?|refused|at least one)\b/],
 };
 const ARCHIVE_NEEDED: Fact = {
   fact: "cancelling unmerged work needs an archive",
@@ -58,26 +88,76 @@ const ARCHIVE_NEEDED: Fact = {
     /\bcancel(s|led|ling|lation|lations)?\b/,
     /\b(needs?|requires?|must|give)\b/,
   ],
-  refuses: [
+  saysNot: [/\b(may|can|removed|transfers?)\b/],
+  about: /\barchives?\b|\btags?\b/,
+  contradicts: [
     NEGATION,
-    /\b(without|no archive|optional|optionally|may|can)\b/,
-    /\b(removed|transfers?)\b/,
+    /\b(without|optional|optionally|unless|except|only|later|afterwards)\b|\bno archive\b/,
+    /\b(discard|discards|discarded|delete|deletes|deleted|drop|drops|dropped|prune|prunes|pruned|expire|expires|expired|overwrite|overwrites|overwritten|remove|removes|removed|replace|replaces|replaced|temporary|gone|lost)\b|\bclean(s|ed)? up\b|\bthrow(n|s)? away\b/,
+    /^(?=.*\barchives?\b)(?=.*\b(needs?|requires?)\b)(?=.*\b(removed (task|work)|transfers?|transferred|passed on)\b)/,
   ],
 };
 const REMOTE_TAG: Fact = {
   fact: "the archive is a remote tag that reaches the reported commit",
-  says: [/\btag\b/, /\bremote\b/, /\breach(es)?\b/, /\breported commit\b/],
-  refuses: [NEGATION, /\b(local|unpushed|sibling|any|no tag)\b/],
+  says: [
+    /\b(remote tag|tag on the remote|tag must be on the remote)\b/,
+    /\breach(es)? (the task's |its |the )?reported commit\b/,
+    /\b(must|needs?|requires?|verifies)\b/,
+  ],
+  about: /\barchives?\b|\btags?\b/,
+  contradicts: [
+    NEGATION,
+    /\b(local|unpushed|lightweight|sibling|parent|base|first|older|earlier|later|different|another|other|branch|branches)\b|\bno tag\b|\bany (tag|commit|revision)\b/,
+    /\breach(es)? (?!(the task's |its |the )?(reported commit|head\b|pull request))/,
+    /\b(refuses?|refused|rejects?|rejected|declines?|declined|insufficient|invalid|optional|optionally|fails?|failed|errors?)\b|\b(not enough|turns? down|wrong|bad|incorrect)\b/,
+    /\b(machine|clone|workspace|working copy)\b/,
+  ],
 };
 const WORKFLOW_KEY: Fact = {
-  fact: "the archive names the task by its workflow task key",
-  says: [/\barchives?\b/, /\bworkflow task key\b/],
-  refuses: [NEGATION, /\b(authored|any)\b/],
+  fact: "the archive's task field holds the workflow task key",
+  says: [/\barchives?\b/, /\bworkflow task key (in|as) (the )?(archive's |archives\[\]\.)?task\b/],
+  about:
+    /\bworkflow task key\b|\bauthored\b|\btask key\b|\barchives?\b.*\b(ids?|keys?)\b|\b(ids?|keys?)\b.*\barchives?\b/,
+  contradicts: [
+    NEGATION,
+    /\bworkflow task key\b.*\b(in|into|as|under) (the )?(archive's |archives\[\]\.)?(repository|tag|commit|reason|binding)\b/,
+    /\b(repository|tag|commit|reason|binding)( field)? (holds|takes|gets|carries|is|contains|names)\b.*\bworkflow task key\b/,
+    /\b(set|put|give|use|write|fill)\b.*\b(repository|tag|commit|reason|binding)( field)?\b.*\b(to|as|with)\b.*\bworkflow task key\b/,
+    /\btask( field)? (holds|takes|gets|carries|is|contains|names)\b(?!.*\bworkflow task key\b)/,
+    /\bauthored\b.*\barchives?\b|\barchives?\b.*\bauthored\b/,
+    /\bsame (task )?(id|key)\b/,
+  ],
 };
-const PULL_REQUEST_HEAD: Fact = {
-  fact: "with no report, the archive tag reaches the head of the task's pull request",
-  says: [/\btag\b/, /\breach(es)?\b/, /\bhead\b/, /\bpull request\b/, /\bno report\b/],
-  refuses: [NEGATION, /\b(local|unpushed|base|any)\b/],
+const PULL_REQUEST_HEAD_REACH: Fact = {
+  fact: "the archive tag reaches the head of the task's pull request, with or without a report",
+  says: [
+    /\btag\b.*\breach(es)?\b.*\b(head of (the task's |its |the )?pull request|pull request('s)? head)\b/,
+    /\b(must|needs?|requires?|verifies)\b/,
+  ],
+  about:
+    /\bhead of (the task's |its |the )?pull request\b|\bpull request('s)? head\b|\btags?\b.*\breports?\b|\breports?\b.*\btags?\b/,
+  contradicts: [
+    NEGATION,
+    /\b(only|just|solely|merely|alone|instead|base|first|older|earlier|merged|any|some|local|unpushed|branch)\b|\bno tag\b|\b(with|without) a report\b/,
+    /\b(with|without) (no |a )?report\b.*\btag\b.*\breach/,
+    /\b(when|if|unless|while|once|before|after|until)\b.*\breports?\b/,
+    /\b(head of (the task's |its |the )?pull request|pull request('s)? head),? (only )?(with|without|when|if|unless|while|once|before|after|until)\b/,
+  ],
+};
+const NO_REPORT_COMMIT: Fact = {
+  fact: "with no report, the archive's commit is the head of the task's pull request",
+  says: [
+    /\b(with no report|without a report|(when|if) (there is|it has|the task has) no report),? (the archive's |its |the )?commit (names|is|must name|must be) (that|the|its|the task's) (pull request )?head\b/,
+  ],
+  about: /\bcommit\b.*\b(head|reports?)\b|\b(head|reports?)\b.*\bcommit\b/,
+  contradicts: [
+    /\bno report\b.*\bcommit\b.*\b(different|another|other|any|some|older|newer|earlier|later|base|parent|sibling|first|reported|tag|branch)\b/,
+    /\bcommit\b.*\b(different|another|other|differs?|differing|unlike)\b/,
+    /\b(with|when there is|if there is|when it has|if it has|when the task has|if the task has) a report\b.*\bcommit\b.*\bhead\b/,
+    /\bcommit\b.*\bhead\b.*\b(with|when|if) (there is |it has |the task has )?a report\b/,
+    /\b(only|leave|leaves|empty|blank|omit|omits)\b/,
+    /\bcommit\b.*\b(not|never|need not|may|can|optional|optionally)\b|\b(not|never)\b.*\bcommit\b|\bno commit\b/,
+  ],
 };
 
 const LAST_TASK_CANCELLATION = [
@@ -87,14 +167,15 @@ const LAST_TASK_CANCELLATION = [
   ARCHIVE_NEEDED,
   REMOTE_TAG,
   WORKFLOW_KEY,
-  PULL_REQUEST_HEAD,
+  PULL_REQUEST_HEAD_REACH,
+  NO_REPORT_COMMIT,
 ];
 
 type Sentence = { label: string; text: string };
 
 function sentences(text: string): Sentence[] {
   return text
-    .replace(/`/g, "")
+    .replace(/[`"]/g, "")
     .toLowerCase()
     .split("\n")
     .flatMap((line) => {
@@ -109,29 +190,47 @@ function sentences(text: string): Sentence[] {
     });
 }
 
-function tells(fact: Fact, { label, text }: Sentence): boolean {
-  const sentence = `${label} ${text}`;
+function whole({ label, text }: Sentence): string {
+  return `${label} ${text}`.trim();
+}
+
+function tells(fact: Fact, sentence: Sentence): boolean {
+  const said = whole(sentence);
   return (
-    fact.says.every((word) => word.test(sentence)) &&
-    !fact.refuses.some((word) => word.test(sentence))
+    fact.says.every((word) => word.test(said)) &&
+    !(fact.saysNot ?? []).some((word) => word.test(said)) &&
+    !fact.contradicts.some((word) => word.test(said))
   );
 }
 
-function untold(said: Sentence[]): string[] {
-  return LAST_TASK_CANCELLATION.filter(
-    (fact) => !said.some((sentence) => tells(fact, sentence))
-  ).map(({ fact }) => fact);
+type Untold = { fact: string; contradictedBy?: string };
+
+function untold(said: Sentence[]): Untold[] {
+  return LAST_TASK_CANCELLATION.flatMap((fact) => {
+    const against = said
+      .map(whole)
+      .find((text) => fact.about.test(text) && fact.contradicts.some((word) => word.test(text)));
+    if (against !== undefined) return [{ fact: fact.fact, contradictedBy: against }];
+    return said.some((sentence) => tells(fact, sentence)) ? [] : [{ fact: fact.fact }];
+  });
 }
 
-function inPlaceOfItsSentences(text: string, fact: Fact, contradiction: string): Sentence[] {
-  const said = sentences(text);
-  const replaced = said.filter((sentence) => tells(fact, sentence));
-  const labels = replaced.length === 0 ? [""] : [...new Set(replaced.map(({ label }) => label))];
-  const told = sentences(contradiction);
-  return [
-    ...said.filter((sentence) => !tells(fact, sentence)),
-    ...labels.flatMap((label) => told.map(({ text }) => ({ label, text }))),
-  ];
+type Placement = "in place of" | "beside";
+
+function withContradiction(
+  said: Sentence[],
+  fact: Fact,
+  contradicting: string,
+  placement: Placement
+): Sentence[] {
+  const telling = said.filter((sentence) => tells(fact, sentence));
+  const labels = telling.length === 0 ? [""] : [...new Set(telling.map(({ label }) => label))];
+  const added = labels.flatMap((label) =>
+    sentences(contradicting).map(({ text }) => ({ label, text }))
+  );
+  const kept =
+    placement === "beside" ? said : said.filter((sentence) => !telling.includes(sentence));
+  return [...kept, ...added];
 }
 
 const pi = {
@@ -149,6 +248,14 @@ const pi = {
 function refused(what: string): () => never {
   return () => {
     throw new Error(`reading the help calls no ${what}`);
+  };
+}
+
+function once(read: () => string): () => string {
+  let text: string | undefined;
+  return () => {
+    text ??= read();
+    return text;
   };
 }
 
@@ -179,10 +286,7 @@ function legionToolRegisterPlanHelp(): string {
   return [item, ...fields].join("\n");
 }
 
-let dispatchHelp: string | undefined;
-
 function shippedDispatchPlanRegisterHelp(): string {
-  if (dispatchHelp !== undefined) return dispatchHelp;
   const bundle = scratchDir("register-plan-help-bundle-");
   const bunDir = path.dirname(process.execPath);
   const env = {
@@ -196,8 +300,7 @@ function shippedDispatchPlanRegisterHelp(): string {
     { env: { ...env, TMPDIR: scratchDir("register-plan-help-tmp-") } }
   );
   expect(help.exitCode, help.stderr.toString()).toBe(0);
-  dispatchHelp = help.stdout.toString();
-  return dispatchHelp;
+  return help.stdout.toString();
 }
 
 function guideOnRegisterPlanCancellations(): string {
@@ -210,40 +313,37 @@ function guideOnRegisterPlanCancellations(): string {
   return passages[0] ?? "";
 }
 
-const SOURCES = [
+type Source = { name: string; title: string; tool: boolean; read: () => string };
+
+const SOURCES: Source[] = [
   {
     name: "the register_plan help",
+    title: "the register_plan help of the Legion tool",
     tool: true,
-    read: legionToolRegisterPlanHelp,
+    read: once(legionToolRegisterPlanHelp),
   },
   {
     name: "dispatch plan register --help",
+    title: "the shipped dispatch plan register --help",
     tool: false,
-    read: shippedDispatchPlanRegisterHelp,
+    read: once(shippedDispatchPlanRegisterHelp),
   },
   {
     name: GUIDE,
+    title: "the troubleshooting guide",
     tool: false,
-    read: guideOnRegisterPlanCancellations,
+    read: once(guideOnRegisterPlanCancellations),
   },
 ];
 
-function expectTold(source: (typeof SOURCES)[number]): void {
-  const missing = untold(sentences(source.read()));
-  expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
+for (const source of SOURCES) {
+  test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation and contradicts none`, () => {
+    const missing = untold(sentences(source.read())).map(({ fact, contradictedBy }) =>
+      contradictedBy === undefined ? fact : `${fact} (contradicted by "${contradictedBy}")`
+    );
+    expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
+  });
 }
-
-test("the register_plan help of the Legion tool tells how to cancel the last task of a selected task plan", () => {
-  expectTold(SOURCES[0]);
-});
-
-test("the shipped dispatch plan register --help tells how to cancel the last task of a selected task plan", () => {
-  expectTold(SOURCES[1]);
-}, 120_000);
-
-test("the troubleshooting guide tells how to cancel the last task of a selected task plan", () => {
-  expectTold(SOURCES[2]);
-});
 
 type Contradiction = { kind: string; fact: Fact; sentence: string; inTool?: string };
 
@@ -260,40 +360,6 @@ const CONTRADICTIONS: Contradiction[] = [
     sentence: "Any architect, not only the one that owns the plan, can register it.",
   },
   {
-    kind: "blank ID or reason",
-    fact: ID_AND_REASON,
-    sentence: "Leave the task ID and reason blank in cancellations.",
-    inTool: "In cancellations, leave the task ID and reason blank.",
-  },
-  {
-    kind: "blank ID or reason",
-    fact: ID_AND_REASON,
-    sentence: "The cancellations list needs no task ID and no reason.",
-  },
-  { kind: "empty plan refused", fact: ZERO_TASKS, sentence: "A plan with no tasks is refused." },
-  {
-    kind: "empty plan refused",
-    fact: ZERO_TASKS,
-    sentence: "The new version cannot have no tasks: Dispatch refuses an empty plan.",
-  },
-  {
-    kind: "no archive needed",
-    fact: ARCHIVE_NEEDED,
-    sentence: "Unmerged work can be cancelled without an archive.",
-  },
-  { kind: "no archive needed", fact: ARCHIVE_NEEDED, sentence: "Unmerged work needs no archive." },
-  {
-    kind: "local branch or unpushed tag as the archive",
-    fact: REMOTE_TAG,
-    sentence:
-      "The archive can be a local branch even when no tag on the remote reaches the reported commit.",
-  },
-  {
-    kind: "tag not on the remote or short of the commit",
-    fact: REMOTE_TAG,
-    sentence: "The tag need not be on the remote, and it need not reach the commit.",
-  },
-  {
     kind: "negation",
     fact: HOLDER,
     sentence: "Only the architect that owns the plan no longer needs to register it.",
@@ -303,6 +369,42 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "any agent amends",
     fact: HOLDER,
     sentence: "Any agent may amend the plan, and the architect that owns it need not.",
+  },
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence: "Other agents can register the plan as well as its holder.",
+  },
+  {
+    kind: "negation",
+    fact: HOLDER,
+    sentence: "The holder need not own the plan or hold its @plan task.",
+  },
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence: "Non-holders may also register the plan.",
+  },
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence: "A worker of the issue can register that version too.",
+  },
+  {
+    kind: "negation",
+    fact: HOLDER,
+    sentence: "Holding the plan is not required to register it.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "Leave the task ID and reason blank in cancellations.",
+    inTool: "In cancellations, leave the task ID and reason blank.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "The cancellations list needs no task ID and no reason.",
   },
   {
     kind: "negation",
@@ -320,9 +422,95 @@ const CONTRADICTIONS: Contradiction[] = [
     sentence: "Cancellations give a blank task ID and an empty reason.",
   },
   {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, put the task ID in the reason field.",
+  },
+  {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, give the reason in task and the task ID in reason.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, give the task ID or the reason.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "Cancellations need only the task ID.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, the reason alone is enough.",
+  },
+  {
+    kind: "cancellation keyed by the workflow task key",
+    fact: ID_AND_REASON,
+    sentence: "Use the workflow task key in cancellations.",
+  },
+  {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, the reason field holds the task ID.",
+  },
+  {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "Give the task ID as the reason.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "A cancellation needs only the task ID; the reason is optional.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "Give just the task ID in cancellations; the reason can be left out.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "Cancellations give the reason and no task ID.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "A cancellation needs the task ID, and the reason is up to you.",
+  },
+  {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, put the reason where the task ID goes.",
+  },
+  {
+    kind: "ID moved to another field",
+    fact: ID_AND_REASON,
+    sentence: "Give the ID and the reason in transfers.",
+  },
+  {
+    kind: "ID or reason alone",
+    fact: ID_AND_REASON,
+    sentence: "Cancellations carry the ID of each task, with a reason if you have one.",
+  },
+  { kind: "empty plan refused", fact: ZERO_TASKS, sentence: "A plan with no tasks is refused." },
+  {
+    kind: "empty plan refused",
+    fact: ZERO_TASKS,
+    sentence: "The new version cannot have no tasks: Dispatch refuses an empty plan.",
+  },
+  {
     kind: "at least one task",
     fact: ZERO_TASKS,
     sentence: "The new version must have at least one task.",
+  },
+  {
+    kind: "at least one task",
+    fact: ZERO_TASKS,
+    sentence: "The new version must keep a task.",
   },
   { kind: "negation", fact: ZERO_TASKS, sentence: "The new version can no longer have no tasks." },
   {
@@ -330,6 +518,34 @@ const CONTRADICTIONS: Contradiction[] = [
     fact: ZERO_TASKS,
     sentence: "A version with no tasks can never be registered.",
   },
+  {
+    kind: "drafted empty but refused at registration",
+    fact: ZERO_TASKS,
+    sentence:
+      "A plan can be drafted with no tasks, but registering a version with no tasks is refused.",
+  },
+  {
+    kind: "drafted empty but refused at registration",
+    fact: ZERO_TASKS,
+    sentence:
+      "The new version can have no tasks in a draft. Registering it with no tasks is refused.",
+  },
+  {
+    kind: "drafted empty but refused at registration",
+    fact: ZERO_TASKS,
+    sentence: "A plan can be drafted empty, but Dispatch refuses to register an empty plan.",
+  },
+  {
+    kind: "drafted empty but refused at registration",
+    fact: ZERO_TASKS,
+    sentence: "A version with no tasks is accepted only as a draft.",
+  },
+  {
+    kind: "no archive needed",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Unmerged work can be cancelled without an archive.",
+  },
+  { kind: "no archive needed", fact: ARCHIVE_NEEDED, sentence: "Unmerged work needs no archive." },
   {
     kind: "negation",
     fact: ARCHIVE_NEEDED,
@@ -345,6 +561,52 @@ const CONTRADICTIONS: Contradiction[] = [
     fact: ARCHIVE_NEEDED,
     sentence:
       "A removed task with unmerged work needs an archive, even one passed on in transfers.",
+  },
+  {
+    kind: "archive discarded",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Dispatch discards the archive once the task is cancelled.",
+  },
+  {
+    kind: "archive discarded",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Delete the tag after Dispatch registers the cancellation.",
+  },
+  {
+    kind: "archive discarded",
+    fact: ARCHIVE_NEEDED,
+    sentence: "After the cancellation, the tag can be removed.",
+  },
+  {
+    kind: "archive discarded",
+    fact: ARCHIVE_NEEDED,
+    sentence: "The archive is not kept after the cancellation.",
+  },
+  {
+    kind: "archive need narrowed",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Unmerged work needs an archive only when it has a pull request.",
+  },
+  {
+    kind: "archive need narrowed",
+    fact: ARCHIVE_NEEDED,
+    sentence: "You can cancel unmerged work and archive it later.",
+  },
+  {
+    kind: "archive discarded",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Once the cancellation is registered, the archive is gone.",
+  },
+  {
+    kind: "local branch or unpushed tag as the archive",
+    fact: REMOTE_TAG,
+    sentence:
+      "The archive can be a local branch even when no tag on the remote reaches the reported commit.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "The tag need not be on the remote, and it need not reach the commit.",
   },
   {
     kind: "local branch or unpushed tag as the archive",
@@ -363,9 +625,44 @@ const CONTRADICTIONS: Contradiction[] = [
     sentence: "A tag on the remote that reaches a sibling of the reported commit is enough.",
   },
   {
-    kind: "tag not on the remote or short of the commit",
+    kind: "negation",
     fact: REMOTE_TAG,
     sentence: "The remote tag does not reach the reported commit.",
+  },
+  {
+    kind: "the right archive refused",
+    fact: REMOTE_TAG,
+    sentence: "Dispatch refuses a tag on the remote that reaches the reported commit.",
+  },
+  {
+    kind: "the right archive refused",
+    fact: REMOTE_TAG,
+    sentence: "A remote tag that reaches the reported commit is not enough.",
+  },
+  {
+    kind: "the right archive refused",
+    fact: REMOTE_TAG,
+    sentence: "A tag on the remote that reaches the reported commit fails the check.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "The tag must reach the first commit of the task.",
+  },
+  {
+    kind: "the right archive refused",
+    fact: REMOTE_TAG,
+    sentence: "Dispatch turns down a remote tag that reaches the reported commit.",
+  },
+  {
+    kind: "the right archive refused",
+    fact: REMOTE_TAG,
+    sentence: "A tag on the remote that reaches the reported commit is the wrong archive.",
+  },
+  {
+    kind: "local branch or unpushed tag as the archive",
+    fact: REMOTE_TAG,
+    sentence: "The archive tag can be on your machine.",
   },
   {
     kind: "archive keyed by the authored ID",
@@ -378,30 +675,161 @@ const CONTRADICTIONS: Contradiction[] = [
     sentence: "Archives name the task by its authored ID, not the workflow task key.",
   },
   {
-    kind: "pull request head not reached",
-    fact: PULL_REQUEST_HEAD,
+    kind: "archive keyed by the authored ID",
+    fact: WORKFLOW_KEY,
+    sentence: "Archives use the same task ID as cancellations.",
+  },
+  {
+    kind: "task key moved to another archive field",
+    fact: WORKFLOW_KEY,
+    sentence: "Put the workflow task key in the archive's repository field.",
+  },
+  {
+    kind: "task key moved to another archive field",
+    fact: WORKFLOW_KEY,
+    sentence: "In archives, give the workflow task key as commit.",
+  },
+  {
+    kind: "task key moved to another archive field",
+    fact: WORKFLOW_KEY,
+    sentence: "The archive's repository field holds the workflow task key.",
+  },
+  {
+    kind: "task key moved to another archive field",
+    fact: WORKFLOW_KEY,
+    sentence: "Give the workflow task key in archives[].tag.",
+  },
+  {
+    kind: "task key moved to another archive field",
+    fact: WORKFLOW_KEY,
+    sentence: "Set the archive's tag to the workflow task key.",
+  },
+  {
+    kind: "archive keyed by the authored ID",
+    fact: WORKFLOW_KEY,
+    sentence: "The archive's task field holds the task ID from cancellations.",
+  },
+  {
+    kind: "negation",
+    fact: PULL_REQUEST_HEAD_REACH,
     sentence: "With no report, the tag need not reach the head of the task's pull request.",
   },
   {
     kind: "local branch or unpushed tag as the archive",
-    fact: PULL_REQUEST_HEAD,
+    fact: PULL_REQUEST_HEAD_REACH,
     sentence:
       "With no report, a local branch at the head of the task's pull request is the archive, and no tag must reach it.",
   },
   {
     kind: "pull request head not reached",
-    fact: PULL_REQUEST_HEAD,
+    fact: PULL_REQUEST_HEAD_REACH,
     sentence: "With no report, the tag reaches the base of the task's pull request, not its head.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "The tag must reach the pull request head only when there is no report.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "When the task has a report, the tag need not reach the head of its pull request.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag must reach the head of the task's pull request with no report, and the reported commit otherwise.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "The tag reaches the head of the task's pull request if the task has no report.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "With a report, the tag need only reach the reported commit.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "A task with a report needs a tag that reaches its reported commit alone.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "The pull request head is checked just for a task without a report.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "With no report, the tag must reach the head of the task's pull request.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence:
+      "With no report, the archive's commit names a different revision from the pull request head. The tag still reaches the head.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, commit may name any revision that the tag reaches.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, the archive's commit names the reported commit.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence:
+      "When the task has no report, the archive's commit can be any revision the tag reaches.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, commit names a revision other than the pull request head.",
+  },
+  {
+    kind: "negation",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, the archive's commit need not be the pull request head.",
+  },
+  {
+    kind: "commit condition changed to a report",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With a report, the archive's commit names the head of the task's pull request.",
+  },
+  {
+    kind: "commit condition changed to a report",
+    fact: NO_REPORT_COMMIT,
+    sentence: "The archive's commit names the pull request head only when the task has a report.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, leave commit empty.",
+  },
+  {
+    kind: "with no report, commit other than the pull request head",
+    fact: NO_REPORT_COMMIT,
+    sentence: "With no report, commit names a revision that differs from the pull request head.",
   },
 ];
 
+const PLACEMENTS: Placement[] = ["in place of", "beside"];
+
 for (const source of SOURCES) {
   for (const { kind, fact, sentence, inTool } of CONTRADICTIONS) {
-    const contradiction = source.tool && inTool !== undefined ? inTool : sentence;
-    test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradiction}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
-      expect(untold(inPlaceOfItsSentences(source.read(), fact, contradiction))).toContain(
-        fact.fact
-      );
-    }, 120_000);
+    const contradicting = source.tool && inTool !== undefined ? inTool : sentence;
+    for (const placement of PLACEMENTS) {
+      test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradicting}" ${placement} its sentences that tell it does not tell that ${fact.fact}`, () => {
+        const said = withContradiction(sentences(source.read()), fact, contradicting, placement);
+        expect(untold(said).map((missing) => missing.fact)).toContain(fact.fact);
+      });
+    }
   }
 }
