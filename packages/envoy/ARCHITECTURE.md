@@ -4418,6 +4418,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message ends by its age also where a listener serves its role: it stays behind when the group of the role goes back, no holder reads it there, and its sender would never hear of it.
   There the service writes no lease, since the listener keeps the holders of its roles itself.
   While the move of a group is not finished, no message of its roles ends by its age, since a copy can lie on the other side and be read there.
+  A pass still finishes each end that was written before, also while nobody serves the group, since such an end stands whichever side serves next.
+  While nobody serves, the service writes the gap of such an end into the lease only if it is the side that the group leaves.
 
 - The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
   The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.

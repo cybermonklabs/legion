@@ -154,7 +154,10 @@ func changeKeepsTheRest(t *testing.T, r *rig) {
 	s := newWriterScene(t, r)
 	lost, restored := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
 	ahead := s.began + 1000
-	record := roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}, LeasesLostAt: lost, Number: ahead}
+	record := roles.Group{
+		Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}, LeasesLostAt: lost, Number: ahead,
+		Place: rolelease.Place{Number: 812, At: lost, Void: []string{strings.Repeat("2", 64), strings.Repeat("1", 64)}},
+	}
 	s.writesBoth(roles.Group{Side: roles.GroupListener, Number: 1})
 	s.writes(firstBucket, small, record)
 	s.opens()
@@ -307,7 +310,8 @@ func changeOfNothing(t *testing.T, r *rig) {
 
 func changeOverALowerNumber(t *testing.T, r *rig) {
 	lost := time.UnixMilli(1_798_000_000_123).UTC()
-	highest := roles.Group{Side: roles.GroupService, LeasesLostAt: lost, Number: uint64(time.Now().Add(time.Hour).Unix())}
+	place := rolelease.Place{Number: 812, At: lost, Void: []string{strings.Repeat("1", 64)}}
+	highest := roles.Group{Side: roles.GroupService, LeasesLostAt: lost, Number: uint64(time.Now().Add(time.Hour).Unix()), Place: place}
 	covered := func(t *testing.T, record roles.Group) *writerScene {
 		s := newWriterScene(t, r)
 		s.writes(firstBucket, small, record)
@@ -321,7 +325,7 @@ func changeOverALowerNumber(t *testing.T, r *rig) {
 		tooLow := whole
 		tooLow.Number = highest.Number
 		s.refuses("a number that was read already", s.changes(tooLow), r.cluster.URL(), nil)
-		got := s.wrote("a side and a list", s.changes(whole), roles.Group{Side: roles.GroupListener, LeasesLostAt: lost}, rolestore.CopyWritten)
+		got := s.wrote("a side and a list", s.changes(whole), roles.Group{Side: roles.GroupListener, LeasesLostAt: lost, Place: place}, rolestore.CopyWritten)
 		if got.Number != highest.Number+1 {
 			t.Errorf("the record gets number %d, want %d: one more than the highest that the store has", got.Number, highest.Number+1)
 		}
