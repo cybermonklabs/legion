@@ -55,7 +55,7 @@ lens_write() {
     '{on: $on, kind: "pre-mortem", visibility: $v} + (if $a == "" then {} else {actor: ($a | fromjson)} end)'
 }
 
-lenses_on() { request "$1" GET "/api/v1/lenses?on=$(q "$2")"; }
+lenses_on() { read_lenses "$1" "$2"; }
 
 spec_lenses() {
   lenses_on "$3" "$spec"
