@@ -3,9 +3,9 @@
 # must fail: TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket/dispatch-listener
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -196,7 +196,7 @@
+@@ -197,7 +197,7 @@
  	case KindDispatch:
- 		static, privateProjects = Dispatch(machineID, storeWords), PrivateProjectsWrite()
+ 		static, privateProjects, staged = Dispatch(machineID, storeWords), PrivateProjectsWrite(), DispatchStaged()
  	case KindDispatchListener:
 -		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsRead()
 +		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsWrite()

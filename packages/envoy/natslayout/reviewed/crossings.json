@@ -8,6 +8,8 @@
     "notifications.envoy.kept.for.>",
     "notifications.envoy.kept.for.*.cursor.>",
     "notifications.envoy.kept.cursor.>",
+    "notifications.envoy.kept.delivery-permit.>",
+    "notifications.envoy.kept.delivery-duplicate.>",
     "notifications.envoy.kept.expired.>",
     "notifications.envoy.kept.unseen",
     "notifications.envoy.resume.>",

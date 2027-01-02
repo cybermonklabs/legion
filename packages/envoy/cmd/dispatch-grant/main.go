@@ -1,22 +1,26 @@
 // Command dispatch-grant writes the NATS rights that the auth service of this commit gives, as one of
-// the two JSON documents that each legion-envoy-v* release carries, to <path> or to standard output:
+// the three JSON documents that each legion-envoy-v* release carries, to <path> or to standard output:
 //
 //	dispatch-grant [<path>]
 //	dispatch-grant -listeners [<path>]
+//	dispatch-grant -staged [<path>]
 //
 // The first form writes dispatch-grant.json, the grant natsgrant.Dispatch: an object with the keys
 // publish and subscribe, each with the sorted lists allow and deny. The second writes
 // listener-grant.json: an object with one grant of that shape for each kind of BROKER_NATS_SERVICES
 // entry that is a listener's (natsgrant.ListenerEntry), by the kind's name in the entry:
 // dispatch-listener, for the listener beside envoy-dispatch, edge-listener, listener and
-// webhook-listener.
+// webhook-listener. The third writes dispatch-grant-staged.json, the grant natsgrant.DispatchStaged in
+// the shape of the first, with empty deny lists: what the auth service gives a dispatch entry beyond
+// natsgrant.Dispatch, which a deployment's pin rule counts on the broker's side alone. The flags
+// -listeners and -staged exclude each other.
 //
 // Fixed values stand in for what differs from one deployment to the next, so two releases' documents
 // differ only where their grants do. The machine id is dispatch in dispatch-grant.json and
 // example-listener in listener-grant.json, and the edge listener serves the one project EXAMPLE. The
 // context id in a role service subject is a digest of these values.
 //
-// Neither document holds the denies that the auth service adds as it issues a grant.
+// No document holds the denies that the auth service adds as it issues a grant.
 package main
 
 import (
@@ -55,20 +59,24 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-grant", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprintln(stderr, "usage: dispatch-grant [-listeners] [<path>]") }
+	flags.Usage = func() { fmt.Fprintln(stderr, "usage: dispatch-grant [-listeners | -staged] [<path>]") }
 	listeners := flags.Bool("listeners", false, "")
+	staged := flags.Bool("staged", false, "")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() > 1 {
+	if flags.NArg() > 1 || *listeners && *staged {
 		flags.Usage()
 		return 2
 	}
 	var document []byte
 	var err error
-	if *listeners {
+	switch {
+	case *listeners:
 		document, err = renderListeners()
-	} else {
+	case *staged:
+		document, err = renderStaged(natsgrant.DispatchStaged())
+	default:
 		document, err = render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	}
 	if err == nil {
@@ -87,6 +95,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func render(grant natsgrant.Permissions) ([]byte, error) {
 	return encode(documentOf(grant))
+}
+
+func renderStaged(grant natsgrant.Permissions) ([]byte, error) {
+	return render(natsgrant.Permissions{Publish: grant.Publish, Subscribe: grant.Subscribe})
 }
 
 func renderListeners() ([]byte, error) {

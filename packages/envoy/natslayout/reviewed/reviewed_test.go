@@ -341,6 +341,11 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
 		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_privacy_answer", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
+		"envoy.controller-feed.intake-answers", "envoy.controller-feed.intake.*", "envoy.controller-feed.receipt",
+		"envoy.dispatch.controller-delivery", "envoy.dispatch.controller-delivery-reply", "envoy.dispatch.controller-projection",
+		"envoy.dispatch.controller-projection-reply",
+		"envoy.dispatch.edge-controller-claim-reply", "envoy.dispatch.edge-controller-claim.*",
+		"envoy.dispatch.historical-mail-floor-reply", "envoy.dispatch.historical-mail-floor.v1", "envoy.dispatch.marked-expiry.v1",
 		"notifications.envoy.control", "notifications.envoy.control.catchup", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
@@ -354,10 +359,12 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"DispatchListener": IdentityDispatchListener,
 		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
 		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": IdentityOperator, "Operator(released)": IdentityOperator, "Topology": IdentityTopology,
+		"ControllerCutoverOperator": natsgrant.KindCutoverOperator,
 	}
 	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
 	released := map[string][]string{}
+	capturedAs := map[string]string{}
 	for _, family := range natsgrant.ProtectedFamilies() {
 		if strings.HasPrefix(family.Capture, "$KV.") && strings.HasSuffix(stem(family.Capture), ".hold.barrier") {
 			continue
@@ -380,6 +387,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		}
 		slices.Sort(writers)
 		released[stem(family.Capture)] = slices.Compact(writers)
+		capturedAs[stem(family.Capture)] = family.Capture
 	}
 	var alone []string
 	for _, family := range Families() {
@@ -399,6 +407,9 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 			alone = append(alone, family.Pattern)
 			continue
 		}
+		if natsgrantCapture := capturedAs[stem(capture)]; natsgrantCapture != capture {
+			t.Errorf("%s is the family %s here and %s in natsgrant: each subject that one takes and the other does not has writers in one table alone", family.Pattern, capture, natsgrantCapture)
+		}
 		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
 			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
 		}
@@ -417,6 +428,8 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
 		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox", "role-move"},
 		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener", "role-move"},
+		"notifications.envoy.kept.delivery-permit.>":           {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
+		"notifications.envoy.kept.delivery-duplicate.>":        {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
 		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.for.*.cursor.>":              {"listener", "webhook-listener", "dispatch-listener", "role-move"},
 		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
@@ -483,7 +496,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
-		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
+		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories, natsgrant.KindCutoverOperator,
 		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,

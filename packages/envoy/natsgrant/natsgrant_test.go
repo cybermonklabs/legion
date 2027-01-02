@@ -415,12 +415,16 @@ func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
 	})
 }
 
+// JSRead reads no stored message, the controller feed receipts' neither, and deletes, purges and
+// changes nothing.
 func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 	forbidden := []string{
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.DELETE.*",
 		"$JS.API.CONSUMER.CREATE.>",
 		"$JS.API.CONSUMER.DURABLE.CREATE.>",
+		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.STREAM.CREATE.*",
 		"$JS.API.STREAM.UPDATE.*",
 		"$JS.API.STREAM.DELETE.*",
@@ -429,6 +433,26 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 	}
 	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
 	require.Empty(t, collisions(natsgrant.JSRead(), forbidden), "JSRead() publishes a subject that reads a message or changes JetStream")
+	require.NotContains(t, natsgrant.JSRead().Publish, "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
+}
+
+// The topology service's login is the one operator login that reads a stored controller feed
+// receipt. Of stored messages it reads that stream's alone, by STREAM.MSG.GET: no direct get, no
+// message delete and no purge. Of streams it deletes topology.LeftoverStream alone.
+func TestTopologyReadsOnlyTheControllerFeedReceiptsMessages(t *testing.T) {
+	t.Parallel()
+	forbidden := []string{
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"$JS.API.STREAM.DELETE.*",
+	}
+	require.Equal(t, []string{
+		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.DELETE." + topology.LeftoverStream + " collides with $JS.API.STREAM.DELETE.*",
+	}, collisions(natsgrant.Topology(), forbidden))
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
@@ -746,7 +770,20 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{
+		"_INBOX_envoy_edge_" + spelled + ".>",
+		"notifications.envoy.deliver.*",
+		"notifications.envoy.relayreply." + spelled + ".>",
+		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".*",
+		"envoy.controller-feed.intake-answers." + spelled + ".*",
+	}, grant.Subscribe)
+	for _, subject := range []string{
+		"envoy.dispatch.edge-controller-claim.PRIV." + spelled,
+		"envoy.dispatch.edge-controller-claim.state." + spelled,
+		"envoy.controller-feed.intake.PRIV." + spelled,
+	} {
+		require.Contains(t, grant.Publish, subject)
+	}
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {

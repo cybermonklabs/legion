@@ -45,3 +45,6 @@ func FamilyDenies() []string {
 	}
 	return denies
 }
+
+// Staged is staged, the grant of allows alone that DispatchStaged returns, so a test can build it empty.
+func Staged(publish, subscribe []string) Permissions { return staged(publish, subscribe) }
