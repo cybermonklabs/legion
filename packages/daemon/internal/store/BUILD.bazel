@@ -103,6 +103,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv",
     data = glob(["*_way_back.sql"]) + [
         "obsolete_holds_precheck.sql",
+        "//packages/daemon:go_tree",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
@@ -153,6 +154,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
