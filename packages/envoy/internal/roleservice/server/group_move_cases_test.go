@@ -96,7 +96,7 @@ func (a *agent) listens(t *testing.T) {
 	var err error
 	a.heard, err = a.conn.Subscribe(bus.DeliverSubject(a.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
-			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq)}
+			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq), reconnects: a.conn.Stats().Reconnects}
 			if err := json.Unmarshal(message.Data, &frame.item); err != nil {
 				t.Errorf("%s was sent %s: %v", a.identity, message.Data, err)
 			}
@@ -404,6 +404,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	for _, a := range m.agents {
 		read[a.identity] = f.reads(t, a, m.openings)
 		t.Logf("%s got again: %q", a.identity, read[a.identity].Again)
+		t.Logf("%s got late what was on its way as its own connection broke: %q", a.identity, read[a.identity].CutOff)
 	}
 	requireOnceInOrder(t, read)
 	for _, a := range m.agents {
@@ -438,7 +439,7 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 	return want
 }
 
-type reading struct{ Missing, Twice, Again, Late, Stray []string }
+type reading struct{ Missing, Twice, Again, Late, CutOff, Stray []string }
 
 type opening struct {
 	confirmed map[string]uint64
@@ -470,7 +471,8 @@ func (a *agent) heardSoFar() string {
 
 func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) reading {
 	t.Helper()
-	places, newest := map[string]arrival{}, map[string]int{}
+	places, newest, over := map[string]arrival{}, map[string]int{}, map[string]uint64{}
+	cutOff := map[string]bool{}
 	var read reading
 	for at, frame := range a.mail() {
 		words := frame.item.PayloadSummary
@@ -500,9 +502,20 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) re
 		n, err := strconv.Atoi(number)
 		require.NoError(t, err)
 		if n < newest[sender] {
-			read.Late = append(read.Late, fmt.Sprintf("%q after %d", words, newest[sender]))
+			late := fmt.Sprintf("%q after %d", words, newest[sender])
+			if cutOff[words] {
+				read.CutOff = append(read.CutOff, late)
+			} else {
+				read.Late = append(read.Late, late)
+			}
+			continue
 		}
-		newest[sender] = max(newest[sender], n)
+		if frame.reconnects > over[sender] {
+			for missed := newest[sender] + 1; missed < n; missed++ {
+				cutOff[fmt.Sprintf("%s: %d", sender, missed)] = true
+			}
+		}
+		newest[sender], over[sender] = n, frame.reconnects
 	}
 	for _, words := range slices.Sorted(maps.Keys(want)) {
 		if _, got := places[words]; !got {
