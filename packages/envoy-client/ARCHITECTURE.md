@@ -712,6 +712,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
 
+- A session whose NATS connection is gone has lines of it in its log (`src/nats-outage.ts`), and these lines are never told to the agent.
+  On the native path the agent hears of a long silence all the same, by `session-outage.ts`.
+  A registration goes over HTTP and is accepted without that connection, so it says nothing of whether messages arrive and ends none of these lines.
+  After 60 s without a connection, and every 10 minutes after that, a line names the session, the number of dials, how long ago the last one began and what the last failed dial said.
+  The age of the last dial tells redials that have stopped from redials that all fail.
+  A dial that fails at the lookup of the server's name counts from that failure, since nats.js reports no beginning for it.
+  When the same connection stands again after such a line, one more says how long it was gone and how many dials that took.
+  Where the host opens a new connection in its place, no line says so.
+  Both paths write these lines.
+  On the native path `session mail waits for` and `session mail moves again` (`src/native/mail-log.ts`) say something else: mail can wait while the connection stands, and can go on waiting once it is back.
+
 - The `dispatch` command writes each answer, refusal and warning through one pair of writers, which show a control character as its escape.
   Two things go past them: the part of an answer that its command names as a stored text, where standard output is no terminal, and a body that is not JSON.
 

@@ -241,8 +241,9 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 }
 
 type waitingRetro struct {
-	issue  string
-	worker claim.Token
+	issue   string
+	attempt string
+	worker  claim.Token
 }
 
 func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
@@ -251,9 +252,23 @@ func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
 	}
 }
 
-func (w *workflowRuntime) letWaitingRetrosGo(issue string) {
-	w.waitingRetros.Range(func(retro, _ any) bool {
-		if retro.(waitingRetro).issue != issue {
+func (w *workflowRuntime) letWithdrawnRetrosGo(snapshot dispatch.WorkflowSnapshot) {
+	if snapshot.Open {
+		return
+	}
+	standing := make(map[string]bool)
+	for _, slot := range snapshot.Tasks {
+		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
+			standing[attempt.ID] = retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
+		}
+	}
+	w.letWaitingRetrosGo(snapshot.Issue, func(attempt string) bool { return !standing[attempt] })
+}
+
+func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt string) bool) {
+	w.waitingRetros.Range(func(key, _ any) bool {
+		retro := key.(waitingRetro)
+		if retro.issue != issue || !goes(retro.attempt) {
 			return true
 		}
 		if unpin, kept := w.waitingRetros.LoadAndDelete(retro); kept {
@@ -312,7 +327,11 @@ func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
 	return !snapshot.Open && snapshot.Status == record.DoneStatus && ownRetro(snapshot, slot, attempt) && attempt.Current &&
-		(attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun))
+		teamHoldsPlan(snapshot, attempt, project)
+}
+
+func teamHoldsPlan(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, project string) bool {
+	return attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun)
 }
 
 func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) supervise.TaskStart {
