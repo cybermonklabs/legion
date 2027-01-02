@@ -414,15 +414,21 @@ The replay does not reproduce production's 16 processors, reads, the edit and up
 
 ## Cluster copy
 
-`cluster/cluster.sh` runs the load on a full-size copy in a Kubernetes namespace, from a Legion worker pod: Postgres in a pod at the Cloud SQL tier's size, Dispatch with production's 16 CPUs, the listener, a three-pod NATS hub, a token issuer of its own, and a runner pod for `loadgen`.
+`cluster/cluster.sh` runs the load on a full-size copy in a Kubernetes namespace, from a Legion worker pod: Postgres in a pod at the Cloud SQL tier's size, Dispatch with production's 16 CPUs, the listener, a three-pod NATS hub, and a runner pod for `loadgen`.
 Every pod carries `dispatch-loadtest/run=<run id>`.
 The copy takes no production credential, and no credential is an argument of a process.
+
+The copy's NATS asks for no login, and Envoy's role service refuses to run on such a NATS, so the copy has none.
+Dispatch reads the sessions and sends to them there, but it answers 503 to the agents lists (`GET /api/v1/agents` and `GET /api/v2/agents`), and a message to a role waits for ever.
+So `cluster.sh` gives each `loadgen run` the flag `-without-role-service`, and says so in its first line.
+The flag leaves the agents lists out of the route mix and of a replay's reads, and leaves out each issue that a replay's log routes to a role; the other routes of the mix take the lists' share, so the offered rate stays the same.
+The local stack runs the role service and sends the whole mix.
 
 ### Prerequisites
 
 - A namespace of its own with rights over `configmaps`, `secrets`, `services`, `deployments.apps` and its `scale`, `statefulsets.apps` and its `scale`, `pods`, `pods/exec`, `pods/log`, `persistentvolumeclaims`, `jobs.batch` and `replicasets.apps`.
 
-- Quota: at the 16-vCPU tier the copy requests about 47 CPUs, 121Gi, 9 pods, 8 Services and four claims; the open-documents Job adds 4 CPUs and 8Gi.
+- Quota: at the 16-vCPU tier the copy requests about 47 CPUs, 121Gi, 8 pods, 7 Services and four claims; the open-documents Job adds 4 CPUs and 8Gi.
   Each Dispatch pod after the first (`up --dispatch-replicas`) adds 16.05 CPUs, its `--dispatch-memory` and 64Mi.
 
 - On the worker, the tools that `cluster.sh --help` names at its end.
@@ -432,6 +438,7 @@ The copy takes no production credential, and no credential is an argument of a p
   Run `gh workflow run release.yaml --ref main -f source_commit=<full sha>` with that commit.
 
 - The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.
+  A commit whose Dispatch reads its sessions at `ENVOY_URL` is refused.
 
 - For the replay, the local stack's three variables; the worker downloads, and the copy never reaches production.
 
@@ -524,7 +531,7 @@ and in the loop series (g) no loop session's notification lost and (h) the Cloud
 A knee is a failing step after a passing one, whose bracket refinement steps narrow, or a first step that fails.
 A failed step is not judged, a set-aside step is neither pass nor fail, and in the loop series a step whose generator held 0.7 or more of its processors, or recorded none, is void: it measures the generator.
 
-The copy has no cloud-sql-proxy, Postgres in a pod with JIT off on a claim whose IOPS differ from Cloud SQL's, a database of Dispatch alone, NATS without auth, header identity, a listener identity minted by its own issuer, and the synthetic seed.
+The copy has no cloud-sql-proxy, Postgres in a pod with JIT off on a claim whose IOPS differ from Cloud SQL's, a database of Dispatch alone, NATS without auth, no role service, header identity, and the synthetic seed.
 
 **After a killed run** the copy and the lock stay; 15 minutes after its heartbeat stops, `up` calls it stale and gives the `down --run <id>` that clears it.
 A kept run may still be in use: confirm with its issue's holder first.

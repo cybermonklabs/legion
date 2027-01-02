@@ -137,6 +137,8 @@ type replayOptions struct {
 	keys     map[string]bool
 	docTexts map[string]string
 	rngSeed  uint64
+
+	withoutRoleService bool
 }
 
 type replayFlags struct {
@@ -145,6 +147,7 @@ type replayFlags struct {
 	rate, reads, uploads  *float64
 	from, to              *time.Duration
 	roster                *int
+	withoutRoleService    *bool
 }
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
@@ -159,11 +162,13 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
 		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
 		keysFile: fs.String("replay-keys-file", "", "replay only listed issues that -replay-rate selects; F stays the configured probability, and CPU divided by F extrapolates this restricted workload"),
+
+		withoutRoleService: fs.Bool("without-role-service", false, "for a copy with no role service of Envoy: leave out every read of the agents lists (GET /api/v1/agents and GET /api/v2/agents), which Dispatch answers 503 there, and each issue that a replay's log routes to a role, whose messages no holder can get"),
 	}
 }
 
 func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
-	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
+	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed, withoutRoleService: *f.withoutRoleService}
 	switch {
 	case o.inputs == "":
 		if f.cmd == "replay-plan" {
@@ -315,6 +320,7 @@ type replayPlan struct {
 
 type replayPlanCounts struct {
 	IssuesKept          int               `json:"issues_kept"`
+	IssuesRoutedToRole  int               `json:"issues_routed_to_role,omitempty"`
 	TransactionsPlanned int               `json:"transactions_planned"`
 	Actions             int               `json:"actions"`
 	WriteActions        int               `json:"write_actions"`
@@ -362,6 +368,30 @@ type replayPlanner struct {
 	messages      map[string]bool
 }
 
+func issuesRoutedToRole(b *replayBundle) map[string]bool {
+	routed := map[string]bool{}
+	note := func(key string, route *string) {
+		if route != nil && strings.HasPrefix(*route, "role:") {
+			routed[key] = true
+		}
+	}
+	for i := range b.State.Issues {
+		note(b.State.Issues[i].Key, b.State.Issues[i].Route)
+	}
+	for _, ev := range b.Window {
+		if ev.IssueKey == nil || (ev.Type != evIssueCreated && ev.Type != evIssueUpdated) {
+			continue
+		}
+		var issue struct {
+			Route *string `json:"route"`
+		}
+		if json.Unmarshal(ev.Payload, &issue) == nil {
+			note(*ev.IssueKey, issue.Route)
+		}
+	}
+	return routed
+}
+
 func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 	pl := &replayPlanner{
 		b: b, o: o, at: b.State.At,
@@ -374,7 +404,14 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		claim: map[string]*replayActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
 		threadDoc: map[string]string{}, askDoc: map[string]string{}, messages: map[string]bool{},
 	}
-	pl.key = func(k string) bool { return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) }
+	routedToRole := map[string]bool{}
+	if o.withoutRoleService {
+		routedToRole = issuesRoutedToRole(b)
+	}
+	pl.p.Counts.IssuesRoutedToRole = len(routedToRole)
+	pl.key = func(k string) bool {
+		return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) && !routedToRole[k]
+	}
 	kept := map[string]bool{}
 	for i := range b.State.Issues {
 		is := &b.State.Issues[i]
@@ -1315,7 +1352,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 		{{Method: "GET", Path: "/api/v2/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
 		last,
 	}
-	if c := pl.claim[key]; c != nil && c.Kind == "session" {
+	if c := pl.claim[key]; c != nil && c.Kind == "session" && !pl.o.withoutRoleService {
 		for offset := 0; offset < pl.o.roster; offset += listPageRows {
 			page := &replayReq{Method: "GET", Path: fmt.Sprintf("/api/v2/agents?limit=%d&offset=%d", listPageRows, offset)}
 			if offset == 0 {

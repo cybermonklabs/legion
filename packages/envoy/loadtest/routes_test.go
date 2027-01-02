@@ -350,6 +350,42 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 	}
 }
 
+func TestWithoutARoleServiceAMixReadsNoAgentsList(t *testing.T) {
+	mix, err := parseRouteMix("test mix", "3 cli agent GET /api/v2/issues/{key}\n"+
+		"1 cli agent GET /api/v2/agents?limit=200&offset=0\n"+
+		"1 browser person GET /api/v1/agents\n"+
+		"2 cli agent GET /api/v2/agents/states?id=ses-1\n"+
+		"4 cli agent GET /api/v2/issues/{key}/events?after=0 group=1\n"+
+		"5 cli agent GET /api/v2/agents?limit=200 group=1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := mix.withoutAgentLists()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, r := range kept.Routes {
+		paths = append(paths, r.Template)
+	}
+	want := []string{"/api/v2/issues/{key}", "/api/v2/agents/states?id=ses-1", "/api/v2/issues/{key}/events?after=0"}
+	if !slices.Equal(paths, want) || kept.total != 9 || !slices.Equal(kept.groups, []float64{5, 4}) {
+		t.Errorf("the mix reads %q of weight %g in groups %v, want %q of weight 9 in groups [5 4]", paths, kept.total, kept.groups, want)
+	}
+	for text, refusal := range map[string]string{
+		"1 cli agent GET /api/v2/agents?limit=200\n":                                             "reads only the agents lists",
+		"1 cli agent GET /api/v2/issues/{key} group=1\n1 cli agent GET /api/v1/agents group=2\n": "group 2 reads only the agents lists",
+	} {
+		mix, err := parseRouteMix("test mix", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mix.withoutAgentLists(); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("the mix %q was taken (%v), want the refusal %q", text, err, refusal)
+		}
+	}
+}
+
 const specLoopRouteFixture = "routes-spec-loop-2026-11-03.txt"
 
 func TestSpecLoopRouteMixParses(t *testing.T) {

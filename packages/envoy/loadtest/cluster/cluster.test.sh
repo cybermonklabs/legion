@@ -924,12 +924,6 @@ case $verb in
       "sh -c rm -rf /work/bundle"*) ;;
       "tar -C /work -xf -") cat >/dev/null ;;
       "/work/loadgen replay-verify-bundle "*) echo '{"files": 28}' ;;
-      # The listener's 400 answer names the role no claim can name; identity-probes records the
-      # container the call names.
-      'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |'*)
-        printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
-        printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
-        ;;
       *"/metrics")
         [ "${FAKE_AWARENESS_READ_FAIL:-}" != 1 ] || exit 1
         read_count=0
@@ -1285,7 +1279,8 @@ if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
 #!/usr/bin/env bash
 # The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
 # stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
-# other makes the buckets and the marker.
+# other makes the buckets and the marker. It records its arguments.
+printf '%s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
 [ -f "$FAKE_DIR/fixture-marker" ] || : >"$FAKE_DIR/fixture-marker"
 FIXTUREBUCKETS
   chmod +x "$out"
@@ -1319,10 +1314,10 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's check of what loadgen takes (loadgen_mints): oidc-mint -h prints its usage without adding a
+# up's check of what loadgen takes (loadgen_runs_here): run -h prints its usage without adding a
 # subcommand to loadgen.log.
-if [ "$*" = "oidc-mint -h" ]; then
-  echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
+if [ "$*" = "run -h" ]; then
+  echo "usage: loadgen run -name <step> ${FAKE_LOADGEN_RUN_FLAGS--without-role-service}" >&2
   exit 0
 fi
 printf '%s\n' "$*" >>"$FAKE_DIR/loadgen.log"
@@ -1373,18 +1368,6 @@ case $1 in
     : >"$out/refine.txt"
     ;;
   codepaths) echo '# Code paths' >"$out/CODEPATHS.md" ;;
-  # The fake oidc-mint: for each -sub <subject>=<file>, a token of the shape loadgen's own writes
-  # (three dot-joined segments), or FAKE_MINT_TOKEN's, written to that file by printf, a builtin, so
-  # the token is in no argument the jq stand-in could record in part path. It then prints the
-  # key id and point (43 base64url characters each).
-  oidc-mint)
-    prev=""
-    for a in "$@"; do
-      [ "$prev" != -sub ] || printf '%s' "${FAKE_MINT_TOKEN-fake-jose-header.fake-mint-claims.fake-mint-signature}" >"${a#*=}"
-      prev=$a
-    done
-    printf '{"kid":"%s","x":"%s","y":"%s"}\n' "$(printf 'K%.0s' {1..43})" "$(printf 'X%.0s' {1..43})" "$(printf 'Y%.0s' {1..43})"
-    ;;
   open-docs)
     if [ "${2:-}" = -recount ]; then
       [ "${FAKE_RECOUNT_FAIL:-}" != 1 ] || exit 1
@@ -1487,7 +1470,8 @@ cat >"$bin/git" <<'EOF'
 # and its tree holds each listed file and each directory above one, each file empty unless
 # FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file,
 # `ls-tree --name-only SHA:DIR` names the files under DIR and fails when there is none,
-# `ls-tree --name-only SHA -- PATH...` prints those PATHs that the tree lists, and
+# `ls-tree --name-only SHA -- PATH...` prints those PATHs that the tree lists,
+# `grep -l TEXT SHA -- DIR` names the files under DIR that hold TEXT, tests left out, and
 # `archive SHA PATH...` writes a tar of those files under the PATHs.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
@@ -1535,6 +1519,17 @@ case ${1:-} in
         printf '%s\n' "$path"
       fi
     done
+    ;;
+  grep)
+    shift 2
+    pattern=$1 sha=$2 dir=$4
+    [ -f "$FAKE_DIR/git-trees/$sha" ] || exit 128
+    found=1
+    while IFS= read -r file; do
+      [[ $file == "$dir"/* && $file != *_test.go && -f $FAKE_DIR/git-files/$sha/$file ]] || continue
+      ! grep -qF -- "$pattern" "$FAKE_DIR/git-files/$sha/$file" || { printf '%s:%s\n' "$sha" "$file" && found=0; }
+    done <"$FAKE_DIR/git-trees/$sha"
+    exit "$found"
     ;;
   archive)
     [ -f "$FAKE_DIR/git-trees/$2" ] || {
@@ -1769,7 +1764,7 @@ reset_fake() {
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
     "$fake/fixture-marker" \
-    "$fake/identity-probes" "$fake/clock" \
+    "$fake/clock" "$fake/fixturebuckets.log" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \
     "$fake/pods.role.drive.json" "$fake/healthz.log" \
@@ -1863,7 +1858,7 @@ pod_sessions() {
 
 pods_with() {
   local pod
-  for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Pod/runner StatefulSet/nats StatefulSet/postgres; do
+  for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Pod/runner StatefulSet/nats StatefulSet/postgres; do
     printf '%s %s\n' "$pod" "$1"
   done
 }
@@ -1954,7 +1949,9 @@ write_typing_bundle() {
   mkdir -p "$1"
   jq -n '{project: "FAKE", at: "2026-10-26T22:55:00Z", until: "2026-10-26T23:34:00Z", issues: [{key: "FAKE-1", number: 1, exists: true,
     created_at: "2026-10-01T00:00:00Z", artifacts: ([("doc-1", "doc-2", "doc-3", "doc-4") | {id: ., name: ., slug: ., kind: "doc"}]
-      + [{id: "file-1", name: "f", slug: "f", kind: "file"}])}]}' >"$1/state.json"
+      + [{id: "file-1", name: "f", slug: "f", kind: "file"}])},
+    {key: "FAKE-2", number: 2, exists: true, route: "role:team-a", artifacts: [{id: "doc-6", name: "d", slug: "d", kind: "doc"}]},
+    {key: "FAKE-3", number: 3, exists: true, route: "session:s-1", artifacts: [{id: "doc-7", name: "d", slug: "d", kind: "doc"}]}]}' >"$1/state.json"
   {
     typing_event "$v" session 2026-10-26T22:55:10Z doc-1
     typing_event "$v" session 2026-10-26T22:55:20.5Z doc-1
@@ -1972,8 +1969,13 @@ write_typing_bundle() {
     for t in 22:56:01 22:56:02 22:56:03 22:56:04; do typing_event "$v" session "2026-10-26T${t}Z" doc-4; done
     for t in 22:57:01 22:57:02 22:57:03 22:57:04 22:57:05; do typing_event "$v" session "2026-10-26T${t}Z" file-1; done
     for t in 22:58:01 22:58:02 22:58:03 22:58:04 22:58:05; do typing_event "$v" session "2026-10-26T${t}Z" doc-5; done
+    for t in 22:58:01 22:58:02 22:58:03 22:58:04 22:58:05 22:58:06; do
+      typing_event "$v" session "2026-10-26T${t}Z" doc-6
+      typing_event "$v" session "2026-10-26T${t}Z" doc-7
+    done
+    jq -nc '{type: "issue.updated", issue_key: "FAKE-3", created_at: "2026-10-26T22:59:30Z", actor: {kind: "user", id: "a"}, payload: {route: "role:team-b"}}'
   } >"$1/window.jsonl"
-  printf '%s\n' "doc-1|$typing_l1" "doc-2|$typing_l2" "doc-3|$typing_l3" "doc-5|10000000-0000-4000-8000-000000000005" \
+  printf '%s\n' "doc-6|10000000-0000-4000-8000-000000000006" "doc-7|10000000-0000-4000-8000-000000000007" "doc-1|$typing_l1" "doc-2|$typing_l2" "doc-3|$typing_l3" "doc-5|10000000-0000-4000-8000-000000000005" \
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
@@ -2062,45 +2064,23 @@ no_credential_in_args
 pass "up writes the copy's five secrets into state.json with no kubectl or jq call carrying one as an argument"
 
 applied_env() { awk -v n="$1" '$1 == "-" && $2 == "name:" && $3 == n { getline; sub(/^ *value: */, ""); print; exit }' "$fake/applied.yaml"; }
-configmap_doc() { sed -n "s/^  $1: '\\(.*\\)'\$/\\1/p" "$fake/applied.yaml" | head -n1; }
-issuer=http://oidc-issuer.$ns.svc:8080
-! grep -q -- ' get --raw ' "$fake/kubectl.log" || fail "up still reads the cluster's own token issuer, which no pod of the copy can reach: $(grep -m1 -- ' get --raw ' "$fake/kubectl.log")"
-[ "$(grep -c '^oidc-mint ' "$fake/loadgen.log")" = 1 ] || fail "up did not run loadgen oidc-mint once: $(grep '^oidc-mint' "$fake/loadgen.log")"
-want="oidc-mint -issuer $(applied_env ENVOY_OIDC_ISSUER) -audience $(applied_env ENVOY_OIDC_AUDIENCE) -lifetime 168h -sub $(applied_env ENVOY_DISPATCH_PRINCIPAL)=$run_dir/tmp/account-token."
-mint_line=$(grep '^oidc-mint ' "$fake/loadgen.log")
-[[ $mint_line == "$want"?????? && ${#mint_line} == $((${#want} + 6)) ]] ||
-  fail "loadgen oidc-mint was not given the listener's issuer, audience and principal, and a token file of the run's: $mint_line, want $want<6 characters>"
-[ "$(applied_env ENVOY_OIDC_ISSUER)" = "$issuer" ] && [ "$(applied_env ENVOY_DISPATCH_PRINCIPAL)" = "system:serviceaccount:$ns:default" ] ||
-  fail "the listener does not verify against the copy's own issuer $issuer for system:serviceaccount:$ns:default"
-jq -e --arg i "$issuer" '.oidc_issuer == $i and .oidc_key == {kid: ("K" * 43), x: ("X" * 43), y: ("Y" * 43)}' "$run_dir/state.json" >/dev/null ||
-  fail "state.json does not record the copy's issuer and the minted key: $(jq -c '{oidc_issuer, oidc_key}' "$run_dir/state.json")"
-[ "$(jq -r .secrets.account_token "$run_dir/state.json")" = fake-jose-header.fake-mint-claims.fake-mint-signature ] ||
-  fail "state.json does not keep the minted token as secrets.account_token"
-[ -z "$(find "$run_dir/tmp" -name 'account-token.*')" ] || fail "up left the file loadgen oidc-mint wrote Dispatch's token to in $run_dir/tmp"
-jq -e --arg i "$issuer" '. == {issuer: $i, jwks_uri: ($i + "/jwks"), response_types_supported: ["id_token"], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["ES256"]}' \
-  <<<"$(configmap_doc openid-configuration)" >/dev/null || fail "the issuer's discovery document does not name $issuer: $(configmap_doc openid-configuration)"
-jq -e '.keys == [{kty: "EC", crv: "P-256", alg: "ES256", use: "sig", kid: ("K" * 43), x: ("X" * 43), y: ("Y" * 43)}]' <<<"$(configmap_doc jwks)" >/dev/null ||
-  fail "the issuer's key set is not the minted key: $(configmap_doc jwks)"
-awk '/^kind: Service$/ { s = 1 } s && /^  name: oidc-issuer$/ { n = 1 } n && /port: 8080$/ { found = 1 } /^---$/ { s = n = 0 } END { exit !found }' "$fake/applied.yaml" ||
-  fail "no Service oidc-issuer on port 8080, the one $issuer names"
-grep -qxF '  ENVOY_ACCOUNT_TOKEN: fake-jose-header.fake-mint-claims.fake-mint-signature' "$fake/applied.yaml" ||
-  fail "the run's Secret does not hold the minted token as ENVOY_ACCOUNT_TOKEN"
-! grep -q serviceAccountToken "$fake/applied.yaml" || fail "a manifest still projects the cluster's ServiceAccount token, whose issuer no pod of the copy can reach"
-grep -A5 -- '- name: envoy-listener-token$' "$fake/applied.yaml" | tr -d ' \n' | grep -qF -- '-name:envoy-listener-tokensecret:secretName:dispatch-credentialsitems:-key:ENVOY_ACCOUNT_TOKENpath:token' ||
-  fail "Dispatch's envoy-listener-token volume is not the run's Secret's ENVOY_ACCOUNT_TOKEN as file token"
-issuer_at=$(grep -n -m1 '^# oidc-issuer.yaml:' "$fake/applied.yaml" | cut -d: -f1)
-listener_at=$(grep -n -m1 '^# listener.yaml:' "$fake/applied.yaml" | cut -d: -f1)
-[ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)) || fail "up did not apply manifests/oidc-issuer.yaml before manifests/listener.yaml"
-rollout_at=$(grep -n -m1 -- 'rollout status deployment/oidc-issuer' "$fake/kubectl.log" | cut -d: -f1)
-scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
-probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)
-dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
-[ -n "$rollout_at" ] && [ -n "$scale_at" ] && ((rollout_at < scale_at)) || fail "up did not wait for the issuer's rollout before it scaled the listener"
-[ -n "$probe_at" ] && [ -n "$dispatch_at" ] && ((dispatch_at < probe_at)) || fail "up did not check Dispatch's identity once Dispatch was up"
-[ "$(cat "$fake/identity-probes")" = envoy-dispatch ] || fail "up did not check Dispatch's identity once, from Dispatch's container: $(cat "$fake/identity-probes" 2>/dev/null)"
-grep -qF "the listener takes a send's role mark from Dispatch's token: system:serviceaccount:$ns:default, issued by $issuer" "$tmp/out" ||
-  fail "up did not say the listener takes the role mark from Dispatch's token"
-pass "up mints the copy's own token issuer, serves its key inside the namespace before the listener starts, gives Dispatch the minted token for the listener's issuer, principal and audience, and checks the listener takes the role mark from it"
+applied_manifest() { awk -v n="# $1:" 'index($0, "# ") == 1 && /^# [-a-z]+\.yaml/ { on = index($0, n) == 1 } on' "$fake/applied.yaml"; }
+env_of() { awk -v n="$2" '$1 == "-" && $2 == "name:" && $3 == n { getline; sub(/^ *value: */, ""); print; exit }' < <(applied_manifest "$1"); }
+machine=$(env_of listener.yaml ENVOY_MACHINE_ID)
+[ -n "$machine" ] && [ "$(env_of dispatch.yaml ENVOY_MACHINE_ID)" = "$machine" ] ||
+  fail "Dispatch asks for the endpoints of '$(env_of dispatch.yaml ENVOY_MACHINE_ID)', and the copy's listener serves those of '$machine'"
+[ "$(env_of listener.yaml ENVOY_DISPATCH_ENDPOINTS)" = '"on"' ] || fail "the copy's listener does not serve its endpoints for Dispatch"
+! grep -Eq 'name: ENVOY_(URL|TOKEN|ACCOUNT_TOKEN_FILE|OIDC_[A-Z]+|DISPATCH_PRINCIPAL)$' "$fake/applied.yaml" ||
+  fail "a manifest sets what neither program reads in the copy: $(grep -E 'name: ENVOY_(URL|TOKEN|ACCOUNT_TOKEN_FILE|OIDC_[A-Z]+|DISPATCH_PRINCIPAL)$' "$fake/applied.yaml")"
+[ "$(env_of dispatch.yaml NATS_SERVICE_TOKEN_FILE)" = /var/run/secrets/nats/token ] &&
+  grep -qxF "  NATS_SERVICE_TOKEN: $(jq -r .secrets.nats_token "$run_dir/state.json")" "$fake/applied.yaml" &&
+  grep -A5 -- '- name: nats-service-token$' "$fake/applied.yaml" | tr -d ' \n' | grep -qF -- '-name:nats-service-tokensecret:secretName:dispatch-credentialsitems:-key:NATS_SERVICE_TOKENpath:token' ||
+  fail "Dispatch does not sign in at NATS with the run's own token"
+grep -q -- ' -replicas 3 -dispatch-endpoints$' "$fake/fixturebuckets.log" ||
+  fail "up did not provision the buckets of Dispatch's sessions: $(cat "$fake/fixturebuckets.log" 2>/dev/null)"
+head -n 1 "$tmp/out" | grep -qF 'the copy runs no role service of Envoy: its load leaves out the reads of the agents lists' ||
+  fail "up does not say first what the copy's load leaves out: $(head -n 1 "$tmp/out")"
+pass "up gives Dispatch its sessions over NATS: the listener serves its endpoints under Dispatch's machine id, their buckets are provisioned, and Dispatch gets its own NATS token and no address of the listener"
 
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
@@ -2134,7 +2114,7 @@ done
 cmp -s "$fake/stepdir/heap.txt" "$run_dir/steps/smoke/heap.txt" || fail "heap.txt did not come back from the runner"
 grep -q -- 'gzip -1 -c /work/steps/smoke/heap.txt' "$fake/kubectl.log" || fail "heap.txt did not come back by its own stream"
 start=$(grep '^step-smoke ' "$fake/runner-starts") || fail "the step started no loadgen run in the runner"
-for want in "run -allow-foreign" "-events 4 " "-sessions 400 " "-requests 60 " "-duration 1m " "-warmup 30s " "-grace 20s " \
+for want in "run -allow-foreign" " -without-role-service " "-events 4 " "-sessions 400 " "-requests 60 " "-duration 1m " "-warmup 30s " "-grace 20s " \
   "-rng-seed 1 " "-copy-meta /work/meta/smoke.json" "-nats-server-name nats-0"; do
   [[ $start == *"$want"* ]] || fail "the step's loadgen run lacks '$want': $start"
 done
@@ -2190,7 +2170,7 @@ grep -qF 'stored-order: open database: failed to connect' "$run_dir/steps/r16/st
   fail "envoy-dispatch was copied into the runner again although the runner held it since up"
 ! grep -rlF -- "$pg_password" "$run_dir"/steps/*/stored-order.txt "$run_dir"/steps/*/stored-order.json || fail "a stored-order file holds the Postgres password"
 start=$(grep '^replay-r16 ' "$fake/runner-starts") || fail "replay r16 started no loadgen run in the runner"
-for want in "env LOADTEST_ROOT=/work/root LOADTEST_GOMAXPROCS=16 /work/loadgen run -allow-foreign -source replay " \
+for want in "env LOADTEST_ROOT=/work/root LOADTEST_GOMAXPROCS=16 /work/loadgen run -allow-foreign -without-role-service -source replay " \
   "-events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from 0 -replay-to 39m -rng-seed 1 -warmup 30s " \
   "-copy-meta /work/meta/r16.json" "-pprof http://dispatch-pprof.$ns.svc:6061" "-metrics http://dispatch.$ns.svc:8766" \
   "-nats-server-name nats-0"; do
@@ -2555,7 +2535,8 @@ part_units() {
   kv_replicas() { echo '{}'; }
   replay_checksum() { echo '{}'; }
   use_run() { :; }
-  require_own_issuer() { :; }
+  require_nats_token() { :; }
+  reads_sessions_on_nats() { :; }
   image_for_commit() { echo image; }
   ensure_daemons() { printf 'daemons\n' >>"$local_trace"; }
   scale_to() { printf 'scale\n' >>"$local_trace"; }
@@ -2763,26 +2744,22 @@ part_units() {
 )
 pass "seed lookups and creator membership are checked before reset, redeploy, seed and replay change the copy, and matching old builds still reset and replay"
 
-for case_ in fail shape; do
-  reset_fake
-  if [ "$case_" = fail ]; then
-    FAKE_LOADGEN_FAIL=oidc-mint run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-    want="up: loadgen oidc-mint failed, so the copy has no token issuer for its listener"
-  else
-    FAKE_MINT_TOKEN=not-a-token run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-    want="up: loadgen oidc-mint answered no P-256 key id, point and token of the shapes the copy's issuer serves"
-    ! grep -qF not-a-token "$tmp/out" || fail "up's refusal of the minted token repeats it"
-  fi
-  ((RC == 1)) || fail "up with a mint that $case_ exited $RC, not 1"
-  grep -qF "$want" "$tmp/out" || fail "up's refusal of a mint that $case_ does not say: $want"
-  ! grep -q "^-n $ns apply " "$fake/kubectl.log" && [ ! -s "$fake/applied.yaml" ] || fail "up applied a manifest after a mint that $case_"
-  mint_run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
-  [ -d "$mint_run_dir/tmp" ] && [ -z "$(find "$mint_run_dir/tmp" -name 'account-token.*')" ] ||
-    fail "up left the file for Dispatch's minted token in $mint_run_dir/tmp after a mint that $case_"
-  run_cluster down --namespace "$ns"
-  ((RC == 0)) || fail "down after the up whose mint $case_ exited $RC"
-done
-pass "up stops before any manifest when loadgen oidc-mint fails or answers a token of another shape, leaving no answer file"
+reset_fake
+FAKE_LOADGEN_RUN_FLAGS='' run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 1)) || fail "up with a loadgen that has no -without-role-service exited $RC, not 1"
+grep -qF "has no 'run -without-role-service'" "$tmp/out" || fail "up's refusal of such a loadgen does not name the flag: $(cat "$tmp/out")"
+no_create && [ ! -f "$fake/lock.json" ] || fail "up took the lock or created something before it refused such a loadgen"
+reset_fake
+readonly commit_http=dddddddddddddddddddddddddddddddddddddddd
+fake_tree "$commit_http" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}" \
+  packages/envoy/cmd/dispatch/settings_envoy.go packages/envoy/cmd/dispatch/shutdown_test.go
+printf 'package main\n\nvar address = setting{Name: "ENVOY_URL"}\n' >"$fake/git-files/$commit_http/packages/envoy/cmd/dispatch/settings_envoy.go"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_http"
+((RC == 1)) || fail "up took a commit whose Dispatch reads ENVOY_URL (exit $RC)"
+grep -qF "up: Dispatch at --dispatch-commit $commit_http reads its sessions at ENVOY_URL, the listener's HTTP address (packages/envoy/cmd/dispatch/settings_envoy.go)" "$tmp/out" ||
+  fail "up's refusal does not name the commit and the file that reads ENVOY_URL: $(cat "$tmp/out")"
+checker_refused "a commit whose Dispatch reads ENVOY_URL"
+pass "up refuses, before it takes the lock, a loadgen without -without-role-service and a commit whose Dispatch reads its sessions at ENVOY_URL"
 
 
 (
@@ -2791,7 +2768,6 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   NS=$ns
   digest=sha256:$(printf '%064d' 7)
   values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo
-    "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/pgvector/pgvector@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
@@ -2799,8 +2775,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
   values+=(PG_VOLUME=100Gi DISPATCH_MEMORY=32Gi
     "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
-    "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
-    "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
+    "NATS_TOKEN=$(random_hex 32)")
   manifests=("$MANIFESTS"/*.yaml "$MANIFESTS"/*.yaml.tmpl)
   values+=(DRIVE_DEADLINE=5400)
   attributed=("${values[@]}" "BILLING_LABEL_KEY=$billing_label_key" "OMP_SESSION=$session_id")
@@ -2821,8 +2796,8 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   expected=$(printf '%s\n' "$(pods_with "\"$session_id\"")" "Job/drive \"$session_id\"" | LC_ALL=C sort)
   [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$expected" ] ||
     fail "the pod templates do not all carry the billing label: $(pod_sessions <<<"$rendered")"
-  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 9 ] ||
-    fail "billing label count differs from eight pods plus the drive Job"
+  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 8 ] ||
+    fail "billing label count differs from seven pod templates plus the drive Job"
   expected=$(printf '%s\n' "$(pods_with -)" 'Job/drive -' | LC_ALL=C sort)
   for billing in omitted empty; do
     input=("${values[@]}" "OMP_SESSION=$session_id")
@@ -2848,21 +2823,10 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   if (render_manifest "$MANIFESTS/runner.yaml" NAMESPACE=loadtest) 2>/dev/null; then
     fail "render accepted a manifest with placeholders left"
   fi
-  if (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" \
-    OIDC_ISSUER=https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example) 2>/dev/null; then
-    fail "render accepted a listener issuer outside the namespace"
-  fi
-  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
-    fail "render accepted another namespace's issuer, http://oidc-issuer.kube-system.svc:8080"
-  [[ $refusal == *"OIDC_ISSUER value 'http://oidc-issuer.kube-system.svc:8080' is not a valid issuer"* ]] ||
-    fail "render's refusal of another namespace's issuer does not name it: $refusal"
-  if (render_manifest "$MANIFESTS/oidc-issuer.yaml" "${attributed[@]}" "OIDC_KEY_X=x'y") 2>/dev/null; then
-    fail "render accepted a key coordinate that is not 43 base64url characters"
-  fi
-  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${attributed[@]}" 'ACCOUNT_JWT=a.b.c|x') 2>&1) &&
-    fail "render accepted an account token that is not three base64url segments"
-  [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
-    fail "render's refusal of an account token does not name it redacted: $refusal"
+  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${attributed[@]}" 'NATS_TOKEN=a.b.c|x') 2>&1) &&
+    fail "render accepted a NATS token that is not hex"
+  [[ $refusal == *"NATS_TOKEN value '<redacted>' is not a valid hex"* && $refusal != *'a.b.c|x'* ]] ||
+    fail "render's refusal of a NATS token does not name it redacted: $refusal"
 )
 pass "every manifest renders with pinned images and no leftover placeholders, the pod templates get the configured billing label, and omitting or emptying the key leaves no billing label"
 

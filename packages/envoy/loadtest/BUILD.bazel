@@ -25,22 +25,6 @@ LOADTEST_ENV = {
     "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
     "ENVOY_TEST_BINARIES": json.encode([
         {
-            "command": "envoy-listener",
-            "binaries": [
-                {
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                },
-                {
-                    "flags": [
-                        "-ldflags",
-                        "-X main.identityGiveUpBuild=none",
-                    ],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                },
-            ],
-        },
-        {
             "command": "envoy-dispatch",
             "binaries": [{
                 "flags": [],
@@ -124,7 +108,6 @@ go_library(
         "marker.go",
         "mentions.go",
         "metrics.go",
-        "oidcmint.go",
         "opendocs.go",
         "opendocs_copies.go",
         "opendocs_day.go",
@@ -501,7 +484,6 @@ go_test(
         "locktimes_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
-        "oidcmint_test.go",
         "opendocs_copies_test.go",
         "opendocs_day_test.go",
         "opendocs_dispatch_db_test.go",
@@ -543,7 +525,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
-        "cluster/manifests/oidc-issuer.yaml",  # keep
         "job/continuation-run.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
@@ -568,8 +549,6 @@ go_test(
         "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
-        "//packages/envoy/cmd/listener",  # keep
-        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     deadline = 60,
     embed = [":loadtest_lib"],

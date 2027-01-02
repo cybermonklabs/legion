@@ -272,16 +272,6 @@ func init() {
 			run: runStubModel,
 		},
 		{
-			name:     "oidc-mint",
-			synopsis: "-issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...",
-			description: "generate a P-256 key and one ES256 token of it per -sub, each written to its own\n" +
-				"file, for a cluster copy's own token issuer (cluster.sh up); prints the key's\n" +
-				"public half as JSON",
-			detail: "Generates one P-256 key, writes one ES256 token of it for each -sub to that -sub's file, and prints the key's\n" +
-				"public half, {\"kid\", \"x\", \"y\"}, which the issuer serves. The private key is never written.",
-			run: runOIDCMint,
-		},
-		{
 			name:        "cgroup-merge",
 			synopsis:    "<step dir> <cgroup.jsonl>",
 			description: "reduce a cluster sampler's cgroup.jsonl to a step directory's cgroup.json",

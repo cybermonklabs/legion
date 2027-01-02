@@ -55,6 +55,8 @@ spec:
               value: 0.0.0.0
             - name: ENVOY_MACHINE_ID
               value: loadtest
+            - name: ENVOY_DISPATCH_ENDPOINTS
+              value: "on"
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
@@ -66,14 +68,6 @@ spec:
                 secretKeyRef:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
-            - name: ENVOY_OIDC_ISSUER
-              value: __OIDC_ISSUER__
-            - name: ENVOY_OIDC_AUDIENCE
-              value: envoy-listener-loadtest
-            - name: ENVOY_OIDC_ACCOUNTS
-              value: system:serviceaccount:__NAMESPACE__:default
-            - name: ENVOY_DISPATCH_PRINCIPAL
-              value: system:serviceaccount:__NAMESPACE__:default
           ports:
             - name: http
               containerPort: 9020

@@ -952,6 +952,60 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 	}
 }
 
+func TestWithoutARoleServiceAReplayLeavesOutWhatNeedsOne(t *testing.T) {
+	role := "role:team-a"
+	st := rpState()
+	for n, route := range []*string{&role, new("session:s-1"), nil} {
+		st.Issues = append(st.Issues, replayIssue{Key: fmt.Sprintf("ACME-%d", 11+n), Number: 11 + n, Exists: true, Title: "routed", Status: "open", Route: route})
+	}
+	comment := func(id int64, key string) string {
+		return rpEvent(id, "comment.created", key, rpSession, time.Duration(id)*time.Second, map[string]any{"id": "Q" + itoa(int(id)), "body": "b"})
+	}
+	b := rpBundle(t, st, []string{
+		comment(1, "ACME-2"), comment(2, "ACME-11"), comment(3, "ACME-12"), comment(4, "ACME-13"),
+		rpEvent(5, "issue.updated", "ACME-13", rpUser, 5*time.Second, map[string]any{"title": "routed", "status": "open", "route": role}),
+		rpEvent(6, "issue.created", "ACME-14", rpUser, 6*time.Second, map[string]any{"title": "new", "status": "open", "route": role}),
+	}, nil)
+	read := func(o replayOptions) (*replayPlan, []string, int) {
+		t.Helper()
+		p, err := planReplay(b, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var written []string
+		agentLists := 0
+		for _, a := range p.Actions {
+			if a.Write {
+				written = append(written, a.Issue)
+			}
+			for _, stage := range a.Stages {
+				for _, r := range stage {
+					if strings.HasPrefix(r.Path, "/api/v2/agents?") {
+						agentLists++
+					}
+				}
+			}
+		}
+		return p, written, agentLists
+	}
+	o := rpOptions()
+	mix, err := parseReadMix(rkRead + "=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.reads, o.mix = 1, mix
+	p, written, agentLists := read(o)
+	if want := []string{"ACME-2", "ACME-11", "ACME-12", "ACME-13", "ACME-13", "ACME-14"}; !slices.Equal(written, want) || agentLists != 1 || p.Counts.IssuesRoutedToRole != 0 {
+		t.Fatalf("with a role service the replay writes %q and reads %d pages of the agents list, want %q and 1", written, agentLists, want)
+	}
+	o.withoutRoleService = true
+	p, written, agentLists = read(o)
+	if want := []string{"ACME-2", "ACME-12"}; !slices.Equal(written, want) || agentLists != 0 || p.Counts.IssuesRoutedToRole != 3 {
+		t.Fatalf("with no role service the replay writes %q, reads %d pages of the agents list and counts %d issues routed to a role, want %q, none and 3",
+			written, agentLists, p.Counts.IssuesRoutedToRole, want)
+	}
+}
+
 func TestReplaySynthDoc(t *testing.T) {
 	for _, n := range []int{1, 50, 4096, 33277} {
 		d := replaySynthDoc(n, 9)

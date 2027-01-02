@@ -252,7 +252,14 @@ func runLoad(args []string) error {
 			return err
 		}
 	}
-	routes, err := loadRouteMix(*routeFlag)
+	loadRoutes := func(path string) (routeMix, error) {
+		m, err := loadRouteMix(path)
+		if err != nil || !*rf.withoutRoleService {
+			return m, err
+		}
+		return m.withoutAgentLists()
+	}
+	routes, err := loadRoutes(*routeFlag)
 	if err != nil {
 		return err
 	}
@@ -264,7 +271,7 @@ func runLoad(args []string) error {
 	}
 	baselineRoutes := routes
 	if bothSeeds {
-		if baselineRoutes, err = loadRouteMix(""); err != nil {
+		if baselineRoutes, err = loadRoutes(""); err != nil {
 			return err
 		}
 	}

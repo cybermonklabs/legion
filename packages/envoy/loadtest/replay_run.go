@@ -220,6 +220,9 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
 		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)
+	if n := rs.plan.Counts.IssuesRoutedToRole; n > 0 {
+		st.lg.Printf("replay: left out the %d issues that the log routes to a role (-without-role-service)", n)
+	}
 	st.replay = rr
 	return nil
 }

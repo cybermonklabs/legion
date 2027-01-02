@@ -172,6 +172,28 @@ func loadRouteMix(path string) (routeMix, error) {
 	return parseRouteMix(path, string(b))
 }
 
+func (m routeMix) withoutAgentLists() (routeMix, error) {
+	kept := m
+	kept.Routes, kept.total, kept.groups = nil, 0, make([]float64, len(m.groups))
+	for _, r := range m.Routes {
+		if path, _, _ := strings.Cut(r.Template, "?"); path == "/api/v1/agents" || path == "/api/v2/agents" {
+			continue
+		}
+		kept.Routes = append(kept.Routes, r)
+		kept.total += r.Weight
+		kept.groups[r.Group] += r.Weight
+	}
+	if len(kept.Routes) == 0 {
+		return routeMix{}, fmt.Errorf("route mix %s reads only the agents lists, which -without-role-service leaves out", m.Source)
+	}
+	for g := 1; g < len(kept.groups); g++ {
+		if kept.groups[g] == 0 {
+			return routeMix{}, fmt.Errorf("route mix %s: group %d reads only the agents lists, which -without-role-service leaves out", m.Source, g)
+		}
+	}
+	return kept, nil
+}
+
 func parseRouteMix(source, text string) (routeMix, error) {
 	m := routeMix{Source: source}
 	seen := map[string]int{}

@@ -21,7 +21,7 @@ func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string
 	conn := testnats.Connect(t, url)
 	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 	for _, id := range sessions {
-		record := native.Presence{SessionID: id, InstanceMissing: true, MachineID: "loadtest", Host: "loadtest", Dir: "/work/" + id, Title: id, Capabilities: []string{}}
+		record := native.Presence{SessionID: id, MachineID: "loadtest", Host: "loadtest", Dir: "/work/" + id, Title: id, Capabilities: []string{}}
 		if _, err := presence.Write(testwait.Context(t), conn, id, record); err != nil {
 			t.Fatalf("write the presence of %s: %v", id, err)
 		}

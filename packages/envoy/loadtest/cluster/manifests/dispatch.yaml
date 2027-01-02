@@ -120,22 +120,13 @@ spec:
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: NATS_SERVICE_TOKEN_FILE
-              value: /var/run/secrets/envoy-listener/token
+              value: /var/run/secrets/nats/token
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             - name: ENVOY_MACHINE_ID
-              value: dispatch-local
+              value: loadtest
             - name: ENVOY_NATS_REPLICAS
               value: "3"
-            - name: ENVOY_URL
-              value: http://listener.__NAMESPACE__.svc:9020
-            - name: ENVOY_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: listener-credentials
-                  key: ENVOY_API_TOKEN
-            - name: ENVOY_ACCOUNT_TOKEN_FILE
-              value: /var/run/secrets/envoy-listener/token
           ports:
             - name: http
               containerPort: 8766
@@ -162,8 +153,8 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/envoy
-            - name: envoy-listener-token
-              mountPath: /var/run/secrets/envoy-listener
+            - name: nats-service-token
+              mountPath: /var/run/secrets/nats
               readOnly: true
         - name: pprof
           image: __SOCAT_IMAGE__
@@ -184,9 +175,9 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 1Gi
-        - name: envoy-listener-token
+        - name: nats-service-token
           secret:
             secretName: dispatch-credentials
             items:
-              - key: ENVOY_ACCOUNT_TOKEN
+              - key: NATS_SERVICE_TOKEN
                 path: token

@@ -21,22 +21,20 @@
 #       anchor; a build failure, naming the commits and the compiler's first error), and a
 #       --browsertype-commit that the git store does not hold, whose tree has no
 #       packages/envoy/loadtest/browsertype or whose built browsertype has no -protect or no
-#       -person flag (below), a loadgen that does not build or whose oidc-mint -h lists no
-#       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
-#       and Prebuilt binaries, below), a
+#       -person flag (below), a --dispatch-commit whose Dispatch reads its sessions at the listener's
+#       HTTP address, a loadgen that does not build or whose run -h lists no -without-role-service, a
+#       prebuilt one's too (Dispatch's sessions in the copy, and Prebuilt binaries, below), a
 #       --pg-volume that is not a whole number of Gi
 #       or is above the 240Gi the namespace's quota leaves beside NATS's three 20Gi claims, a
 #       --dispatch-memory that is not a whole number of Gi from 1 to 96, a --dispatch-replicas that
 #       is not a whole number from 1 to 9, and a session id that is no Kubernetes label value (The
 #       session label, below). Refuses with exit 2 while the lock ConfigMap
-#       dispatch-loadtest-lock exists. Then takes the lock, mints the copy's own token issuer
-#       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres 16 CPU /
+#       dispatch-loadtest-lock exists. Then takes the lock, installs the copy (Postgres 16 CPU /
 #       60Gi on a --pg-volume data volume, default 100Gi, Dispatch 16 / --dispatch-memory, default
 #       32Gi, which state.json keeps as dispatch_memory for every later render, on each of
 #       --dispatch-replicas pods, which it keeps as dispatch_replicas for every later start
 #       (step, series, soak and replay refuse more than one),
-#       listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), checks that the
-#       listener admits Dispatch's token and takes a send's role mark from it, copies the
+#       listener 500m / 512Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, and prints each copy container's requests and limits and the size of the
@@ -240,7 +238,7 @@
 # Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
-# checks before the lock as it checks the one it builds (loadgen_mints).
+# checks before the lock as it checks the one it builds (loadgen_runs_here).
 # LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
 # of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
@@ -330,27 +328,18 @@
 # drive-cgroup.jsonl, and the documents and sockets the drive held by the reading's size and
 # socket bands, beside the reading's own.
 #
-# Dispatch's identity at the copy's listener: the listener takes a send's role mark from
-# Dispatch's verified principal alone (ENVOY_DISPATCH_PRINCIPAL), and verifies Dispatch's token
-# against the issuer it discovers (ENVOY_OIDC_ISSUER). A listener that cannot read that issuer's
-# discovery document takes no mark from Dispatch: an older one exits, and a newer one starts and
-# answers that issuer's tokens 503 until it can read it. The namespace's NetworkPolicy lets the
-# copy's pods reach each other and DNS and nothing else, the cluster's own token issuer among the
-# rest, so up makes the copy's own issuer (mint_identity): loadgen oidc-mint generates a P-256 key
-# and signs Dispatch's token with it (iss http://oidc-issuer.<namespace>.svc:8080, sub
-# system:serviceaccount:<namespace>:default, aud ACCOUNT_TOKEN_AUDIENCE, living
-# ACCOUNT_TOKEN_LIFETIME), and keeps the private key in its memory alone. state.json keeps the
-# issuer (oidc_issuer), the key's public half (oidc_key) and the token (secrets.account_token);
-# manifests/oidc-issuer.yaml serves the discovery document and the key set inside the namespace,
-# and manifests/dispatch.yaml mounts the token from the run's Secret as Dispatch's
-# ENVOY_ACCOUNT_TOKEN_FILE, and as its NATS_SERVICE_TOKEN_FILE: the copy's NATS asks for no login,
-# and with one each Dispatch pod renews it every 5 to 9 minutes, as production's do
-# (natscred.ServiceLoginRenewBefore). Once the copy is up, up checks that the listener admits that
-# token and, where its build reads role marks, takes a send's role mark from it
-# (check_dispatch_identity), and stops naming the listener's answer when it does not: the replay's
-# role-routed issues need it.
-# The mint runs once the lock is taken, so up checks before the lock that the loadgen it will run
-# answers oidc-mint -sub (loadgen_mints), and the issuer it renders is this namespace's exact one.
+# Dispatch's sessions in the copy: Dispatch reads the sessions' presence and sends to them at the
+# listener's endpoints on NATS, under the machine id that both manifests give (ENVOY_MACHINE_ID,
+# loadtest). The copy's NATS asks for no login, so Dispatch's NATS_SERVICE_TOKEN_FILE holds a random
+# token of the run's Secret (secrets.nats_token of state.json): with one, each Dispatch pod renews its
+# login every 5 to 9 minutes, as production's do (natscred.ServiceLoginRenewBefore).
+# Envoy's role service refuses a NATS without a login, so the copy runs none: Dispatch answers 503 to
+# the agents lists (GET /api/v1/agents, GET /api/v2/agents) and keeps a message to a role for ever. So
+# each loadgen run gets -without-role-service, which leaves out the reads of those lists and, in a
+# replay, every issue that the log routes to a role, and browser typing takes no document of such an
+# issue. Each command that drives load says so first (say_without_role_service). up and redeploy refuse
+# a --dispatch-commit whose Dispatch reads ENVOY_URL (reads_sessions_on_nats): the copy gives no build
+# that address.
 #
 # The Postgres data volume (up --pg-volume, default 100Gi; db-size keeps the same claim): a
 # replay with browser typing on the reference seed filled a 20Gi volume, and Postgres crash-looped
@@ -431,9 +420,8 @@
 #
 # No credential of the copy is an argument of anything, here or in the runner pod, where every
 # argument of every process is readable by every user of the machine (/proc/<pid>/cmdline). up
-# makes them (random_hex, and the token loadgen oidc-mint writes to a file of mode 600) and gives
-# each to the jq that writes state.json as a file it reads (--rawfile), never as a value. The
-# Dispatch agent token, the listener token and the
+# makes them (random_hex) and gives each to the jq that writes state.json as a file it reads
+# (--rawfile), never as a value. The Dispatch agent token, the listener token and the
 # Postgres URL with its password reach the runner on the standard input of the kubectl exec that
 # starts the loadgen job reading them (runner_start -c, replay_checksum), whose sh writes them
 # into /work/secrets/<job>.<random>, a directory of mode 700 that one start alone claims (mkdir
@@ -485,8 +473,6 @@ ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
-ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
-ACCOUNT_TOKEN_LIFETIME=168h
 MANIFEST_TYPES='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
 SAMPLE_ROLES=(dispatch pprof postgres nats-0 nats-1 nats-2 listener runner)
 PG_DATA_MOUNT=/var/lib/postgresql/copy
@@ -606,9 +592,6 @@ valid() {
     repo) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ;;
     image) re='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$' ;;
     hex) re='^[0-9a-f]{32,128}$' ;;
-    issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://oidc-issuer.$NS.svc:8080" ]]; return ;;
-    b64url256) re='^[A-Za-z0-9_-]{43}$' ;;
-    jwt) re='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' ;;
     cpu) re='^[1-9][0-9]?$' ;;
     memory) re='^[1-9][0-9]{0,2}Gi$' ;;
     volume) re='^[1-9][0-9]{0,3}Gi$' ;;
@@ -778,13 +761,12 @@ production_file() {
 
 
 declare -A PLACEHOLDER_KIND=(
-  [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
+  [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class
   [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
-  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
-  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
+  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [NATS_TOKEN]=hex
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
@@ -803,7 +785,7 @@ render_manifest() {
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
     if ! valid "$kind" "$value"; then
-      case $kind in hex | jwt) value='<redacted>' ;; esac
+      [ "$kind" != hex ] || value='<redacted>'
       die "render: $key value '$value' is not a valid $kind"
     fi
     script+="s|__${key}__|${value}|g"$'\n'
@@ -847,7 +829,7 @@ manifest_values() {
   billing_key=$(run_billing_label_key) || return 1
   # shellcheck disable=SC2016 # $dispatch_memory and $billing_key are jq variables
   jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" --arg billing_key "$billing_key" \
-    '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+    '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -858,16 +840,14 @@ manifest_values() {
     "PG_WORK_MEM=\(.postgres.settings.work_mem)",
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
-    "ACCOUNT_JWT=\(.secrets.account_token)",
-    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)",
     "BILLING_LABEL_KEY=\($billing_key)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
-    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
+    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)", "NATS_TOKEN=\(.secrets.nats_token)"' "$STATE"
 }
 
-require_own_issuer() {
-  [ -n "$(state '.oidc_key.kid // empty')" ] ||
-    die "$CMD: run $RUN's state.json holds no oidc_key: a cluster.sh from before the copy served its own token issuer made it, so its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up"
+require_nats_token() {
+  [ -n "$(state '.secrets.nats_token // empty')" ] ||
+    die "$CMD: run $RUN's state.json holds no secrets.nats_token, which every copy whose Dispatch has its sessions over NATS alone records, so another build of cluster.sh made it and its manifests do not render here. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up"
 }
 
 apply_manifest() {
@@ -1746,11 +1726,11 @@ nats_provision() {
     fi
     sleep 0.5
   done
-  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 -dispatch-endpoints >>"$log" 2>&1 || rc=$?
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
   ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the operator-managed buckets, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  note "the copy's NATS holds the operator-managed buckets and those of Dispatch's sessions, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
 start_copy() {
@@ -1767,65 +1747,11 @@ stop_copy() {
   scale_to listener 0
 }
 
-loadgen_mints() {
+loadgen_runs_here() {
   local help
-  help=$("$1" oidc-mint -h 2>&1 || true)
-  [[ $help == *"-sub <subject>=<file>"* ]] ||
-    die "up: the loadgen up would run ($1) answers no 'oidc-mint -sub <subject>=<file>', which mints the copy's token issuer once the lock is taken; give a loadgen built from a tree that has loadgen oidc-mint"
-}
-
-mint_identity() {
-  local token key
-  token=$(umask 077 && mktemp "$RUN_DIR/tmp/account-token.XXXXXX") || die "up: making a file for Dispatch's minted token failed"
-  if ! key=$(loadgen_local oidc-mint -issuer "$(state .oidc_issuer)" -audience "$ACCOUNT_TOKEN_AUDIENCE" \
-    -lifetime "$ACCOUNT_TOKEN_LIFETIME" -sub "system:serviceaccount:$NS:default=$token") ||
-    ! jq -e '[.kid, .x, .y] | all(type == "string")' <<<"$key" >/dev/null 2>&1; then
-    rm -f -- "$token"
-    die "up: loadgen oidc-mint failed, so the copy has no token issuer for its listener"
-  fi
-  # shellcheck disable=SC2016 # $key and $t are jq's variables
-  state_set '.oidc_key = ($key | {kid, x, y}) | .secrets.account_token = $t' --argjson key "$key" --rawfile t "$token"
-  rm -f -- "$token"
-  valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
-    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')" ||
-    die "up: loadgen oidc-mint answered no P-256 key id, point and token of the shapes the copy's issuer serves"
-  note "minted the copy's token issuer $(state .oidc_issuer) (key $(state .oidc_key.kid)) and Dispatch's token of it for system:serviceaccount:$NS:default, audience $ACCOUNT_TOKEN_AUDIENCE, living $ACCOUNT_TOKEN_LIFETIME"
-}
-
-# shellcheck disable=SC2016 # expanded by the pod's sh
-IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |
-  curl -sS --max-time 10 -H @- -H "Content-Type: application/json" \
-    --data "{\"message\":\"identity probe\",\"role\":\"-identity-probe\"}" \
-    -w "\n%{http_code}" "$ENVOY_URL/v1/messages/send"'
-
-IDENTITY_CHECK_SECONDS=120
-check_dispatch_identity() {
-  local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
-  principal=$(kube get deployment listener -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
-    die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment listener) failed"
-  [ -n "$principal" ] ||
-    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
-  pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at the listener from"
-  while :; do
-    ran=1
-    answer=$(kube exec "$pod" -c envoy-dispatch -- sh -c "$IDENTITY_PROBE_SCRIPT") || ran=0
-    status=${answer##*$'\n'} body=${answer%$'\n'*}
-    if ((ran == 0)); then
-      (($(now) < deadline)) ||
-        die "the check of Dispatch's identity at the listener did not run in $pod within $IDENTITY_CHECK_SECONDS s (kubectl's or curl's words above)"
-      note "the check of Dispatch's identity at the listener did not run in $pod (kubectl's or curl's words above); trying again in 3 s"
-    elif [ "$status" != 503 ] || (($(now) >= deadline)); then
-      break
-    fi
-    sleep 3
-  done
-  if [ "$status" = 400 ] && jq -e '.expected == ["role"] and (.error | contains("-identity-probe"))' <<<"$body" >/dev/null 2>&1; then
-    note "the listener takes a send's role mark from Dispatch's token: $principal, issued by $(state .oidc_issuer)"
-  elif [ "$status" = 400 ] && jq -e '.expected == ["target_session"]' <<<"$body" >/dev/null 2>&1; then
-    note "the listener admits Dispatch's token ($principal, issued by $(state .oidc_issuer)); its build reads no send's role mark, so the replay's role-routed sends reach their targets unmarked"
-  else
-    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener that cannot read its issuer or a listener build without the delivery lease still starting. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
-  fi
+  help=$("$1" run -h 2>&1 || true)
+  [[ $help == *-without-role-service* ]] ||
+    die "up: the loadgen up would run ($1) has no 'run -without-role-service', which every step and replay of the copy gives it; give a loadgen built from a tree that has it"
 }
 
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
@@ -1979,6 +1905,16 @@ commit_source() {
     die "up: --$1 $2 is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch) or name another"
   git -C "$REPO_DIR" cat-file -e "$2:$3" 2>/dev/null ||
     die "up: --$1 $2 has no $3, $4; name a commit that has it"
+}
+
+reads_sessions_on_nats() {
+  local readers rc=0
+  readers=$(git -C "$REPO_DIR" grep -l '"ENVOY_URL"' "$2" -- packages/envoy/cmd/dispatch ':(exclude)*_test.go') || rc=$?
+  ((rc <= 1)) ||
+    die "$1: git could not search packages/envoy/cmd/dispatch of --dispatch-commit $2 in this checkout's git store ($REPO_DIR); fetch the commit (jj git fetch)"
+  readers=${readers//"$2:"/}
+  [ -z "$readers" ] ||
+    die "$1: Dispatch at --dispatch-commit $2 reads its sessions at ENVOY_URL, the listener's HTTP address (${readers//$'\n'/, }), and the copy gives it its sessions over NATS alone; name a commit whose Dispatch reads none, or run the cluster.sh of that commit"
 }
 
 tree_has() { git -C "$REPO_DIR" cat-file -e "$1:$2" 2>/dev/null; }
@@ -2476,9 +2412,12 @@ TYPING_REPLAY_JQ='def secs: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[
     | ($c.d + "Z" | fromdateiso8601) + ("0" + ($c.f // "") | tonumber)
       - (if $c.z == "Z" then 0 else ($c.z[0:1] | if . == "-" then -1 else 1 end) * (($c.z[1:3] | tonumber) * 3600 + ($c.z[4:6] | tonumber) * 60) end);
   ($state[0].at | secs) as $at
-  | ([$state[0].issues[]? | .artifacts[]? | select(.kind == "doc") | {key: .id, value: true}] | from_entries) as $docs
+  | [inputs] as $window
+  | ([$state[0].issues[]?, ($window[] | select(.type == "issue.created" or .type == "issue.updated") | {key: .issue_key, route: .payload.route?})
+      | select((.route // "") | startswith("role:")) | {key, value: true}] | from_entries) as $to_role
+  | ([$state[0].issues[]? | select($to_role[.key // ""] != true) | .artifacts[]? | select(.kind == "doc") | {key: .id, value: true}] | from_entries) as $docs
   | ([$ids | split("\n")[] | select(. != "") | split("|") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries) as $local
-  | [inputs | select(.type == "artifact.version" and .actor.kind != "user")
+  | [$window[] | select(.type == "artifact.version" and .actor.kind != "user")
       | select((.created_at | secs) - $at | . >= $from and . < $to)
       | .payload | select((.version.named == true and .diff == null) | not) | .artifact_id
       | select(type == "string" and $docs[.] == true and $local[.] != null)]
@@ -3519,7 +3458,7 @@ run_step() {
   OPEN_DOCS_PROJECT=$DRIVE_PROJECT OPEN_DOCS_SECONDS=$((step_seconds + DRIVE_BESIDE_EXTRA_SECONDS))
   run_in_runner "$name" "$dir" "step-$name" $((step_seconds + RUNNER_RUN_SLACK_SECONDS)) \
     /work/loadgen run -allow-foreign -name "$name" -out "/work/steps/$name" \
-    -seed /work/seed.json -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" \
+    -without-role-service -seed /work/seed.json -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" \
     -events "$events" -sessions "$sessions" -requests "$requests" -duration "$duration" \
     -warmup "$warmup" -grace 20s -rng-seed "$rng_seed" -heap-samples "${scheduled[@]}" "${ENDPOINTS[@]}"
   note "step $name done: $dir"
@@ -4033,7 +3972,7 @@ run_replay() {
   endpoints "replay-$name"
   run_in_runner "$name" "$dir" "replay-$name" $((30 + window + 300 + RUNNER_RUN_SLACK_SECONDS)) \
     env LOADTEST_ROOT=/work/root "LOADTEST_GOMAXPROCS=$gomaxprocs" \
-    /work/loadgen run -allow-foreign -source replay -name "$name" -out "/work/steps/$name" \
+    /work/loadgen run -allow-foreign -without-role-service -source replay -name "$name" -out "/work/steps/$name" \
     -events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from "$from" -replay-to "$to" \
     -rng-seed 1 -warmup 30s -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" "${ENDPOINTS[@]}"
   replay_codepaths "$dir" "$from" || note "replay $name: loadgen codepaths failed"
@@ -4279,6 +4218,7 @@ up_run() {
   fi
 
   local dispatch_image listener_image socat_image runner_image nats_images
+  reads_sessions_on_nats up "$commit"
   dispatch_image=$(image_for_commit "$commit")
   listener_image=$(resolve_image "$listener_ref") || die "up: the listener image does not resolve"
   socat_image=$(resolve_image "$SOCAT_IMAGE") || die "up: the pprof sidecar image does not resolve"
@@ -4304,7 +4244,7 @@ up_run() {
     note "building loadgen (static), the run's"
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
   fi
-  loadgen_mints "$CHECKER_TMP/loadgen"
+  loadgen_runs_here "$CHECKER_TMP/loadgen"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -4316,25 +4256,23 @@ up_run() {
   [ -z "$bt_commit" ] || mv -- "$CHECKER_TMP/browsertype" "$BROWSERTYPE_BIN" || die "moving browsertype into $BROWSERTYPE_BIN failed"
   mv -- "$CHECKER_TMP/loadgen" "$LOADGEN" || die "moving loadgen into $LOADGEN failed"
   checker_tmp_remove
-  local oidc_issuer=http://oidc-issuer.$NS.svc:8080
   local tier
   tier=$(pg_tier 16 60)
   tier=$(jq -c --arg v "$pg_volume" '. + {volume: $v}' <<<"$tier")
   (umask 077 && jq -n --arg ns "$NS" --arg run "$RUN" --arg sc "$sc" --arg commit "$commit" --arg major "$major" \
-    --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
     --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" \
     --argjson dispatch_replicas "$dispatch_replicas" --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
-    --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
+    --rawfile sk <(random_hex 32) --rawfile nt <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end),
       billing_label_key: (if $billing_key == "" then null else $billing_key end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, dispatch_replicas: $dispatch_replicas, stored_order: $stored_order, browsertype: null,
-      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
+      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, nats_token: $nt}}' >"$STATE")
   chmod 600 "$STATE"
   start_daemon heartbeat
 
@@ -4346,7 +4284,6 @@ up_run() {
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build $(scripts/nats-server-stamp.sh) -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
       die "go build of fixturebuckets failed"
   fi
-  mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables
     state_set '.browsertype = {commit: $c, sha256: $s}' --arg c "$bt_commit" --arg s "$(sha256_of "$BROWSERTYPE_BIN")"
@@ -4356,7 +4293,6 @@ up_run() {
   apply_manifest secrets.yaml.tmpl
   apply_manifest postgres.yaml
   apply_manifest nats.yaml
-  apply_manifest oidc-issuer.yaml
   apply_manifest listener.yaml
   apply_manifest dispatch.yaml
   apply_manifest runner.yaml create -f -
@@ -4364,10 +4300,7 @@ up_run() {
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
   kube_for 960 wait --for=condition=Ready pod/runner --timeout=900s >/dev/null || die "the runner was not ready within 15 min"
-  kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
-    die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
   start_copy
-  check_dispatch_identity
   put_loadgen
   put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
   [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
@@ -4482,7 +4415,7 @@ cmd_db_size() {
   valid cpu "${POS[0]}" || die "db-size: CPU '${POS[0]}' is not a whole number of cores"
   valid memory "${POS[1]}" || die "db-size: MEMORY '${POS[1]}' is not a whole number of Gi (for example 15Gi)"
   use_run
-  require_own_issuer
+  require_nats_token
   run_billing_label_key >/dev/null || return 1
   ensure_daemons
   resize_postgres "${POS[0]}" "${POS[1]%Gi}"
@@ -4509,9 +4442,10 @@ cmd_redeploy() {
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
   valid commit "$commit" || die "redeploy: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
-  require_own_issuer
+  require_nats_token
   run_billing_label_key >/dev/null || return 1
   prebuilt_valid LOADTEST_CLUSTER_CHECKER redeploy
+  reads_sessions_on_nats redeploy "$commit"
   image=$(image_for_commit "$commit")
   if db_exists dispatch_seed; then
     has_seed=true
@@ -4572,6 +4506,7 @@ cmd_roll() {
   valid commit "$commit" || die "roll: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
   prebuilt_valid LOADTEST_CLUSTER_CHECKER roll
+  reads_sessions_on_nats roll "$commit"
   image=$(image_for_commit "$commit")
   ensure_daemons
   lock_root "$RUN_DIR"
@@ -4843,9 +4778,14 @@ all_exit() {
   exit "$rc"
 }
 
+say_without_role_service() {
+  note "the copy runs no role service of Envoy: its load leaves out the reads of the agents lists, which Dispatch answers 503 there, and a replay's issues that are routed to a role"
+}
+
 main() {
   CMD=${1:-}
   [ $# -eq 0 ] || shift
+  case $CMD in up | all | step | series | soak | replay) say_without_role_service ;; esac
   case $CMD in
     up) cmd_up "$@" ;;
     seed) cmd_seed "$@" ;;

@@ -10,6 +10,7 @@
 - When version 1 of a created issue's spec was unreadable, the replay sends synthetic text of the logged size. `spec_sizes` counts these specs.
 - The replay does not reproduce the cold rooms that the 22:47Z restart left.
 - The replay does not send the writes of other projects (2.6% of the window).
+- The copy runs no role service of Envoy. The replay does not send the writes and reads of an issue that the log routes to a role, and does not read the agents lists. The replay's log gives the number of these issues.
 - The replay does not reproduce browser tabs beyond 2 streams.
 - The replay does not reproduce embeddings.
 - The copy runs Dispatch at 9b92ac14, not at the outage's 35efd326. `git log 35efd326..9b92ac14 -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` gives these 29 commits, newest first:
