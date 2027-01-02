@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
@@ -112,7 +113,7 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine ex
 	if s.refuseAccountAddress(w, r, noPower) {
 		return exchange.Claims{}, from, false
 	}
-	machine, from, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
+	machine, from, err := s.deps.OAuth.VerifyMachineToken(s.withCallerRoles(r, identity.RoleExchange, identity.RoleVMs).Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the machine subject token", err)

@@ -808,9 +808,10 @@ func (s *server) withFrontRoles(r *http.Request, rolesHeader, principalHeader st
 
 // withCallerRoles is withFrontRoles of the headers the front sets for the caller's own bearer
 // token (rolefront.Header, rolefront.PrincipalHeader): a service route's caller, whose service
-// the services family decides.
-func (s *server) withCallerRoles(r *http.Request) *http.Request {
-	return s.withFrontRoles(r, rolefront.Header, rolefront.PrincipalHeader, identity.RoleServices)
+// the services family decides, or a pane registration's machine, which the exchange and VM
+// families decide. families are the families whose decisions the route makes.
+func (s *server) withCallerRoles(r *http.Request, families ...identity.RoleFamily) *http.Request {
+	return s.withFrontRoles(r, rolefront.Header, rolefront.PrincipalHeader, families...)
 }
 
 // withSubjectRoles is withFrontRoles of the headers the front sets for the token a request's body
@@ -1005,7 +1006,7 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
-	ctx := oidc.WithKeysDeadline(s.withCallerRoles(r).Context(), keysDeadline)
+	ctx := oidc.WithKeysDeadline(s.withCallerRoles(r, identity.RoleServices).Context(), keysDeadline)
 	account, err := s.deps.MachineLogin.VerifyServiceCaller(ctx, bearer(r))
 	if errors.Is(err, machine.ErrPersonAccount) {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
