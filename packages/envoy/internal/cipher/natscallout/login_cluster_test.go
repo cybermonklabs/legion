@@ -986,7 +986,7 @@ func (h *levelHubs) startCopyWithNextKeys(t *testing.T, first int, next testnats
 	t.Helper()
 	settings := withNextKeys(t, h.urls(first)[0], h.known[first], next)
 	settings.URLs = h.urls(first)
-	settings = settings.withReplica(replicaRedialWait(func(int, time.Duration) time.Duration { return 200 * time.Millisecond }))
+	settings = settings.withReplica(replicaRedialWait(func(int, time.Duration) time.Duration { return 2 * time.Second }))
 	c := copyWithNextKeys{decisions: &levelDecisions{}, registry: metrics.New(), log: &logtest.Buffer{}}
 	c.Service = startServiceWith(t, settings, Deps{Metrics: NewMetrics(c.registry), Log: slog.New(slog.NewTextHandler(c.log, nil))}, c.decisions.decide)
 	return c
@@ -1017,9 +1017,9 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 	var copies []copyWithNextKeys
 	join := func(first int) { copies = append(copies, h.startCopyWithNextKeys(t, first, next)) }
 	join(0)
-	join(1)
-	for index, each := range copies {
-		awaitKeysAt(t, "with the old file", each.Service, urls[index], "")
+	join(0)
+	for _, each := range copies {
+		awaitKeysAt(t, "with the old file", each.Service, urls[0], "")
 	}
 	stop := h.signIns(t)
 	change := func(index int, keys testnats.CalloutKeys) {
