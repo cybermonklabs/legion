@@ -55,6 +55,8 @@ func ReadTextValue(flag, inline, file string, readFile func(flag, path string, l
 	flag = strings.TrimPrefix(flag, "--")
 	if file == "" {
 		switch inline {
+		case "-":
+			return "", clikit.Usage(fmt.Sprintf(`--%s - sends the one character "-". --%s-file <path> reads --%s from a file, and --%s-file - reads it from stdin. One flag of a call may read stdin.`, flag, flag, flag, flag))
 		case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
 			return "", clikit.Usage(fmt.Sprintf("--%s names standard input. Use --%s-file - to read it.", flag, flag))
 		}
