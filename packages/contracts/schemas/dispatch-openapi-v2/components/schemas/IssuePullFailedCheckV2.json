@@ -2,7 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "at": {
-      "description": "When the failing run completed, or when the failing status was set; null where the record gives no time.",
+      "description": "When the newest failing run that decides the name completed, else when the failing status was set; null where the record gives no time.",
       "format": "date-time",
       "type": [
         "null",
