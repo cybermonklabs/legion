@@ -19,6 +19,3 @@ create trigger verification_owe_workflow_nodes_ci_attester_update after update o
   for each row when ((old.kind in ('step', 'plan') or new.kind in ('step', 'plan'))
     and (old.kind, old.id, old.state, old.attributes, old.made_at) is distinct from (new.kind, new.id, new.state, new.attributes, new.made_at))
   execute function verification_owe_on_ci_attester_nodes();
-create trigger verification_owe_workflow_nodes_ci_attester_delete after delete on workflow_nodes
-  for each row when (old.kind in ('step', 'plan'))
-  execute function verification_owe_on_ci_attester_nodes();
