@@ -1848,7 +1848,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		case overlapRefused(err):
 			refusal = nil
 			overlaps++
-		case leaderless.drew(logger, name+" STREAM.UPDATE", err):
+		case waitsForLeader(ctx) && leaderless.drew(logger, name+" STREAM.UPDATE", err):
 			refusal = nil
 		case !unanswered(err):
 			return result, err

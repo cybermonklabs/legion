@@ -141,9 +141,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	}
 	if sendAgain {
 		send := open
-		open = func() (jetstream.KeyValue, error) {
-			return readAgain(withNoLeaderReturned(ctx, owner), logger, request, readLimitOf(ctx), send)
-		}
+		open = func() (jetstream.KeyValue, error) { return readAgain(ctx, logger, request, readLimitOf(ctx), send) }
 	}
 	var watch jetstream.KeyValue
 	if created {

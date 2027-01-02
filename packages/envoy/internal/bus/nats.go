@@ -898,7 +898,7 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	ensureCtx := c.withRetentionConfirmed(withStartGuard(c.ownWaits(ctx), c.ownStartGuard()))
+	ensureCtx := c.withRetentionConfirmed(withStartGuard(withLeaderWait(withWaitClock(ctx, c.ownClock()), c), c.ownStartGuard()))
 	var subjects []string
 	var err error
 	if c.operatorMade {
@@ -920,7 +920,7 @@ func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages con
 }
 
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
-	ctx, cancel := hangGuard(withStartGuard(c.ownWaits(ctx), c.ownStartGuard()), c.ownStartGuard())
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
 	defer cancel()
 	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)

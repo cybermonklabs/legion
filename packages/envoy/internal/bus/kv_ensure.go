@@ -25,7 +25,7 @@ func namedRequest(request string, err error) error {
 
 func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(owner.ownWaits(ctx), owner.log(), owner.ownStartGuard(), owner, conn, js, config)
+	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, config)
 }
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
@@ -245,7 +245,7 @@ func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStream
 func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
 	_, operatorMade := operatorMadeOn(conn)
-	ctx, cancel := hangGuard(owner.ownWaits(ctx), owner.ownStartGuard())
+	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))

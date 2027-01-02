@@ -205,7 +205,7 @@ func TestAWaitThatEndsInSilenceNamesTheEarlierAnswerThatJetStreamHasNoLeader(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			answers := newLeaderlessThenSilent(t)
-			ctx, end := context.WithCancelCause(context.Background())
+			ctx, end := context.WithCancelCause(withLeaderWait(context.Background(), nil))
 			defer end(nil)
 			run := runCall(func() (struct{}, error) { return struct{}{}, row.wait(ctx, answers) })
 			testwait.Receive(t, "the request after the answer that JetStream has no leader", answers.silent)
@@ -220,7 +220,7 @@ func TestAWaitThatEndsInSilenceNamesTheEarlierAnswerThatJetStreamHasNoLeader(t *
 func TestARequestSentAgainOnNoLeaderAloneEndsAtALostAnswer(t *testing.T) {
 	t.Parallel()
 	sends := 0
-	_, err := sentAgainWhile(testwait.Context(t), slog.New(slog.DiscardHandler), "a request", NoLeader, func() (struct{}, error) {
+	_, err := sentAgainWhile(withLeaderWait(testwait.Context(t), nil), slog.New(slog.DiscardHandler), "a request", NoLeader, func() (struct{}, error) {
 		if sends++; sends == 1 {
 			return struct{}{}, noLeaderError()
 		}
@@ -262,7 +262,7 @@ func TestAMigrationSentAgainLeavesTheStreamThatANewerBuildWroteMeanwhile(t *test
 		t.Fatalf("make the stream with the role lanes: %v", err)
 	}
 	refused := &newerWriteDuringMigration{JetStreamContext: js}
-	if _, err := ensureStreamWithConfig(countedReads(answeredStart(t)), slog.New(slog.DiscardHandler), plainCalls{refused}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(countedReads(withLeaderWait(answeredStart(t), nil)), slog.New(slog.DiscardHandler), plainCalls{refused}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the start whose migration met 10008 while a newer build wrote the stream = %v, want nil", err)
 	}
 	if purges, updates := refused.purges.Load(), refused.updates.Load(); purges != 1 || updates != 0 {
@@ -304,7 +304,7 @@ func TestAStartThatWaitsForTheStreamsLeaderLeavesWhatANewerBuildWroteMeanwhile(t
 	js := &newerWriteDuringLeaderWait{found: own, newer: own}
 	js.found.MaxAge = own.MaxAge / 2
 	js.newer.MaxAge, js.newer.Metadata = newerBuildMaxAge, map[string]string{streamGenerationKey: strconv.Itoa(streamConfigGeneration + 1)}
-	if _, err := ensureStreamWithConfig(countedReads(answeredStart(t)), slog.New(slog.DiscardHandler), plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(countedReads(withLeaderWait(answeredStart(t), nil)), slog.New(slog.DiscardHandler), plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the start that waited for the stream's leader = %v, want nil", err)
 	}
 	if updates := js.updates.Load(); updates != 0 || js.reads.Load() != 3 {
@@ -318,7 +318,7 @@ func TestAStartThatWaitsForTheStreamsLeaderChecksTheRetentionThatItsLastReadFoun
 	own.AllowMsgTTL = true
 	js := &newerWriteDuringLeaderWait{found: own, newer: own}
 	js.newer.Retention, js.newer.Metadata = nats.InterestPolicy, map[string]string{streamGenerationKey: strconv.Itoa(streamConfigGeneration - 1)}
-	_, err := ensureStreamWithConfig(countedReads(answeredStart(t)), slog.New(slog.DiscardHandler), plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(countedReads(withLeaderWait(answeredStart(t), nil)), slog.New(slog.DiscardHandler), plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart)
 	if err == nil || !strings.Contains(err.Error(), "requires Limits retention") {
 		t.Fatalf("the start that needs message TTLs, whose wait for a leader ended on a stream with interest retention = %v, want its refusal", err)
 	}
@@ -357,7 +357,7 @@ func TestAnUpdateThatMeetsNoLeaderIsSentAgainFromAReadMadeAfterItsWait(t *testin
 		raised.Replicas = 5
 		return raised, true
 	}
-	if _, err := updateStream(countedReads(testwait.Context(t)), slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_noleader_test"), raise, func(*nats.StreamInfo) bool { return false }); err != nil {
+	if _, err := updateStream(countedReads(withLeaderWait(testwait.Context(t), nil)), slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_noleader_test"), raise, func(*nats.StreamInfo) bool { return false }); err != nil {
 		t.Fatalf("the update that met 10008 once: %v", err)
 	}
 	if waited := js.readAt.Sub(js.refusedAt); waited < noLeaderInterval {
@@ -381,7 +381,7 @@ func TestACreateWhoseReadOfTheStreamItFoundMeetsNoLeaderAnswersThat(t *testing.T
 		t.Fatalf("make the bucket's stream with other settings: %v", err)
 	}
 	reads := &noLeaderFirstReads{JetStreamContext: js}
-	ctx := testwait.Context(t)
+	ctx := withLeaderWait(testwait.Context(t), nil)
 	answer, err := createBucketStream(ctx, conn, reads, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || answer.stream == nil {
 		t.Fatalf("control: the create of a stream made with other settings = %v, want %v", err, nats.ErrStreamNameAlreadyInUse)
@@ -491,7 +491,7 @@ func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
 	t.Cleanup(responder.Close)
 	const redirected = "test.create-answered-no-leader"
 	first := make(chan error, 1)
-	ctx := testnats.Context(t)
+	ctx := withLeaderWait(testnats.Context(t), nil)
 	sub, err := responder.Subscribe(redirected, func(msg *nats.Msg) {
 		answer, requestErr := responder.RequestWithContext(ctx, subject, msg.Data)
 		if requestErr == nil {
@@ -551,7 +551,7 @@ func TestAStartWhoseFirstStreamReadDrawsNoLeaderReadsTheStreamAgain(t *testing.T
 	}
 	reads := &noLeaderFirstStreamRead{JetStreamContext: js}
 	own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.New(slog.DiscardHandler), plainCalls{reads}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(withLeaderWait(answeredStart(t), nil), slog.New(slog.DiscardHandler), plainCalls{reads}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the start whose first read of the stream drew 10008 = %v, want the stream made once a read answers", err)
 	}
 	if got := reads.reads.Load(); got < 2 {
@@ -565,7 +565,7 @@ func TestAStartWhoseFirstStreamReadDrawsNoLeaderReadsTheStreamAgain(t *testing.T
 func TestAReadThatDrawsNoLeaderReadsAgainUntilTheLeaderAnswers(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	ctx := withReadLimit(withWaitClock(testwait.Context(t), fake))
+	ctx := withReadLimit(withWaitClock(withLeaderWait(testwait.Context(t), nil), fake))
 	var reads atomic.Int32
 	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
 		fake.StepWall(2 * time.Second)
@@ -582,7 +582,7 @@ func TestAReadThatDrawsNoLeaderReadsAgainUntilTheLeaderAnswers(t *testing.T) {
 func TestAReadThatDrawsNoLeaderUntilItsGuardEndsNamesTheAnswerAndTheGuard(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	guarded, cancel := hangGuard(testwait.Context(t), 3*time.Second)
+	guarded, cancel := hangGuard(withLeaderWait(testwait.Context(t), nil), 3*time.Second)
 	defer cancel()
 	ctx := withReadLimit(withWaitClock(guarded, fake))
 	var reads atomic.Int32
@@ -596,16 +596,59 @@ func TestAReadThatDrawsNoLeaderUntilItsGuardEndsNamesTheAnswerAndTheGuard(t *tes
 	}
 }
 
-func TestAReadOfAClientThatAsksForNoLeaderAnswersReturnsTheFirst(t *testing.T) {
+type noLeaderReads struct {
+	nats.JetStreamContext
+	reads atomic.Int32
+}
+
+func (js *noLeaderReads) StreamInfo(string, ...nats.JSOpt) (*nats.StreamInfo, error) {
+	js.reads.Add(1)
+	return nil, noLeaderError()
+}
+
+func (js *noLeaderReads) KeyValue(string) (nats.KeyValue, error) {
+	js.reads.Add(1)
+	return nil, noLeaderError()
+}
+
+func TestAReadThatNoCallerWaitsOnReturnsTheFirstNoLeaderAnswer(t *testing.T) {
 	t.Parallel()
-	ctx := withNoLeaderReturned(withReadLimit(testwait.Context(t)), &Client{noLeaderReadsReturned: true})
-	var reads atomic.Int32
-	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
-		reads.Add(1)
-		return struct{}{}, noLeaderError()
-	})
-	if err == nil || err.Error() != noLeaderError().Error() || reads.Load() != 1 {
-		t.Fatalf("a read of a client that asks for 10008 made %d reads and answered %v, want one and the answer itself, so that its caller reads the cluster's state", reads.Load(), err)
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	for _, row := range []struct {
+		name string
+		read func(ctx context.Context, js nats.JetStreamContext) error
+	}{
+		{"a read", func(ctx context.Context, js nats.JetStreamContext) error {
+			_, err := readAgain(ctx, logger, "a read", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+			return err
+		}},
+		{"the wait for a stream's leader", func(ctx context.Context, js nats.JetStreamContext) error {
+			return awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
+		}},
+		{"a bucket's raise of its age", func(ctx context.Context, js nats.JetStreamContext) error {
+			return RaiseMaxAge(ctx, conn, js, "raised", time.Hour)
+		}},
+		{"a bucket's open on a connection of no client", func(ctx context.Context, js nats.JetStreamContext) error {
+			_, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: "lease", History: 1, Storage: nats.MemoryStorage})
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+			defer cancel()
+			reads := &noLeaderReads{JetStreamContext: js}
+			err := row.read(ctx, reads)
+			if !NoLeader(err) || reads.reads.Load() != 1 {
+				t.Fatalf("%s that no caller waits on made %d reads and answered %v, want one and the 10008 itself, so that its caller reads the cluster's state", row.name, reads.reads.Load(), err)
+			}
+		})
 	}
 }
 
@@ -662,7 +705,7 @@ func holdsFive(again *nats.StreamInfo) bool { return again.Config.Replicas == 5 
 func TestAnUpdateWhoseAnswerIsLostReadsTheStreamAgainThroughNoLeader(t *testing.T) {
 	t.Parallel()
 	js := &lostAnswerUpdates{leaderless: true}
-	if _, err := updateStream(countedReads(testwait.Context(t)), slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_readback_test"), raisedToFive, holdsFive); err != nil {
+	if _, err := updateStream(countedReads(withLeaderWait(testwait.Context(t), nil)), slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_readback_test"), raisedToFive, holdsFive); err != nil {
 		t.Fatalf("the update whose answer was lost, and whose read after it drew 10008 once = %v, want nil: the next read finds the update stored", err)
 	}
 	if updates, reads := js.counts(); updates != 1 || reads != 2 {
@@ -673,7 +716,7 @@ func TestAnUpdateWhoseAnswerIsLostReadsTheStreamAgainThroughNoLeader(t *testing.
 func TestAnUpdateWhoseAnswerIsLostIsReadBackBeforeItWaits(t *testing.T) {
 	t.Parallel()
 	errWaitEnded := errors.New("the caller's wait ended")
-	ctx, end := context.WithCancelCause(countedReads(testwait.Context(t)))
+	ctx, end := context.WithCancelCause(countedReads(withLeaderWait(testwait.Context(t), nil)))
 	defer end(nil)
 	var late atomic.Pointer[time.Timer]
 	js := &lostAnswerUpdates{

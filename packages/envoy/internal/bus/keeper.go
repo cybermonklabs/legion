@@ -141,7 +141,7 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard
 	}
-	ctx, cancel := hangGuard(c.ownWaits(ctx), guard)
+	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
 	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
