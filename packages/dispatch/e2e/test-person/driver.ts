@@ -164,7 +164,9 @@ const statusNames: Record<string, string> = { backlog: "Backlog", todo: "Todo" }
 async function moveStatus(page: Page, key: string, status: string): Promise<Response> {
   const name = statusNames[status] ?? fail(`status must be backlog or todo, not ${status}`);
   await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}`);
-  const control = page.locator("[data-issue-page] header[data-issue-header]").getByRole("combobox", { name: "Status" });
+  const header = page.getByRole("main");
+  const label = /^Status( |$)/;
+  const control = header.getByRole("button", { name: label }).or(header.getByRole("combobox", { name: label }));
   await control.click({ timeout });
   const written = page.waitForResponse(
     (response) =>
@@ -173,7 +175,7 @@ async function moveStatus(page: Page, key: string, status: string): Promise<Resp
       "status" in (response.request().postDataJSON() ?? {}),
     { timeout }
   );
-  await control.locator("xpath=id(./@aria-controls)").getByRole("option", { exact: true, name }).click({ timeout });
+  await page.getByRole("option", { exact: true, name }).click({ timeout });
   return written;
 }
 
@@ -186,6 +188,8 @@ async function move(page: Page, args: string[]): Promise<void> {
     fail(`sign-in as ${person.login} did not pass`);
   }
   const context = page.context();
+  const whoamiAnswer = await context.request.get(`${dispatch}/auth/whoami`);
+  const headBefore = Number((await whoamiAnswer.json()).event_head);
   const before = await lastSeq(context, key);
   let transition: string;
   let response: Response;
@@ -213,6 +217,7 @@ async function move(page: Page, args: string[]): Promise<void> {
       step: "move",
       issue: key,
       transition,
+      head_before: headBefore,
       seq_before: before,
       event: mine ? { id: mine.id, seq: mine.seq, type: mine.type } : null,
       actor: mine?.actor ?? null,
@@ -225,8 +230,8 @@ async function move(page: Page, args: string[]): Promise<void> {
 
 const [command, ...rest] = process.argv.slice(2);
 const browser = await chromium.launch({ executablePath: process.env.TEST_PERSON_CHROMIUM || undefined });
+const page = await (await browser.newContext()).newPage();
 try {
-  const page = await (await browser.newContext()).newPage();
   switch (command) {
     case "sign-in": {
       const choice = options(rest);
@@ -241,6 +246,16 @@ try {
     default:
       fail(usage);
   }
+} catch (error) {
+  const evidence = process.env.TEST_PERSON_EVIDENCE;
+  if (evidence) {
+    const stamp = `${command}-${Date.now()}`;
+    await page.screenshot({ fullPage: true, path: `${evidence}/${stamp}.png` }).catch(() => undefined);
+    const snapshot = await page.locator("body").ariaSnapshot().catch(() => "");
+    await Bun.write(`${evidence}/${stamp}.txt`, `${page.url()}\n${snapshot}\n`);
+    console.error(`driver.ts: the page at the failure: ${evidence}/${stamp}.png and .txt`);
+  }
+  throw error;
 } finally {
   await browser.close();
 }

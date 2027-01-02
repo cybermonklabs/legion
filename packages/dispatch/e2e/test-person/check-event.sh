@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: check-event.sh <event id> <issue> <event head before the move> <person email> [<status>]
+
+Read one event from Dispatch's event feed the way the daemon reads it (GET /api/v2/events with
+the agent token) and test that it records a person's move: the issue named, an id above the head
+read before the move, type issue.updated, actor kind user, actor id the person, proven true, no
+act and so no session, and, when <status> is given, that status in the payload. Print one line of
+JSON with each failed clause and exit 1 when any clause fails.
+
+Environment: TEST_PERSON_DISPATCH_URL (Dispatch's origin), TEST_PERSON_AGENT_TOKEN_FILE (a file
+that holds the agent token the daemon of the stack uses).
+EOF
+}
+
+[[ $# -eq 4 || $# -eq 5 ]] || {
+  usage
+  exit 2
+}
+event_id=$1 issue=$2 head=$3 person=$4 status=${5:-}
+[[ $event_id =~ ^[0-9]+$ && $head =~ ^[0-9]+$ ]] || {
+  usage
+  exit 2
+}
+: "${TEST_PERSON_DISPATCH_URL:?TEST_PERSON_DISPATCH_URL must name the origin of Dispatch}"
+: "${TEST_PERSON_AGENT_TOKEN_FILE:?TEST_PERSON_AGENT_TOKEN_FILE must name the file of the agent token}"
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+auth="$(mktemp)"
+trap 'rm -f -- "$auth"' EXIT
+printf 'Authorization: Bearer %s\n' "$(tr -d '\n' <"$TEST_PERSON_AGENT_TOKEN_FILE")" >"$auth"
+answer="$(curl -fsS --max-time 30 -H "@$auth" "$TEST_PERSON_DISPATCH_URL/api/v2/events?after=$((event_id - 1))&limit=1")"
+result="$(jq -c --argjson id "$event_id" --arg issue "$issue" --argjson head "$head" --arg person "$person" \
+  --arg status "$status" -f "$here/event.jq" <<<"$answer")"
+printf '%s\n' "$result"
+jq -e '.pass' <<<"$result" >/dev/null
