@@ -209,7 +209,7 @@ func readyArtifactVersionReview(t *testing.T, base *ownerLockServer) apitest.Loc
 func readyPlanReview(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Plan review")
-	plan := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "plan.md", "# Plan\n\nOne task.\n")
+	plan := apitest.UploadDocument(t, fixture.Handler, apitest.IssueOwner(fixture.IssueKey), "plan.md", "# Plan\n\nOne task.\n")
 	return fixture.RouteWrite(t, "the plan review it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
@@ -377,7 +377,7 @@ func readyMessageRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 func readyResultRecord(t *testing.T, base *ownerLockServer, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Result record")
-	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "verification.md", apitest.TwoChecks)
+	verification := apitest.UploadDocument(t, fixture.Handler, apitest.IssueOwner(fixture.IssueKey), "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": ownerLockProject(fixture), "title": "Child", "parent": fixture.IssueKey, "force": true}, "alice"))
 	var reworded int

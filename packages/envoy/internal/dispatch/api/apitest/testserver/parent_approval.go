@@ -121,7 +121,7 @@ func (f parentApprovalFixture) Check(id, text string) string {
 
 func (f parentApprovalFixture) Verification(t *testing.T, issue, text string) apitest.UploadedArtifact {
 	t.Helper()
-	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+issue, "verification.md", text)
+	return apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(issue), "verification.md", text)
 }
 
 func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {

@@ -254,7 +254,7 @@ func (r *batchedIssues) upload(name string, text batchedText, items string) int 
 	versions := map[*pairedIssue]int{}
 	for _, issue := range []*pairedIssue{r.subject, r.twin} {
 		plain := r.plainItems(issue, items)
-		uploaded := apitest.UploadDocument(r.t, r.handler, "/api/v1/issues/"+issue.key, name, text(issue.key, plain))
+		uploaded := apitest.UploadDocument(r.t, r.handler, apitest.IssueOwner(issue.key), name, text(issue.key, plain))
 		issue.documents[name], issue.items[name] = uploaded.Artifact.ID, strings.Count(plain, "\n")
 		versions[issue] = uploaded.Version.Number
 	}
@@ -544,7 +544,7 @@ func newMentionReader(t *testing.T, handler http.Handler, holder string) *mentio
 
 func (r *mentionReader) upload(name, content string) apitest.UploadedArtifact {
 	r.t.Helper()
-	uploaded := apitest.UploadDocument(r.t, r.handler, "/api/v1/issues/"+r.owner, name, content)
+	uploaded := apitest.UploadDocument(r.t, r.handler, apitest.IssueOwner(r.owner), name, content)
 	r.refKeys[uploaded.Artifact.ID] = r.owner + "/" + uploaded.Artifact.Slug
 	return uploaded
 }

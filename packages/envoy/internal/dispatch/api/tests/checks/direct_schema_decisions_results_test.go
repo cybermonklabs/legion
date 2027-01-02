@@ -56,7 +56,7 @@ func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
 		t.Helper()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 		issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Keep under one schema", "Plain spec.")
-		upload := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md", apitest.KeptDocument)
+		upload := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "choices.md", apitest.KeptDocument)
 		document, block := upload.Artifact.ID, "d1"
 		artifact, err := api.ServerLoadArtifactForTest(served, context.Background(), database.Pool, document)
 		if err != nil {
@@ -95,7 +95,7 @@ func TestAResultTwoInstallsOvertakeIsStoredOnce(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Result under one schema", "Plain spec.")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks)
 	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 	body := apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", body, "alice")

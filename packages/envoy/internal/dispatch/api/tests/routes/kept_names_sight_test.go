@@ -31,7 +31,7 @@ func openChildOfAHiddenParent(t *testing.T) (rig *testserver.BrokerTokenRig, par
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	parent = testserver.SeedProject(t, rig, repeatsHidden, "Hidden").Issue
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", apitest.TwoChecks)
 	child = apitest.CreatedIssue(t, "a child of the hidden issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": repeatsOpen, "title": "An open child", "parent": parent, "force": true}, apitest.BrokerTestPerson)).Key
 	return rig, parent, child
@@ -128,7 +128,7 @@ func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 	t.Parallel()
 	rig, parent, child := openChildOfAHiddenParent(t)
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+child, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(child), "verification.md", apitest.TwoChecks)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 	carry := map[string]any{"check": "k1", "commit": apitest.HeadCommit, "carried_from": strings.Repeat("2", 40), "reason": "Nothing that the check reads changed."}
@@ -227,7 +227,7 @@ func TestARepeatedResultTellsItsSenderNothingThatIsHidden(t *testing.T) {
 	rig, parent, child := openChildOfAHiddenParent(t)
 	own := apitest.CreatedIssue(t, "an open issue with checks of its own", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": repeatsOpen, "title": "An issue with checks of its own", "force": true}, apitest.BrokerTestPerson)).Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+own, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(own), "verification.md", apitest.TwoChecks)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	agent := agentOfThePerson(t, rig, "an agent with a token for the open project", repeatsOpen)
 

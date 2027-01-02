@@ -649,7 +649,7 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 				document := fmt.Sprintf("late-%d", index)
 				check := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+document+"-md", "k9")
 				taken(t, index, check, rig.Issue, func() {
-					uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, document+".md",
+					uploaded := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.OtherIssue), document+".md",
 						apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
 					if made := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+uploaded.Artifact.Slug, "k9"); made != check {
 						t.Fatalf("the uploaded check is %s, want the %s that the write names", made, check)

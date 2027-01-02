@@ -33,7 +33,7 @@ func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *tes
 			peer.CloseAndWait(t)
 		}},
 		{"uploaded", func(t *testing.T, rig outsideRig, issue apitest.OutsideIssue) {
-			apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec.\n\n"+blocks)
+			apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "spec.md", "A spec.\n\n"+blocks)
 		}},
 		{"inserted by an edit", func(t *testing.T, rig outsideRig, issue apitest.OutsideIssue) {
 			apitest.OutsideSession("session-inserts-blocks").Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", apitest.OutsideInsert(blocks), http.StatusOK)
@@ -213,7 +213,7 @@ func TestAQuestionBlockThatCannotBeAnAskKeepsItsReasonAndOpensOnceRepaired(t *te
 	rig.Settle(t, issue.Spec)
 	requireOneReason("after a save elsewhere")
 
-	apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", spec("Hold: Wait."))
+	apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "spec.md", spec("Hold: Wait."))
 	rig.Settle(t, issue.Spec)
 	asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all")
 	if len(asks) != 1 || asks[0].State != "open" || asks[0].Question != "Which path?" ||
@@ -451,7 +451,7 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	issue := apitest.CreateOutsideIssue(t, rig.handler, "RETIRED", "Ask on a retired document", "A spec.\n")
-	notes := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "notes.md", "The quick brown fox.\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "notes.md", "The quick brown fox.\n").Artifact.ID
 	design := testserver.CreateProjectDocument(t, rig.handler, "RETIRED", "Design notes", "The quick brown fox.\n")
 	rig.Settle(t, notes)
 	rig.Settle(t, design.ID)
@@ -512,7 +512,7 @@ func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T
 			alice := apitest.OutsidePerson("alice")
 			issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
 			rig.Settle(t, issue.Spec)
-			copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
+			copied := apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
 			rig.Settle(t, copied)
 			alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
 				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)

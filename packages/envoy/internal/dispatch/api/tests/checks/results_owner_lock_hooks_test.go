@@ -25,10 +25,10 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + parent.Key
 	padding := "\n" + strings.Repeat("- item\n", bound)
-	document := apitest.UploadDocument(t, handler, owner, "verification.md",
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md",
 		apitest.CheckStatesBlock("parent", apitest.CiCheckOrdinary, "The parent check runs.")+padding).Artifact.ID
 	apitest.ApproveVersion(t, handler, document, "alice", 1)
-	apitest.UploadDocument(t, handler, owner, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md",
 		apitest.CheckStatesBlock("parent", apitest.CiCheckOrdinary, "The parent check prints a receipt.")+padding)
 	testserver.ReconcileBlockIndexPass(t, deps)
 	apitest.RequireIndexedAt(t, database, document, 2)
@@ -45,7 +45,7 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 		t.Fatalf("create child of %s: status=%d body=%s", parent.Key, response.Code, response.Body.String())
 	}
 	child := apitest.DecodeBody[model.Issue](t, response)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(child.Key), "verification.md",
 		apitest.CheckStatesBlock("child", apitest.CiCheckOrdinary, "The child check runs."))
 	recorded := testserver.RecordStored(t, handler, child.Key, "child", apitest.HeadCommit)
 	if recorded.CheckIssueKey != child.Key {

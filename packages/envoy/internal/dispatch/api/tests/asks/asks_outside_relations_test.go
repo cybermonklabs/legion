@@ -81,7 +81,7 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 		}},
 		{name: "a request that another session asks again", want: joined("ask.handed_back"), ask: request, then: func(t *testing.T, issue apitest.OutsideIssue, _ string) {
 			t.Helper()
-			apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+			apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "spec.md", "# Revised\n\nTwo.\n")
 			rig.Settle(t, issue.Spec)
 			another.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)
 		}},
@@ -139,7 +139,7 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 		{name: "an approval that a later version carries to it", want: stated("answer_state answered by ask.answered", "answer by ask.answered", "selected by ask.answered",
 			"answered_at by ask.answered", "answered_by person alice by ask.answered", "decided_by person alice by ask.answered"), ask: func(t *testing.T, issue apitest.OutsideIssue) string {
 			t.Helper()
-			verification := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+			verification := apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n").Artifact.ID
 			for _, document := range []string{issue.Spec, verification} {
 				alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 			}

@@ -345,7 +345,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 		{"asked", "asked-notes.md", "The asked passage."},
 		{"ask", "ask-notes.md", "The ask passage."},
 	} {
-		uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+f.issue, document.file, "# Notes\n\n"+document.passage+"\n")
+		uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(f.issue), document.file, "# Notes\n\n"+document.passage+"\n")
 		f.documents[document.name] = uploaded.Artifact.RefKey
 		slugs[document.name] = uploaded.Artifact.Slug
 		settled = append(settled, uploaded.Artifact.ID)

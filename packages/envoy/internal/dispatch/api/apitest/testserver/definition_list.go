@@ -19,7 +19,7 @@ type DefinitionRow struct{ ID, Document string }
 // created_at, and one of another login between them stands on its own person's list alone.
 func (rig *RewriteRig) DefinedAt(login string, at time.Time) DefinitionRow {
 	rig.T.Helper()
-	document := apitest.UploadDocument(rig.T, rig.Handler, "/api/v1/projects/RWD", fmt.Sprintf("defined-%s.md", uuid.NewString()),
+	document := apitest.UploadDocument(rig.T, rig.Handler, apitest.ProjectOwner("RWD"), fmt.Sprintf("defined-%s.md", uuid.NewString()),
 		"# Brief\n\nThe store holds the held texts.\n").Artifact.ID
 	row := DefinitionRow{ID: rig.Define(login, map[string]any{"document": document, "words": []string{"store"}}).ID, Document: document}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `update definitions set created_at = $2 where id = $1::uuid`, row.ID, at); err != nil {

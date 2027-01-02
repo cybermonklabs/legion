@@ -35,9 +35,9 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 		t.Fatalf("second upload of the picture = %#v version %d, want its version 2", image.Artifact, image.Version.Number)
 	}
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n")
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nTwo.\n")
-	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThree.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nOne.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nTwo.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nThree.\n")
 	if notes.Version.Number != 3 {
 		t.Fatalf("third upload of the document = version %d, want 3", notes.Version.Number)
 	}
@@ -109,8 +109,8 @@ func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	owner := "/api/v1/projects/CORE"
-	apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nFirst.\n")
-	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nSecond.\n")
+	apitest.UploadDocument(t, handler, apitest.ProjectOwner("CORE"), "plan.md", "# Plan\n\nFirst.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.ProjectOwner("CORE"), "plan.md", "# Plan\n\nSecond.\n")
 	if plan.Version.Number != 2 {
 		t.Fatalf("second upload of the plan = version %d, want 2", plan.Version.Number)
 	}

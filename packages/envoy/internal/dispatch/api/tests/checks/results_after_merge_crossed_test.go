@@ -21,7 +21,7 @@ const crossedRenamed = "acme/widgets-renamed"
 func crossedIssue(t *testing.T, rig *testserver.AfterMergeRig, repo, title string) string {
 	t.Helper()
 	issue := testserver.IssueInRepository(t, rig.Handler, apitest.AfterMergeProject, repo, title).Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeChecks)
 	apitest.SeedExec(t, rig.Database, "store the GitHub id the project recorded before the rename",
 		`update project_repository_ids set repository_id = $2 where repo = $1`, repo, apitest.TestRepositoryIDOf("acme/widgets"))
 	return issue

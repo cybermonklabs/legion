@@ -752,7 +752,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	approved := apitest.CreatedIssue(t, "create another project's approved issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "ALPHA", "title": "Another project's approved issue", "spec": "# Spec", "force": true,
 	})).Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+approved, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(approved), "verification.md", apitest.TwoChecks)
 	underAlpha := apitest.CreatedIssue(t, "create a BETA issue under ALPHA's", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BETA", "title": "Records on another project's check", "parent": approved, "force": true,
 	})).Key

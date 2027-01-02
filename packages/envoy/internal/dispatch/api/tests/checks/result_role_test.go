@@ -33,7 +33,7 @@ type roleAnswer struct {
 func roleIssue(t *testing.T, handler http.Handler, holders []issues.IssueRoleHolderForTest) string {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "ACME", "Role of a result", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	testserver.PublishRoleHolders(t, handler, issue.Key, holders)
 	return issue.Key
 }
@@ -490,7 +490,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	const token = "a-tester-token"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	issue := rig.PersonIssue(t, map[string]any{"spec": "A spec\n"}).Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.RequireTaken(t, "publish the tester's session", apitest.PutRoleHoldersAs(t, rig.Handler, issue, map[string]any{
 		"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: apitest.BrokerTestSession}},
 		"actor":   apitest.DaemonSessionOf(apitest.BrokerTestProject),

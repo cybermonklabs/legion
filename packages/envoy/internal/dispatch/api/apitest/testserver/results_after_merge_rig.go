@@ -89,7 +89,7 @@ func (r *AfterMergeRig) Issue(t *testing.T, title, verification string) string {
 	var key string
 	r.linked.Do(func() { key = IssueInRepository(t, r.Handler, apitest.AfterMergeProject, "acme/widgets", title).Key })
 	if key != "" {
-		apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+key, "verification.md", verification)
+		apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(key), "verification.md", verification)
 		return key
 	}
 	return apitest.IssueOfProject(t, r.Handler, apitest.AfterMergeProject, title, verification)

@@ -1314,7 +1314,7 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 	}
 	unchanged("after the refused return")
 
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "plan.md", workBlock+testBlock+reviewBlock)
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "plan.md", workBlock+testBlock+reviewBlock)
 	selectPlan(2, workTask, testTask, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	unchanged("after the plan added the reviewer")
 	review := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "review"))

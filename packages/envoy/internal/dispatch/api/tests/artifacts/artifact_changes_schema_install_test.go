@@ -61,8 +61,8 @@ func TestAChangeSetReadTwoInstallsOvertakeAnswersAsAReadWithNone(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	const text = "A paragraph that both versions hold.\n"
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"\nA paragraph of the later version.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", text)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", text+"\nA paragraph of the later version.\n")
 	read := func() string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")

@@ -51,7 +51,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDV", "Documents read at a cut", "# Spec\n\nThe spec.\n")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", notesAtTheCut).Artifact
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", notesAtTheCut).Artifact
 	text := "/api/v1/artifacts/" + notes.ID + "/text"
 	reads := []struct{ name, route, target, blocks string }{
 		{name: "the document's text", route: "GET /api/v1/artifacts/{id}/text", target: text},
@@ -182,7 +182,7 @@ func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
 	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
 	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
 	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
@@ -249,9 +249,9 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			for _, c := range cases {
 				c.issue = apitest.CreateInteractionIssue(t, handler, c.project, "A version read at a cut", "The spec.\n").Key
-				c.document = apitest.UploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", apitest.TwoChecks).Artifact
+				c.document = apitest.UploadDocument(t, handler, apitest.IssueOwner(c.issue), "verification.md", apitest.TwoChecks).Artifact
 				if c.newer != "" {
-					apitest.UploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", c.newer)
+					apitest.UploadDocument(t, handler, apitest.IssueOwner(c.issue), "verification.md", c.newer)
 				}
 			}
 			testserver.SettlePendingDocuments(t, database, served)
@@ -403,7 +403,7 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASDF", "Documents listed at a cut", "The spec.\n").Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "# Notes\n\nThe notes.\n")
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
@@ -465,7 +465,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
-	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
+	for _, owner := range []apitest.DocumentOwner{apitest.IssueOwner(issue), apitest.ProjectOwner("COPY")} {
 		source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
 		apitest.AwaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
 		var wave string
@@ -499,7 +499,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "MOVE", "A block that moves", "")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, source, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
 	copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
@@ -541,7 +541,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
+	copied := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
 	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
 	testserver.SettleServed(t, served)
@@ -671,8 +671,8 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDN", "Versions read at a cut", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
-	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe second version.\n").Artifact
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nThe first version.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nThe second version.\n").Artifact
 	uploadFile := func(content string) model.Artifact {
 		t.Helper()
 		response := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": "data.txt"}, "data.txt", "text/plain", []byte(content), "alice")
@@ -721,7 +721,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	}
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
 	uploadFile("The data as sent again after the cut.")
 	testserver.SettleServed(t, served)
 
@@ -837,8 +837,8 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	spec, owner := issue.PrimaryArtifactID, "/api/v1/issues/"+issue.Key
 	apitest.PublishGatedSteps(t, world.Handler, "ASDH", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	apitest.CreateIssueAsk(t, world.Handler, issue.Key, "Which version did you review?")
-	apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Notes\n\nThe notes as approved.\n")
-	uploaded := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact
+	apitest.UploadDocument(t, world.Handler, apitest.IssueOwner(issue.Key), "verification.md", "# Notes\n\nThe notes as approved.\n")
+	uploaded := apitest.UploadDocument(t, world.Handler, apitest.IssueOwner(issue.Key), "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact
 	notes := uploaded.ID
 	apitest.ReviewDocument(t, world.Handler, spec, "alice", "approved", "")
 	world.Settle(t)

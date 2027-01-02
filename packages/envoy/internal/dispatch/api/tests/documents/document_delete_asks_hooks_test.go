@@ -22,9 +22,9 @@ func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "RPAR", "A repair and a deleted document", "The spec.\n").Key
 	apitest.SetIssueStatus(t, handler, issue, "done")
 	apitest.SetIssueStatus(t, handler, issue, "backlog")
-	design := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "design.md", documentOf("The design",
 		askBlockText("repaired_q", "Which store keeps the repaired records?"))).Artifact
-	live := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "live.md", documentOf("The live notes",
+	live := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "live.md", documentOf("The live notes",
 		askBlockText("control_q", "Which store keeps the control records?"))).Artifact
 	testserver.AwaitSettled(t, database, design.ID, live.ID)
 	repaired := apitest.RequireBlockAsk(t, handler, issue, design.ID, "repaired_q")

@@ -2277,7 +2277,7 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.issues[fenceTestProject]), "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
 		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
@@ -2663,7 +2663,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	rig := newRefusedWriteRig(t)
 	issue := rig.issues[fenceTestProject]
 	issuePath := "/api/v1/issues/" + issue
-	notes := apitest.UploadDocument(t, rig.Handler, issuePath, "notes.md", "Written before the refusal.\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "Written before the refusal.\n").Artifact.ID
 	upload := func(t *testing.T, epoch int64, content string) *http.Request {
 		t.Helper()
 		return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", epoch, map[string]any{
@@ -2855,7 +2855,7 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 			t.Parallel()
 			rig := newRefusedWriteRig(t)
 			issue := rig.issues[fenceTestProject]
-			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+			notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "Written before the close.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, notes)
 			seeded := rig.history(t, notes, issue)
 			typeParagraph(t, peer, "Typed before the close.", true)
@@ -2973,7 +2973,7 @@ func TestARefusedCloseSettlementLeavesOrReloadsItsRoom(t *testing.T) {
 			t.Parallel()
 			rig := newRefusedWriteRig(t)
 			issue := rig.issues[fenceTestProject]
-			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+			notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "Written before the close.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, notes)
 			seeded := rig.history(t, notes, issue)
 			typeParagraph(t, peer, "Typed before the close.", !row.stamps)

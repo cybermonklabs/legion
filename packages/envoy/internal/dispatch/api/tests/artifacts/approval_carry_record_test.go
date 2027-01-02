@@ -150,7 +150,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 		}
 	}
 
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n")
 	if recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.SessionActor(), "version": 1}); recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())

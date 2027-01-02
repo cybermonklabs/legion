@@ -113,7 +113,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, apitest.NewHeadCommit, time.Now())
 		requireMatrixGate(t, r, apitest.NewHeadCommit, 71, nil, ready, k1, k1)
 
-		apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateCheck+"\n"+gateBranchCICheck)
+		apitest.UploadDocument(t, r.handler, apitest.IssueOwner(r.issue), "verification.md", gateCheck+"\n"+gateBranchCICheck)
 		merged := time.Now()
 		r.Head(t, 70, gateBranch, apitest.HeadCommit, &merged)
 		var state, branch string
@@ -163,7 +163,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 		r.Pass(t, "k1", apitest.HeadCommit)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, nil, ready, nil, nil)
-		apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateBranchCheckReworded)
+		apitest.UploadDocument(t, r.handler, apitest.IssueOwner(r.issue), "verification.md", gateBranchCheckReworded)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, nil, notPassed, k1, nil)
 		check := apitest.CheckOf(t, readResultsAt(t, r.handler, r.issue, apitest.HeadCommit), "k1")
 		if len(check.Results) != 1 || check.Results[0].CheckWordsMoved == nil || !*check.Results[0].CheckWordsMoved {
@@ -321,7 +321,7 @@ func newMatrixLegacyGateRig(t *testing.T, verification string, checkRuns http.Ha
 	options.StagedCI = true
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's answer at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(*api.ServerDepsForTest(served), nil), issue: issue.Key, repo: repo}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r

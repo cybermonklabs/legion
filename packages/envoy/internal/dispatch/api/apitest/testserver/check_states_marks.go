@@ -110,7 +110,7 @@ func (r *MarksRig) FormerHeads(t *testing.T) []string {
 
 func (r *MarksRig) UploadVerification(t *testing.T, text string) {
 	t.Helper()
-	r.Document = apitest.UploadDocument(t, r.Handler, "/api/v1/issues/ACME-1", "verification.md", text).Artifact.ID
+	r.Document = apitest.UploadDocument(t, r.Handler, apitest.IssueOwner("ACME-1"), "verification.md", text).Artifact.ID
 }
 
 func (r *MarksRig) CheckBlocks(t *testing.T, document string) int {
@@ -141,7 +141,7 @@ func (r *MarksRig) RecordChildFail(t *testing.T) {
 
 func (r *MarksRig) StoredPass(t *testing.T, issue, repo string) {
 	t.Helper()
-	document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.MarksVerification).Artifact.ID
+	document := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(issue), "verification.md", apitest.MarksVerification).Artifact.ID
 	AwaitSettledDocuments(t, r.Database)
 	var result string
 	if err := r.Database.Pool.QueryRow(context.Background(), `

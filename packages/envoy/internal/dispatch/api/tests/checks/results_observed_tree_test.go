@@ -15,7 +15,7 @@ func TestTheResultsReadCarriesEachResultsObservedTree(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "OBST", "Observed trees", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	const observed = "Ran `go test`: **pass**."
 	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit,
 		map[string]any{"surface": "cli", "observed": observed}))

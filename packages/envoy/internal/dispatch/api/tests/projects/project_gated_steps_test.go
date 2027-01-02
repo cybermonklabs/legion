@@ -117,7 +117,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	}
 	apitest.RequireProjectUpdateRecorded(t, database, "GATED")
 
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
 	approved := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if approved.Code != http.StatusCreated {

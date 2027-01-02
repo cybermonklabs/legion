@@ -159,7 +159,7 @@ func (r *CheckStatesRig) FileIssue(t *testing.T, title string) string {
 
 func (r *CheckStatesRig) Upload(t *testing.T, issue, text string) string {
 	t.Helper()
-	id := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", text).Artifact.ID
+	id := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(issue), "verification.md", text).Artifact.ID
 	AwaitSettledDocuments(t, r.Database)
 	return id
 }

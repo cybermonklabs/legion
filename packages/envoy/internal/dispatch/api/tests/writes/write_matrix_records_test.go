@@ -553,16 +553,16 @@ func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
 		if key == matrixRecord(matrixCarryResults) {
 			checks += "\n:::check{#blank-control}\nThe guard refuses a missing proof.\n:::\n"
 		}
-		apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+key, "verification.md", checks)
+		apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(key), "verification.md", checks)
 	}
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
+	apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixRecord(matrixCIChecks)), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
 		apitest.CiCheckBlock("scoped", apitest.CiCheckKept+` ci_repo="acme/matrix-records"`)+"\n"+
 		apitest.CiCheckBlock("whole", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="ci" ci_repo="acme/matrix-records"`)+"\n"+apitest.TwoChecks+
 		"\n:::check{#production when=\"after_merge\" subject=\"production\"}\nProduction answers.\n:::\n"+
 		"\n:::check{#graph when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
-	approved := apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixApprovedChecks), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.TwoChecks)
+	approved := apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixRecord(matrixApprovedChecks)), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.TwoChecks)
 	apitest.ReviewDocument(t, fill.handler, approved.Artifact.ID, "alice", "approved", "")
-	newer := apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixNewerApprovedChecks), "verification.md", apitest.TwoChecks)
+	newer := apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixRecord(matrixNewerApprovedChecks)), "verification.md", apitest.TwoChecks)
 	apitest.ReviewDocument(t, fill.handler, newer.Artifact.ID, "alice", "approved", "")
 	for number, issue := range []map[string]any{
 		matrixUnlinkedChecks:      {"title": "An issue of a project that names no repository, whose checks the matrix records on"},
@@ -576,7 +576,7 @@ func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixUnlinked(number))
 		}
 	}
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnlinked(matrixUnlinkedChecks), "verification.md", apitest.TwoChecks+
+	apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixUnlinked(matrixUnlinkedChecks)), "verification.md", apitest.TwoChecks+
 		"\n:::check{#after when=\"after_merge\"}\nThe merged service answers.\n:::\n"+
 		"\n:::check{#blank-control}\nThe guard refuses a missing proof.\n:::\n")
 	apitest.RequireTaken(t, "close "+matrixUnlinked(matrixUnlinkedClosedChild), fill.AsPerson(t, http.MethodPatch,

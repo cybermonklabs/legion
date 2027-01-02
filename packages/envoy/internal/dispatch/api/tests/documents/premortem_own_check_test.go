@@ -16,7 +16,7 @@ import (
 func TestAConversionMapNamingACheckOfTheDocumentItRetiresWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	held := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "premortem-with-a-check.md",
+	held := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "premortem-with-a-check.md",
 		rig.Capture.Document.Markdown+"\n## The check this pre-mortem asks for\n\n:::check{#pm9}\nA check the pre-mortem document holds.\n:::\n")
 	own := refs.BlockRef("dispatch://"+rig.Issue+"/artifact/"+held.Artifact.Slug, "pm9")
 	entries := rig.PremortemMap()

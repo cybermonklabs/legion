@@ -29,7 +29,7 @@ func checkReference(issue, id string) string {
 
 func (r *unreadableRig) upload(t *testing.T, issue, text string) string {
 	t.Helper()
-	return apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+issue, "verification.md", text).Artifact.ID
+	return apitest.UploadDocument(t, r.handler, apitest.IssueOwner(issue), "verification.md", text).Artifact.ID
 }
 
 // breakVersion leaves a stored version with markdown in place of its text, or with no text where markdown is nil.

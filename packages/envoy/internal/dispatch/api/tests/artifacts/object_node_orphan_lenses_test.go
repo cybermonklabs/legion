@@ -75,7 +75,7 @@ func TestTheOrphanSweepTakesEveryLensOnItsDocumentGone(t *testing.T) {
 	t.Parallel()
 	removed := newLensedDocument(t, "Notes a release before removes.md")
 	settle := removed.settle
-	x := apitest.UploadDocument(t, settle.Handler, "/api/v1/issues/"+settle.Issue.Key, "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
+	x := apitest.UploadDocument(t, settle.Handler, apitest.IssueOwner(settle.Issue.Key), "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
 	xAddress := "dispatch://" + settle.Issue.Key + "/artifact/" + x.Slug
 	block := testserver.FirstBlockOf(t, settle.Handler, x.ID)
 	blockNode, xb := x.RefKey+"#"+block, refs.BlockRef(xAddress, block)

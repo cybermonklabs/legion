@@ -290,8 +290,8 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 		"body": "A reply, so alice's Inbox has the thread.", "reply_to": apitest.DecodeBody[model.Comment](t, rooted).ID,
 	})
 	ledger := strings.Repeat("The **ledger** is one table, and each page reads it. ", 12)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "ledgers.md", ":::callout{#ledger kind=\"note\" title=\"\"}\n"+ledger+"\n:::\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "ledgers.md", ":::callout{#ledger kind=\"note\" title=\"\"}\n"+ledger+"\n:::\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "choices.md",
 		":::decision{#one shaped=\"dispatch://"+issue.Key+"/artifact/ledgers-md#b-ledger\"}\nKeep one ledger.\n:::\n")
 	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitBackgroundWrites(t, served)

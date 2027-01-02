@@ -143,7 +143,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 	_, handler, database, served := testserver.BrowserDocumentServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PAGES", "A comment of every kind", "The spec.\n")
 	silent := apitest.CreateIssue(t, handler, map[string]string{"project": "PAGES", "title": "No comment", "spec": "The spec.\n"}, "alice")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "The selected notes.\n").Artifact
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "The selected notes.\n").Artifact
 	document := testserver.CreateProjectDocument(t, handler, "PAGES", "plan.md", "The plan.\n")
 	ask := apitest.CreateReferenceAPIAsk(t, handler, issue.Key, "Choose alpha now or alpha later?")
 	comment := func(login string, input map[string]any) model.Comment {

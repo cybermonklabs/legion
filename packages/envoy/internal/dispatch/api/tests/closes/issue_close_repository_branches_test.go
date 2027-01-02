@@ -137,7 +137,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 					map[string]any{"project": project, "title": "Read the standing checks", "spec": "Read the checks\n"}, "alice")
 				resultsIssue = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue whose results read GitHub", response, http.StatusCreated)).Key
-				apitest.UploadDocument(t, handler, "/api/v1/issues/"+resultsIssue, "verification.md", apitest.ParityDefaultBranchCheck)
+				apitest.UploadDocument(t, handler, apitest.IssueOwner(resultsIssue), "verification.md", apitest.ParityDefaultBranchCheck)
 			}
 			pass := func() {
 				t.Helper()

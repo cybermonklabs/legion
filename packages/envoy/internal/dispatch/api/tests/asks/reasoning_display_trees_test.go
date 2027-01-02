@@ -146,7 +146,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: documents.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: documents.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: documents.PremortemRiskPreventionForTest(&risk)}}
 	}
 	written := slices.Concat(verdict, slices.Concat(risks...))
-	unasked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem-unasked.md", rig.Capture.Document.Markdown)
+	unasked := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "graph-premortem-unasked.md", rig.Capture.Document.Markdown)
 	convert := func(slug string, dryRun, trees bool) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/artifacts/"+slug+"/premortem-convert",

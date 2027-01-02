@@ -27,14 +27,14 @@ func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "Roles", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 
-	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
-	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nOne.\n")
-	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nOne.\n")
 	if verification.Artifact.Role != "verification" || plan.Artifact.Role != "plan" || notes.Artifact.Role != "" {
 		t.Fatalf("roles = %q, %q, %q; want verification, plan and none",
 			verification.Artifact.Role, plan.Artifact.Role, notes.Artifact.Role)
 	}
-	if again := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nTwo.\n"); again.Artifact.ID != plan.Artifact.ID || again.Artifact.Role != "plan" || again.Version.Number != 2 {
+	if again := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nTwo.\n"); again.Artifact.ID != plan.Artifact.ID || again.Artifact.Role != "plan" || again.Version.Number != 2 {
 		t.Fatalf("second upload of plan.md = %#v version %d, want version 2 of the plan", again.Artifact, again.Version.Number)
 	}
 
@@ -70,11 +70,11 @@ func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
 	other := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created)
-	if second := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, "plan.md", "# Plan\n\nOne.\n"); second.Artifact.Role != "plan" {
+	if second := apitest.UploadDocument(t, handler, apitest.IssueOwner(other.Key), "plan.md", "# Plan\n\nOne.\n"); second.Artifact.Role != "plan" {
 		t.Fatalf("the second issue's plan = %#v, want its own plan role", second.Artifact)
 	}
 
-	if project := apitest.UploadDocument(t, handler, "/api/v1/projects/ROLE", "plan.md", "# Plan\n\nOne.\n"); project.Artifact.Role != "" {
+	if project := apitest.UploadDocument(t, handler, apitest.ProjectOwner("ROLE"), "plan.md", "# Plan\n\nOne.\n"); project.Artifact.Role != "" {
 		t.Fatalf("project document = %#v, want no role", project.Artifact)
 	}
 }
@@ -84,7 +84,7 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "DEC", "Decisions", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 
 	refused := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
@@ -108,7 +108,7 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	}
 	refused("a rename of notes.md to decisions.md", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v2/artifacts/"+notes.Artifact.ID, map[string]string{"name": "decisions.md"}, "alice"))
-	if project := apitest.UploadDocument(t, handler, "/api/v1/projects/DEC", "decisions.md", "# Decisions\n\nOne.\n"); project.Artifact.Role != "" {
+	if project := apitest.UploadDocument(t, handler, apitest.ProjectOwner("DEC"), "decisions.md", "# Decisions\n\nOne.\n"); project.Artifact.Role != "" {
 		t.Fatalf("project document = %#v, want it taken with no role: the refusal is an issue's", project.Artifact)
 	}
 	var stored int
@@ -127,7 +127,7 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, standing); err != nil {
 		t.Fatalf("clear the stored role: %v", err)
 	}
-	next := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, "decisions.md", "# Decisions\n\n## Transport\n\nHTTP/2 it is.\n")
+	next := apitest.UploadDocument(t, handler, apitest.IssueOwner(other.Key), "decisions.md", "# Decisions\n\n## Transport\n\nHTTP/2 it is.\n")
 	if next.Artifact.ID != standing || next.Version.Number != 2 || next.Artifact.Role != "" {
 		t.Fatalf("an upload of decisions.md while one stands = %#v version %d, want version 2 of %s with no role written",
 			next.Artifact, next.Version.Number, standing)

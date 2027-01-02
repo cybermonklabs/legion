@@ -364,7 +364,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
-		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.CiCheckBlock(check, `when="after_merge"`))
+		verification := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "verification.md", apitest.CiCheckBlock(check, `when="after_merge"`))
 		apitest.ApproveVersion(t, rig.Handler, verification.Artifact.ID, "alice", 1)
 		return rig, compares
 	}
@@ -451,7 +451,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 			rig.Issue.Key, rig.task, reason802Delivered, repositoryID, pullID); count != 1 {
 			t.Fatalf("found %d released slots selecting the earlier delivery with its exact fixture pull IDs, want one", count)
 		}
-		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.CiCheckBlock(check, `when="default_branch"`))
+		verification := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "verification.md", apitest.CiCheckBlock(check, `when="default_branch"`))
 		apitest.ApproveVersion(t, rig.Handler, verification.Artifact.ID, "alice", 1)
 		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
 		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), check).PassStands; stands.Answer != model.PassStandsYes || stands.Commit != reason802Squash {

@@ -96,7 +96,7 @@ func TestAReadDuringARewriteShowsTheAskAtOneMoment(t *testing.T) {
 	hook := &beforeTheRewordings{}
 	reader, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, rig.Database, hook)})
 	list := "/api/v1/issues/" + rig.Issue + "/asks"
-	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact.ID
+	document := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact.ID
 	for _, read := range []struct{ name, target string }{
 		{"the list that a document's page draws", list + "?state=all&document=" + document + "&include_issue_open=1"},
 		{"a list with its threads", "/api/v2/issues/" + rig.Issue + "/asks?include=thread"},

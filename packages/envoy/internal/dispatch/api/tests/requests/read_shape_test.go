@@ -51,7 +51,7 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "SHAPE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "SHAPE")
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "shape-notes.md", "# Shape notes\n\nThe read's form.\n").Artifact
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "shape-notes.md", "# Shape notes\n\nThe read's form.\n").Artifact
 	logged := apitest.CaptureLog(t)
 
 	issueRead := "/api/v2/issues/" + issue.Key

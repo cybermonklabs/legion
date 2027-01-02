@@ -317,7 +317,7 @@ func TestACheckPointsOnlyAtBlocksThatItsWriterMayRead(t *testing.T) {
 	}))
 	issue := apitest.CreateChildIssue(t, handler, "OPEN", above.Key, "# Scope\n")
 	requirementAbove := "dispatch://" + above.Key + "/spec#b-r1"
-	standing := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "standing.md",
+	standing := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "standing.md",
 		apitest.CheckServing("c1", requirementAbove)).Artifact.ID
 
 	requireTargetsHidden := func(writer string) {

@@ -708,7 +708,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 	f.documents.SettleNow(notes.ID)
 	f.documents.SettleNow(citing.ID)
 	testserver.AwaitSettled(t, f.database, notes.ID, citing.ID)
-	updated := apitest.UploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "member-graph.md",
+	updated := apitest.UploadDocument(t, f.handler, apitest.IssueOwner(f.issue), "member-graph.md",
 		"See dispatch://"+f.issue+"/spec#b-kept.\n\nFollow "+f.movedReference+".\n")
 	if updated.Artifact.ID != f.graphDocument {
 		t.Fatalf("graph update changed document id: %s, want %s", updated.Artifact.ID, f.graphDocument)

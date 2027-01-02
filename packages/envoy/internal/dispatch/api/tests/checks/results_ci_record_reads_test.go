@@ -67,7 +67,7 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 			options.CiRecord = apitest.NewCIRecordRig(t)
 			handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "RESCK", "acme/widgets", "The results read's GitHub calls")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.TwoChecks)
 			if recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {
 				t.Fatalf("record k1's pass at %s: status=%d body=%s", apitest.HeadCommit, recorded.Code, recorded.Body.String())
 			}
@@ -118,7 +118,7 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESCU", "acme/widgets", "A record that cannot be read")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	head := apitest.CiRecordSHA(70)
 	apitest.WriteHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
 	for _, route := range testserver.CiReadsRoutes {
@@ -147,7 +147,7 @@ func TestAResultsReadTakesTheRecordOfEveryHeadInOneCall(t *testing.T) {
 	options.CiEvidence = evidence
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESCO", repo, "Many open heads")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	heads := map[string]int{}
 	for number := 70; number < 76; number++ {
 		apitest.WriteHead(t, database, repo, number, apitest.CiRecordSHA(number), "open", issue.Key)
@@ -198,7 +198,7 @@ func TestAResultsReadLogsTheCIHeadsItRead(t *testing.T) {
 	t.Run("a whole head, a head with a gap and a head with no row", func(t *testing.T) {
 		handler, database, rig, _ := testserver.ResultsGitHubCI(t)
 		issue := testserver.IssueInRepository(t, handler, "RESCH", "acme/widgets", "The CI heads a read logs")
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 		h1, h2, h3 := apitest.CiRecordSHA(70), apitest.CiRecordSHA(71), apitest.CiRecordSHA(72)
 		apitest.WriteHead(t, database, "acme/widgets", 70, h1, "open", issue.Key)
 		apitest.WriteHead(t, database, "acme/widgets", 71, h2, "open", issue.Key)
@@ -217,7 +217,7 @@ func TestAResultsReadLogsTheCIHeadsItRead(t *testing.T) {
 		options.CiEvidence = failingCIEvidence{}
 		handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 		issue := testserver.IssueInRepository(t, handler, "RESCF", "acme/widgets", "A failed read of the record")
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 		apitest.WriteHead(t, database, "acme/widgets", 70, apitest.CiRecordSHA(70), "open", issue.Key)
 		for _, route := range testserver.CiReadsRoutes {
 			wantFields(t, route, lineOf(t, handler, route, issue.Key),
@@ -238,7 +238,7 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, rig, github := testserver.ResultsGitHubCI(t)
 	issue := testserver.IssueInRepository(t, handler, "RESGP", "acme/widgets", "A gap of one name")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	suite := func(run map[string]any, id int64) map[string]any {
@@ -298,7 +298,7 @@ func TestTheVerdictAppsOwnRunIsNoCIEvidence(t *testing.T) {
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			testserver.ProbeGitHubOf(t, served, "acme/widgets")
 			issue := testserver.IssueInRepository(t, handler, "RESAP", "acme/widgets", "The verdict App's own run")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciVerdictRun.Name+`"`))
 			apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, map[string]int64{ciVerdictRun.Name: ciVerdictRun.AppID}, nil)
 			apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)

@@ -32,7 +32,7 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELV", "acme/widgets", "A linked result on /api/v2").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 	apitest.WriteHead(t, database, "acme/widgets", 5, apitest.HeadCommit, "open", issue)
 	body := apitest.ResultBody("k1", "pass", linkedCommit, nil)
@@ -99,7 +99,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			row.github(linked)
 			handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 			issue := testserver.IssueInRepository(t, handler, "RELU", "acme/widgets", "An unanswered linked read on /api/v2").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 			apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 			body := apitest.ResultBody("k1", "pass", linkedCommit, nil)
 

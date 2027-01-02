@@ -348,7 +348,7 @@ func (rig *RewriteRig) AsksOfDeletableDocuments() []apitest.DeletedAskSubject {
 	rig.T.Helper()
 	block := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	rollout, _ := rig.BlockDocument(block)
-	brief := apitest.UploadDocument(rig.T, rig.Handler, "/api/v1/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
+	brief := apitest.UploadDocument(rig.T, rig.Handler, apitest.ProjectOwner("RWD"), "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
 	return []apitest.DeletedAskSubject{
 		{Name: "the decision block of an issue's document", Document: rollout, Ask: block},
 		{Name: "a question of a project's document", Document: brief.ID, Ask: rig.AskAt("/api/v1/artifacts/"+brief.ID+"/asks", nil)},

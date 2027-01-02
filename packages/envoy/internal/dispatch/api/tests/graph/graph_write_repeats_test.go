@@ -116,10 +116,10 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		issue := apitest.DecodeBody[struct {
 			Key string `json:"key"`
 		}](t, created).Key
-		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+		verification := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 		return refs.BlockRef("dispatch://"+issue+"/artifact/"+verification.Artifact.Slug, "k1"), func(t *testing.T) {
 			t.Helper()
-			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", "The checks of this work moved to another issue.\n")
+			apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", "The checks of this work moved to another issue.\n")
 		}
 	}
 	reasoningRows := func(t *testing.T) int64 {
@@ -211,7 +211,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	convert := func(t *testing.T, name, key string, firstRiskChecks ...string) (document apitest.UploadedArtifact, path string, body map[string]any, first *httptest.ResponseRecorder) {
 		t.Helper()
-		document = apitest.UploadDocument(t, rig.Handler, under, name, apitest.ReadPremortemCapture(t).Document.Markdown)
+		document = apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(own.Issue), name, apitest.ReadPremortemCapture(t).Document.Markdown)
 		entries := make([]map[string]any, 0, 11)
 		for risk := range 11 {
 			checks, reason := []string{}, fmt.Sprintf("No check of this tree covers risk %d.", risk)
@@ -844,7 +844,7 @@ func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T)
 		apitest.RequireTaken(t, "a lens on the indexed decision d2", onDropped, http.StatusCreated)
 		onKept := lensOn(t, at, "kept-decision", kept)
 		apitest.RequireTaken(t, "a lens on the indexed decision d1", onKept, http.StatusCreated)
-		owed := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", rig.SecondVersion("d2"))
+		owed := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "spec.md", rig.SecondVersion("d2"))
 		rig.Owed = owed.Version.Number
 		if indexed := apitest.BlockIndexVersion(t, rig.Database, rig.SpecID); indexed != nil {
 			t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", rig.Owed, *indexed)

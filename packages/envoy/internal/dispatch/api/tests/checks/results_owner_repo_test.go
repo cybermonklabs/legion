@@ -72,12 +72,12 @@ func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	parent := testserver.IssueInRepository(t, handler, "ROWN", "acme/widgets", "The parent names no repository").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent, "verification.md", ownerRepoParentChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(parent), "verification.md", ownerRepoParentChecks)
 	child := apitest.CreatedIssue(t, "create the child", apitest.CreateIssueUnder(t, handler, "ROWN", "The child names its own repository", parent,
 		map[string]any{"repo": "acme/gadgets"})).Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md", ownerRepoChildChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(child), "verification.md", ownerRepoChildChecks)
 	grandchild := apitest.CreatedIssue(t, "create the grandchild", apitest.CreateIssueUnder(t, handler, "ROWN", "The grandchild names none", child, nil)).Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+grandchild, "verification.md", ownerRepoGrandchildChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(grandchild), "verification.md", ownerRepoGrandchildChecks)
 	apitest.CreateTestProject(t, handler, "RONR")
 	unresolved := apitest.IssueOfProject(t, handler, "RONR", "No repository at all", ownerRepoNoRepositoryChecks)
 	if recorded := testserver.RecordResult(t, handler, child, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {
@@ -146,7 +146,7 @@ func TestAReadAtACommitTakesTheRepositoryFromItsReadOfTheVerificationDocument(t 
 	statements := &requestStatements{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements})
 	issue := testserver.IssueInRepository(t, handler, "ROWA", "acme/widgets", "A check read at a commit").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", ownerRepoParentChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", ownerRepoParentChecks)
 
 	for _, read := range ownerRepoReads {
 		t.Run(read.name, func(t *testing.T) {

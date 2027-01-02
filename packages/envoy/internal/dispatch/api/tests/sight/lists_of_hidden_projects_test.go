@@ -682,7 +682,7 @@ func TestAReadOfDefinitionsDoesNotMixOldAccessWithNewRows(t *testing.T) {
 			reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
 			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.CreateTestProject(t, writer, project)
-			document := apitest.UploadDocument(t, writer, "/api/v1/projects/"+project, "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
+			document := apitest.UploadDocument(t, writer, apitest.ProjectOwner(project), "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
 			commits.Arm(func() {
 				apitest.SeedExec(t, database, "bob's definition", `
 					insert into definitions (id, person, artifact_id, project, words) values ($1, 'bob', $2, $3, array['handbook'])`,
@@ -712,7 +712,7 @@ func TestAStreamOfADefinitionDoesNotMixOldAccessWithANewDraft(t *testing.T) {
 			reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
 			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.CreateTestProject(t, writer, project)
-			document := apitest.UploadDocument(t, writer, "/api/v1/projects/"+project, "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
+			document := apitest.UploadDocument(t, writer, apitest.ProjectOwner(project), "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
 			apitest.SeedExec(t, database, "bob's running definition", `
 				insert into definitions (id, person, artifact_id, project, words, attempts, started_at, heartbeat_at, draft)
 				values ($1, 'bob', $2, $3, array['handbook'], 1, now(), now() + interval '1 hour', '{"definitions": ["before"]}')`,

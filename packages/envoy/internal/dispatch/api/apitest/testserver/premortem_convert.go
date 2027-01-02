@@ -47,11 +47,11 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	}](t, other).Key
 	_, rig.CheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.Check)
 	_, rig.SecondCheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.SecondCheck)
-	otherVerification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, "verification.md",
+	otherVerification := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.OtherIssue), "verification.md",
 		apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
 	rig.OtherIssueCheck = refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+otherVerification.Artifact.Slug, "k9")
 	rig.OtherIssueCheckNode, rig.OtherIssueDocumentID = otherVerification.Artifact.RefKey+"#k9", otherVerification.Artifact.ID
-	premortem := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem.md", rig.Capture.Document.Markdown)
+	premortem := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "graph-premortem.md", rig.Capture.Document.Markdown)
 	rig.Slug, rig.RefKey, rig.DocumentID = premortem.Artifact.Slug, premortem.Artifact.RefKey, premortem.Artifact.ID
 	rig.Address = "dispatch://" + rig.Issue + "/artifact/" + rig.Slug
 	return rig
@@ -61,7 +61,7 @@ func (r PremortemRig) OtherProjectCheck() (address, node string) {
 	r.t.Helper()
 	issue := apitest.CreateInteractionIssue(r.t, r.Handler, "FAR", "Another project's work",
 		":::requirement{#r7}\nEvery project keeps its own checks.\n:::\n")
-	verification := apitest.UploadDocument(r.t, r.Handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	verification := apitest.UploadDocument(r.t, r.Handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k7", refs.BlockRef("dispatch://"+issue.Key+"/spec", "r7")))
 	return refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k7"), verification.Artifact.RefKey + "#k7"
 }

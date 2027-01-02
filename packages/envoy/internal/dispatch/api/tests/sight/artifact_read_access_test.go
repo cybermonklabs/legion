@@ -115,7 +115,7 @@ func TestAnArtifactReadByWhoMaySeeIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newArtifactAccess(t, accessRead)
-			owner := "/api/v1/projects/" + firstProject
+			owner := apitest.ProjectOwner(firstProject)
 			document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID
 			asked := atPresentCut(query)
 			target, missing := document+asked, c.missing(asked)
@@ -149,7 +149,7 @@ func TestAnArtifactAndItsVersionsAgree(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			t.Parallel()
 			c := newArtifactAccess(t, docs.ArtifactColumns)
-			owner := "/api/v1/projects/" + firstProject
+			owner := apitest.ProjectOwner(firstProject)
 			document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID
 			check(t, c.during(document+query, "bob", func() {
 				apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe private text.\n")
@@ -168,7 +168,7 @@ func TestAnArtifactsContentsByWhoMaySeeIt(t *testing.T) {
 			t.Run(query+"/"+state, func(t *testing.T) {
 				t.Parallel()
 				c := newArtifactAccess(t, docs.ArtifactColumns)
-				owner := "/api/v1/projects/" + firstProject
+				owner := apitest.ProjectOwner(firstProject)
 				document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID
 				if state == "another project is private" {
 					c.makePrivate(thirdProject)
@@ -196,7 +196,7 @@ func TestAnArtifactsContentsByWhoMaySeeIt(t *testing.T) {
 			t.Parallel()
 			c := newArtifactAccess(t, docs.ArtifactColumns)
 			upload := func(text string) string {
-				return apitest.UploadDocument(t, c.writer, "/api/v1/projects/"+firstProject, "notes.md", "# Notes\n\n"+text+"\n").Artifact.ID
+				return apitest.UploadDocument(t, c.writer, apitest.ProjectOwner(firstProject), "notes.md", "# Notes\n\n"+text+"\n").Artifact.ID
 			}
 			if read.kind == "picture" {
 				issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, c.writer, http.MethodPost, "/api/v1/issues",
@@ -237,7 +237,7 @@ func TestAnArtifactAtAPastTimeIsReadByWhoMaySeeItNow(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			t.Parallel()
 			c := newArtifactAccess(t, sightNow)
-			owner := "/api/v1/projects/" + firstProject
+			owner := apitest.ProjectOwner(firstProject)
 			document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID
 			c.makePrivate(firstProject)
 			asked := atPresentCut(query)
@@ -262,7 +262,7 @@ func TestAnArtifactMadeAfterAPastTimeAnswersAsAMissingOne(t *testing.T) {
 	c.makePrivate(thirdProject)
 	for _, query := range []string{"?as_of=", "?version=1&as_of=", "/versions?as_of="} {
 		asked := atPresentCut(query)
-		document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, "/api/v1/projects/"+firstProject, fmt.Sprintf("notes-%d.md", len(query)), "# Notes\n").Artifact.ID
+		document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, apitest.ProjectOwner(firstProject), fmt.Sprintf("notes-%d.md", len(query)), "# Notes\n").Artifact.ID
 		c.requireSame(asked, apitest.DispatchRequest(t, c.reader, http.MethodGet, document+asked, nil, "bob"), c.missing(asked))
 		apitest.RequireTaken(t, "GET the document now", apitest.DispatchRequest(t, c.reader, http.MethodGet, document, nil, "bob"), http.StatusOK)
 	}
@@ -274,7 +274,7 @@ func TestADocumentOutsideTheSchemaNamesTheDeletesOfItsRow(t *testing.T) {
 		t.Run(asked, func(t *testing.T) {
 			t.Parallel()
 			c := newArtifactAccess(t, docs.ArtifactColumns)
-			id := apitest.UploadDocument(t, c.writer, "/api/v1/projects/"+firstProject, "notes.md", "# Notes\n").Artifact.ID
+			id := apitest.UploadDocument(t, c.writer, apitest.ProjectOwner(firstProject), "notes.md", "# Notes\n").Artifact.ID
 			seeded := apitest.ReadPageWriteState(t, c.database, id)
 			apitest.RequireTaken(t, "put the document outside the schema",
 				apitest.DispatchRequest(t, c.writer, http.MethodPost, "/api/v1/artifacts/"+id+"/_test/outside-schema", nil, "alice"), http.StatusNoContent)
@@ -326,7 +326,7 @@ func TestAnArtifactReadNamesTheAuthorsThatItsReaderMaySee(t *testing.T) {
 					c := newArtifactAccess(t, read.after)
 					var id string
 					if kind == "document" {
-						id = apitest.UploadDocument(t, c.writer, "/api/v1/projects/"+secondProject, "notes.md", "# Notes\n").Artifact.ID
+						id = apitest.UploadDocument(t, c.writer, apitest.ProjectOwner(secondProject), "notes.md", "# Notes\n").Artifact.ID
 					} else {
 						issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, c.writer, http.MethodPost, "/api/v1/issues",
 							map[string]any{"project": secondProject, "title": "Draw the map"}, "alice")).Key

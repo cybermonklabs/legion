@@ -1186,7 +1186,7 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	}
 	upload := func(version int, text string) {
 		t.Helper()
-		draft := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "plan.md", text)
+		draft := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "plan.md", text)
 		if draft.Artifact.ID != plan.ID || draft.Version.Number != version {
 			t.Fatalf("expected version %d of the same document: %+v", version, draft)
 		}

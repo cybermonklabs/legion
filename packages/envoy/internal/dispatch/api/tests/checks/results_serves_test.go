@@ -17,7 +17,7 @@ func TestCheckResultsCarryWhatEachCheckServes(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ACME", "Serves", apitest.TwoRequirements)
 	r1, r2 := "dispatch://"+issue.Key+"/spec#b-r1", "dispatch://"+issue.Key+"/spec#b-r2"
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", r1)+"\n"+apitest.CheckServing("k2", r2+" "+r1)+"\n"+
 			":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\nThe check that serves nothing.\n:::\n")
 

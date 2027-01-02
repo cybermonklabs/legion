@@ -57,7 +57,7 @@ func UploadVersionsTo(t *testing.T, handler http.Handler, issueKey, name string,
 	t.Helper()
 	var artifactID string
 	for index, text := range texts {
-		uploaded := UploadDocument(t, handler, "/api/v1/issues/"+issueKey, name, text)
+		uploaded := UploadDocument(t, handler, IssueOwner(issueKey), name, text)
 		if uploaded.Version.Number != index+1 {
 			t.Fatalf("upload %d of %s = version %d, want %d", index+1, name, uploaded.Version.Number, index+1)
 		}

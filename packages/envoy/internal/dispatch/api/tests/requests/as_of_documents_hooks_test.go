@@ -35,7 +35,7 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 	}
 	documents := make([]model.Artifact, len(versions))
 	for index, version := range versions {
-		documents[index] = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, version.name+".md", "Before.\n").Artifact
+		documents[index] = apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), version.name+".md", "Before.\n").Artifact
 	}
 	testserver.SettleServed(t, served)
 	for index, version := range versions {

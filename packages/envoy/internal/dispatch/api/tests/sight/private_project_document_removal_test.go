@@ -57,7 +57,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	open := rig.Issue(t, apitest.PrivateTestProject, "The documents a removal names", nil)
 	closing := rig.Issue(t, apitest.PrivateTestProject, "A closed issue's documents", nil)
-	written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "Written notes", "# Written\n\nWritten in.\n").Artifact
+	written := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(open), "Written notes", "# Written\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, rig.Handler, open, "Untouched notes")
 	closed := apitest.EmptyDocument(t, rig.Handler, closing, "Closed notes")
 	apitest.CloseIssue(t, rig.Handler, closing)

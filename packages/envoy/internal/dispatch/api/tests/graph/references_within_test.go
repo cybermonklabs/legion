@@ -44,7 +44,7 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 		where from_kind = 'lens' and kind = 'part_of' and (to_id = $1 or starts_with(to_id, 'comment/' || $1 || '#'))`, older); err != nil || named.RowsAffected() != 2 {
 		t.Fatalf("name two ends as an older build does: %d changed, %v", named.RowsAffected(), err)
 	}
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "The plan before this one.").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "The plan before this one.").Artifact
 	onRetired := rig.Invoke("dispatch://"+rig.Issue+"/artifact/"+notes.Slug, "trade-off", "alice", nil)
 	apitest.RetireTestDocument(t, rig.Database, notes.ID)
 	want = append(want, "part_of "+onRetired.Address+" at "+issue)

@@ -111,7 +111,7 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	options.CiRecord = apitest.NewCIRecordRig(t)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", mergedOrderVerification)
 	pulls.Set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
 	if !seventyGone {
 		pulls.Set(70, mergedPull(issue, 70, mergedOrderF70, mergedOrderM70, mergedOrderT2))

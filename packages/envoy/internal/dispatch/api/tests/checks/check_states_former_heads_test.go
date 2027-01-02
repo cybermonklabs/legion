@@ -31,7 +31,7 @@ func newSettlingMarksRig(t *testing.T, issues int) *testserver.MarksRig {
 	t.Helper()
 	r := testserver.NewMarksRig(t, issues)
 	for n := 1; n <= issues; n++ {
-		apitest.UploadDocument(t, r.Handler, fmt.Sprintf("/api/v1/issues/%s-%d", apitest.MarksProject, n), "verification.md", apitest.MarksVerification)
+		apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(fmt.Sprintf("%s-%d", apitest.MarksProject, n)), "verification.md", apitest.MarksVerification)
 	}
 	testserver.AwaitSettledDocuments(t, r.Database)
 	served, _ := testserver.NewSettlerServer(t, r.Database)

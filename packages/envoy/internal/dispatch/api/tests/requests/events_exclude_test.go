@@ -152,7 +152,7 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateAdviceProject(t, handler, "EXCLA")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLA", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("EXCLA"), "notes.md", "# Notes\n\nOne.\n")
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/artifacts/{id}/events")
 	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)},
 		"comment.created", model.PlanRecorded.Type(), "comment.edited", "comment.created", model.PlanRecorded.Type(),
@@ -201,7 +201,7 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "EXCLB", "Bad excluded types", "A spec")
 	apitest.CreateAdviceProject(t, handler, "EXCLC")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLC", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("EXCLC"), "notes.md", "# Notes\n\nOne.\n")
 	repeated := func(count int) string {
 		return strings.TrimSuffix(strings.Repeat("comment.created,", count), ",")
 	}
@@ -243,7 +243,7 @@ func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "EXCLG", "Excluded group changes", "A spec")
 	apitest.CreateAdviceProject(t, handler, "EXCLH")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLH", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("EXCLH"), "notes.md", "# Notes\n\nOne.\n")
 	for _, feed := range []string{
 		"/api/v1/issues/" + issue.Key + "/events",
 		"/api/v1/artifacts/" + document.Artifact.ID + "/events",

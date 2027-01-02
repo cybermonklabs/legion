@@ -52,7 +52,7 @@ func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
 	read.source = create("Another plan", nil)
 	read.blocked = create("It waits", map[string]any{"blocked_by": []string{read.rig.Issue}})
 	read.child = create("A part of the work", map[string]any{"parent": read.rig.Issue})
-	checks := apitest.UploadDocument(t, read.rig.Handler, "/api/v1/issues/"+read.child, "checks.md", apitest.CheckServing("k3", read.rig.Requirement))
+	checks := apitest.UploadDocument(t, read.rig.Handler, apitest.IssueOwner(read.child), "checks.md", apitest.CheckServing("k3", read.rig.Requirement))
 	read.pointer = "dispatch://" + read.child + "/artifact/" + checks.Artifact.Slug
 	read.blockedLine = "- blocks issue dispatch://" + read.blocked + " "
 	read.childLine = "- parent of issue dispatch://" + read.child + " "
@@ -98,12 +98,12 @@ func (c *referencesReadCLI) requireLine(t *testing.T, run apitest.CliRun, start 
 func (c *referencesReadCLI) mentionAndLens(t *testing.T) string {
 	t.Helper()
 	issue, source := "dispatch://"+c.rig.Issue, "dispatch://"+c.source
-	notes := apitest.UploadDocument(t, c.rig.Handler, "/api/v1/issues/"+c.source, "notes.md", "Notes.\n")
+	notes := apitest.UploadDocument(t, c.rig.Handler, apitest.IssueOwner(c.source), "notes.md", "Notes.\n")
 	cited := apitest.CreateReferenceAPIComment(t, c.rig.Handler, c.source, "A comment.")
 	for _, target := range []string{source + "/artifact/" + notes.Artifact.Slug, source + "/comment/" + cited.ID, source} {
 		apitest.CreateReferenceAPIComment(t, c.rig.Handler, c.rig.Issue, "See "+target+".")
 	}
-	apitest.UploadDocument(t, c.rig.Handler, "/api/v1/issues/"+c.source, "plan.md", "It follows "+issue+".\n")
+	apitest.UploadDocument(t, c.rig.Handler, apitest.IssueOwner(c.source), "plan.md", "It follows "+issue+".\n")
 	apitest.CreateReferenceAPIAsk(t, c.rig.Handler, c.source, "Is "+issue+" done?")
 	apitest.CreateReferenceAPIComment(t, c.rig.Handler, c.source, "It follows "+issue+".")
 	lens := c.rig.Invoke(issue, graphstore.LensKindPreMortem, "alice", nil)

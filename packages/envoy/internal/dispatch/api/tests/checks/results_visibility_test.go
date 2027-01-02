@@ -20,7 +20,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible issue with verification", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private recording issue", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
 		body := apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"request_id": "step/one", "ran": false})
@@ -107,7 +107,7 @@ func TestAHiddenResultAnswersAsOneThatDoesNotExist(t *testing.T) {
 	}
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible issue with verification", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private recording issue", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"run_branch": "main"})
@@ -175,7 +175,7 @@ func TestASupersessionOnACheckInAnUncoveredPrivateProjectIsADeclaredProjectScope
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Private issue with verification", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Visible recording issue", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
 		return apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob@example.com",

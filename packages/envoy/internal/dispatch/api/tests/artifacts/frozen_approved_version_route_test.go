@@ -41,7 +41,7 @@ func frozenSpecV3(t *testing.T, requestV3 bool) {
 	version := func(number int, words string) {
 		t.Helper()
 		body := ":::requirement{#limit}\n" + words + "\n:::\n"
-		written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md", body)
+		written := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "spec.md", body)
 		if written.Artifact.ID != rig.Issue.Document || written.Version.Number != number {
 			t.Fatalf("write Spec v%d = %s v%d, want %s v%d", number, written.Artifact.ID, written.Version.Number, rig.Issue.Document, number)
 		}
@@ -113,7 +113,7 @@ func TestFrozenApprovedVersionChildWaitsForParentOwner(t *testing.T) {
 		map[string]any{"holders": testserver.ParentApprovalArchitectHolder(parent.Key, ownerSession)}), http.StatusOK)
 	c.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 
-	changed := apitest.UploadDocument(t, handler, "/api/v1/issues/"+child.Key, "spec.md",
+	changed := apitest.UploadDocument(t, handler, apitest.IssueOwner(child.Key), "spec.md",
 		fmt.Sprintf(":::requirement{#read-title}\nReturn the title and its identifier. [Parent requirement](%s)\n:::\n", parentRef))
 	if changed.Artifact.ID != child.Document || changed.Version.Number != 2 {
 		t.Fatalf("the child requirements edit did not produce v2: %+v", changed)

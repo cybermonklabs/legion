@@ -180,7 +180,7 @@ func TestADocumentOfAnIssueStandsInTheIssuesProject(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "An issue of another project", "Its spec.")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An issue with documents", "The spec.")
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Words of a document.")
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "Words of a document.")
 	for _, document := range []struct{ name, id string }{
 		{"the spec of a created issue", issue.PrimaryArtifactID},
 		{"a document uploaded to an issue", uploaded.Artifact.ID},

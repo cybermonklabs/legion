@@ -12,7 +12,7 @@ import (
 func NewCarryRig(t *testing.T, verification string) *MarksRig {
 	t.Helper()
 	r := NewMarksRig(t, 1)
-	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+apitest.CarryIssue, "verification.md", verification)
+	apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(apitest.CarryIssue), "verification.md", verification)
 	HoldRole(t, r.Handler, apitest.CarryIssue, "tester", apitest.CarrySession)
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	return r

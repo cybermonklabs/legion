@@ -65,7 +65,7 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 					"project": fenceTestProject, "title": "A child", "parent": issue, "force": true,
 				}))
 			}
-			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+			notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "Written before the close.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, notes)
 			seeded := rig.history(t, notes, issue)
 			typeParagraph(t, peer, "Typed before the close.", !row.full)

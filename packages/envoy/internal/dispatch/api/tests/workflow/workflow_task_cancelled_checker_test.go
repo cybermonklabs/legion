@@ -50,7 +50,7 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 			apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `update pull_request_heads set attribution_complete = true
 				where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
 			if c.proof {
-				verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+				verification := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md",
 					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the delivered work at the pull request head."))
 				testserver.AwaitSettled(t, f.Database, verification.Artifact.ID)
 				// A check with no result at the head keeps no pull request out of the bot's group

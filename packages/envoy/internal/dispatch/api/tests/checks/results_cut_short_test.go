@@ -112,7 +112,7 @@ func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-
 func cutShortIssue(t *testing.T, handler http.Handler, served *api.ServerForTest, project string) (string, []string, []string) {
 	t.Helper()
 	issue := testserver.IssueInRepository(t, handler, project, parityRepo, "A read its caller leaves")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", parityBeforeMergeCheck)
 	commits, ids := latencyResults(t, handler, issue.Key, "k1", cutShortCommits)
 	testserver.AwaitBackgroundWrites(t, served)
 	return issue.Key, commits, ids
@@ -245,7 +245,7 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 	first, database, served := standIn.Process(t, nil)
 	clock := standingResultsClock(served)
 	issue := testserver.IssueInRepository(t, first, "ORDER", parityRepo, "Kept answers in walk order").Key
-	apitest.UploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	apitest.UploadDocument(t, first, apitest.IssueOwner(issue), "verification.md", parityBeforeMergeCheck)
 	commits, _ := latencyResults(t, first, issue, "k1", 2)
 	testserver.AwaitBackgroundWrites(t, served)
 	standIn.Fake.Answers(func(repo, sha string) string {
@@ -294,7 +294,7 @@ func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
 	first, database, served := standIn.Process(t, nil)
 	clock := standingResultsClock(served)
 	issue := testserver.IssueInRepository(t, first, "EMPTY", parityRepo, "No pull request yet").Key
-	apitest.UploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	apitest.UploadDocument(t, first, apitest.IssueOwner(issue), "verification.md", parityBeforeMergeCheck)
 	latencyResults(t, first, issue, "k1", 1)
 	testserver.AwaitBackgroundWrites(t, served)
 	standIn.Fake.Answers(func(_, _ string) string { return `[]` })
@@ -323,7 +323,7 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, parityRepo)
 	clock := standingResultsClock(served)
 	issue := testserver.IssueInRepository(t, handler, "LATE", parityRepo, "A replaced read-through claim").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", parityBeforeMergeCheck)
 	commits, _ := latencyResults(t, handler, issue, "k1", 1)
 	testserver.AwaitBackgroundWrites(t, served)
 	fake.Answers(func(repo, _ string) string { return apitest.OpenPullAt(97, issue)(repo, apitest.NewHeadCommit) })
@@ -361,7 +361,7 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 			first, database, served := standIn.Process(t, nil)
 			clock := standingResultsClock(served)
 			issue := testserver.IssueInRepository(t, first, "STORED", parityRepo, "A stored answer whose caller left").Key
-			apitest.UploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+			apitest.UploadDocument(t, first, apitest.IssueOwner(issue), "verification.md", parityBeforeMergeCheck)
 			latencyResults(t, first, issue, "k1", 1)
 			testserver.AwaitBackgroundWrites(t, served)
 			standIn.Fake.Answers(func(repo, _ string) string {

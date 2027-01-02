@@ -753,7 +753,7 @@ func TestRepairRestoresAnOlderRequestBesideANewerOneAsItWas(t *testing.T) {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
 	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", apitest.RepairActor("session-reopener"))
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(issue.Key), "spec.md", "# Revised\n\nTwo.\n")
 	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
 	newer := apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID
 	if newer == older {

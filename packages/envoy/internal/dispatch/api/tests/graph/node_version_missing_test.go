@@ -356,7 +356,7 @@ func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 		t.Fatalf("create Launch notes with no content: status=%d body=%s; want 201 version 1", made.Code, made.Body.String())
 	}
 	written := "# Launch notes\n\n## Goal\n\nShip it.\n"
-	if second := apitest.UploadDocument(t, handler, owner, "Launch notes", written); second.Version.Number != 2 {
+	if second := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Launch notes", written); second.Version.Number != 2 {
 		t.Fatalf("write Launch notes: version %d, want 2", second.Version.Number)
 	}
 	emptied := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{

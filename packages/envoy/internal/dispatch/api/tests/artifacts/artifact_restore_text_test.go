@@ -25,7 +25,7 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Restores withheld", "# Spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
 	marked := apitest.UploadDocument(t, handler, owner, "Marked notes", "# Marked\n\nWritten in.\n").Artifact
 	picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
@@ -105,7 +105,7 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Texts read by id", "# Spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
+	live := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Live notes", "# Live\n\nWritten in.\n").Artifact
 	removed := apitest.EmptyDocument(t, handler, issue.Key, "Removed notes")
 	apitest.RemovedDocument(t, handler, removed.ID)
 
@@ -165,7 +165,7 @@ func TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld(t *testing.T) {
 	ctx := context.Background()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Restores beside a held lock", "# Spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue.Key, "Untouched notes")
 

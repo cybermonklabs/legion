@@ -134,7 +134,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			options.Logger = slog.Default()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "LOGF", failedReadRepo, "Read the results while one read fails")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", row.verification)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", row.verification)
 			if recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {
 				t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body)
 			}
@@ -320,7 +320,7 @@ func TestALinkedReadGitHubFailedNamesNoneOfGitHubsWords(t *testing.T) {
 			}
 			handler, _ := testserver.LinkedRepositoriesGitHub(t, linked)
 			issue := testserver.IssueInRepository(t, handler, "RELC", "acme/widgets", "A linked read GitHub failed").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 			apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 
 			path := "/api/" + version + "/issues/" + issue + "/results"

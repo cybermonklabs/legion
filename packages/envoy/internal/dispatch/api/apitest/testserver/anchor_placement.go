@@ -153,7 +153,7 @@ func (r *AnchorRig) EditFrom(t *testing.T, what string, precondition map[string]
 
 func (r *AnchorRig) Upload(t *testing.T, markdown string) {
 	t.Helper()
-	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Key, "spec.md", markdown)
+	apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(r.Key), "spec.md", markdown)
 }
 
 func (r *AnchorRig) ReadComment(t *testing.T, id string) model.Comment {

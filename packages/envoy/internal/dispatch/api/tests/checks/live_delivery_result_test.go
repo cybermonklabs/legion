@@ -20,7 +20,7 @@ func TestARecordedResultIsTimedFromItsCommitWhileGitHubIsAsked(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESB", "acme/widgets", "Timed from its commit")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	clock := clocktest.New(committed)
 	delivery := events.NewLiveDelivery(metrics.New(), clock)

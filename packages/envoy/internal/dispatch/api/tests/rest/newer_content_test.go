@@ -104,8 +104,8 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 		apitest.AddVersionFormTable(t, database)
 		issue := apitest.CreateInteractionIssue(t, handler, "NEWER", "A version a newer build wrote", "The spec.\n")
 		owner := "/api/v1/issues/" + issue.Key
-		apitest.UploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe first text.\n")
-		document := apitest.UploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe second text.\n").Artifact
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "newer.md", "# Notes\n\nThe first text.\n")
+		document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "newer.md", "# Notes\n\nThe second text.\n").Artifact
 		testserver.SettleServed(t, served)
 		reads := pmdoc.SchemaVersion()
 		apitest.StoreDeclaredVersion(t, database, document.ID, 2, apitest.DeclaredVariant{Name: "an unknown element declaring a newer schema version", Unknown: true, Declares: reads + 1, Newer: true})

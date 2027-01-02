@@ -270,7 +270,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTR")
 	handler, served := world.Handler, world.Served
-	private := apitest.UploadDocument(t, handler, "/api/v1/issues/"+world.Issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	private := apitest.UploadDocument(t, handler, apitest.IssueOwner(world.Issue), "private-notes.md", "# Private notes\n\nThe private passage.\n")
 	onPrivate := world.Comment(t, map[string]any{"body": "A remark on the private passage.",
 		"anchor": map[string]any{"artifact": private.Artifact.Slug, "quote": "The private passage."}})
 	onIssue := world.Comment(t, map[string]any{"body": "A remark on the issue."})

@@ -66,7 +66,7 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Each ask event names its map", "# Spec\n\nThe spec.\n")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	f := &askScopeFixture{
 		handler:   handler,
 		database:  database,
@@ -687,7 +687,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("an event keeps the id of its write after its document is removed", func(t *testing.T) {
-		removed := apitest.UploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
+		removed := apitest.UploadDocument(t, f.handler, apitest.IssueOwner(f.issue), "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
 		testserver.AwaitSettled(t, f.database, removed)
 		created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 			"question": "What does this mean?", "anchor": map[string]string{"artifact": removed, "quote": "quoted passage"}, "actor": apitest.SessionActor(),

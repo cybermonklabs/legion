@@ -266,7 +266,7 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	handler := testserver.ApprovalCarryHandler(t)
 	capture := &readerCapture{t: t}
 	issue := apitest.CreateInteractionIssue(t, handler, "READER", "The approval readers' answers", "A spec")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	spec := issue.PrimaryArtifactID
 	reads := func(scenario, artifactID string) {
 		t.Helper()

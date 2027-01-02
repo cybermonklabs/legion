@@ -154,5 +154,5 @@ func addArchitectureSource(t *testing.T, rig failedReadRig) {
 
 func writeVerification(t *testing.T, rig failedReadRig) {
 	t.Helper()
-	apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "verification.md", failedReadBeforeMerge)
+	apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(rig.issue), "verification.md", failedReadBeforeMerge)
 }

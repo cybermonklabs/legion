@@ -1074,7 +1074,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 		}
 		blocks = append(blocks, apitest.CheckStatesBlock(check, attributes, "Exercise the delivered work at the pull request head."))
 	}
-	verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", strings.Join(blocks, "\n"))
+	verification := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", strings.Join(blocks, "\n"))
 	testserver.AwaitSettled(t, f.Database, verification.Artifact.ID)
 	r.prove(t, r.reported)
 	r.Settle(t)

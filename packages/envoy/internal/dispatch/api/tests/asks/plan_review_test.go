@@ -17,7 +17,7 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Approve the plan", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nOne.\n")
 
 	recorded := apitest.SessionRequest(t, handler, http.MethodPost,
@@ -60,7 +60,7 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Restore the approved plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nThe service ships behind a flag.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nThe service ships behind a flag.\n")
 	if recorded := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.SessionActor(), "version": 1}); recorded.Code != http.StatusCreated {
@@ -104,7 +104,7 @@ func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Not a plan", "A spec\n")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nOne.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nOne.\n")
 
 	for _, artifactID := range []string{issue.PrimaryArtifactID, notes.Artifact.ID} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
@@ -123,7 +123,7 @@ func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "One version", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n")
 
 	for _, version := range []int{0, 2} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
@@ -139,7 +139,7 @@ func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLANR", "Role-less plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n")
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifacts set role = null where id = $1::uuid`, plan.Artifact.ID); err != nil {
 		t.Fatalf("clear the plan's role: %v", err)
@@ -168,7 +168,7 @@ func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 		} `json:"ask"`
 	}
 	for _, name := range []string{"notes.md", "plan.md"} {
-		document := apitest.UploadDocument(t, handler, "/api/v1/projects/PROJPLAN", name, "# "+name+"\n\nOne.\n")
+		document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("PROJPLAN"), name, "# "+name+"\n\nOne.\n")
 		if document.Artifact.IssueKey != nil {
 			t.Fatalf("%s = %#v, want a project document under no issue", name, document.Artifact)
 		}
@@ -196,7 +196,7 @@ func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLANC", "Closed with its plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n")
 	if reviewed := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}); reviewed.Code != http.StatusCreated {
 		t.Fatalf("record the plan review while the issue is open: status=%d body=%s", reviewed.Code, reviewed.Body.String())

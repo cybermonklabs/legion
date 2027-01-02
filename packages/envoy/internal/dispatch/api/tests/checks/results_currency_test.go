@@ -89,7 +89,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESCW", "acme/widgets", "Currency")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 
@@ -152,7 +152,7 @@ func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 		func(string, string) string { return "diverged" })
 
 	hidden := testserver.IssueInRepository(t, handler, "RESCX", "acme/hidden", "Unreadable")
-	owner := "/api/v1/issues/" + hidden.Key
+	owner := apitest.IssueOwner(hidden.Key)
 	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	unplaced := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, hidden.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	currencyIs(t, readRawResults(t, handler, hidden.Key, checkkit.NoCommitNamedForTest), "k1", unplaced.Result.ID,
@@ -162,7 +162,7 @@ func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 		"a result of a repository the App cannot read, under words that moved", model.CommitUnknown, true, false, "")
 
 	loose := apitest.CreateInteractionIssue(t, handler, "RESCZ", "No repository", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(loose.Key), "verification.md", siblingChecks)
 	nowhere := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, loose.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	currencyIs(t, readRawResults(t, handler, loose.Key, checkkit.NoCommitNamedForTest), "k1", nowhere.Result.ID,
 		"a result of an issue with no repository", model.CommitOtherCommit, false, false, "older")

@@ -593,7 +593,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 	server := testserver.DirectServer(deps)
 	ctx := context.Background()
 	issue := testserver.CreateTestIssue(t, handler, "RUK", "Rows a run writes under kept keys")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	created := func(what, path string, body map[string]any) string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")

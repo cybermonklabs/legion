@@ -98,7 +98,7 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	apitest.CreateReferenceAPIProject(t, handler, "OPS")
 	holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Citing documents holder")
-	owner := "/api/v1/issues/" + holder.Key
+	owner := apitest.IssueOwner(holder.Key)
 
 	targetCount := 0
 	newTarget := func(label string) model.Issue {
@@ -395,7 +395,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Ready document owner")
 		first := apitest.CreateExcerptTargetIssue(t, handler, "CORE", "First ready target")
 		second := apitest.CreateExcerptTargetIssue(t, handler, "CORE", "Added ready target")
-		owner := "/api/v1/issues/" + holder.Key
+		owner := apitest.IssueOwner(holder.Key)
 		firstLine := "First cites dispatch://" + first.Key + "."
 		secondLine := "Independent paragraph cites dispatch://" + second.Key + "."
 		doc := apitest.UploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n").Artifact
@@ -434,7 +434,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		apitest.CreateReferenceAPIProject(t, handler, "CORE")
 		apitest.CreateReferenceAPIProject(t, handler, "OPS")
 		holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Document owner")
-		owner := "/api/v1/issues/" + holder.Key
+		owner := apitest.IssueOwner(holder.Key)
 
 		const targetKey = "CORE-1"
 		targetRef := "dispatch://" + targetKey
@@ -540,7 +540,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			apitest.CreateReferenceAPIProject(t, handler, "CORE")
 			apitest.CreateReferenceAPIProject(t, handler, "OPS")
 			holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Large document owner")
-			owner := "/api/v1/issues/" + holder.Key
+			owner := apitest.IssueOwner(holder.Key)
 
 			const targetKey = "CORE-1"
 			citedLine := "Track " + targetKey + " closely."

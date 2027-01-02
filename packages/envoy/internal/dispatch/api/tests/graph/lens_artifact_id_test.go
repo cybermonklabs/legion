@@ -104,7 +104,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	x := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
+	x := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
 	y := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "Notes Y.md")
 	xAddress := "dispatch://" + rig.Issue + "/artifact/" + x.Slug
 	yAddress := "dispatch://" + rig.Issue + "/artifact/" + y.Slug

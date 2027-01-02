@@ -1587,7 +1587,7 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 				return fmt.Errorf("the issue is %s, want %s", issue.Key, discoveryIssueKey(project))
 			}
 			if verification != "" {
-				apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+				apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 			}
 			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
 			testserver.AwaitBackgroundWrites(t, served)
@@ -1621,7 +1621,7 @@ func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) st
 
 func (r *discoveryRig) Upload(t *testing.T, verification string) {
 	t.Helper()
-	apitest.UploadDocument(t, r.stack.rig.Handler, "/api/v1/issues/"+r.issue, "verification.md", verification)
+	apitest.UploadDocument(t, r.stack.rig.Handler, apitest.IssueOwner(r.issue), "verification.md", verification)
 }
 
 func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string) {

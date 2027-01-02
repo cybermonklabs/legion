@@ -611,7 +611,7 @@ func deliverProductionInput(t *testing.T, verification string, additionalTasks .
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 	})
 	if verification != "" {
-		apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", verification)
+		apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", verification)
 	}
 	return f
 }
@@ -647,5 +647,5 @@ func serveVerificationCommit(f testserver.TaskSettlementFixture, commit string, 
 
 func listAfterMergeCheck(t *testing.T, f testserver.TaskSettlementFixture) {
 	t.Helper()
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", apitest.CloseDocumentCheck)
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", apitest.CloseDocumentCheck)
 }

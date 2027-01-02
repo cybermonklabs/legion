@@ -190,7 +190,7 @@ func TestRemovedNameTakesANewUpload(t *testing.T) {
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Notes")
 	apitest.RemovedDocument(t, handler, document.ID)
 
-	again := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Notes", "# Notes\n\nWritten this time.\n").Artifact
+	again := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Notes", "# Notes\n\nWritten this time.\n").Artifact
 	if again.ID == document.ID || again.Slug != document.Slug {
 		t.Fatalf("the upload under the removed document's name made %s at %s, want a new document at %s", again.ID, again.Slug, document.Slug)
 	}
@@ -200,7 +200,7 @@ func TestDeleteOfAMarkedDocumentChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A document a mark names", "# Spec\n")
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Marked notes", "# Marked\n\nWritten in.\n").Artifact
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Marked notes", "# Marked\n\nWritten in.\n").Artifact
 	apitest.SeedExec(t, database, "a delete mark an earlier build wrote", `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 		values ($1::uuid, '2026-12-10T00:00:00Z', '{"kind":"user","id":"bob"}', 1)

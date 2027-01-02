@@ -15,7 +15,7 @@ func TestACheckWhoseWordsChangedCarriesNoApprovalThoughItsServesDidNot(t *testin
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
 	issue := apitest.CreateInteractionIssue(t, handler, "WORDS", "Check words", ":::requirement{#r1}\nThe read succeeds.\n:::\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", fmt.Sprintf(":::check{#c1 serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n", issue.Key))
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", fmt.Sprintf(":::check{#c1 serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n", issue.Key))
 	id := verification.Artifact.ID
 	apitest.ReviewDocument(t, handler, id, "alice", "approved", "")
 	apitest.ReviseDocument(t, handler, id, "The read returns 200.", "The read returns 404.", 2)

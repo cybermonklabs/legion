@@ -132,7 +132,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, "dispatch://"+f.Hidden.Issue)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenDocument)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenFile)
-	apitest.UploadDocument(t, handler, "/api/v1/projects/"+apitest.SightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
+	apitest.UploadDocument(t, handler, apitest.ProjectOwner(apitest.SightSeen), "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
 	title := f.Lookup(`select title from issues where key = $1`, f.Hidden.Issue)
 	reads := []string{
 		"/api/v1/issues/" + f.Seen.Issue + "/references", "/api/v2/issues/" + f.Seen.Issue + "/references",
@@ -740,7 +740,7 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 		map[string]any{"project": apitest.SightSeen, "title": "Covered", "spec": apitest.TwoRequirements}, "alice"))
 	child := apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's covered issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "A hidden child", "parent": root.Key, "force": true}, "alice")).Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(child), "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
 	checksOf := func(login string) int {
 		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+root.Key+"/coverage", nil, login)

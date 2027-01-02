@@ -215,7 +215,7 @@ func TestTheWriteThatOpensAProjectDocumentsAskNamesItWithTheProject(t *testing.T
 	t.Parallel()
 	documents, handler, database := testserver.BrowserDocumentService(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/CORE", "runbook.md", "A plan.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("CORE"), "runbook.md", "A plan.\n")
 	apitest.WriteBrowserDocument(t, documents, document.Artifact.ID, ":::ask{#q1}\nWhich runbook?\n:::\n\nThe rollout waits for #q1.\n")
 	apitest.SettleNow(t, documents, database, document.Artifact.ID)
 	var named []string
@@ -684,7 +684,7 @@ func TestSavedQuoteSourceResolvesUnindexedVersion(t *testing.T) {
 	for index, id := range ids {
 		sources[index] = specRef + "#b-" + text.EncodeBlockID(id) + "@v2"
 	}
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", "A later version after the archived cut.")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "notes.md", "A later version after the archived cut.")
 	if read := readIDs(); !slices.Equal(read, ids) {
 		t.Fatalf("version 2 IDs after the edit = %v, want %v", read, ids)
 	}
@@ -753,7 +753,7 @@ func TestSavedQuoteSourceResolvesFrontMatter(t *testing.T) {
 	const front = "---\ntitle: Archived source\nsummary: Check the amber signal\n---"
 	const current = "---\ntitle: Current source\nsummary: Check the violet signal\n---"
 	doc := testserver.CreateIssueDocument(t, handler, issue, "notes.md", front+"\n\nThe archived body.\n")
-	later := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", current+"\n\nThe current body.\n")
+	later := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "notes.md", current+"\n\nThe current body.\n")
 	if later.Artifact.ID != doc.ID || later.Version.Number != 2 {
 		t.Fatalf("replacement wrote version %d of %s, want version 2 of %s", later.Version.Number, later.Artifact.ID, doc.ID)
 	}

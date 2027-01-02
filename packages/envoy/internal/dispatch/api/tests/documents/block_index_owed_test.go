@@ -95,7 +95,7 @@ func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	upload := func(spec string) apitest.UploadedArtifact {
-		return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", spec)
+		return apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "spec.md", spec)
 	}
 	// An upload may delete as many as 4,000 blocks itself.
 	rig.Owed = upload(strings.Repeat("- x\n", 2*apitest.ItemsOverTheBlockBound)).Version.Number
@@ -199,7 +199,7 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	capture := apitest.ReadPremortemCapture(t)
-	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem.md", capture.Document.Markdown)
+	document := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "graph-premortem.md", capture.Document.Markdown)
 	convert := func(check string, dryRun bool) *httptest.ResponseRecorder {
 		entries := make([]map[string]any, 0, 11)
 		for risk := range 11 {
@@ -514,7 +514,7 @@ func requireNoDocumentHolds(t *testing.T, name string, response *httptest.Respon
 func TestAPointerAtANewBlockOfAnOwedDocumentAsksForARetry(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "Notes.\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "Notes.\n").Artifact.ID
 	serving := apitest.CheckServing("c1", rig.Address("r1"))
 	upload := func() *httptest.ResponseRecorder { return rig.UploadChecks(serving) }
 	edit := func() *httptest.ResponseRecorder { return rig.InsertIn(notes, "end", serving) }
@@ -555,7 +555,7 @@ func TestAPointerAtANewBlockOfAnOwedDocumentAsksForARetry(t *testing.T) {
 func TestAPointerAtABlockThatNoIndexedDocumentHoldsIsRefusedAsBefore(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
 	if indexed := apitest.BlockIndexVersion(t, rig.Database, notes); indexed == nil {
 		t.Fatal("notes.md is owed its block index, want it indexed by its own write")
 	}
@@ -594,7 +594,7 @@ func TestAnEditBesideAStandingPointerIntoAnOwedDocumentLands(t *testing.T) {
 	apitest.WantStatus(t, "an upload serving r9, whose row version 1 left", rig.UploadChecks(apitest.CheckServing("c1", rig.Address("r9"))), http.StatusCreated)
 	checks := rig.ChecksID()
 	rig.Reconcile()
-	rig.Owed = apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", rig.SecondVersion("k2")).Version.Number
+	rig.Owed = apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "spec.md", rig.SecondVersion("k2")).Version.Number
 	if indexed := apitest.BlockIndexVersion(t, rig.Database, rig.SpecID); indexed != nil {
 		t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", rig.Owed, *indexed)
 	}
@@ -617,7 +617,7 @@ func TestAWrongPointerInsideTheOwedDocumentItselfIsRefusedAsBefore(t *testing.T)
 func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
 	insert := func() *httptest.ResponseRecorder {
 		return rig.InsertIn(notes, "The notes hold one requirement.", apitest.CheckServing("c1", rig.Address("r1")))
 	}

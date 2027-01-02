@@ -51,7 +51,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "SCOPE", applicabilityPrimary, "Primary infrastructure and Legion source")
 		apitest.LinkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 		apitest.WriteHead(t, database, applicabilityPrimary, 70, apitest.HeadCommit, "open", issue.Key)
-		id := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		id := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 			apitest.CiCheckBlock("source", `ci_repo="acme/legion" run="Read the source head."`)+"\n"+
 				apitest.CiCheckBlock("unscoped", `run="Read all required heads."`)).Artifact.ID
 		read := func() apitest.IssueResults { return apitest.ReadResults(t, handler, issue.Key) }
@@ -131,7 +131,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		apitest.LinkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 		apitest.WriteKnownMergeOnBase(t, database, applicabilitySource, 9, applicabilityHead, "", "source-release", applicabilityMerge)
 		apitest.WriteKnownMergeOnBase(t, database, applicabilityPrimary, 70, apitest.HeadCommit, issue.Key, "main", apitest.BaseMergeCommit)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 			apitest.CiCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
 				apitest.CiCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
 		for _, id := range []string{"after", "default"} {
@@ -173,7 +173,7 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "UNMERGED", applicabilityPrimary, "Source checks before any merge")
 	apitest.LinkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	apitest.WriteHead(t, database, applicabilitySource, 9, applicabilityLive, "open", "")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
 			apitest.CiCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
 	afterResult := testserver.RecordStored(t, handler, issue.Key, "after", applicabilityLive)
@@ -221,7 +221,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	apitest.LinkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	apitest.WriteKnownMergeOnBase(t, database, applicabilitySource, 9, applicabilityHead, "", "main", applicabilityOther)
 	apitest.WriteKnownMergeOnBase(t, database, applicabilityPrimary, 70, apitest.HeadCommit, issue.Key, "main", apitest.BaseMergeCommit)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
 	deploy := func(repo, program, commit string) {
 		t.Helper()
@@ -263,7 +263,7 @@ func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 			handler, database := testserver.LinkedRepositoriesGitHub(t, github)
 			issue := testserver.IssueInRepository(t, handler, "OWNREAD", applicabilityPrimary, "Own branch read is unavailable")
 			apitest.WriteKnownMergeOnBase(t, database, applicabilityPrimary, 70, apitest.HeadCommit, issue.Key, "", apitest.BaseMergeCommit)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("own", `ci_repo="`+applicabilityPrimary+`" when="`+when+`"`))
 			read := apitest.ReadResults(t, handler, issue.Key)
 			apitest.ComparedNothing(t, read, "own", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)

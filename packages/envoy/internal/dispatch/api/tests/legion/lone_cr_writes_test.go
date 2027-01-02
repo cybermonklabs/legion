@@ -264,7 +264,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	recordReading := func(t *testing.T, prefix string) {
 		key, _ := issue(t)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(key), "verification.md", apitest.TwoChecks)
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": sent})
 		delete(body, "role")
 		recorded := apitest.DecodeBody[apitest.RecordedResult](t, post(t, prefix+"/issues/"+key+"/results", body, "record the result"))

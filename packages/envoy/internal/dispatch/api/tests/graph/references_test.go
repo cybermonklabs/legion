@@ -548,7 +548,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	}
 	upload := func(issueKey, name, content string) model.Artifact {
 		t.Helper()
-		return apitest.UploadDocument(t, handler, "/api/v1/issues/"+issueKey, name, content).Artifact
+		return apitest.UploadDocument(t, handler, apitest.IssueOwner(issueKey), name, content).Artifact
 	}
 	message := func(issueKey, body string) model.Message {
 		t.Helper()

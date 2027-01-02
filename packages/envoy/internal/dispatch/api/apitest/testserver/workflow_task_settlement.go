@@ -232,7 +232,7 @@ func (f TaskSettlementFixture) SelectSettlementAttestationPlan(t *testing.T, bui
 	return func() {
 		t.Helper()
 		changed := strings.Replace(initial, "Test the change.", "Test the revised instructions.", 1)
-		draft := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "plan.md", changed)
+		draft := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "plan.md", changed)
 		if draft.Artifact.ID != plan.ID || draft.Version.Number != 2 {
 			t.Fatalf("edited document did not become version 2 of the selected plan: %+v", draft)
 		}

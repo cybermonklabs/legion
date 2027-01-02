@@ -110,7 +110,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 	t.Run("computation reads preserve ordinary session checks", func(t *testing.T) {
 		other := testserver.SeedProject(t, rig.BrokerTokenRig, "OTHER", "Public computation reads")
 		for _, project := range []apitest.ProjectFixture{own, other} {
-			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(project.Issue), "verification.md", apitest.TwoChecks)
 		}
 		apitest.StoreRankOrder(t, rig.Database, own.Key, "board_rank_alone")
 		testserver.SettlePendingDocuments(t, rig.Database, rig.Served)

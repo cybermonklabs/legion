@@ -23,11 +23,26 @@ func UploadImage(t *testing.T, handler http.Handler, issueKey, name, pixels stri
 	return DecodeBody[UploadedArtifact](t, response)
 }
 
-func UploadDocument(t *testing.T, handler http.Handler, owner, name, content string) UploadedArtifact {
+// DocumentOwner is the issue that holds a document, or the project of a document that no issue holds.
+type DocumentOwner struct{ kind, key string }
+
+func IssueOwner(key string) DocumentOwner { return DocumentOwner{"issue", key} }
+
+func ProjectOwner(key string) DocumentOwner { return DocumentOwner{"project", key} }
+
+func (o DocumentOwner) String() string { return o.kind + " " + o.key }
+
+func uploadTarget(owner DocumentOwner) string {
+	return "/api/v1/" + owner.kind + "s/" + owner.key + "/artifacts"
+}
+
+// UploadDocument writes the first version of the owner's document of that name, or its next one.
+func UploadDocument(t *testing.T, handler http.Handler, owner DocumentOwner, name, content string) UploadedArtifact {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
+	target := uploadTarget(owner)
+	response := DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
 		"name": name, "content": content,
-		"precondition": UploadBaseNamed(t, handler, owner+"/artifacts", name),
+		"precondition": UploadBaseNamed(t, handler, target, name),
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s to %s: status=%d body=%s", name, owner, response.Code, response.Body.String())

@@ -78,7 +78,7 @@ func newLongCommentList(t *testing.T, key string) *longCommentList {
 	apitest.AsOfWrite(t, list.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Comment list costs"}, "alice")
 	list.world = &testserver.AsOfThreadWorld{Handler: list.handler, Served: list.served}
 	list.world.Issue = apitest.AsOfIssue(t, list.handler, map[string]any{"project": key, "title": "A long comment list"}).Key
-	list.notes = apitest.UploadDocument(t, list.handler, "/api/v1/issues/"+list.world.Issue, "notes.md", "# Notes\n\nA passage.\n").Artifact.ID
+	list.notes = apitest.UploadDocument(t, list.handler, apitest.IssueOwner(list.world.Issue), "notes.md", "# Notes\n\nA passage.\n").Artifact.ID
 	testserver.AwaitSettledDocuments(t, list.database)
 	list.target = apitest.CommentListOf(list.world.Issue)
 	return list
@@ -259,7 +259,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTB")
 	handler, served := world.Handler, world.Served
-	private := apitest.UploadDocument(t, handler, "/api/v1/issues/"+world.Issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	private := apitest.UploadDocument(t, handler, apitest.IssueOwner(world.Issue), "private-notes.md", "# Private notes\n\nThe private passage.\n")
 	parent := world.Comment(t, map[string]any{"body": "Alpha.\n\nBeta.",
 		"anchor": map[string]any{"artifact": private.Artifact.Slug, "quote": "The private passage."}})
 	reply := world.Comment(t, map[string]any{"body": "On beta, written on the issue.", "reply_to_block": "b2", "reply_to": parent})

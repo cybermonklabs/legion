@@ -23,7 +23,7 @@ func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	callerfixture.CallerHookedDocuments(t, served, &deps, database)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	spec := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec.\n").Artifact.ID
+	spec := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "spec.md", "A spec.\n").Artifact.ID
 	armed := callerfixture.CallerPauses(spec)
 	if len(armed) != 4 || !strings.HasSuffix(armed[0], "/_test/live-write-pauses/after-commit") {
 		t.Fatalf("the pauses a reads world arms are %q, want its four, first the live write's after its commit", armed)

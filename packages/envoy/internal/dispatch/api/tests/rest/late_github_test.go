@@ -52,7 +52,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 			}
 			written := `select count(*) from issues`
 			if row.result {
-				apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.TwoChecks)
+				apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "verification.md", apitest.TwoChecks)
 				path = "/repos/" + repo + "/commits/" + apitest.HeadCommit
 				rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
 					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
@@ -152,7 +152,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, pair := newGitHubWritePair(t)
-			issue := "/api/v1/issues/" + rig.Issue.Key
+			issue := apitest.IssueOwner(rig.Issue.Key)
 			document := apitest.UploadDocument(t, rig.Handler, issue, "verification.md", apitest.TwoChecks).Artifact.ID
 			commit := "/repos/acme/widgets/commits/" + apitest.HeadCommit
 			rig.Github.Answer(http.MethodGet, commit, func(w http.ResponseWriter, _ *http.Request) {

@@ -16,7 +16,7 @@ func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Event bounds", "A spec\n")
 	apitest.CreateAdviceProject(t, handler, "NOTES")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/NOTES", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("NOTES"), "notes.md", "# Notes\n\nOne.\n")
 
 	for _, list := range []string{
 		"/api/v1/issues/" + issue.Key + "/events",
@@ -43,7 +43,7 @@ func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Event bounds", "A spec\n")
 	apitest.CreateAdviceProject(t, handler, "NOTES")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/NOTES", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("NOTES"), "notes.md", "# Notes\n\nOne.\n")
 
 	refused := func(target string) {
 		t.Helper()

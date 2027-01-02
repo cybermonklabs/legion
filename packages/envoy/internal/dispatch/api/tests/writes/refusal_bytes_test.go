@@ -619,7 +619,7 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 		Store: database,
 	})
 	issue := testserver.IssueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
-	apitest.UploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, linked, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
 	rows.RecordChanged(t, upstreamTextReplaced, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
 		testserver.RecordResult(t, linked, issue, apitest.ResultBody("k1", "pass", commit, nil)))

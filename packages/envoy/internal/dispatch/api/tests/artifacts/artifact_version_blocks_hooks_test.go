@@ -640,7 +640,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	updated := apitest.UploadDocument(t, rig.Handler, owner, "plan.md",
+	updated := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(consumer), "plan.md",
 		introduction+"\n\n"+fmt.Sprintf(task, publicRef, producer, newBody))
 	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
 		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
@@ -752,7 +752,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	t.Run("current-block-in-pinned-read", func(t *testing.T) {
 		const currentBody = "Recombine both inputs for a later delivery."
 		typedIssue := "dispatch://" + producer + `"`
-		latest := apitest.UploadDocument(t, rig.Handler, owner, "plan.md",
+		latest := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(consumer), "plan.md",
 			introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, producer, currentBody))
 		if latest.Artifact.ID != plan.ID || latest.Version.Number != 3 {
 			t.Fatalf("the third upload answered artifact %s version %d, want %s version 3",
@@ -815,7 +815,7 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 	const oldWords = "ledger before assembly."
 	const currentBody = "Use the newer checklist before delivery."
 	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
-	owner := "/api/v1/issues/" + consumer
+	owner := apitest.IssueOwner(consumer)
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, oldBody))
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
@@ -1187,7 +1187,7 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+consumer, "plan.md", needing(later))
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(consumer), "plan.md", needing(later))
 	testserver.SettleServed(t, rig.Served)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	readsPlan := func(t *testing.T, token string) {
