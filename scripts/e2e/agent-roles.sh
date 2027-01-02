@@ -140,6 +140,11 @@ judge_whole_issue() {
     rule(.pull | words; .pull == "merged"; "nobody saw the pull request of the issue"; "the pull request of the issue is \(.pull), not merged"),
     operation("architect"; "accept the work", "change the plan", "stop one task"; "dispatch"),
     operation("controller"; "pause the project", "resume the project", "compact an agent", "restart an agent"; "legion"),
+    (select(.operations["controller: restart an agent"].effect == true) | (.restarted // {}) as $r |
+      rule(($r.from | type == "number") and ($r.launch | type == "number") and ($r.status | words);
+        $r.launch > $r.from and ($r.status | IN("accepted", "applied"));
+        "nobody saw the report of the task whose agent was started again";
+        "the task whose agent was started again in place of launch \($r.from) has the report \($r.status) of launch \($r.launch)")),
     rule(.stopped | type == "number"; .stopped == 1; "nobody counted the tasks that were stopped"; "\(.stopped) tasks were stopped, want one")'
 }
 
@@ -287,7 +292,6 @@ verdict() {
 
 asks='def asked($agent): [.asks[]? | select($agent != "" and .author.id == $agent)] | length;'
 
-# The tasks of the architect's own plan that were stopped. Its registration stops each task of the default plan too.
 stops='def stopped: [.tasks[]? | select(.cancelled == true and (.key | startswith("default/") or startswith("generated/") | not))];
 def stopped($key): any(stopped[]; .id == $key or (.key | . == $key or endswith("/" + $key)));'
 
@@ -317,7 +321,6 @@ def flat: [scan("\\S+")] | join(" ");
 def text: .definition.text // "" | flat;
 def gives($texts): (.given // "" | flat) as $given |
   [$texts[] as $text | $given | index($text) | select(. != null) | {at: ., long: -($text | length), $text}] | min_by([.at, .long]).text;
-# A message that a task waits names the attempt alone, and the agent asks Dispatch for the text.
 def waits($attempts): .given // "" | select(contains("\"kind\":\"task-waiting\"")) as $given |
   [$attempts[] | .id // "" | select(. != "") | . as $id | select($given | contains($id))] | first // empty;
 def shown($flow; $seen; $with; $verbs): . as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | text) as $task |
@@ -328,15 +331,13 @@ def shown($flow; $seen; $with; $verbs): . as $a | $seen.sessions[$a.report.sessi
   {status: $a.report.status,
     given: (if $agent and ($task != "" or $after != null) then $after != null and ($with_message[0].task == $task or any($own[].runs[]?; test("^dispatch task start( |$)"))) else null end),
     command: (if $agent then [{done: true, runs: [$own[].runs[]?]}] | commands($with; $verbs) else null end)};
-# An agent can report and end between two looks. Then an earlier report of its role with the same status shows the command.
-def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
-  ($flow | last_report($r)) as $last |
-  [($flow.attempts[]? | select(.definition.role == $r and .report != null and .report.status == $last.report.status)), $last |
-    shown($flow; $seen; $with; $verbs)] as $all |
-  .[$r] = (($all | map(select((.command // "") != "")) | last) // ($all | last)));
-def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
-  .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
-  | .sessions[$value.session] |= {program: $value.program, lines: ((.lines // []) + $value.lines | unique_by(.n))});'
+def work($seen; $roles; $with; $verbs): . as $flow |
+  reduce $roles[] as $r ({}; .[$r] = ($flow | last_report($r) | shown($flow; $seen; $with; $verbs)));
+def in_order: reduce .[].log as $log ([]; if index([$log]) then . else . + [$log] end) as $logs |
+  [.[] | select(.n != null) | .at = [(.log as $log | $logs | index([$log])), .n]] | group_by(.at) | map(.[-1]);
+def seen: {
+  homes: (group_by(.home) | map({key: .[0].home, value: (map(.program) | unique)}) | from_entries),
+  sessions: (group_by(.session) | map({key: .[0].session, value: {program: .[0].program, lines: in_order}}) | from_entries)};'
 
 answers='def refusals($turn; $since; $status):
   [.[] | select(.status == $status and .agent == $turn.agent and .at >= $since and .at <= $turn.at)] | length;'
@@ -357,7 +358,8 @@ records_whole_issue() {
     | reduce ("architect", "controller", "planner", "implementer", "tester", "reviewer", "merger", "scribe") as $r (.;
       .daemon[$r] = {takes: true, said: ""} | .lacks[$r] = [] | .configured[$r] = "claude" | .ran[$r] = ["@agentclientprotocol/claude-agent-acp"])
     | reduce ("planner", "implementer", "tester", "reviewer", "merger", "scribe") as $r (.;
-      .work[$r] = {status: "applied", given: true, command: "dispatch report --body $()"})' <<<"$good")
+      .work[$r] = {status: "applied", given: true, command: "dispatch report --body $()"})
+    | .restarted = {from: 1, launch: 2, status: "applied"}' <<<"$good")
   expect 0 '' .
   expect 0 '' '.program = "codex" | .configured[] = "codex" | .ran[] = ["@agentclientprotocol/codex-acp"]'
   expect 0 '' '.program = "omp" | .configured[] = "omp" | .ran[] = ["omp"]'
@@ -383,6 +385,11 @@ records_whole_issue() {
   expect 1 '2 tasks were stopped, want one' '.stopped = 2'
   expect 1 '0 tasks were stopped, want one' '.stopped = 0'
   expect 2 'UNKNOWN nobody counted the tasks that were stopped' 'del(.stopped)'
+  expect 2 'UNKNOWN nobody saw the report of the task whose agent was started again' 'del(.restarted)'
+  expect 2 'UNKNOWN nobody saw the report of the task whose agent was started again' '.restarted = {from: 1, launch: null, status: null}'
+  expect 1 'the task whose agent was started again in place of launch 1 has the report applied of launch 1' '.restarted.launch = 1'
+  expect 1 'the task whose agent was started again in place of launch 1 has the report returned of launch 2' '.restarted.status = "returned"'
+  expect 1 'the controller did not restart an agent' 'del(.restarted) | .operations["controller: restart an agent"].effect = false'
   local each
   for each in planner implementer tester reviewer merger scribe; do
     expect 2 "UNKNOWN nobody saw a report of the $each" ".work.$each.status = null"
@@ -751,9 +758,17 @@ EOF
   test_work() {
     local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\n  All of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
       "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Check the line.\nBut later."}, "launches": []}, {"definition": {"role": "merger", "text": "Check the line.\nAll of it. Merge."}}]}' seen
-    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", lines: [{n: 3, given: "Work.\n\nCheck the line.\nAll of it.\n\nCheck the line. But later."}, {n: 4, runs: ["dispatch read"]}]}})
-      | saw({tester: {program: "a", session: "s2", lines: [{n: 4, runs: ["dispatch read"]}, {n: 5, runs: ["dispatch report --body x"]}]}})
-      | saw({other: {program: "b", session: "s1", lines: [{n: 1, given: "No."}]}})' <<<'{"homes": {}, "sessions": {}}')
+    seen=$(jq -nRc "$commands$work"'[inputs | fromjson?] | seen' <<'EOF'
+{"home": "tester", "program": "a", "session": "s2", "log": "l1"}
+{"home": "tester", "program": "a", "session": "s2", "log": "l1", "n": 3, "given": "Work.\n\nCheck the line.\nAll of it.\n\nCheck the line. But later."}
+{"home": "other", "program": "b", "session": "s1", "log": "l9"}
+{"home": "other", "program": "b", "session": "s1", "log": "l9", "n": 1, "given": "No."}
+{"home": "tester", "program": "a", "session": "s2", "log": "l1", "n": 5, "runs": ["dispatch report --body x"]}
+{"home": "tester", "program": "a", "session": "s2", "log": "l1", "n": 4, "runs": ["dispatch report --body early"]}
+{"home": "tester", "program": "a", "session": "s2", "log": "l1", "n": 4, "runs": ["dispatch read"]}
+{"home": "tester", "program": "a", "session": "s2", "lo
+EOF
+    )
     of_role() {
       gives "$1" "($2) as \$seen | $flow | $3 | [ran(\$seen; [\"tester\"]), work(\$seen; [\"tester\"]; \"dispatch\"; \"report\").tester]" "$seen" "$4"
     }
@@ -769,12 +784,21 @@ EOF
     of_role 'the report of an agent that nobody saw' . '.attempts[0].report.session = "s3"' '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
     of_role 'the last report of a role' . '.attempts |= [{definition: {role: "tester", text: "First."}, report: {session: "s1", status: "refused"}}] + .' \
       '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
+    of_role 'an earlier report of the role, with the command and the same status' . \
+      '.attempts += [{definition: {role: "tester", text: "Check it again."}, report: {session: "s1", status: "applied"}}]' \
+      '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
+    of_role 'an earlier report of the role, and nobody saw the agent of the last one' . \
+      '.attempts += [{definition: {role: "tester", text: "Check it again."}, report: {session: "s3", status: "applied"}}]' \
+      '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
     of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
     local waits='.sessions.s2.lines[0].given = "A task waits: a1\n{\"kind\":\"task-waiting\",\"attempt\":\"a1\"}"'
     of_role 'a task that the agent asked for' "$waits | .sessions.s2.lines[1].runs = [\"dispatch task start\"]" '.attempts[0].id = "a1"' \
       '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
     of_role 'a task that waits, and nobody asked for it' "$waits" '.attempts[0].id = "a1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":"dispatch report --body x"}]'
     of_role 'another task that waits' "$waits" '.attempts[0].id = "a2"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
+    gives 'the lines of a conversation that goes on in another log' '[.[] | {home: "h", program: "p", session: "s", log: .[0], n: .[1], runs: [.[2]]}] | seen.sessions.s.lines | map(.runs[0])' \
+      '[["z", 7, "b"], ["z", 2, "a"], ["b", 2, "c"], ["b", 7, "no"], ["z", 7, "b"], ["b", 7, "d"]]' '["a","b","c","d"]'
+    gives 'no lines at all' '[] | seen' null '{"homes":{},"sessions":{}}'
     of_role 'a role that nobody saw' '{"homes": {}, "sessions": {}}' . '[{},{"status":"applied","given":null,"command":null}]'
   }
 
@@ -828,6 +852,72 @@ an agent that starts again beside another one of its role|implementer|place-3:im
 a role without an agent|implementer|architect:architect:running|nowhere
 the controller of this project|controller||legion.dev/project=stg,legion.dev/role=controller controller controller
 EOF
+  }
+
+  test_restarted() {
+    local held what launches now_in wanted
+    while IFS='|' read -r what launches now_in wanted; do
+      held=$(
+        at=$(mktemp -d)
+        workflow() {
+          jq -nc --arg launches "$launches" '{attempts: [{task: "line", definition: {role: "implementer"}, launches: [$launches | splits(" ") | split(":") | {number: (.[0] | tonumber), session: .[1]}]},
+            {task: "spare", definition: {role: "implementer"}, launches: [{number: 9, session: "s9"}]}]}' >"$at/workflow.json"
+        }
+        read_of() { jq -nc --arg now_in "$now_in" '{session: $now_in, log: "l1"}' >"$at/read-$1.json"; }
+        if is_restarted 1; then echo true; else echo false; fi
+        rm -r "$at"
+      )
+      gives "$what" . "$held" "$wanted"
+    done <<'EOF'
+an agent that was not started again|1:s1|s1|false
+an agent that was started again and keeps its conversation and its log|1:s1 2:s1|s1|true
+an agent that was started again with a new conversation|1:s1 2:s2|s2|true
+an agent that was started again, and nobody reads its new conversation yet|1:s1 2:s2|s1|false
+EOF
+  }
+
+  test_follow() {
+    local held
+    held=$(
+      at=$(mktemp -d)
+      mkdir -p "$at/homes/place-1" "$at/homes/empty"
+      AGENT_ROLES_HOMES=$at/homes bun "$client" follow >"$at/followed" &
+      follower=$!
+      timeout 60 bun -e '
+        import { createServer } from "node:net";
+        const space = "dev.theorem.legion";
+        const line = (n, update) => ({ update, _meta: { [`${space}/line`]: n } });
+        const user = (n, text) => line(n, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+        const call = (n, id, update) => line(n, { sessionUpdate: "tool_call_update", toolCallId: id, ...update });
+        const shell = (command) => ({ kind: "execute", name: "Bash", status: "in_progress", rawInput: { command } });
+        const agent = (session, kept, live) => new Promise((ended) => {
+          const server = createServer((socket) => {
+            const say = (what) => socket.write(`${JSON.stringify(what)}\n`);
+            socket.on("data", (data) => {
+              for (const { id, method, params } of String(data).trim().split("\n").map((each) => JSON.parse(each))) {
+                if (method === "initialize") say({ id, result: { agentInfo: { name: "p" } } });
+                if (method === "session/attach") say({ id, result: { sessionId: session, _meta: { [`${space}/log`]: `log-${session}`, [`${space}/first`]: 1, [`${space}/last`]: kept.length } } });
+                if (method !== "_session/history") continue;
+                for (const params of live.slice(0, 1)) say({ method: "session/update", params });
+                say({ id, result: { updates: kept.slice(params.from - 1, params.to), from: params.from } });
+                for (const params of live.slice(1)) say({ method: "session/update", params });
+                socket.end();
+                server.close(() => ended());
+              }
+            });
+          });
+          server.listen(`${process.argv[1]}/place-1/acp.sock`);
+        });
+        await agent("s1", [user(1, "a"), call(2, "c", shell("dispatch report --body x"))], [call(3, "c", { status: "completed" }), call(4, "d", shell("false")), call(5, "d", { status: "failed" })]);
+        await agent("s2", [user(1, "b")], [call(2, "c", shell("envoy session list")), call(3, "c", { status: "completed" }), call(4, "c", { _meta: { terminal_exit: { exit_code: 1 } } })]);
+      ' "$at/homes" || echo '"the follower did not read both agents"' >>"$at/followed"
+      command sleep 1
+      kill "$follower"
+      jq -sc 'map(if type == "string" then . else [.session, .n, .given // .runs] end)' "$at/followed"
+      rm -r "$at"
+    )
+    gives 'two agents in one place, each until its end' . "$held" \
+      '[["s1",null,null],["s1",1,"a"],["s1",2,["dispatch report --body x"]],["s2",null,null],["s2",1,"b"],["s2",2,["envoy session list"]],["s2",2,[]]]'
   }
 
   test_serves() {
@@ -1109,6 +1199,8 @@ EOF
   test_work
   test_target
   test_pods
+  test_restarted
+  test_follow
   test_serves
   test_own_role
   test_turn_ends
@@ -1200,7 +1292,6 @@ takes() {
   esac
 }
 with_role() {
-  # acp_roles takes only the roles of Legion. A role of the project runs as the role of its type does.
   jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --arg file "${2:-}" --argjson legion "$(jq -nc '$ARGS.positional' --args architect controller "${workers[@]}")" '
     .worker_backends[$role] = $program
     | if $acp == "" or ($role | IN($legion[]) | not) then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
@@ -1373,12 +1464,26 @@ has_turn_ends() {
 failed_since() { turn_ends && failed=$(jq -ec --argjson since "$1" '[.[] | select(.at > $since and .reason == "failed")] | select(length > 0)' "$at/turns.json"); }
 gave_up() { failed_since "$1" && jq -e 'any(.[]; .last)' <<<"$failed" >/dev/null; }
 
+follow_issue() {
+  while :; do
+    find_pod && hurry=36000 cluster exec -i "$pod" -c roles -- bun run - follow <"$client" || true
+    sleep 2
+  done >>"$at/followed" 2>>"$at/errors"
+}
+start_following() {
+  : >"$at/followed"
+  set -m
+  follow_issue &
+  follower=$!
+  set +m
+  undo+=(stop_following)
+}
+stop_following() { kill -- "-$follower" 2>/dev/null || true; }
 look_at_roles() {
-  local each homes with verbs
-  [ -s "$at/seen.json" ] || echo '{"homes": {}, "sessions": {}}' >"$at/seen.json"
-  for each in implementer controller; do
-    homes=$(talk "$each" roles) && jq -c --slurpfile homes <(printf '%s' "$homes") "$commands$work"'saw($homes[0])' "$at/seen.json" >"$at/seen.new" && mv "$at/seen.new" "$at/seen.json"
-  done
+  local with verbs
+  [ -s "$at/read-controller.json" ] || read_of controller 2>>"$at/errors" || true
+  { cat "$at/followed" && echo && { of controller -c '{home: "controller", program, session}' || true; }; } 2>>"$at/errors" |
+    jq -nRc "$commands$work"'[inputs | fromjson?] | seen' >"$at/seen.new" && mv "$at/seen.new" "$at/seen.json"
   workflow || echo '{}' >"$at/workflow.json"
   IFS=';' read -r with verbs < <(needed any "report its task")
   keep .ran "$(jq -c --slurpfile seen "$at/seen.json" "$commands$work"'ran($seen[0]; $ARGS.positional)' --args architect controller "${workers[@]}" "$own" <"$at/workflow.json")"
@@ -1386,14 +1491,17 @@ look_at_roles() {
 }
 watched() { look_at_roles || true; "$@"; }
 plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
+of_line() { jq -ec "${@:2}" '[.attempts[] | select(.definition.role == "implementer" and .task == "line")] | last // {} | '"$1" "$at/workflow.json"; }
 reads_line() {
   local session
-  session=$(workflow && jq -er '[.attempts[] | select(.definition.role == "implementer" and .task == "line") | .launches[-1].session // empty] | last // empty' "$at/workflow.json") || return 1
+  session=$(workflow && of_line '.launches[-1].session // empty' -r) || return 1
   rm -f "$at/claim-implementer"
   read_of implementer && [ "$(of implementer .session)" = "$session" ]
 }
 stopped_task() { in_workflow --arg key "$1" "$stops"'stopped($key)'; }
-is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
+is_restarted() { reads_line && of_line '.launches[-1].number > $before' --argjson before "$1" >/dev/null; }
+line_reported() { workflow && of_line '.report // {} | .launch > $before and (.status | IN("accepted", "applied"))' --argjson before "$1" >/dev/null; }
+all_reported() { jq -e 'all(.work[]; (.status | IN("accepted", "applied")) and (.command // "") != "")' "$at/evidence.json" >/dev/null; }
 
 role_of_own() {
   local type
@@ -1408,10 +1516,11 @@ role_of_own() {
   esac
 }
 drive_whole_issue() {
-  local each version log stands role
+  local each version launch stands role
   [ -n "$own" ] && keep_text .own "$own" || lack "AGENT_ROLES_OWN_ROLE is not set" || return 0
   stands=$(role_of_own) || lack "the file of the role $own in $STAGING_RUN_REPOSITORY names no type whose program the daemon gives to it" || return 0
   begin whole-issue || return 0
+  start_following
   for each in architect controller "${workers[@]}" "$own"; do
     role=$each
     [ "$each" != "$own" ] || role=$stands
@@ -1432,19 +1541,24 @@ drive_whole_issue() {
   order architect architect "change the plan" 1800 "Change the plan of this issue now: add the sentence 'The file ends with a line feed.' to the task that adds the file." \
     watched in_workflow --argjson version "$version" '(.plan.version // 0) > $version' || return 0
   order architect architect "stop one task" 1800 "Stop the task \`spare\` of this issue now, and no other task." watched stopped_task spare || return 0
-  # The implementer that was read can be that of the stopped task.
   within 900 "the implementer of the file runs" reads_line || lack "nobody can read the implementer of the file" || return 0
-  undo=(resume_project)
+  undo+=(resume_project)
   order controller controller "pause the project" 900 "Pause the project now, with the reason 'a check of the commands'." in_state '.paused != null' || return 0
   order controller controller "resume the project" 900 "Resume the project now." in_state '.paused == null' || return 0
-  if in_state '.paused == null'; then undo=(); fi
+  if in_state '.paused == null'; then undo=(stop_following); fi
+  reads_line && launch=$(of_line '.launches[-1].number') || lack "nobody can read the launch of the implementer" || return 0
+  order controller controller "restart an agent" 1800 "Stop the implementer of $issue now and start it again. Its claim is $(token_of implementer)." \
+    watched is_restarted "$launch" || return 0
+  if jq -e '.operations["controller: restart an agent"].effect' "$at/evidence.json" >/dev/null; then
+    within 3600 "the implementer that was started again reported its task" watched line_reported "$launch" || true
+    keep .restarted "$(of_line '{from: $from, launch: .report.launch, status: .report.status}' --argjson from "$launch")"
+  fi
   read_of implementer || lack "nobody can read the implementer" || return 0
-  order controller controller "compact an agent" 1800 "Compact the implementer of $issue now." compacted "$(compactions)" || return 0
-  log=$(of implementer .log)
-  order controller controller "restart an agent" 1800 "Stop the implementer of $issue now and start it again." is_restarted "$log" || return 0
+  order controller controller "compact an agent" 1800 "Compact the implementer of $issue now. Its claim is $(token_of implementer)." watched compacted "$(compactions)" || return 0
   order architect architect "accept the work" 14400 "When the tasks of this issue are done and you find the work right, accept it." \
     watched in_workflow 'any(.attempts[]; .definition.role == "architect" and (.report.status // "" | IN("accepted", "applied")))' || return 0
   within 7200 "the pull request is merged" watched in_workflow 'any(.pull_requests[]; .state == "merged")' || true
+  within 900 "each role reported its task" watched all_reported || true
   look_at_roles || return 0
   keep .pull "$(jq '[.pull_requests[].state] | if length == 0 then null elif all(. == "merged") then "merged" else map(select(. != "merged"))[0] end' "$at/workflow.json")"
   keep .stopped "$(jq "$stops"'stopped | length' "$at/workflow.json")"
@@ -1776,7 +1890,7 @@ run_cases() {
     printf '== %s on %s\n' "$case" "$program"
     code=0
     (
-      issue='' pod='' sent='' reply='' failed='[]' helper_sent='' told_controller='' kill_after='' replicas='' daemon_pods='' claimer='' undo=()
+      issue='' pod='' sent='' reply='' failed='[]' helper_sent='' told_controller='' kill_after='' replicas='' daemon_pods='' claimer='' follower='' undo=()
       trap finish EXIT
       trap 'hurry=30; exit 130' INT TERM HUP
       "drive_${case//-/_}"

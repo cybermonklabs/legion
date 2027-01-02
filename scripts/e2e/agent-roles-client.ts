@@ -4,9 +4,12 @@ import { connect, type Socket } from "node:net";
 
 const usage = `agent-roles-client.ts: one call to the agents of the pod that it runs in, for agent-roles.sh
 
-  bun run - roles <agent-roles-client.ts
-      {ROLE: {"program", "session", "given", "runs"}}: of each role, the name that its program gives
-      itself, the session, the messages that it got, and the commands that its shell ran to their end
+  bun run - follow <agent-roles-client.ts
+      one JSON object a line, until it is stopped, of each agent from its first line to its end:
+      {"home", "program", "session", "log"} when it joins the agent, with n and given for each message
+      that the agent got, and with n and runs for each shell call that ended without an error. n is the
+      number of the first line of the message or the call. A later line with the same log and n counts
+      in the place of the earlier one
   bun run - read ROLE <agent-roles-client.ts
       {"program", "session", "log", "lines": [...]}: the conversation of the role. Each line has n, its
       number in the log, at, Unix milliseconds or null for a line from before this start, kind and text.
@@ -36,6 +39,7 @@ class Agent {
   private readonly waiting = new Map<number, (answer: Answer) => void>();
   readonly live: Notice[] = [];
   session = "";
+  over = false;
 
   private constructor(private readonly socket: Socket) {
     let rest = "";
@@ -50,6 +54,7 @@ class Agent {
       }
     });
     socket.on("close", () => {
+      this.over = true;
       for (const give of this.waiting.values()) give({ error: { message: "the agent hung up" } });
     });
   }
@@ -314,27 +319,33 @@ function commandsIn(script: string): Ran[] {
 
 const shells = new Set(["Bash", "bash", "shell", "exec_command"]);
 
+const merged = (known: Update, update: Update): Update => ({
+  ...known,
+  ...update,
+  rawInput: { ...(known.rawInput as Json), ...(update.rawInput as Json) },
+  _meta: { ...known._meta, ...update._meta },
+});
+
+function ranIn(call: Update): { runs?: string[]; done?: boolean } {
+  const script = (call.rawInput as Json | undefined)?.command;
+  if (call.kind !== "execute" || typeof script !== "string") return {};
+  if (call.name !== undefined && !shells.has(String(call.name))) return {};
+  const code = (call._meta?.terminal_exit as Json | undefined)?.exit_code ?? 0;
+  return {
+    runs: commandsIn(script).map((ran) => ran.command),
+    done: call.status === "completed" && code === 0,
+  };
+}
+
 function linesOf(notices: Notice[]): Json[] {
   const calls = new Map<unknown, Update>();
   for (const { update = {} } of notices) {
-    if (!/^tool_call/.test(update.sessionUpdate ?? "")) continue;
-    const known = calls.get(update.toolCallId) ?? {};
-    const input = { ...(known.rawInput as Json), ...(update.rawInput as Json) };
-    const meta = { ...known._meta, ...update._meta };
-    calls.set(update.toolCallId, { ...known, ...update, rawInput: input, _meta: meta });
+    if (/^tool_call/.test(update.sessionUpdate ?? ""))
+      calls.set(update.toolCallId, merged(calls.get(update.toolCallId) ?? {}, update));
   }
   return notices.map((notice) => {
     const line = lineOf(notice);
-    const call = line.kind === "tool" ? calls.get(line.call) : undefined;
-    const script = (call?.rawInput as Json | undefined)?.command;
-    if (call?.kind !== "execute" || typeof script !== "string") return line;
-    if (call.name !== undefined && !shells.has(String(call.name))) return line;
-    const code = (call._meta?.terminal_exit as Json | undefined)?.exit_code ?? 0;
-    return {
-      ...line,
-      runs: commandsIn(script).map((ran) => ran.command),
-      done: call.status === "completed" && code === 0,
-    };
+    return line.kind === "tool" ? { ...line, ...ranIn(calls.get(line.call) ?? {}) } : line;
   });
 }
 
@@ -357,7 +368,6 @@ function lineOf(notice: Notice): Json {
       };
     case "agent_message_chunk": {
       const text = textOf(update.content);
-      // Oh My Pi can tell of a compaction only in words.
       if (/^(Soft c|C)ompacted\. Tokens: \d+ -> \d+/.test(text))
         return { ...line, kind: "compaction", status: "completed" };
       return { ...line, kind: "agent", text };
@@ -412,25 +422,57 @@ async function say(role: string, text: string): Promise<Json> {
   }
 }
 
+async function follow(home: string): Promise<void> {
+  const agent = await Agent.join(home);
+  try {
+    const program = await agent.program();
+    const { log, first, last } = await agent.attach(false);
+    const tell = (line: Json) =>
+      console.log(JSON.stringify({ home, program, session: agent.session, log, ...line }));
+    const calls = new Map<unknown, { n: unknown; call: Update; told: string }>();
+    const hear = (notice: Notice) => {
+      const { n, kind, text, call } = lineOf(notice);
+      if (kind === "user") tell({ n, given: text });
+      if (kind !== "tool") return;
+      const held = calls.get(call) ?? { n, call: {}, told: "[]" };
+      calls.set(call, held);
+      held.call = merged(held.call, notice.update ?? {});
+      const { runs = [], done } = ranIn(held.call);
+      const ended = done ? runs : [];
+      if (held.told === JSON.stringify(ended)) return;
+      held.told = JSON.stringify(ended);
+      tell({ n: held.n, runs: ended });
+    };
+    tell({});
+    for (const notice of await agent.history(first, last)) hear(notice);
+    for (let over = false; !over; ) {
+      over = agent.over;
+      for (const notice of agent.live.splice(0)) hear(notice);
+      if (!over) await Bun.sleep(100);
+    }
+  } finally {
+    agent.end();
+  }
+}
+
+async function followAll(): Promise<never> {
+  const followed = new Set<string>();
+  for (;;) {
+    for (const home of readdirSync(homes)) {
+      if (followed.has(home)) continue;
+      followed.add(home);
+      void follow(home)
+        .catch(() => undefined)
+        .finally(() => followed.delete(home));
+    }
+    await Bun.sleep(500);
+  }
+}
+
 async function call(verb: string, role: string, rest: string[]): Promise<unknown> {
   if (verb === "lines") return linesOf((await Bun.stdin.json()) as Notice[]);
   if (verb === "say") return await say(role, rest[0]);
-  if (verb === "roles") {
-    const roles: Json = {};
-    for (const each of readdirSync(homes)) {
-      const agent = await Agent.join(each).catch(() => undefined);
-      if (!agent) continue;
-      const program = await agent.program();
-      const { first, last } = await agent.attach(false);
-      const lines = linesOf(await agent.history(first, last));
-      const seen = lines.flatMap(({ n, kind, text, done, runs }): Json[] =>
-        kind === "user" ? [{ n, given: text }] : done ? [{ n, runs }] : []
-      );
-      roles[each] = { program, session: agent.session, lines: seen };
-      agent.end();
-    }
-    return roles;
-  }
+  if (verb === "follow") return await followAll();
   const agent = await Agent.join(role);
   switch (verb) {
     case "read": {

@@ -8,7 +8,9 @@ The architect plans these tasks, with these keys, and no other task:
 - `steps`, for a planner: write down the steps of the task `line`, in three sentences at most.
 
 - `line`, for an implementer, with `agent="implementer"`, after `steps`: add one new file, `agent-roles/<key of this issue>.txt`, with one line, the key of this issue.
-  Commit it on a branch, push the branch and open a pull request.
+  Before that, it waits: it runs the command `sleep 90` seven times, each in the foreground and in a call of its own.
+  When its agent is started again in that time, the wait is over, and it adds the file at once.
+  Commit the file on a branch, push the branch and open a pull request.
   Report that commit and that pull request.
 
 - `spare`, for an implementer, with `agent="second"`.
