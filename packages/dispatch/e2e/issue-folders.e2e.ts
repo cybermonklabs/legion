@@ -1,7 +1,7 @@
 /** @stack real folders of an issue's documents are stored, moved and removed by the server, and its live events reach a second reader */
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { createIssue, createIssueArtifact, createProject, listIssueArtifacts } from "./api";
-import { barAction } from "./filters";
+import { barAction, rowMenuItem } from "./filters";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -28,6 +28,20 @@ async function folderRow(page: Page, name: string): Promise<Locator> {
 
 function documentRow(page: Page, slug: string): Locator {
   return page.getByTestId(`artifact-${slug}`);
+}
+
+function rowItem(row: Locator, name: string, phone: boolean): Promise<Locator> {
+  return rowMenuItem(row, name, (control) => press(control, phone));
+}
+
+async function expectOneLine(row: Locator, name: string): Promise<void> {
+  const menu = await row.getByRole("button", { exact: true, name: "More actions" }).boundingBox();
+  const link = await row.getByRole("link", { exact: true, name }).boundingBox();
+  expect(menu, "the row's menu is drawn").not.toBeNull();
+  expect(link, "the row's name is drawn").not.toBeNull();
+  expect(menu?.y ?? 0, "the row's menu stands on the name's line").toBeLessThan(
+    (link?.y ?? 0) + (link?.height ?? 0)
+  );
 }
 
 async function newFolder(page: Page, name: string, phone: boolean): Promise<void> {
@@ -118,12 +132,7 @@ test("a reader files documents and a folder into folders that a second reader se
 
     await newFolder(page, "Archive", phone);
     const archive = await folderRow(page, "Archive");
-    await moveInto(
-      page,
-      archive.getByRole("button", { exact: true, name: "Move" }).first(),
-      "Research",
-      phone
-    );
+    await moveInto(page, await rowItem(archive, "Move", phone), "Research", phone);
     await expect(foldOf(page, "Research")).toContainText("1 folder and 2 documents");
     await expect(foldOf(other, "Research")).toContainText("1 folder and 2 documents");
 
@@ -140,7 +149,7 @@ test("a reader files documents and a folder into folders that a second reader se
     await expect(documentRow(page, slugOf(0))).toBeHidden();
 
     const row = await folderRow(page, "Research");
-    await press(row.getByRole("button", { exact: true, name: "Rename" }).first(), phone);
+    await press(await rowItem(row, "Rename", phone), phone);
     const name = row.getByRole("textbox", { name: "Folder name" });
     await expect(name).toBeFocused();
     await name.fill("Findings");
@@ -150,14 +159,11 @@ test("a reader files documents and a folder into folders that a second reader se
 
     const third = documentRow(page, slugOf(2));
     const findings = await folderRow(page, "Findings");
+    await expectOneLine(third, made[2]?.name ?? "");
+    await expect(third.getByRole("button")).toHaveCount(phone ? 1 : 2);
     if (phone) {
       await expect(third.getByRole("button", { name: /^Drag / })).toHaveCount(0);
-      await moveInto(
-        page,
-        third.getByRole("button", { exact: true, name: "Move" }),
-        "Findings",
-        phone
-      );
+      await moveInto(page, await rowItem(third, "Move", phone), "Findings", phone);
     } else {
       await dragInto(
         page,
@@ -182,7 +188,7 @@ test("a reader files documents and a folder into folders that a second reader se
     ).toBeFocused();
 
     const doomed = await folderRow(page, "Findings");
-    await press(doomed.getByRole("button", { exact: true, name: "Delete" }).first(), phone);
+    await press(await rowItem(doomed, "Delete", phone), phone);
     await expect(foldOf(page, "Findings")).toHaveCount(0);
     await expect(foldOf(other, "Findings")).toHaveCount(0);
     for (const reader of [page, other]) {

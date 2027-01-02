@@ -12,6 +12,7 @@ export const FOLDER_WORDS = {
   folderGone: "That folder is gone.",
   folderName: "Folder name",
   foldersNotLoaded: "Could not load folders.",
+  more: "More actions",
   move: "Move",
   moving: "Moving…",
   newFolder: "New folder",

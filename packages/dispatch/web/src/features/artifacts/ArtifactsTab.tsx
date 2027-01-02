@@ -20,7 +20,7 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import type { BarActionProps, BarActionRefusal, MoreRowProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { useReadPress } from "../../components/held-press";
@@ -28,6 +28,7 @@ import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { badgePrimary } from "../../theme/classes";
@@ -42,12 +43,12 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
+  buildDispatchReference,
   buildReferencePath,
   documentRoute,
   isAgentArtifact,
@@ -68,15 +69,15 @@ import {
 import {
   ARTIFACTS_NOT_LOADED,
   CLOSED_ISSUE_DELETE_REFUSAL,
-  RemoveDocument,
   removalIsOffered,
+  useRemoveDocument,
 } from "./DocumentWayBack";
-import { type DocumentRowParts, FolderTree, ROW_ATTRIBUTE } from "./FolderTree";
+import { type DocumentRowParts, FolderTree, ROW_ATTRIBUTE, RowMenu } from "./FolderTree";
 import { formatArtifactBytes } from "./file-words";
 import { FOLDER_WORDS } from "./folder-words";
 import { useNewFolder } from "./folder-writes";
 import { TitleForm } from "./TitleForm";
-import { artifactVersionUrl } from "./version-address";
+import { artifactVersionUrl, saveDownload } from "./version-address";
 
 const ARTIFACT_WORDS = {
   document: "Document artifact",
@@ -403,6 +404,70 @@ function PagedReferences({
   );
 }
 
+function RemovableMenu({
+  actions,
+  artifact,
+  isClosed,
+}: {
+  actions: readonly MoreRowProps[];
+  artifact: ArtifactWithTrees;
+  isClosed: boolean;
+}): ReactNode {
+  const removal = useRemoveDocument({
+    artifact,
+    refusal: isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null,
+  });
+  return (
+    <>
+      <RowMenu actions={[...actions, removal.action]} />
+      {removal.notice}
+      {removal.problem === undefined ? null : (
+        <p className={`w-full text-sm ${dangerText}`} role="alert">
+          {removal.problem}
+        </p>
+      )}
+    </>
+  );
+}
+
+function DocumentMenu({
+  artifact,
+  isClosed,
+  move,
+}: {
+  artifact: ArtifactWithTrees;
+  isClosed: boolean;
+  move: MoreRowProps;
+}): ReactNode {
+  const { copy, reset, status } = useCopyFeedback();
+  const latestVersion = (artifact.versions ?? []).at(-1);
+  const reference = buildDispatchReference(documentRoute(artifact));
+  const actions: MoreRowProps[] = [move];
+  if (latestVersion !== undefined) {
+    const href = artifactVersionUrl(artifact.id, latestVersion.number, { download: true });
+    actions.push({
+      href,
+      label: `Download version ${latestVersion.number}`,
+      onPress: () => saveDownload(href),
+    });
+  }
+  actions.push({
+    copied: status,
+    label: "Copy reference",
+    name: `Copy reference ${reference}`,
+    onPress: () => {
+      reset();
+      copy(reference);
+    },
+    stays: true,
+  });
+  return removalIsOffered(artifact) ? (
+    <RemovableMenu actions={actions} artifact={artifact} isClosed={isClosed} />
+  ) : (
+    <RowMenu actions={actions} />
+  );
+}
+
 function ArtifactRow({
   artifact,
   firstScreen,
@@ -425,7 +490,7 @@ function ArtifactRow({
       data-testid={`artifact-${artifact.slug}`}
       {...{ [ROW_ATTRIBUTE]: artifact.id }}
     >
-      <div className="flex min-w-0 flex-1 basis-32 items-center gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         {lead}
         <ArtifactKindIcon kind={artifact.kind} />
         {artifact.kind === "image" && latestVersion !== undefined ? (
@@ -473,7 +538,7 @@ function ArtifactRow({
           )}
         </div>
       </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
+      <div className="flex shrink-0 items-center gap-2 empty:hidden">
         {artifact.primary ? (
           <span
             className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
@@ -483,26 +548,7 @@ function ArtifactRow({
         ) : null}
         <ApprovalChip artifact={artifact} />
       </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        <CopyRefButton route={documentRoute(artifact)} />
-        {move}
-        {latestVersion === undefined ? null : (
-          <a
-            className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
-            download=""
-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
-          >
-            Download version {latestVersion.number}
-          </a>
-        )}
-        {}
-        {removalIsOffered(artifact) ? (
-          <RemoveDocument
-            artifact={artifact}
-            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
-          />
-        ) : null}
-      </div>
+      <DocumentMenu artifact={artifact} isClosed={isClosed} move={move} />
     </li>
   );
 }

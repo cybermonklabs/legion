@@ -13,13 +13,14 @@ import {
   useRef,
   useState,
 } from "react";
-import type { BarActionRefusal } from "../../components/BarAction";
+import type { BarActionRefusal, MoreRowProps } from "../../components/BarAction";
+import { MoreMenu } from "../../components/MoreMenu";
 import { SelectionBar } from "../../components/SelectionBar";
 import { ListMoreControl } from "../../components/ShowMore";
 import { StepButton } from "../../components/StepButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { useMediaQuery } from "../../hooks/useDialog";
+import { MD_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -66,12 +67,16 @@ import { TitleForm } from "./TitleForm";
 
 const NOTHING: Selection = new Map();
 
+const GRIP_QUERY = `(pointer: fine) and ${MD_VIEWPORT_QUERY}`;
+
 export const ROW_ATTRIBUTE = "data-tree-row";
+
+const ROW_MENU = "data-row-menu";
 
 export interface DocumentRowParts {
   readonly firstScreen: boolean;
   readonly lead: ReactNode;
-  readonly move: ReactNode;
+  readonly move: MoreRowProps;
   readonly place: string | undefined;
 }
 
@@ -85,17 +90,16 @@ interface FocusAfter {
 interface Chooser {
   readonly fromSelection: boolean;
   readonly items: Selection;
-  readonly opener: HTMLElement | null;
 }
 
 interface TreeActs {
   readonly dragging: Selection | null;
   readonly dropAt: string | null | undefined;
-  readonly fine: boolean;
   readonly folds: Folds;
+  readonly grips: boolean;
   readonly issueKey: string;
   readonly onDelete: (node: FolderNode<ArtifactWithTrees>) => void;
-  readonly openChooser: (items: Selection, opener: HTMLElement) => void;
+  readonly openChooser: (items: Selection) => void;
   readonly refusal: BarActionRefusal | undefined;
   readonly row: DocumentRow;
   readonly select: (id: string, kind: ItemKind) => void;
@@ -144,7 +148,7 @@ function RowLead({ id, kind, name }: { id: string; kind: ItemKind; name: string 
         onCheckedChange={() => acts.select(id, kind)}
         pressSquare
       />
-      {acts.fine ? (
+      {acts.grips ? (
         <DragHandle
           label={dragWords(name)}
           onDragEnd={acts.stopDrag}
@@ -156,16 +160,29 @@ function RowLead({ id, kind, name }: { id: string; kind: ItemKind; name: string 
   );
 }
 
-function MoveButton({ id, kind }: { id: string; kind: ItemKind }): ReactNode {
-  const acts = useActs();
+export function RowMenu({ actions }: { readonly actions: readonly MoreRowProps[] }): ReactNode {
   return (
-    <Button
-      onClick={(event) => acts.openChooser(new Map([[id, kind]]), event.currentTarget)}
-      refused={acts.refusal}
-    >
-      {FOLDER_WORDS.move}
-    </Button>
+    <span className="flex shrink-0" {...{ [ROW_MENU]: "" }}>
+      <MoreMenu actions={actions} name={FOLDER_WORDS.more} size="compact" />
+    </span>
   );
+}
+
+function rowMenuOf(target: EventTarget): HTMLElement | null {
+  if (!(target instanceof Element) || target.matches("input, textarea")) return null;
+  const row = target.closest(`[${ROW_ATTRIBUTE}]`);
+  const trigger = row?.querySelector<HTMLElement>(`[${ROW_MENU}] [aria-haspopup="menu"]`);
+  if (row === null || trigger == null) return null;
+  return trigger.closest(`[${ROW_ATTRIBUTE}]`) === row ? trigger : null;
+}
+
+function moveAction(acts: TreeActs, id: string, kind: ItemKind): MoreRowProps {
+  return {
+    label: FOLDER_WORDS.move,
+    onPress: () => acts.openChooser(new Map([[id, kind]])),
+    opens: "dialog",
+    refusal: acts.refusal,
+  };
 }
 
 function FolderRow({
@@ -206,7 +223,7 @@ function FolderRow({
         data-folder-target={takes ? "" : undefined}
         {...dropProps(acts, folder.id, takes)}
       >
-        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <RowLead id={folder.id} kind="folder" name={folder.name} />
           {flat ? (
             <span className="flex min-w-0 flex-col">
@@ -247,19 +264,18 @@ function FolderRow({
           submitLabel={FOLDER_WORDS.save}
           title={rename.draft ?? folder.name}
         >
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-            <Button onClick={rename.open} refused={acts.refusal}>
-              {FOLDER_WORDS.rename}
-            </Button>
-            <MoveButton id={folder.id} kind="folder" />
-            <Button
-              onClick={() => remove.remove(folder)}
-              pending={remove.pending}
-              refused={acts.refusal}
-            >
-              {remove.pending ? FOLDER_WORDS.deleting : FOLDER_WORDS.delete}
-            </Button>
-          </div>
+          <RowMenu
+            actions={[
+              { label: FOLDER_WORDS.rename, onPress: rename.open, refusal: acts.refusal },
+              moveAction(acts, folder.id, "folder"),
+              {
+                label: remove.pending ? FOLDER_WORDS.deleting : FOLDER_WORDS.delete,
+                onPress: () => remove.remove(folder),
+                pending: remove.pending,
+                refusal: acts.refusal,
+              },
+            ]}
+          />
         </TitleForm>
         {problem === undefined ? null : (
           <p className={`w-full text-sm ${dangerText}`} role="alert">
@@ -289,7 +305,7 @@ function Row({
   return acts.row(document, {
     firstScreen: first,
     lead: <RowLead id={document.id} kind="document" name={document.name} />,
-    move: <MoveButton id={document.id} kind="document" />,
+    move: moveAction(acts, document.id, "document"),
     place: flat ? inPath(folderPath(tree.folderOf(document.id))) : undefined,
   });
 }
@@ -453,7 +469,7 @@ export function FolderTree({
 }): ReactNode {
   const folds = useFolds(issueKey);
   const { unfold } = folds;
-  const fine = useMediaQuery("(pointer: fine)");
+  const grips = useMediaQuery(GRIP_QUERY);
   const tree = useMemo(() => buildFolderTree(folders, documents), [folders, documents]);
   const flatTree = useMemo(
     () => (filter === "" ? tree : buildFolderTree(folders, visible)),
@@ -469,6 +485,7 @@ export function FolderTree({
   const [dropProblem, setDropProblem] = useState<string | undefined>(undefined);
   const moves = useMoveItems(issueKey);
   const box = useRef<HTMLDivElement>(null);
+  const menuByKey = useRef(false);
 
   useEffect(() => {
     const shown = takeShownDocument(issueKey);
@@ -523,17 +540,17 @@ export function FolderTree({
       if (items !== null) void move(items, destination, items === selection);
     },
     dropAt,
-    fine,
     folds,
+    grips,
     issueKey,
     onDelete: (node) => {
       const first = rowsOf(node)[0];
       setFocusAfter(first === undefined ? null : { id: first.id, on: "checkbox" });
     },
-    openChooser: (items, opener) => {
+    openChooser: (items) => {
       if (refusal !== undefined) return;
       moves.clearProblem();
-      setChooser({ fromSelection: false, items, opener });
+      setChooser({ fromSelection: false, items });
     },
     refusal,
     row,
@@ -557,10 +574,25 @@ export function FolderTree({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape" || inputMethodKey(event) || selection.size === 0) return;
+    if (inputMethodKey(event)) return;
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      const trigger = rowMenuOf(event.target);
+      if (trigger === null) return;
+      event.preventDefault();
+      menuByKey.current = event.key === "ContextMenu";
+      trigger.click();
+      return;
+    }
+    if (event.key !== "Escape" || selection.size === 0) return;
     if (chooser !== null || event.target instanceof HTMLInputElement) return;
     event.stopPropagation();
     setSelection(NOTHING);
+  };
+
+  const onKeyUp = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ContextMenu" || !menuByKey.current) return;
+    menuByKey.current = false;
+    event.preventDefault();
   };
 
   const flatRows = filter === "" ? null : matchingRows(flatTree, filter);
@@ -570,8 +602,8 @@ export function FolderTree({
   return (
     <Acts.Provider value={acts}>
       <TreeOf.Provider value={tree}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape here ends the selection, as the list's own keys do */}
-        <div className="min-w-0 space-y-2" onKeyDown={onKeyDown} ref={box}>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape here ends the selection, as the list's own keys do, and Shift+F10 or the Menu key opens the focused row's menu */}
+        <div className="min-w-0 space-y-2" onKeyDown={onKeyDown} onKeyUp={onKeyUp} ref={box}>
           <SelectionBar
             count={selection.size}
             label={FOLDER_WORDS.selection}
@@ -589,7 +621,7 @@ export function FolderTree({
               onClick={() => {
                 if (refusal === undefined) {
                   moves.clearProblem();
-                  setChooser({ fromSelection: true, items: selection, opener: null });
+                  setChooser({ fromSelection: true, items: selection });
                 }
               }}
               pending={moves.pending}
@@ -630,10 +662,7 @@ export function FolderTree({
           {chooser === null ? null : (
             <MoveChooser
               items={chooser.items}
-              onClose={() => {
-                setChooser(null);
-                chooser.opener?.focus();
-              }}
+              onClose={() => setChooser(null)}
               onMove={(destination) => void move(chooser.items, destination, chooser.fromSelection)}
               pending={moves.pending}
               problem={moves.problem}

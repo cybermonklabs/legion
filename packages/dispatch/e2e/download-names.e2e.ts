@@ -15,6 +15,7 @@ import {
   getArtifactVersion,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { rowMenuItem } from "./filters";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expandedComment } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
@@ -81,10 +82,11 @@ test("each Download version link names the download address and each picture the
   await openArtifactsTab(page, issue.key);
   const row = page.getByTestId("artifact-diagram-png");
   await expect(row).toContainText("2 versions");
-  await expect(row.getByRole("link", { name: "Download version 2" })).toHaveAttribute(
+  await expect(await rowMenuItem(row, "Download version 2")).toHaveAttribute(
     "href",
     versionAddress(diagram.id, 2, true)
   );
+  await page.keyboard.press("Escape");
   await expect(row.getByRole("img", { name: "diagram.png version 2" })).toHaveAttribute(
     "src",
     versionAddress(diagram.id, 2)
@@ -121,7 +123,7 @@ test("a file saves under its own name, and its older version under its number on
 
   await uploadOnTab(page, pdf("report.pdf", "first draft"));
   await expect(row).toContainText("1 version");
-  const first = await saveFrom(page, row.getByRole("link", { name: "Download version 1" }));
+  const first = await saveFrom(page, await rowMenuItem(row, "Download version 1"));
   expect(first.suggestedFilename()).toBe("report.pdf");
 
   await uploadOnTab(page, pdf("report.pdf", "second draft"));
@@ -155,7 +157,7 @@ test("a file whose name holds spaces and a character outside ASCII saves under t
   const row = page
     .getByRole("listitem")
     .filter({ has: page.getByRole("link", { exact: true, name }) });
-  const saved = await saveFrom(page, row.getByRole("link", { name: "Download version 1" }));
+  const saved = await saveFrom(page, await rowMenuItem(row, "Download version 1"));
   const expected = browserName === "webkit" ? "Q3_final_résumé.pdf" : name;
   expect(saved.suggestedFilename()).toBe(expected);
 });
@@ -171,7 +173,7 @@ test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({
   await openArtifactsTab(page, issue.key);
 
   const row = page.getByTestId("artifact-spec");
-  const saved = await saveFrom(page, row.getByRole("link", { name: "Download version 1" }));
+  const saved = await saveFrom(page, await rowMenuItem(row, "Download version 1"));
   expect(saved.suggestedFilename()).toBe("spec.md");
   const spec = await getArtifactVersion(issue.primary_artifact_id, 1);
   expect(spec.markdown).toContain("Every download keeps its own name.");

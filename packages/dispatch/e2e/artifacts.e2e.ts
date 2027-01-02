@@ -30,7 +30,7 @@ import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
-import { barAction } from "./filters";
+import { barAction, rowMenuItem } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
@@ -177,10 +177,11 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   await upload.setInputFiles(diagramUpload);
   await confirmUpload(page);
   await expect(diagram).toContainText("2 versions");
-  await expect(diagram.getByRole("link", { name: "Download version 2" })).toHaveAttribute(
-    "download",
-    ""
+  await expect(await rowMenuItem(diagram, "Download version 2")).toHaveAttribute(
+    "href",
+    /\/versions\/2\?download=true$/
   );
+  await page.keyboard.press("Escape");
   await expect(diagram.getByRole("button", { name: "Show all versions" })).toHaveCount(0);
   await expect(page.getByLabel("Filter artifacts")).toBeVisible();
 

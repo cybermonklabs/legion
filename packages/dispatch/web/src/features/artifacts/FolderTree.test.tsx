@@ -4,7 +4,7 @@ import type { FolderRemovalV2, FolderV2 } from "@legion/contracts/dispatch-api-v
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a drag of a row's grip and a dropped file are drag events, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -123,6 +123,13 @@ function renderTab({
 const folderRow = (id: string) => screen.getByTestId(`folder-${id}`);
 const fold = (name: string) =>
   screen.getByRole("button", { expanded: false, name: new RegExp(`^${name}`) });
+const menuOf = (row: HTMLElement) =>
+  within(row).getAllByRole("button", { name: "More actions" })[0] as HTMLElement;
+
+async function choose(user: UserEvent, row: HTMLElement, item: string): Promise<void> {
+  await user.click(menuOf(row));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
 
 test("the tab draws each folder folded with what it holds, before the documents at the top", async () => {
   const tab = renderTab();
@@ -143,24 +150,112 @@ test("the tab draws each folder folded with what it holds, before the documents 
   }
 });
 
-test("a touch screen's rows carry no grip, and Move stays on each row", async () => {
+test("a row holds its actions in one More actions menu and no action button of its own", async () => {
+  const user = userEvent.setup();
+  const tab = renderTab();
+  try {
+    const planRow = await screen.findByTestId("artifact-plan");
+    const documentButtons = within(planRow).getAllByRole("button");
+    expect(documentButtons).toHaveLength(2);
+    expect(documentButtons[0]).toBe(
+      within(planRow).getByRole("button", { name: "Drag plan.md into a folder" })
+    );
+    expect(documentButtons[1]).toBe(within(planRow).getByRole("button", { name: "More actions" }));
+    expect(within(planRow).getAllByRole("link")).toHaveLength(1);
+    const folder = folderRow("f-archive");
+    const folderButtons = within(folder).getAllByRole("button");
+    expect(folderButtons).toHaveLength(3);
+    expect(folderButtons[1]).toBe(within(folder).getByRole("button", { name: /^Archive/ }));
+    expect(folderButtons[2]).toBe(within(folder).getByRole("button", { name: "More actions" }));
+
+    await user.click(menuOf(planRow));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Move", "Download version 1", "Copy reference", "Delete"]);
+    expect(within(menu).getByRole("menuitem", { name: "Download version 1" })).toHaveAttribute(
+      "href",
+      "/api/v2/artifacts/id-plan/versions/1?download=true"
+    );
+    await user.keyboard("{Escape}");
+    await user.click(menuOf(folder));
+    expect(
+      within(await screen.findByRole("menu", { name: "More actions" }))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Rename", "Move", "Delete"]);
+  } finally {
+    tab.done();
+  }
+});
+
+test("Shift+F10 and the Menu key open the focused row's menu, Enter still folds, and the focus comes back to the row's menu button", async () => {
+  const user = userEvent.setup();
+  const tab = renderTab();
+  try {
+    await screen.findByTestId("folder-f-research");
+    const research = fold("Research");
+    act(() => research.focus());
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Rename" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(menuOf(folderRow("f-research"))).toHaveFocus();
+
+    act(() => research.focus());
+    await user.keyboard("{Enter}");
+    expect(research).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const plan = screen.getByTestId("artifact-plan");
+    act(() => within(plan).getByRole("checkbox", { name: "Select plan.md" }).focus());
+    await user.keyboard("{ContextMenu}");
+    const rowMenu = await screen.findByRole("menu", { name: "More actions" });
+    expect(within(rowMenu).getByRole("menuitem", { name: "Move" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const chooser = screen.getByRole("dialog", { name: "Move 1 document" });
+    expect(chooser).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(menuOf(plan)).toHaveFocus());
+  } finally {
+    tab.done();
+  }
+});
+
+test("a touch screen's rows and a phone's rows carry no grip, and Move stays in each row's menu", async () => {
+  const user = userEvent.setup();
+  const { happyDOM, innerWidth } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
   const matchMedia = window.matchMedia;
   window.matchMedia = ((query: string) => ({
     ...matchMedia.call(window, query),
     addEventListener: () => undefined,
-    matches: query === "(pointer: fine)" ? false : matchMedia.call(window, query).matches,
+    matches: query.includes("(pointer: fine)") ? false : matchMedia.call(window, query).matches,
     removeEventListener: () => undefined,
   })) as typeof window.matchMedia;
-  const tab = renderTab();
+  let tab = renderTab();
   try {
     await screen.findByTestId("artifact-plan");
     expect(screen.queryAllByRole("button", { name: /^Drag / })).toEqual([]);
-    expect(
-      within(screen.getByTestId("artifact-plan")).getByRole("button", { name: "Move" })
-    ).toBeInTheDocument();
+    await choose(user, screen.getByTestId("artifact-plan"), "Move");
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
+    tab.done();
+    window.matchMedia = matchMedia;
+    happyDOM.setViewport({ width: 390 });
+    expect(window.matchMedia("(pointer: fine)").matches).toBe(true);
+    tab = renderTab();
+    await screen.findByTestId("artifact-plan");
+    expect(screen.queryAllByRole("button", { name: /^Drag / })).toEqual([]);
   } finally {
     tab.done();
     window.matchMedia = matchMedia;
+    happyDOM.setViewport({ width: innerWidth });
   }
 });
 
@@ -231,14 +326,15 @@ test("Rename opens the name in place, keeps the draft and shows the server's sen
   const tab = renderTab();
   try {
     await screen.findByTestId("folder-f-archive");
-    await user.click(within(folderRow("f-archive")).getByRole("button", { name: "Rename" }));
+    await choose(user, folderRow("f-archive"), "Rename");
     const box = within(folderRow("f-archive")).getByRole("textbox", { name: "Folder name" });
     expect(box).toHaveValue("Archive");
     await user.keyboard("{Escape}");
     expect(within(folderRow("f-archive")).queryByRole("textbox")).toBeNull();
     expect(changeFolder).not.toHaveBeenCalled();
+    await waitFor(() => expect(menuOf(folderRow("f-archive"))).toHaveFocus());
 
-    await user.click(within(folderRow("f-archive")).getByRole("button", { name: "Rename" }));
+    await choose(user, folderRow("f-archive"), "Rename");
     const again = within(folderRow("f-archive")).getByRole("textbox", { name: "Folder name" });
     await user.clear(again);
     await user.type(again, "Old things{Enter}");
@@ -308,9 +404,7 @@ test("a folder's Move offers no place inside it, and a refusal keeps the chooser
   const tab = renderTab();
   try {
     await screen.findByTestId("folder-f-research");
-    await user.click(
-      within(folderRow("f-research")).getAllByRole("button", { name: "Move" })[0] as HTMLElement
-    );
+    await choose(user, folderRow("f-research"), "Move");
     const chooser = screen.getByRole("dialog", { name: "Move 1 folder" });
     expect(
       within(chooser)
@@ -341,12 +435,15 @@ test("Delete writes at once and the folder's rows stand in its parent", async ()
   const tab = renderTab();
   try {
     await screen.findByTestId("folder-f-research");
-    await user.click(within(folderRow("f-research")).getByRole("button", { name: "Delete" }));
+    await choose(user, folderRow("f-research"), "Delete");
     expect(deleteFolder).toHaveBeenCalledTimes(1);
     expect(deleteFolder.mock.calls[0]?.[0]).toBe("f-research");
-    expect(
-      within(folderRow("f-research")).getByRole("button", { name: "Deleting…" })
-    ).toHaveAttribute("aria-busy", "true");
+    await user.click(menuOf(folderRow("f-research")));
+    expect(await screen.findByRole("menuitem", { name: "Deleting…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await user.keyboard("{Escape}");
     tab.hold([folder("f-deep", "Deep", null, ["id-old-notes"]), FOLDERS[2] as FolderV2]);
     await act(async () =>
       answer.resolve({
@@ -375,13 +472,15 @@ test("a closed issue's folders still fold and select, and each folder write answ
   const tab = renderTab({ isClosed: true });
   try {
     await screen.findByTestId("folder-f-research");
-    const row = folderRow("f-research");
+    await user.click(menuOf(folderRow("f-research")));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
     for (const name of ["Rename", "Move", "Delete"]) {
-      const control = within(row).getByRole("button", { name });
+      const control = within(menu).getByRole("menuitem", { name });
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(CLOSED_ISSUE_DOCUMENT_REFUSAL);
       await user.click(control);
     }
+    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "New folder" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(fold("Research"));
@@ -404,7 +503,11 @@ test("a filter draws matching documents and folders as one flat list with each r
     expect(screen.getByTestId("artifact-old-notes")).toHaveTextContent("In Research");
     expect(screen.getByTestId("artifact-notes")).toHaveTextContent("At the top of the list");
     expect(screen.queryByTestId("artifact-plan")).toBeNull();
-    expect(screen.queryByRole("button", { expanded: false })).toBeNull();
+    expect(
+      screen
+        .queryAllByRole("button", { expanded: false })
+        .filter((button) => button.getAttribute("aria-haspopup") !== "menu")
+    ).toEqual([]);
   } finally {
     tab.done();
   }
