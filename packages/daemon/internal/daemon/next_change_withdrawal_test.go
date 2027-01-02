@@ -350,13 +350,30 @@ func (r *changeEndRig) askedCloseAndStaysOpen(t *testing.T, s changeEndStarted, 
 		t.Fatalf("%s, %s = generation %d with %d changes and merge %+v; want its one change at generation 4 with no merge past #%d",
 			when, s.key, got.Generation, got.NextChanges, got.Merge, s.merge.Number)
 	}
-	if writes := r.statusWrites(t, s.key); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus ||
-		writes[0].ObservedStatus != "todo" || writes[0].CloseGeneration != 4 {
-		t.Fatalf("%s, %s queues the status writes %+v; want one verified close request of generation 4 over the todo", when, s.key, writes)
-	}
+	r.closeRequest(t, s.key, when)
 	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != "todo" {
 		t.Fatalf("%s, Dispatch shows %s as %s before the daemon asked its close; want todo", when, s.key, shown.Status)
 	}
+}
+
+func (r *changeEndRig) closeRequest(t *testing.T, key, when string) record.OutboxRow {
+	t.Helper()
+	var rows []record.OutboxRow
+	var writes []record.StatusWrite
+	for _, row := range r.statusRows(t, key) {
+		payload, err := record.DecodeOutboxPayload(row)
+		write, ok := payload.(record.StatusWrite)
+		if err != nil || !ok {
+			t.Fatalf("outbox row %d of %s is no status write: %s (%v)", row.ID, key, row.Payload, err)
+		}
+		if write.Kind == record.CloseStatusRow {
+			rows, writes = append(rows, row), append(writes, write)
+		}
+	}
+	if len(writes) != 1 || writes[0].Status != record.DoneStatus || writes[0].ObservedStatus != "todo" || writes[0].CloseGeneration != 4 {
+		t.Fatalf("%s, %s queues the close requests %+v; want one verified close request of generation 4 over the todo", when, key, writes)
+	}
+	return rows[0]
 }
 
 func (r *changeEndRig) closeRunner() *outbox {
@@ -367,7 +384,7 @@ func (r *changeEndRig) closeRunner() *outbox {
 
 func (r *changeEndRig) refusedClose(t *testing.T, s changeEndStarted, want string) string {
 	t.Helper()
-	err := r.closeRunner().execute(t.Context(), r.statusRows(t, s.key)[0])
+	err := r.closeRunner().execute(t.Context(), r.closeRequest(t, s.key, "at the close request"))
 	var refusal *dispatch.Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || !strings.HasPrefix(refusal.Code, "CLOSE_") ||
 		refusal.Code == dispatch.CloseRevisionStale || want != "" && refusal.Code != want {
@@ -477,7 +494,7 @@ func (r *changeEndRig) statusWrites(t *testing.T, key string) []record.StatusWri
 
 func (r *changeEndRig) closesAtItsVerifiedClose(t *testing.T, s changeEndStarted) {
 	t.Helper()
-	if err := r.closeRunner().execute(t.Context(), r.statusRows(t, s.key)[0]); err != nil {
+	if err := r.closeRunner().execute(t.Context(), r.closeRequest(t, s.key, "at the close request")); err != nil {
 		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v", s.key, err)
 	}
 	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != record.DoneStatus {
