@@ -31,8 +31,9 @@ type whole struct {
 	Unlisted []string
 	Linker   int
 	// Assembled are symbols of the assembler's files, and Alone those of packages of which the listing says nothing. Both are held against the program alone.
-	Assembled, Alone int
-	Wrong            []string
+	// So is the content of Embedded, which are files that the source embeds.
+	Assembled, Alone, Embedded int
+	Wrong                      []string
 }
 
 func (w *whole) wrong(format string, args ...any) {
@@ -161,8 +162,7 @@ func isBytes(b []byte) bool {
 // key is what two sources have to say alike of a symbol, without what it names.
 func key(name string, version uint16, kind string, size, align uint32, dupok bool, content []byte) string {
 	name = byCgo.ReplaceAllString(name, "C.")
-	if strings.HasPrefix(name, "go:string..gostring.") {
-		// The text of a file that the source embeds: the compiler does not list it. Its name is made of its size and its content.
+	if embeds(name) {
 		content = nil
 	}
 	h := fnv.New64a()
@@ -272,6 +272,12 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 			if !same {
 				continue
 			}
+			if embeds(s.name) && len(s.content) == 0 {
+				w.Embedded++
+			} else if embeds(s.name) && !bytes.Equal(s.content, o.content(one.i)) {
+				why = "its file has another content"
+				continue
+			}
 			of[at] = slices.Delete(slices.Clone(of[at]), j, j+1)
 			seen[o.first+one.i] = true
 			w.Listed++
@@ -368,6 +374,11 @@ func (p *Program) uncovered() (names []string) {
 // byLinker are things of Go's own packages that the compiler leaves for the linker to fill in (cmd/link/internal/ld, symtab.go, lib.go and fips140.go).
 var byLinker = map[string]bool{"runtime.buildVersion": true, "runtime.defaultGOROOT": true, "runtime.modinfo": true, "runtime.firstmoduledata": true,
 	"runtime.lastmoduledatap": true, "runtime.runtime_inittasks": true, "go:fipsinfo": true}
+
+// embeds says whether a thing can be a file that the source embeds. Of such a file the compiler lists the name and the size and not the content.
+func embeds(name string) bool {
+	return strings.HasPrefix(name, "go:string..gostring.") || strings.Contains(name, "..gobytes.")
+}
 
 // byCgo is what the go command writes in another way where it shows what the compiler said (cmd/go/internal/work, cgoTypeSigRe).
 var byCgo = regexp.MustCompile(`\b_C2?(type|func|var|macro)_\B`)
