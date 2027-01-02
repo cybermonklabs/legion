@@ -34,7 +34,7 @@ begin
   update key_fills set next_block = 0, stale = 0, done_at = null
   where started_at is not null and table_name in ('comment_deliveries', 'comment_deliveries_error_author', 'comment_deliveries_error_receipts', 'comments', 'delivery_intents', 'post_body_history', 'request_keys');
   if found then
-    update key_fill_control set paused = true;
+    update key_fill_control set paused = true where false;
   end if;
 end
 $$;
