@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -52,7 +53,8 @@ type judgeStand struct {
 // hubSignIn is one try to sign in at the server with this address.
 type hubSignIn func(url string) (*nats.Conn, error)
 
-func newJudgeStand(t *testing.T) *judgeStand {
+// newJudgeStand gives each server of the hub serverSettings beside those of the login.
+func newJudgeStand(t *testing.T, serverSettings ...string) *judgeStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	readySeed, readyKey := testnats.User(t)
@@ -62,7 +64,8 @@ func newJudgeStand(t *testing.T) *judgeStand {
 		t.Fatalf("the hub's file names the login's subject %d times, want once:\n%s", found, file)
 	}
 	bothQueues := fmt.Sprintf("%q, %q", question+" "+natslevel.Queue(0), question+" "+natslevel.JudgeQueue)
-	servers := testnats.StartClusterConfigWithSeed(t, 3, strings.Replace(file, anyQueue, bothQueues, 1), readySeed)
+	file = strings.Join(append(serverSettings, strings.Replace(file, anyQueue, bothQueues, 1)), "\n")
+	servers := testnats.StartClusterConfigWithSeed(t, 3, file, readySeed)
 	var urls, names []string
 	for i, server := range servers.Servers {
 		urls, names = append(urls, server.URL()), append(names, servers.Name(i))
@@ -319,6 +322,28 @@ func TestTheJudgeDecidesAsCipherDoes(t *testing.T) {
 	for _, kind := range append(slices.Sorted(maps.Keys(programs)), "session on native", "session on legacy") {
 		if !compared[kind] {
 			t.Errorf("no sign-in of the kind %s was compared with a yes of both", kind)
+		}
+	}
+}
+
+func TestTheJudgeTakesTheRulesOfTheServersLayout(t *testing.T) {
+	t.Parallel()
+	s := newJudgeStand(t, fmt.Sprintf("server_tags: [%q]", natslayout.StepTag(natslayout.StepNative)))
+	s.startBroker(t)
+	judge := s.startJudge(t)
+	legacy := s.session(t, "ses_legacy")
+	if status, answer := s.ask(t, legacy.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
+		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
+	}
+	token, told, problem := legacy.token(t, s.brokers[0])
+	if told != "legacy" || problem != "" {
+		t.Fatalf("the token names the path %q and the problem %q, want legacy and none", told, problem)
+	}
+	s.try(t, "a service", true, s.program(t, string(config.NATSConnectionCut), cutBroker))
+	s.try(t, "a session on legacy, at a server of the layout native", false, s.sessionWith(legacy, token))
+	for _, pair := range s.judged(t, judge) {
+		if pair.differ() {
+			t.Errorf("the two decide differently:\n%+v\n%+v", pair.broker, pair.judge)
 		}
 	}
 }

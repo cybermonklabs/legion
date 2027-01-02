@@ -26,11 +26,11 @@ var judges = part{judgeName, nil, func(hub levelHub, _ []int, now func() time.Ti
 	return &judgeLoop{hub: hub, now: now, report: report}
 }}
 
-// StartJudge starts a service that decides each sign-in as the one of Start does, and answers nobody: it has no
+// StartJudge starts a service that decides each sign-in as the one of StartDeciding does, and answers nobody: it has no
 // function that sends. It listens in the hub's second queue alone (natslevel.JudgeQueue), where it sees each
 // question beside the service that answers it.
-func StartJudge(_ context.Context, settings Settings, deps Deps) (*Service, error) {
-	return startAs(judges, settings, deps, Decide)
+func StartJudge(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	return startAs(judges, settings, deps, decide)
 }
 
 // JudgeReady is nil while the judge holds the second queue of the hub, and else why it does not.

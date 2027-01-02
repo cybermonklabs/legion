@@ -122,6 +122,7 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
+	// arch: sends id=listener-dispatch-merge-state in="Envoy listener" to="Dispatch server" via="NATS (JetStream key-value)" crosses="Pull request status checks to run and their results" direction="two-way" when="ENVOY_WEBHOOKS includes github"
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.InterestUntil = l.leaseEnd(p)

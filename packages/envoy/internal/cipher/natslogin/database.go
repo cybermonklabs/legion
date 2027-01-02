@@ -67,7 +67,7 @@ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return &Database{Database: logindb.In(broker, schema), metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
+		return &Database{Database: logindb.In(broker.DB, schema), metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
 	}
 	opts, err := signin.Options(ctx, cfg.LoginDatabaseIAM)
 	if err != nil {

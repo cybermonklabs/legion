@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -26,10 +27,10 @@ type loginIntrospectionResponse = oauthwire.LoginIntrospection
 
 // introspectForTheHubsLogin is POST /v1/nats/login/introspect: a form with the access token to read back and
 // left_ms, the whole milliseconds that the login has left for its whole decision. The question ends left_ms after
-// the handler starts, and the hold gate keeps its reserve of that time for the rest of the decision, as it does
-// for a sign-in in this process. The refusals are introspect's.
+// the request arrives, so the check of the caller's account counts too, and the hold gate keeps its reserve of
+// that time for the rest of the decision, as it does for a sign-in in this process. The refusals are introspect's.
 func (s *server) introspectForTheHubsLogin(w http.ResponseWriter, r *http.Request, _ string) {
-	began := time.Now()
+	began := answer.FromContext(r.Context()).Arrived(s.clock)
 	token, ok := tokenOfForm(w, r)
 	if !ok {
 		return
@@ -40,7 +41,7 @@ func (s *server) introspectForTheHubsLogin(w http.ResponseWriter, r *http.Reques
 			oauthwire.FormLeft, oauthwire.MaxLoginLeft.Milliseconds()))
 		return
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), began.Add(time.Duration(left)*time.Millisecond))
+	ctx, cancel := s.clock.WithDeadline(r.Context(), began.Add(time.Duration(left)*time.Millisecond))
 	defer cancel()
 	var answer loginIntrospectionResponse
 	read, err := s.deps.NATSLogin.Introspect(ctx, token)

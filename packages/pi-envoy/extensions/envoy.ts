@@ -520,7 +520,13 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+import {
+  cardIdentity,
+  type HandledOutcome,
+  isCardTag,
+  isUnreadRow,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -2582,8 +2588,10 @@ function installCards(
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => {
+      const session = hostSessionID();
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
       void admission
-        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
         .catch((error: unknown) =>
           logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
             error: messageFor(error),
@@ -6977,6 +6985,7 @@ function installDelivery(
       throw error;
     }
     if (vars.relay !== owner || owner.subscription !== undefined) return;
+    // arch: receives id=listener-agent-mail at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;
@@ -7027,6 +7036,7 @@ function installDelivery(
   ): Promise<void> => {
     let failure: unknown;
     try {
+      // arch: receives id=listener-session-delivery at="Agents (their plugins and worker shim)"
       for await (const message of subscription) {
         owner.delivery.receive(message);
       }
@@ -7154,6 +7164,7 @@ function publishOnConnection(scope: {
 }): ReturnType<SessionInbound["publish"]> | undefined {
   const { vars, subject, payload } = scope;
   const { way } = vars;
+  // arch: sends id=agent-dispatch-stream-frames in="Agents (their plugins and worker shim)" to="Dispatch server" via="NATS (Core)" crosses="Live agent messages, plans, and work status" when="ENVOY_NATS_URL or envoy.natsUrls"
   if (nativeOf(vars) === undefined) return vars.connection?.publish(subject, codec.encode(payload));
   if (way !== undefined && subject === agentStreamFramesSubject(way.sessionID)) {
     way.transport.sendFrame(codec.encode(payload));
@@ -8640,6 +8651,7 @@ function installAgentStream(
     if (nativeOf(vars) !== undefined) return;
     const connected = await connect();
     if (vars.agentStreamControlSession !== session || vars.agentStreamControl !== undefined) return;
+    // arch: receives id=dispatch-agent-stream-control at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(agentStreamControlSubject(session));
     vars.agentStreamControl = subscription;
     void pumpAgentStreamControl(subscription, session, connected);
@@ -9504,6 +9516,11 @@ function installMailHarness(
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
+      isUnread(row) {
+        const context = vars.activeSessionContext;
+        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+      },
       handOn(message) {
         const mail = native();
         if (mail === undefined) throw withoutPath(vars);
@@ -9899,7 +9916,15 @@ function installSessionWays(
       clockOffset: () => serverClock.offset(),
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
-      recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      recordOf: (other) =>
+        recordBeside(
+          {
+            sessionFile: manager.getSessionFile(),
+            storage: manager.getStorage?.(),
+            findSessionFiles: pi.pi?.findSessionFiles,
+          },
+          other
+        ),
       replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
