@@ -845,7 +845,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if err != nil {
 			return err
 		}
-		for _, worker := range workers {
+		retros, err := record.OpenRetroWorkers(ctx, tx, member.Key)
+		if err != nil {
+			return err
+		}
+		for _, worker := range slices.Concat(workers, retros) {
 			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		keep := spared[member.Key]

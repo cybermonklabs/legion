@@ -11,7 +11,7 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
 	case "end_session", "step_stop", "issue_close":
-		return id <= 0 || id >= lastStart
+		return stop.Unordered || id <= 0 || id >= lastStart
 	default:
 		return false
 	}
@@ -32,7 +32,7 @@ func lastStartRow(run record.RoleRun) int64 {
 	if run.Claim == nil {
 		return 0
 	}
-	return run.Claim.LastStartRow
+	return run.Claim.LastStart()
 }
 
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {

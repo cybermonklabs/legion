@@ -27,7 +27,11 @@ func LockAdmission(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	// Slot indexes are unique across projects in this database.
-	return pg.TakeLock(ctx, tx, pg.KeyEngine, "admission")
+	if err := pg.TakeLock(ctx, tx, pg.KeyEngine, "admission"); err != nil {
+		return err
+	}
+	treelock.TookAdmission(ctx)
+	return nil
 }
 
 func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {

@@ -434,7 +434,7 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 	stands := w.placedIn(issue, tree)
 	var acted error
 	if len(left) > 0 {
-		acted = w.outbox.stopElsewhereWhile(ctx, record.Issue{Key: issue, Tree: tree}, stands)
+		acted = w.outbox.stopElsewhereWhile(ctx, record.Issue{Key: issue, Tree: tree}, 0, stands)
 	}
 	if acted == nil {
 		acted = retreeDormantClaims(ctx, machines, tree, stands)
@@ -577,14 +577,18 @@ func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supe
 	if err != nil {
 		return err
 	}
-	if placed != c.Tree {
-		return fmt.Errorf("%w: %s is placed in tree %s, not in tree %s where %s would start", errTaskLaunchHeld, issue, placed, c.Tree, c.Token)
-	}
 	begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, issue)
 	if err != nil {
 		return err
 	}
-	if begun {
+	return heldOutsideTree(issue, placed, begun, c)
+}
+
+func heldOutsideTree(issue, placed string, cleanupBegun bool, c supervise.Claim) error {
+	switch {
+	case placed != c.Tree:
+		return fmt.Errorf("%w: %s is placed in tree %s, not in tree %s where %s would start", errTaskLaunchHeld, issue, placed, c.Tree, c.Token)
+	case cleanupBegun:
 		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
 	}
 	return nil

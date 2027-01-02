@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -86,6 +88,45 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
+// endOps are the supervise requests that can end a worker.
+var endOps = map[SuperviseOp]bool{"end_session": true, "step_stop": true, "tree_close": true, "issue_close": true, "retire_task": true, "retire_look": true}
+
+// orderEnd makes a row that can end a worker of an issue take its number under the lock of the issue's tree, the
+// barrier of the project or the lock of admission. A task start reads its own number under the first and the last of
+// them (store.PlaceTaskStart), so the order of the two numbers is the order in which the end was decided and the worker
+// started. An end written under none of the three is refused where strict is set. Elsewhere it is marked as one whose
+// number says nothing, and it ends the worker whatever its last start is: a worker stopped once too often starts again.
+func orderEnd(ctx context.Context, tx pgx.Tx, row OutboxRow, strict bool) (OutboxRow, error) {
+	if row.Kind != OutboxKindSupervise {
+		return row, nil
+	}
+	var request struct {
+		Op SuperviseOp `json:"op"`
+	}
+	if err := json.Unmarshal(row.Payload, &request); err != nil {
+		return row, fmt.Errorf("read the operation of the row: %w", err)
+	}
+	if !endOps[request.Op] || treelock.HoldsAdmission(ctx) {
+		return row, nil
+	}
+	err := treelock.RequireIssues(ctx, tx, row.Issue)
+	if err == nil || strict || !treelock.TakesNone(err) {
+		return row, err
+	}
+	var payload map[string]json.RawMessage
+	if problem := json.Unmarshal(row.Payload, &payload); problem != nil {
+		return row, fmt.Errorf("read the payload of the row: %w", problem)
+	}
+	payload["unordered"] = json.RawMessage("true")
+	if row.Payload, err = json.Marshal(payload); err != nil {
+		return row, fmt.Errorf("mark the row as unordered: %w", err)
+	}
+	slog.ErrorContext(ctx, "outbox: the end of a worker is written under no lock that orders it against a start; it ends the worker whatever its last start is",
+		"issue", row.Issue, "op", request.Op)
+	return row, nil
+}
+
+// EnqueueID writes row and answers the number it took in the order of the outbox's rows.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -93,6 +134,10 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	row, err := orderEnd(ctx, tx, row, testing.Testing())
+	if err != nil {
+		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	statement := enqueueOutboxSQL
 	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
