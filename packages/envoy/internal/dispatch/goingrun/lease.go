@@ -514,23 +514,6 @@ func ReserveCall(ctx context.Context, pool *store.Pool, id, token string) (int, 
 	}
 }
 
-// ReleaseClaim returns an unhanded run to the queue only under the exact live lease Claim made.
-// It leaves the saved steps, budget and crash count alone.
-func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // HoldClaim returns an unhanded run to the queue only under the exact live lease Claim made, and
 // keeps every claim from taking it until hold passes; Claim then takes it after every other ready
 // run. It leaves the saved steps, budget and crash count alone.
