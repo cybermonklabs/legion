@@ -61,11 +61,11 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 type originalTaskPulls map[report.ResultPullRequest]originalTaskPull
 
 type originalTaskPull struct {
-	head delivery.PullRequestHead
+	head delivery.OriginalTaskPull
 	err  error
 }
 
-func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
+func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref report.ResultPullRequest) (delivery.OriginalTaskPull, error) {
 	pull, held := pulls[ref]
 	if !held {
 		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.StoreOf(ctx).Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
@@ -134,10 +134,10 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 		if !strings.EqualFold(ref.Repository, pull.VerifiedHeadRepository) {
 			return reads, outsideTaskPull(task, ref.Repository)
 		}
-		if pull.IssueKey != nil && *pull.IssueKey != issue {
+		if pull.CreditedToAnother(issue) {
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
-		reads.observed[ref] = &pull
+		reads.observed[ref] = &pull.PullRequestHead
 	}
 	return reads, normalizeErr
 }

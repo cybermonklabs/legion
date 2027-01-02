@@ -450,7 +450,7 @@ func (a *Attributor) ReadPullRequestHead(
 		if err != nil {
 			return CommitPulls{}, err
 		}
-		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
+		return CommitPulls{heads: []PullRequestHead{read.head}}, nil
 	}
 	pulls, found, readErr := refreshStamp(ctx, pool, repoFull, number, now, answers)
 	if readErr != nil || !found {
@@ -468,7 +468,7 @@ func refreshStamp(ctx context.Context, q store.Queryer, repoFull string, number 
 		return CommitPulls{}, false, err
 	}
 	head.CheckedAt = &now
-	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, true, nil
+	return CommitPulls{heads: []PullRequestHead{head}, stamped: true}, true, nil
 }
 
 // RepositoryUnreadable reports whether err is the App saying it cannot read a repository: it is

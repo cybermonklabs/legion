@@ -304,7 +304,7 @@ func (s *Server) readPreparedPullEvidence(ctx context.Context, observed prepared
 		pull.EventAt == nil || !pull.EventAt.Equal(observed.updatedAt) {
 		return delivery.PullRequestHead{}, "pull_changed"
 	}
-	return pull, ""
+	return pull.PullRequestHead, ""
 }
 
 func readPreparedOpenPull(ctx context.Context, client *githubapp.Client, owner, repo, token, branch string) (preparedPullObservation, string) {

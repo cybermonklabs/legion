@@ -21,24 +21,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OriginalTaskPull is a pull request that a plan or a workflow names, as GitHub answers it. It names no issue, since its
+// reader may not be allowed to see the one that the pull request is credited to.
+type OriginalTaskPull struct {
+	PullRequestHead
+	creditedTo *string
+}
+
+// CreditedToAnother reports whether the pull request is credited to an issue other than issue.
+func (p OriginalTaskPull) CreditedToAnother(issue string) bool {
+	return p.creditedTo != nil && *p.creditedTo != issue
+}
+
 // ReadOriginalTaskPull reads an explicitly named pull through the installation for its own repository.
-func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool, client *githubapp.Client, repository string, number int, now time.Time) (PullRequestHead, error) {
+func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool, client *githubapp.Client, repository string, number int, now time.Time) (OriginalTaskPull, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
-		return PullRequestHead{}, err
+		return OriginalTaskPull{}, err
 	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return PullRequestHead{}, err
+		return OriginalTaskPull{}, err
 	}
 	payload, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
 	if err != nil {
-		return PullRequestHead{}, err
+		return OriginalTaskPull{}, err
 	}
 	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repository) ||
 		payload.UpdatedAt == nil || payload.Head.Ref == "" || !commitid.Valid(payload.Head.SHA) ||
 		payload.User.Login == "" || payload.Base.Ref == "" || (payload.State != "open" && payload.State != "closed") {
-		return PullRequestHead{}, fmt.Errorf("GitHub did not return exact pull request evidence for %s#%d", repository, number)
+		return OriginalTaskPull{}, fmt.Errorf("GitHub did not return exact pull request evidence for %s#%d", repository, number)
 	}
 	headRepo := headRepositoryOf(payload, repository)
 	facts := payloadFacts(repository, payload)
@@ -46,7 +58,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		func(context.Context) (string, error) { return token, nil }, nil,
 		headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
 	if err != nil {
-		return PullRequestHead{}, err
+		return OriginalTaskPull{}, err
 	}
 	head := headRow(repository, "", payload, attributed, &now)
 	if attributed.commitReadUnanswered {
@@ -56,7 +68,9 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
-	return head, nil
+	named := OriginalTaskPull{PullRequestHead: head, creditedTo: head.IssueKey}
+	named.IssueKey, named.AttributionReason = nil, ""
+	return named, nil
 }
 
 // TaskPullAttributedTo resolves the issue using the named pull's captured inputs and the caller's transaction.

@@ -174,7 +174,7 @@ func TestTheAttributedHeadsCarryTheWholeReadRequest(t *testing.T) {
 
 	later := at.Add(time.Minute)
 	var answers HeadAnswers
-	answers.Add(CommitPulls{Heads: []PullRequestHead{{
+	answers.Add(CommitPulls{heads: []PullRequestHead{{
 		Repo: wholeReadRepo, Number: 7, HeadSHA: moved, HeadRef: "legion/work", BaseRef: "main", State: "open",
 		IssueKey: &issue, AttributionComplete: true, EventAt: &later, CheckedAt: &later,
 	}}})
