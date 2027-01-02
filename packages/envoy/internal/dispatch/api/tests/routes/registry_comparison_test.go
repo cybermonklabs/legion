@@ -340,22 +340,25 @@ func (controllerInput[Revision]) SchemaName() (string, reflect.Type) {
 func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 	t.Parallel()
 	var row core.ApiRoute
-	var rest []core.ApiRoute
+	var beside []core.ApiRoute
 	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2) {
 		if route.Method+" "+route.Pattern == "PUT /api/v2/projects/{key}/controller" {
 			row = route
-		} else {
-			rest = append(rest, route)
+		} else if strings.HasPrefix(route.Pattern, "/api/v2/projects/{key}/") {
+			beside = append(beside, route)
 		}
 	}
 	if reflect.TypeOf(row.Body.Type) != reflect.TypeFor[core.ProjectControllerInput]() {
 		t.Fatalf("the row's body is a %T", row.Body.Type)
 	}
-	base, err := api.RenderV2OpenAPIDocumentForTest(api.OpenAPIRoutesForTest(core.ApiV2), false)
+	if len(beside) == 0 {
+		t.Fatal("no row stands beside the moved one")
+	}
+	base, err := api.RenderV2OpenAPIDocumentForTest(append(slices.Clone(beside), row), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := api.RenderV2OpenAPIDocumentForTest(rest, false)
+	kept, err := api.RenderV2OpenAPIDocumentForTest(beside, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -76,9 +76,10 @@ type MergeBotBuildRunV2 struct {
 	Result *MergeBotBuildResultV2 `json:"result"`
 }
 
+// MergeBotBuildJobV2 is one Job of a build run. Name is the name the API server gave the Job, empty
+// before its create's answer; Run is its run key: its generateName prefix, its RT_RUN and its
+// objects' directory.
 type MergeBotBuildJobV2 struct {
-	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
-	// run key: its generateName prefix, its RT_RUN and its objects' directory.
 	Name           string               `json:"name"`
 	Run            string               `json:"run"`
 	Role           string               `json:"role" enum:"plan,part"`

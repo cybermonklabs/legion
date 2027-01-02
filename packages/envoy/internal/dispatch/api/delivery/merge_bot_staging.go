@@ -55,13 +55,17 @@ func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 	return
 }
 
+func publisherReadsOtherStagings(caller model.Actor, repo, by string) bool {
+	return core.LegionPublisher(caller) && (repo != LegionPublisherStagingRepo || by != LegionPublisherStagingBy)
+}
+
 func (s *Server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[mergeBotStagingQuery](r)
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if core.LegionPublisher(caller) && (query.Repo != LegionPublisherStagingRepo || query.By != LegionPublisherStagingBy) {
+	if publisherReadsOtherStagings(caller, query.Repo, query.By) {
 		core.WriteError(w, r, apicode.ReadOnlyToken, s.PublisherRefusal)
 		return
 	}

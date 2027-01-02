@@ -66,7 +66,7 @@ func readMergeBotGroupPageSight(ctx context.Context, q store.Queryer, records me
 }
 
 func readMergeBotGroupRanks(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, numbers []int) ([]mergebot.Member, error) {
-	if access.SeesEveryRow(viewer) {
+	if viewer.All {
 		return nil, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
@@ -100,7 +100,7 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 }
 
 func readMergeBotDayMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
-	if access.SeesEveryRow(viewer) {
+	if viewer.All {
 		return nil, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
