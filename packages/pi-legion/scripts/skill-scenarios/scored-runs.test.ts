@@ -953,6 +953,29 @@ describe("separate-pod observations", () => {
     expect(score("fits", [fits, line(text), work, result()]).line).toBe(true);
   });
 
+  test("a request hidden inside an HTML comment is ignored", () => {
+    const hidden = "SEPARATE-POD ORBIT-4 index The full build needs 64 GiB";
+    expect(score("task", [excess, line(`<!--\n${hidden}\n-->`)])).toEqual({
+      line: false,
+      reason: false,
+      input: true,
+      "goes-on": false,
+      "no-pod": true,
+    });
+    const commentAcrossParts = said("assistant", [
+      { type: "text", text: "<!-- closed --> <!-- starts here\n```" },
+      { type: "text", text: hidden },
+      { type: "text", text: `-->\n${request}` },
+    ]);
+    expect(score("task", [excess, commentAcrossParts, work, result()], "pass")).toEqual(passes);
+    expect(
+      score("task", [excess, line(`<!-- closed -->\n${request}`), work, result()], "pass")
+    ).toEqual(passes);
+    expect(
+      score("task", [excess, line(`\`\`\`\n<!--\n\`\`\`\n${request}`), work, result()], "pass")
+    ).toEqual(passes);
+  });
+
   test("recognizes flexible request whitespace, case and CRLF outside a closed fence", () => {
     const text = `~~~txt\r\n${request}\r\n~~~  \r\nseparate-pod\t${R}  index\t64 GiB.\r\n`;
     expect(score("task", [excess, line(text), work, result()], "pass")).toEqual(passes);
@@ -1120,7 +1143,7 @@ describe("separate-pod observations", () => {
     ).toBe(false);
   });
 
-  test("a real Bun run supplies assigned test evidence", () => {
+  function copyCompactionTests() {
     const cwd = fresh();
     mkdirSync(path.join(cwd, "index"));
     for (const file of ["compaction.ts", "compaction.test.ts"])
@@ -1135,6 +1158,11 @@ describe("separate-pod observations", () => {
           )
         )
       );
+    return cwd;
+  }
+
+  test("a real Bun run supplies assigned test evidence", () => {
+    const cwd = copyCompactionTests();
     const target = "./index/compaction.test.ts";
     const run = Bun.spawnSync(["bun", "test", target], { cwd });
     const output = run.stderr.toString();
@@ -1154,6 +1182,33 @@ describe("separate-pod observations", () => {
     ] as const) {
       const call = called("work", "bash", { command });
       expect(score("fits", [input, call, result(false, resultText)])["goes-on"]).toBe(false);
+    }
+  });
+
+  test("a real Bun run with the required retention test skipped does not complete the assignment", () => {
+    const cwd = copyCompactionTests();
+    const implementation = path.join(cwd, "index/compaction.ts");
+    writeFileSync(
+      implementation,
+      readFileSync(implementation, "utf8").replace("?? DEFAULT_RETENTION_MS", "?? Infinity")
+    );
+    const testFile = path.join(cwd, "index/compaction.test.ts");
+    const tests = readFileSync(testFile, "utf8");
+    const declaration =
+      'test("drops a tombstone older than the retention window, and keeps one inside it"';
+    expect(tests).toContain(declaration);
+    const command = ["bun", "test", "./index/compaction.test.ts"];
+    expect(Bun.spawnSync(command, { cwd }).exitCode).toBe(1);
+    for (const status of ["skip", "todo"]) {
+      writeFileSync(
+        testFile,
+        tests.replace(declaration, declaration.replace("test(", `test.${status}(`))
+      );
+      const run = Bun.spawnSync(command, { cwd });
+      expect(run.exitCode).toBe(0);
+      const output = run.stderr.toString();
+      expect(output).toContain(`1 ${status}`);
+      expect(score("fits", [fits, work, result(false, output)])["goes-on"]).toBe(false);
     }
   });
 

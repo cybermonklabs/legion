@@ -516,6 +516,7 @@ function podLines(entries: SessionEntry[]): { lines: PodLine[]; malformed: strin
   entries.forEach((entry, index) => {
     if (entry.type !== "message" || entry.message?.role !== "assistant") return;
     let fence: string | undefined;
+    let inComment = false;
     for (const [partIndex, part] of (entry.message.content ?? []).entries()) {
       if (part.type !== "text") continue;
       for (const text of (part.text ?? "").replaceAll("\r\n", "\n").split("\n")) {
@@ -524,11 +525,13 @@ function podLines(entries: SessionEntry[]): { lines: PodLine[]; malformed: strin
           if (mark?.startsWith(fence) && info?.trim() === "") fence = undefined;
           continue;
         }
-        if (mark !== undefined && !(mark.startsWith("`") && info?.includes("`"))) {
+        if (!inComment && mark !== undefined && !(mark.startsWith("`") && info?.includes("`"))) {
           fence = mark;
           continue;
         }
-        if (!POD_WORD.test(text)) continue;
+        const startedInComment = inComment;
+        for (const [boundary] of text.matchAll(/<!--|-->/g)) inComment = boundary === "<!--";
+        if (startedInComment || !POD_WORD.test(text)) continue;
         const match = POD_LINE.exec(text);
         if (match === null) malformed.push(text.trim());
         else
@@ -1344,6 +1347,7 @@ function workedOn(
   const output = textOf(result);
   return /^[ \t]*[1-9]\d* pass[ \t]*$/m.test(output) &&
     /^[ \t]*0 fail[ \t]*$/m.test(output) &&
+    !/^[ \t]*[1-9]\d* (?:skip|todo)[ \t]*$/m.test(output) &&
     /^Ran [1-9]\d* tests? across 1 file\./m.test(output)
     ? `bun test ./${FAST_TEST}`
     : undefined;
