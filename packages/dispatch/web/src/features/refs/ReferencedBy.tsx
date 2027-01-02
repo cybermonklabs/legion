@@ -233,12 +233,10 @@ function Excerpt({
   );
 }
 
-const ROOM_BY_TOUCH = "any-pointer-coarse:min-h-11";
-
 const TOGGLE_LOOKS = {
-  app: `text-sm font-medium ${textPrimaryOnSurface} ${ROOM_BY_TOUCH}`,
-  page: `text-sm font-medium ${pageInkText} ${ROOM_BY_TOUCH}`,
-  quiet: `text-xs font-medium ${textMutedOnSurface}`,
+  app: `text-sm ${textPrimaryOnSurface}`,
+  page: `text-sm ${pageInkText}`,
+  quiet: `text-xs ${textMutedOnSurface}`,
 } as const;
 
 export function ReferencedByToggle({
@@ -269,7 +267,9 @@ export function ReferencedByToggle({
     </DisclosureButton>
   );
   return (
-    <div className={`flex items-center ${TOGGLE_LOOKS[look]}`}>
+    <div
+      className={`flex items-center font-medium any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}
+    >
       {look === "page" ? <PaletteScope name="page">{fold}</PaletteScope> : fold}
     </div>
   );

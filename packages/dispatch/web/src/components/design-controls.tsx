@@ -14,6 +14,8 @@ export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
 export const dsGhostControlOn = `${ghostControlFace} ${tableFilterActive} ${dsGhostRefused}`;
 export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
+export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
+
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
 
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
