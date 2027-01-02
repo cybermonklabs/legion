@@ -408,17 +408,17 @@ func (p *reachSession) WholeList(_ context.Context, answer func([]nativeclient.T
 
 func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *reachSession {
 	t.Helper()
-	return s.joinsAs(t, s.session(t, name), address, confirms)
+	return s.joinsAs(t, s.session(t, name), s.brokers[0], address, confirms)
 }
 
-func (s *reachStand) joinsAs(t *testing.T, as pathSession, address string, confirms bool) *reachSession {
+func (s *reachStand) joinsAs(t *testing.T, as pathSession, broker *brokerProcess, address string, confirms bool) *reachSession {
 	t.Helper()
 	name := as.name
 	p := &reachSession{
 		pathSession: as, confirms: confirms, instance: id.New(),
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
-	login := p.client(t, s.brokers[0])
+	login := p.client(t, broker)
 	token, err := login.Token(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("sign in %s: %v", name, err)

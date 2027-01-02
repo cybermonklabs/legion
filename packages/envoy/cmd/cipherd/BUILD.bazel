@@ -267,7 +267,8 @@ _SESSION_REACH_LIVE_TESTS = ["TestASessionReachesItsOwnMailAlone"]
 
 _SERVICE_WORK_LIVE_TESTS = [
     "TestEachServiceDoesItsWorkUnderItsOwnLogin",
-    "TestTheMoveToolTakesSessionsOverAndBack",
+    "TestTheMoveToolTakesSessionsOverAndBackOnTheNewServers",
+    "TestTheMoveToolTakesSessionsOverAndBackOnTodaysServers",
 ]
 
 _FROZEN_SERVER_LIVE_TESTS = [
@@ -1398,6 +1399,7 @@ _MAIL_PROGRAMS = {
         data = [
             ":cipherd",
             ":cipherd_test_native",
+            "//bazel/tools:nats_server_2_15_4_published",
             "//packages/envoy/infra/core:testdata/authorization-native.golden",
             "//packages/envoy/internal/cipher/store:files_migrations_any",
             "//packages/envoy/internal/testnats/cmd/hubprocess",
@@ -1406,6 +1408,7 @@ _MAIL_PROGRAMS = {
         embed = [":cipherd_lib"],
         embedsrcs = glob(["session_reach_*_test.go"]),
         env = {
+            "CIPHERD_RELEASED_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4_published)",
             "CIPHERD_RUN_TESTS": " ".join(_SESSION_REACH_LIVE_TESTS + _SERVICE_WORK_LIVE_TESTS),
             "ENVOY_TEST_BINARIES": json.encode([
                 {
@@ -1438,7 +1441,8 @@ _MAIL_PROGRAMS = {
     for name, case in zip(
         [
             "cipherd_service_work_test",
-            "cipherd_session_move_servers_test",
+            "cipherd_session_move_new_servers_test",
+            "cipherd_session_move_todays_servers_test",
         ],
         _SERVICE_WORK_LIVE_TESTS,
     )
