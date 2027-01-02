@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // CIRepairPassesPerHour is how many passes that sent GitHub a request may have begun in the last
@@ -58,15 +59,20 @@ func statusesAloneShare(installation int64) githubsend.Share {
 }
 
 func takeShare(ctx context.Context, tx pgx.Tx, share githubsend.Share) (taken bool, err error) {
-	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+	if err := githubsend.Lock(ctx, tx, lockSendShares, share.Key); err != nil {
 		return false, err
 	}
 	minute, err := githubsend.Minute(ctx, tx)
 	if err != nil {
 		return false, err
 	}
-	refused, err := githubsend.Take(ctx, tx, minute, share)
+	refused, err := githubsend.Take(ctx, tx, lockSendShares, minute, share)
 	return err == nil && len(refused) == 0, err
+}
+
+func lockSendShares(ctx context.Context, tx pgx.Tx, keys []string) error {
+	_, err := advisorystore.LockGitHubSendAllowances(keys).Exec(ctx, tx)
+	return err
 }
 
 var errPassNotRecorded = errors.New("ci_repair_passes holds no row of this pass")

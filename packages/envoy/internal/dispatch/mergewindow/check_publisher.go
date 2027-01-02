@@ -139,13 +139,9 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 	}
 	// Live groups have already entered the queue. Ordinary updates may use the full limit,
-	// so send a group's new run before both the update and first-create backlogs.
-	slices.SortStableFunc(pass.creates, func(a, b change) int {
-		if order := falseFirst(!a.group, !b.group); order != 0 {
-			return order
-		}
-		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
-	})
+	// so send a group's new run before both the update and first-create backlogs. Every create
+	// here is a first run, so comparePosts orders the groups' runs before the others.
+	slices.SortStableFunc(pass.creates, comparePosts)
 	slices.SortStableFunc(pass.patches, func(a, b change) int {
 		return cmp.Or(writeOrder(a, b, j.createsTakeHalf), failureFirst(a, b))
 	})

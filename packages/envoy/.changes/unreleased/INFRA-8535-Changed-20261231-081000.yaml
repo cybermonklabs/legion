@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The role service takes no connection that lasts longer than 10 minutes. Before, it took one that had up to 10 seconds more. The auth service gives the end of a login by the hub's time, so the clocks of the two need not agree.
+time: 2026-12-31T08:10:00Z
+custom:
+  Issue: INFRA-8535

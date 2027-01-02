@@ -39,6 +39,7 @@ exports_files(
     ),
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/natslayout:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
@@ -150,6 +151,7 @@ go_test(
         "layout_helpers_test.go",
         "layout_native_file_live_test.go",
         "listener_env_test.go",
+        "login_judge_native_live_test.go",
         "login_level_test.go",
         "machine_id_test.go",
         "main_test.go",

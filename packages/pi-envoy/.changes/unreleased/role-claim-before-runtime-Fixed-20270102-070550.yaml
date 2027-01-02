@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A role claim that the listener accepts before Oh My Pi's extension runtime is ready now lands. Oh My Pi's ACP mode sends `session_switch` for `session/load` and `session/resume` before it initializes the extension runtime, and in that window `appendEntry` throws "Extension runtime not initialized". Before this, the claim's transcript entries (the role claim and the Legion-managed mark) threw that error after the listener had accepted the claim, so the claim failed; a daemon-launched controller then exited with code 1 at each start that reopened its conversation, and the daemon started it again into the same failure. Now those two entries wait in memory and are written once at the next `session_start` of the same session, which Oh My Pi sends after the runtime is ready. Any other error from `appendEntry` still fails the claim, as before.
+time: 2027-01-02T07:05:50Z
+custom:
+    Issue: INFRA-8609
