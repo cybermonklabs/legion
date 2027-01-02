@@ -508,7 +508,7 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		s := newReaderScene(t, r, onService(1))
 		s.conn.Close()
 		s.findsNothing("on a closed connection", nil)
-		s.connectsAs(r.none, r.cluster.URL())
+		s.connectsAs(r.pusher, r.cluster.URL())
 		s.findsNothing("without the right to either store", rolestore.ErrGroupsDenied)
 		for _, stream := range []string{groupsStream, copyStream} {
 			rolestoretest.Delete(t, r.conn, stream)
