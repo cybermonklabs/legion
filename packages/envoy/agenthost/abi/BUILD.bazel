@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "abi",
+    srcs = ["abi.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/abi",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/listenerwire",
+    ],
+)

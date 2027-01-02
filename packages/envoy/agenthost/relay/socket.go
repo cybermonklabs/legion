@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/sjawhar/envoy/agenthost/abi"
@@ -43,6 +44,7 @@ type socket struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	liveView bool
+	ready    atomic.Bool
 	pending  atomic.Pointer[pendingRequest]
 }
 
@@ -52,19 +54,31 @@ func newSocket(ctx context.Context, conn *websocket.Conn, liveView bool) *socket
 	return &socket{conn: conn, ctx: ctx, cancel: cancel, liveView: liveView}
 }
 
-func (s *socket) send(frame request) error {
+func encode(frame request) ([]byte, error) {
 	if len(frame.Data) > listenerReadLimit || len(frame.Subject) > listenerReadLimit {
-		return fmt.Errorf("the listener relay request exceeds %d bytes", listenerReadLimit)
+		return nil, fmt.Errorf("the listener relay request exceeds %d bytes", listenerReadLimit)
 	}
 	data, err := json.Marshal(frame)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > listenerReadLimit {
-		return fmt.Errorf("the listener relay request exceeds %d bytes", listenerReadLimit)
+		return nil, fmt.Errorf("the listener relay request exceeds %d bytes", listenerReadLimit)
 	}
+	return data, nil
+}
+
+func (s *socket) send(frame request) error {
 	ctx, cancel := context.WithTimeout(s.ctx, operationLimit)
 	defer cancel()
+	return s.sendWithin(ctx, frame)
+}
+
+func (s *socket) sendWithin(ctx context.Context, frame request) error {
+	data, err := encode(frame)
+	if err != nil {
+		return err
+	}
 	pending := &pendingRequest{sid: frame.SID, subject: frame.Subject}
 	s.pending.Store(pending)
 	defer s.pending.Store(nil)
@@ -81,6 +95,22 @@ func (s *socket) send(frame request) error {
 		return refusal
 	}
 	return err
+}
+
+func (s *socket) closeWithin(code websocket.StatusCode, reason string, grace time.Duration) {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = s.conn.Close(code, reason)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-closed:
+	case <-timer.C:
+		s.cancel(errors.New("the listener relay did not answer the close within its grace"))
+		<-closed
+	}
 }
 
 func (s *socket) ping(ctx context.Context) error {
@@ -135,13 +165,7 @@ func (s *socket) read(r *Relay) error {
 			if !r.wanted.Load() || frame.SID != deliverySID || frame.Subject != r.delivery || frame.Data == nil || !validHeaders(frame.Headers) {
 				continue
 			}
-			select {
-			case r.frames <- abi.Frame{Subject: frame.Subject, Reply: frame.Reply, Header: frame.Headers, Data: frame.Data}:
-			case <-s.ctx.Done():
-				return context.Cause(s.ctx)
-			default:
-				return &CloseError{Code: int(websocket.StatusTryAgainLater), Reason: "slow_consumer"}
-			}
+			r.queue.push(abi.Frame{Subject: frame.Subject, Reply: frame.Reply, Header: frame.Headers, Data: frame.Data})
 		}
 	}
 }

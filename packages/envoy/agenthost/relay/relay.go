@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/agenthost/abi"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,9 +27,11 @@ const (
 	handshakeLimit = 20 * time.Second
 	operationLimit = 20 * time.Second
 	pingInterval   = 10 * time.Second
+	pongLimit      = 2 * pingInterval
 	stableAfter    = time.Minute
 	maxFrameBytes  = 2 << 20
-	bufferedFrames = 16
+	drainLimit     = time.Second
+	closeGrace     = 500 * time.Millisecond
 )
 
 // ErrDisconnected reports that no socket was available to publish on.
@@ -41,7 +44,8 @@ type Relay struct {
 	liveSubject string
 	broker      *cipherclient.Client
 	http        *http.Client
-	frames      chan abi.Frame
+	clock       clock.Clock
+	queue       *frameQueue
 	operations  chan struct{}
 	wanted      atomic.Bool
 
@@ -79,13 +83,15 @@ func New(settings envoysettings.Settings, session string, broker *cipherclient.C
 	client := redirects.Refused(&http.Client{Transport: cipherclient.NewDPoPTransport(broker.Key(), http.DefaultTransport)})
 	return &Relay{
 		url: target.String(), delivery: DeliverySubject(session), liveSubject: "agentstream." + session + ".frames",
-		broker: broker, http: client,
-		frames: make(chan abi.Frame, bufferedFrames), operations: make(chan struct{}, 1), changed: make(chan struct{}),
+		broker: broker, http: client, clock: clock.Real(),
+		queue: newFrameQueue(), operations: make(chan struct{}, 1), changed: make(chan struct{}),
 	}, nil
 }
 
 // Run opens the relay and restores its subscription after each interruption until ctx ends.
-// Run owns the relay for its lifetime and closes Frames when it returns.
+// Run owns the relay for its lifetime and closes Frames when it returns. When ctx ends, it takes
+// back the delivery subscription, waits up to a second for the listener to answer, and closes the
+// socket with 1000.
 func (r *Relay) Run(ctx context.Context) error {
 	r.mu.Lock()
 	if r.started {
@@ -99,7 +105,7 @@ func (r *Relay) Run(ctx context.Context) error {
 		r.ended, r.failure = true, ctx.Err()
 		r.signal()
 		r.mu.Unlock()
-		close(r.frames)
+		r.queue.close()
 	}()
 
 	var retry reconnect
@@ -111,9 +117,9 @@ func (r *Relay) Run(ctx context.Context) error {
 		r.mu.Lock()
 		r.failure = err
 		r.mu.Unlock()
-		timer := time.NewTimer(retry.delay(err))
+		timer := r.clock.NewTimer(retry.delay(err))
 		select {
-		case <-timer.C:
+		case <-timer.C():
 		case <-ctx.Done():
 			timer.Stop()
 		}
@@ -148,11 +154,11 @@ func (r *Relay) connect(ctx context.Context, retry *reconnect) error {
 		_ = conn.CloseNow()
 		return errors.New("the listener relay did not negotiate envoy-relay.v1")
 	}
-	opened := time.Now()
+	opened := r.clock.Now()
 	retry.opened()
-	s := newSocket(ctx, conn, response.Header.Get(liveViewHeader) == "true")
-	err = r.serve(s)
-	if time.Since(opened) >= stableAfter {
+	s := newSocket(context.WithoutCancel(ctx), conn, response.Header.Get(liveViewHeader) == "true")
+	err = r.serve(ctx, s)
+	if r.clock.Now().Sub(opened) >= stableAfter {
 		retry.reset()
 	}
 	var closed *CloseError
@@ -162,8 +168,8 @@ func (r *Relay) connect(ctx context.Context, retry *reconnect) error {
 	return err
 }
 
-func (r *Relay) serve(s *socket) (err error) {
-	if err := r.acquire(s.ctx); err != nil {
+func (r *Relay) serve(run context.Context, s *socket) (err error) {
+	if err := r.acquire(run); err != nil {
 		_ = s.conn.CloseNow()
 		return err
 	}
@@ -187,31 +193,57 @@ func (r *Relay) serve(s *socket) (err error) {
 		<-read
 	}()
 	if r.wanted.Load() {
-		wanted := request{Op: "sub", SID: deliverySID, Subject: r.delivery}
-		err = s.send(wanted)
+		ctx, cancel := context.WithTimeout(run, operationLimit)
+		err = s.sendWithin(ctx, request{Op: "sub", SID: deliverySID, Subject: r.delivery})
+		cancel()
 		if _, refused := errors.AsType[*RefusalError](err); refused {
 			r.wanted.Store(false)
+			err = nil
 		}
+	}
+	if err == nil {
+		s.ready.Store(true)
 	}
 	r.release()
 	if err != nil {
 		return err
 	}
-	ticker := time.NewTicker(pingInterval)
-	defer ticker.Stop()
+	ticks := r.clock.NewTimer(pingInterval)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return context.Cause(s.ctx)
-		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(s.ctx, 2*pingInterval)
+		case <-run.Done():
+			r.drain(s)
+			return run.Err()
+		case <-ticks.C():
+			ticks.Reset(pingInterval)
+			ctx, cancel := r.clock.WithTimeout(s.ctx, pongLimit)
 			err := s.ping(ctx)
+			unanswered := ctx.Err() != nil && s.ctx.Err() == nil
 			cancel()
+			if unanswered {
+				return &CloseError{Code: int(websocket.StatusAbnormalClosure), Reason: "no pong within 20 s"}
+			}
 			if err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func (r *Relay) drain(s *socket) {
+	ctx, cancel := r.clock.WithTimeout(s.ctx, drainLimit)
+	defer cancel()
+	if r.acquire(ctx) == nil {
+		if data, err := encode(request{Op: "unsub", SID: deliverySID, Subject: r.delivery}); err == nil && r.wanted.Load() {
+			_ = s.conn.Write(ctx, websocket.MessageText, data)
+		}
+		_ = s.ping(ctx)
+		r.release()
+	}
+	s.closeWithin(websocket.StatusNormalClosure, "the session closed its relay socket", closeGrace)
 }
 
 // Subscribe asks the listener for a subject and retains the session's subscription across reconnects.
@@ -284,13 +316,16 @@ func (r *Relay) Publish(subject string, data []byte) error {
 	return s.send(request{Op: "pub", Subject: subject, Data: data})
 }
 
-// Frames receives messages forwarded by the listener after Subscribe.
-func (r *Relay) Frames() <-chan abi.Frame { return r.frames }
+// Frames receives messages forwarded by the listener after Subscribe. A queue with no limit feeds
+// it, so a slow reader never ends the socket; the listener's in-flight limit bounds the queue.
+// Frames it has not handed over when Run returns are dropped, and the listener sends them again.
+func (r *Relay) Frames() <-chan abi.Frame { return r.queue.out }
 
-// Connected reports whether the relay has an open, negotiated WebSocket.
+// Connected reports whether the relay has an open, negotiated WebSocket on which the saved
+// delivery subscription is sent.
 func (r *Relay) Connected() bool {
 	s, _ := r.current()
-	return s != nil
+	return s != nil && s.ready.Load()
 }
 
 // LiveView reports whether the current socket's upgrade granted live-view publication.
