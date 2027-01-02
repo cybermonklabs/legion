@@ -456,10 +456,14 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return issue.StoppedBy != "" && TodoMoveClearsStop(issue, fact)
 }
 
-// StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
-// handlers apply it: the event shows its own status change, so no earlier move stands in for it.
+// RequiresTodoEvent reports whether a listing must apply the authorized Todo from the issue's event log.
+func RequiresTodoEvent(issue record.Issue) bool {
+	return issue.StoppedBy != "" || parkedVerificationRoot(issue)
+}
+
+// StoppedTodoEvent identifies the issue's own authorized Todo in its event log.
 func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
-	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
+	return RequiresTodoEvent(issue) && fact.StatusChanged && TodoMoveClearsStop(issue, fact)
 }
 
 // listedTodoTaken says the workflow takes an event the record already passed as the issue's own
