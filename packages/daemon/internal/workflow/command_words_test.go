@@ -42,3 +42,13 @@ func TestTheWordsAnAgentByCommandGetsNameNoOperationOfTheLegionTool(t *testing.T
 		}
 	}
 }
+
+func TestARetroByCommandPointsAtNoReportFormAndSaysWhereItsRatingGoes(t *testing.T) {
+	words := claim.CommandWords(openMergedFindingsClause + retroReportClause)
+	if strings.Contains(words, "end of your task's text") {
+		t.Errorf("a retro that no Dispatch task holds points an agent by command at a report form it does not have: %q", words)
+	}
+	if !strings.Contains(words, "do not send it with `dispatch report`") || !strings.Contains(words, "to the architect's role with Envoy") {
+		t.Errorf("a retro by command does not say where its rating goes instead of a report: %q", words)
+	}
+}

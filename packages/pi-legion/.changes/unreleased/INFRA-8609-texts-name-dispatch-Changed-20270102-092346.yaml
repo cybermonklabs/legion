@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  In a process that Legion's launcher runs, the texts that the plugin gives an agent no longer name
+  the legion tool, which such an agent does not have. The goal context of a root architect says
+  which dispatch command reads a part that it leaves out: `dispatch steps` for the tasks of an
+  issue, `dispatch doc-read` for the requirements and the plans. A report that an earlier process
+  saved and Dispatch then refuses asks the agent to send it again with `dispatch report`. A failed
+  re-claim of the controller says that wakes and merges do not reach the session, and names no
+  tool. A process that the launcher does not run keeps today's words.
+time: 2027-01-02T09:23:46Z
+custom:
+  Issue: INFRA-8609
