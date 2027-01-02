@@ -168,7 +168,7 @@ replay_webhooks_start() {
 
 # What still writes to the copy as the run ends early, whichever of its exits it takes.
 replay_writers_cancel() {
-  local job=$REPLAY_WEBHOOKS_JOB since
+  local job="" since
   if [ -n "$job" ]; then
     REPLAY_WEBHOOKS_JOB=""
     note "the run ends before its webhook sender, the runner job $job, which is sent its SIGTERM"
