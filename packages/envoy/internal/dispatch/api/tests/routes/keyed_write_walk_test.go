@@ -614,18 +614,66 @@ func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
 	return change, reached
 }
 
+var keyedSecrets = []string{"POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"}
+
 func (call keyedCall) requireFirstAnswerAgain(t *testing.T, name string, first *httptest.ResponseRecorder) {
 	t.Helper()
-	repeat := call.tour.Serve(call.request(t))
-	apitest.RequireAnswerAgain(t, name+", sent again once it landed,", first, repeat)
-	headers := func(answer *httptest.ResponseRecorder) http.Header {
-		own := answer.Header().Clone()
-		own.Del(contracts.IdempotencyReplayedHeader)
-		return own
+	sent := call.request(t)
+	repeat := call.tour.Serve(sent)
+	if slices.Contains(keyedSecrets, sent.Method+" "+sent.URL.Path) {
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+			t.Errorf("%s, sent again once it landed, answered %d %s, want 409 %s in place of the secret",
+				name, repeat.Code, apitest.CutBody(repeat.Body.String()), contracts.IdempotencyKeyCommitted)
+		}
+		return
 	}
-	if want, got := headers(first), headers(repeat); !maps.EqualFunc(want, got, slices.Equal) {
-		t.Errorf("%s, sent again once it landed, has the headers %v, want those of the first answer, %v", name, got, want)
+	if repeat.Code != first.Code || !apitest.Replayed(repeat) {
+		t.Errorf("%s, sent again once it landed, answered %d %s (replayed %t), want the first answer's %d",
+			name, repeat.Code, apitest.CutBody(repeat.Body.String()), apitest.Replayed(repeat), first.Code)
+		return
 	}
+	if want, got := answerMembers(t, first), answerMembers(t, repeat); !maps.Equal(want, got) {
+		for _, member := range slices.Sorted(maps.Keys(merged(want, got))) {
+			if want[member] != got[member] {
+				t.Errorf("%s, sent again once it landed, gives the %s %s, want the first answer's %s", name, member, got[member], want[member])
+			}
+		}
+	}
+}
+
+// answerMembers is the headers of answer and the members of its body. A repeat reads anew whom its events reached, so of
+// its recipients it has the events alone, and Vary names a set.
+func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	members := map[string]string{}
+	for name, values := range answer.Header() {
+		members["header "+name] = strings.Join(values, "\n")
+	}
+	delete(members, "header "+contracts.IdempotencyReplayedHeader)
+	var varies []string
+	for name := range strings.SplitSeq(strings.Join(answer.Header().Values("Vary"), ","), ",") {
+		varies = append(varies, strings.ToLower(strings.TrimSpace(name)))
+	}
+	slices.Sort(varies)
+	members["header Vary"] = strings.Join(slices.Compact(varies), ",")
+	var body map[string]json.RawMessage
+	if json.Unmarshal(answer.Body.Bytes(), &body) != nil {
+		members["body"] = answer.Body.String()
+		return members
+	}
+	for name, value := range body {
+		members["member "+name] = string(value)
+	}
+	if recipients, named := body["write_recipients"]; named {
+		var events struct {
+			IDs []int64 `json:"event_ids"`
+		}
+		if err := json.Unmarshal(recipients, &events); err != nil {
+			t.Fatalf("read the recipients of a write: %v: %s", err, recipients)
+		}
+		members["member write_recipients"] = fmt.Sprint(events.IDs)
+	}
+	return members
 }
 
 func (call keyedCall) serve(t *testing.T, sent *http.Request, name string) (*httptest.ResponseRecorder, bool) {

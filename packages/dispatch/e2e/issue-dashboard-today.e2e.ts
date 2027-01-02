@@ -336,7 +336,9 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "" && line !== "Waiting on you" && !/^\d+$/.test(line));
-  await expect.poll(lines, "the list of what waits holds no line, or more than one").toHaveLength(1);
+  await expect
+    .poll(lines, "the list of what waits holds no line, or more than one")
+    .toHaveLength(1);
   expect(
     wordsIn((await lines())[0] ?? "").filter((word) => !DECLARED_WORDS.includes(word)),
     "the nothing-waits line draws words the page's list does not declare"

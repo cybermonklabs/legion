@@ -446,9 +446,10 @@ func TestAMessageKeepsItsSenderAndItsEventsWhereItsServerDiedAtTheDelivery(t *te
 	}
 
 	refused := another.send(t, "/api/v2/agents/s1/messages", input, key)
-	if refused.Code < http.StatusBadRequest && !strings.Contains(refused.Body.String(), contracts.IdempotencyAnswerNotKept) ||
+	if refused.Code != http.StatusCreated || !strings.Contains(refused.Body.String(), contracts.IdempotencyAnswerNotKept) ||
 		strings.Contains(refused.Body.String(), message) || strings.Contains(refused.Body.String(), repeatsHidden) {
-		t.Errorf("another agent repeats: %d %s, want a refusal without the message", refused.Code, refused.Body.String())
+		t.Errorf("another agent repeats: %d %s, want %d and %s without the message", refused.Code, refused.Body.String(),
+			http.StatusCreated, contracts.IdempotencyAnswerNotKept)
 	}
 	again := sender.send(t, "/api/v2/agents/s1/messages", input, key)
 	if repeat := apitest.DecodeBody[sent](t, again); !isKeptAnswer(again, http.StatusCreated) || repeat.ID != message || !slices.Contains(repeat.Recipients.EventIDs, created) {
