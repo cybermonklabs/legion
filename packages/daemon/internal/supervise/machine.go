@@ -1507,12 +1507,23 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	m.awaitsPod = awaited
 	_, fencesStart := m.deps.Runtime.(runtime.TaskProcessStartFencer)
 	fencedStart := fencesStart && binding != "" && prepare != nil
-	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: fencedStart}, waited)
+	before := m.claim.Generation
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: fencedStart}, waited || fencedStart)
 	if err != nil {
+		if fencedStart && m.owedWrite != nil && m.claim.Generation != before && m.claim.ProcessStartUnissued() {
+			m.owedWrite.startRefusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
+		}
 		return err
 	}
 	starting = context.WithValue(starting, processStartBinding{}, binding)
-	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	var loc runtime.Locator
+	var repository ghrepo.Repository
+	if fencedStart && charged && !waited {
+		err = m.backOff(starting)
+	}
+	if err == nil {
+		loc, _, repository, err = m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	}
 	if err != nil && fencedStart && !m.claim.ProcessStartUnissued() && !errors.Is(err, runtime.ErrNoProcessStarted) {
 		return errors.Join(ErrLaunchWaits, err)
 	}
@@ -1537,10 +1548,12 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
 	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
 	if starting.Err() != nil {
-		m.recordCutStartWithoutProcess(starting, err)
-		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
+		cut := errors.Is(context.Cause(starting), ErrStartCutShort)
+		proved := noProcessStarted && !checkoutNeedsScopeProof
+		m.recordCutStartWithoutProcess(starting, err, proved)
+		if binding == "" || cut ||
 			!preparationRefused && !noProcessStarted {
-			if checkoutNeedsScopeProof {
+			if checkoutNeedsScopeProof || cut && fencedStart && proved {
 				recording := context.WithValue(context.WithoutCancel(starting), refusedTaskStart{}, refusal)
 				return errors.Join(err, m.persist(recording))
 			}
@@ -3073,7 +3086,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
-		m.recordCutStartWithoutProcess(starting, err)
+		m.recordCutStartWithoutProcess(starting, err, errors.Is(err, runtime.ErrNoProcessStarted))
 		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
@@ -3324,7 +3337,7 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	default:
 		err = errors.Join(err, m.stopPrevious(starting))
 	}
-	if starting.Err() == nil {
+	if !l.fencedTaskStart && starting.Err() == nil {
 		m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
 			"generation", m.claim.Generation, "error", err)
 		m.relaunchAtProbe(l)

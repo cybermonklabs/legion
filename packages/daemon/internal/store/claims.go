@@ -272,8 +272,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 		}
 	}
 	save := upsertClaimAndWork
+	var taskClaim bool
 	if c.Issue != "" {
-		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
 		if err != nil {
 			return false, false, err
@@ -302,6 +302,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	}
 	if err := recordClaimScopes(ctx, tx, c, stored, over); err != nil {
 		return false, false, fmt.Errorf("put claim %s: store execution scopes: %w", c.Token, err)
+	}
+	if taskClaim && c.Locator == nil && c.ProcessStartUnissued() && supervise.RefusedTaskStartBinding(ctx, c.Generation) != "" {
+		if err := sealRefusedUnboundTaskStart(ctx, tx, c); err != nil {
+			return false, false, fmt.Errorf("put claim %s: seal the refused task start: %w", c.Token, err)
+		}
 	}
 	if c.InfrastructureChanged {
 		if err := recordInfrastructureOutcome(ctx, tx, c, stored, over); err != nil {

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -184,6 +187,36 @@ func (r *taskStartRecovery) saved() (store.SavedTaskLaunch, supervise.Claim) {
 	return launch, c
 }
 
+func TestReleasingADetachedTaskSettlesItsExactExecutionScope(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newTaskStartRecovery(t, supervise.StateQueued, 1, custodyTestIssue)
+	r.loc.Sandbox.TaskRepository = ""
+	if err := r.bind(ctx); err != nil {
+		t.Fatal(err)
+	}
+	launch, c := r.saved()
+	if launch.ProcessLocator == nil {
+		t.Fatal("the detached task has no recorded process")
+	}
+	if err := r.st.OpenExecutionScope(ctx, runtime.ExecutionScope{
+		Claim: c.Token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+		Locator: launch.ProcessLocator,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	now := time.Now()
+	w, _ := r.workflow(&now)
+	if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+		t.Fatal(err)
+	}
+	scope, found, err := r.st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || scope.EndedAt.IsZero() {
+		t.Fatalf("released task scope = %+v, found %t, %v, want its exact end", scope, found, err)
+	}
+}
+
 func TestAnOutsideStartThatItsLauncherRefusedLetsTheTaskGo(t *testing.T) {
 	t.Parallel()
 	r := newOutsideStart(t, supervise.StateLaunching, 1)
@@ -335,6 +368,185 @@ func TestAFencedTaskStartRefusalBeforeBindingSettlesTheExactGeneration(t *testin
 	}
 	if ended, err := r.st.SealUnlocatedTaskScope(ctx, bound); err != nil || !ended || !endedScope(bound) {
 		t.Fatalf("the historical seal after bound refusal = %t, %v, want its exact scope settled", ended, err)
+	}
+}
+
+type refusedFencedOpeningWrite struct {
+	*store.Store
+	generation uint64
+	err        error
+}
+
+func (s *refusedFencedOpeningWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.State == supervise.StateLaunching && c.Generation == s.generation {
+		s.generation = 0
+		return false, s.err
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func TestAFencedTaskStartWhoseOpeningWriteFailsSettlesOnRepair(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newTaskStartRecovery(t, supervise.StateQueued, 0, custodyTestIssue)
+	_, initial := r.saved()
+	generation := initial.Generation + 1
+	writeErr := &pgconn.PgError{Code: "40001", Message: "the opening transaction did not commit"}
+	deps := r.sup.deps
+	deps.Store = &refusedFencedOpeningWrite{Store: r.st, generation: generation, err: writeErr}
+	deps.Runtime = &fencedTaskStartRuntime{r.rt}
+	deps.TaskClaim = r.st.HasTaskClaim
+	deps.SealUnlocatedTaskScope = r.st.SealUnlocatedTaskScope
+	m, err := supervise.NewMachine(ctx, deps, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() error {
+		return m.StartTaskProcess(ctx, r.launch.BindingID, false, supervise.EndsWithIssue,
+			func(ctx context.Context, generation uint64, _ string) error {
+				return r.st.BindTaskProcess(ctx, r.launch, generation)
+			})
+	}
+	if err := start(); !errors.Is(err, writeErr) {
+		t.Fatalf("opening write = %v, want the transient failure", err)
+	}
+	if scope, found, err := r.st.ReadExecutionScope(ctx, initial.Token, generation); err != nil || found {
+		t.Fatalf("the failed write left scope %+v, found %t, %v", scope, found, err)
+	}
+	if err := m.WriteOwedTaskStartRefusal(ctx, generation); err != nil {
+		t.Fatal(err)
+	}
+	launch, held := r.saved()
+	scope, found, err := r.st.ReadExecutionScope(ctx, held.Token, generation)
+	if err != nil || !found || scope.EndedAt.IsZero() || scope.EndKind != runtime.ScopeStartRefused ||
+		held.Generation != generation || launch.ProcessGeneration != 0 || len(r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("repair left claim at %d, launch at %d, and scope %+v, found %t, %v, want the unstarted generation settled",
+			held.Generation, launch.ProcessGeneration, scope, found, err)
+	}
+	if released, err := m.ReleaseUnfinishedLaunchAt(ctx, generation); err != nil || !released {
+		t.Fatalf("release after repair = %t, %v, want the claim queued", released, err)
+	}
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrNoProcessStarted})
+	if err := start(); !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("the successor did not reach its runtime, got %v", err)
+	}
+	launch, held = r.saved()
+	if held.Generation != generation+1 || launch.ProcessGeneration != held.Generation {
+		t.Fatalf("successor left claim at %d and binding at %d, want both at %d",
+			held.Generation, launch.ProcessGeneration, generation+1)
+	}
+}
+
+type fencedStartBackoffClock struct {
+	stillClock
+	sleep func(context.Context) error
+}
+
+func (c fencedStartBackoffClock) Sleep(ctx context.Context, _ time.Duration) error {
+	return c.sleep(ctx)
+}
+
+func TestAProjectReleaseSettlesAFencedTaskStartItCuts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		bound     bool
+		confirmed bool
+		backoff   bool
+	}{
+		{name: "before binding", confirmed: true},
+		{name: "bound with refusal", bound: true, confirmed: true},
+		{name: "charged backoff", confirmed: true, backoff: true},
+		{name: "bound after an ambiguous start", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newTaskStartRecovery(t, supervise.StateQueued, 0, custodyTestIssue)
+			_, initial := r.saved()
+			generation := initial.Generation + 1
+			deps := r.sup.deps
+			deps.Runtime = &fencedTaskStartRuntime{r.rt}
+			deps.TaskClaim = r.st.HasTaskClaim
+			deps.SealUnlocatedTaskScope = r.st.SealUnlocatedTaskScope
+			entered := make(chan struct{}, 1)
+			waitForCut := func(ctx context.Context) error {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			if tc.backoff {
+				deps.Clock = fencedStartBackoffClock{sleep: waitForCut}
+				initial.Budgets.LaunchFailures = 1
+				if _, err := r.st.PutClaim(ctx, initial); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.bound {
+				r.rt.OnSpawn = func(ctx context.Context) error {
+					err := waitForCut(ctx)
+					if tc.confirmed {
+						return runtime.NoProcessStarted(err)
+					}
+					return err
+				}
+			} else {
+				deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+					if c.State == supervise.StateLaunching && c.Generation == generation {
+						return waitForCut(ctx)
+					}
+					return nil
+				}
+			}
+			m, err := supervise.NewMachine(ctx, deps, initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan error, 1)
+			go func() {
+				started <- m.StartTaskProcess(ctx, r.launch.BindingID, false, supervise.EndsWithIssue,
+					func(ctx context.Context, generation uint64, _ string) error {
+						return r.st.BindTaskProcess(ctx, r.launch, generation)
+					})
+			}()
+			testwait.Receive(t, "the fenced start to reach the cut", entered)
+			launch, held := r.saved()
+			if held.Generation != generation || held.Locator != nil || (launch.ProcessGeneration == generation) != tc.bound {
+				t.Fatalf("the start reached the cut with claim %+v and launch %+v", held, launch)
+			}
+			if attempt, cut := m.CutStartShort(generation, "test project release"); !cut || attempt == "" {
+				t.Fatalf("the project release cut attempt %q = %t, want the in-flight start", attempt, cut)
+			}
+			if err := testwait.Receive(t, "the fenced start cut by project release", started); err == nil {
+				t.Fatal("the cancelled start succeeded")
+			}
+			clear := func(ctx context.Context, token claim.Token, generation uint64) error {
+				if token != launch.Claim {
+					t.Fatalf("the cutoff tried to clear the wrong claim %s", token)
+				}
+				return r.st.ClearUnstartedTaskProcess(ctx, launch, generation)
+			}
+			if tc.bound {
+				if cleared, err := m.SettleCutStart(ctx, generation, clear); err != nil || cleared != tc.confirmed {
+					t.Fatalf("clear of the cut bound launch = %t, %v, want %t", cleared, err, tc.confirmed)
+				}
+			}
+			if !tc.confirmed {
+				if err := clear(ctx, launch.Claim, generation); !errors.Is(err, store.ErrTaskCustodyChanged) {
+					t.Errorf("clearing the ambiguous start = %v, want custody refusal", err)
+				}
+			}
+			launch, held = r.saved()
+			if (launch.ProcessGeneration == 0) != tc.confirmed {
+				t.Errorf("the launch after the cut = %+v, want clear %t", launch, tc.confirmed)
+			}
+			if ended, err := r.st.SealUnlocatedTaskScope(ctx, held); ended != tc.confirmed || tc.confirmed && err != nil {
+				t.Errorf("historical seal after the cutoff = %t, %v, want ended %t", ended, err, tc.confirmed)
+			}
+			scope, found, err := r.st.ReadExecutionScope(ctx, held.Token, generation)
+			if err != nil || !found || scope.EndedAt.IsZero() == tc.confirmed ||
+				tc.confirmed && scope.EndKind != runtime.ScopeStartRefused {
+				t.Errorf("the scope after the cutoff = %+v, found %t, %v, want refused end %t", scope, found, err, tc.confirmed)
+			}
+		})
 	}
 }
 

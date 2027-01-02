@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -795,6 +796,94 @@ func TestASealedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
 		event.Execution.TeamRun != team.TeamRun || event.Execution.BindingID != saved.BindingID ||
 		end == nil || end.Kind != "not_started" || !end.Valid() || !end.At.Equal(proof.At) {
 		t.Fatalf("Dispatch execution end does not match the sealed launch: %+v, end %+v", event, end)
+	}
+}
+
+func TestAnUnlocatedScopeDoesNotDuplicateAPublishedPreparedExit(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-legion-legion-209-implementer")
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateLaunching, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	team, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, team, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: worker.Issue, Task: team.Task, Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker.Token,
+		Incarnation: runtime.SandboxIncarnation("prepared-pod", worker.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "prepared-pod",
+			Container: runtime.IssuePodContainer, Generation: worker.Generation}}
+	if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+		t.Fatal(err)
+	}
+	worker.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = st.ReadTaskLaunch(ctx, key, team.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := at(6)
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: loc, At: ended}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches
+			set execution_ended_at = $2, process_locator = null
+			where binding_id = $1 and ended_at = $2 and session = ''
+			  and execution_ended_at is null and scope_end is null`, saved.BindingID, ended)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("prepared exit did not leave one sessionless launch to publish, got %d", tag.RowsAffected())
+		}
+		return queueTaskLaunchExecution(ctx, tx, worker.Issue, workerevent.TaskLaunchExecution{
+			SourceIssue: key.Issue, Attempt: key.Attempt, Launch: key.Launch,
+			Execution: report.LaunchExecution{TeamRun: team.TeamRun, BindingID: saved.BindingID, EndedAt: &ended},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, StartBinding: saved.BindingID}
+	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeSealedNoStart, At: at(7)}
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordScopedTaskEnds(ctx, tx, scope, proof)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`,
+		worker.Issue, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (workerevent.TaskLaunchExecution, error) {
+		var event workerevent.TaskLaunchExecution
+		err := row.Scan(&event)
+		return event, err
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Dispatch received %d execution ends for binding %s, want one: %+v, %v",
+			len(events), saved.BindingID, events, err)
+	}
+	event := events[0].Execution
+	if event.BindingID != saved.BindingID || event.EndedAt == nil || !event.EndedAt.Equal(ended) || event.ScopeEnd != nil {
+		t.Fatalf("Dispatch received %+v, want the original prepared process end", event)
 	}
 }
 

@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -317,9 +321,26 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 
 func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	t.Parallel()
+	reading := make(chan struct{})
+	allowRead, resumeRead := context.WithCancel(t.Context())
+	defer resumeRead()
+	var once sync.Once
+	logServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		once.Do(func() { close(reading) })
+		select {
+		case <-allowRead.Done():
+			w.WriteHeader(http.StatusOK)
+		case <-req.Context().Done():
+		}
+	}))
+	t.Cleanup(logServer.Close)
+	logs, err := corev1client.NewForConfig(&rest.Config{Host: logServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
-		withoutController())
-	g.reportLauncher(workerToken, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+		withoutController(), func(g *rig, _ *Options) { g.podLogs = logs })
+	g.connectRunning(workerToken, 1)
 	observations, err := g.r.Observe(g.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -332,16 +353,6 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	if first.Kind != runtime.Alive {
 		t.Fatalf("%s, want Alive", first.Kind)
 	}
-	reading, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if action.GetSubresource() != "log" {
-			return false, nil, nil
-		}
-		once.Do(func() { close(reading) })
-		<-release
-		return false, nil, nil
-	})
 	g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) {
 		p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 143, "Error")}}
 	})
@@ -361,7 +372,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	resumeRead()
 	quiet(t, observations, 300*time.Millisecond)
 }
 

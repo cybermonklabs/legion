@@ -67,7 +67,7 @@ func recordScopedTaskEnds(ctx context.Context, tx pgx.Tx, scope runtime.Executio
 			execution_ended_at = coalesce(l.execution_ended_at, $4), scope_end = $5::jsonb
 			from task_issue_custody t where t.team_run = l.team_run and t.issue = $6
 			  and l.claim_token = $1 and l.process_generation = $2 and l.binding_id::text = $3
-			  and l.process_locator is null and l.session = '' and l.scope_end is null
+			  and l.process_locator is null and l.session = '' and l.scope_end is null and l.execution_ended_at is null
 			returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
 			scope.Claim, scope.Generation, scope.StartBinding, proof.At, end, scope.Issue).
 			Scan(&owner, &payload.SourceIssue, &payload.Attempt, &payload.Launch, &payload.Execution.TeamRun, &payload.Execution.BindingID)

@@ -880,14 +880,41 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	})
 }
 
+func sealCutTaskProcessScope(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, generation uint64) error {
+	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
+		  and s.ended_at is null and s.locator is null and s.start_binding in ('', $4)
+		  and exists (select from task_agent_launches l join processed_events e
+		    on e.source = 'task-start-refusal' and e.event_id = l.binding_id::text || ':' || l.process_generation::text
+		    where l.claim_token = s.claim_token and l.process_generation = s.generation
+		    and l.binding_id::text = $4)
+		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token
+		    and l.process_generation = s.generation and l.binding_id::text <> $4)`,
+		saved.Claim, generation, saved.Issue, saved.BindingID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return recordUnlocatedTaskScopeEnd(ctx, tx, saved.Claim, generation)
+}
+
 func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if err := sealCutTaskProcessScope(ctx, tx, saved, generation); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null
 			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
 			and c.issue = l.issue and c.locator is null and c.state = any($9)
 			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
 			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
-			and l.process_generation in (0, $8) and l.process_locator is null and l.ended_at is null`,
+			and l.process_generation in (0, $8) and l.process_locator is null and l.ended_at is null
+			and (not exists (select from execution_scopes s where s.claim_token = c.token
+			  and s.generation = $8 and s.locator is null and s.ended_at is null)
+			  or exists (select from task_agent_launches kept where kept.claim_token = c.token
+			    and kept.process_generation = $8 and kept.binding_id <> l.binding_id and kept.ended_at is null))`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
 			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
 		if err == nil && tag.RowsAffected() != 1 {
@@ -1416,11 +1443,6 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 				  and l.binding_id = $4::uuid and l.process_locator is null and l.ended_at is null
 				on conflict (source, event_id) do nothing`, c.Token, c.Generation, c.Issue, binding); err != nil {
 				return false, err
-			}
-			if c.ProcessStartUnissued() {
-				if err := sealRefusedUnboundTaskStart(ctx, tx, c); err != nil {
-					return false, err
-				}
 			}
 		}
 		if binding := supervise.UnprovedTaskCheckoutBinding(ctx, c.Generation); binding != "" {
