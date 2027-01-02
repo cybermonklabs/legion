@@ -1329,6 +1329,17 @@ func openDirectory(dirfd int, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
+func openDir(path string) (*os.File, error) {
+	if path != "/" {
+		return rolefile.OpenDir(path)
+	}
+	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, path, path)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 func syncPathOf(path, root string) error {
 	if root == "" {
 		return nil
@@ -1348,7 +1359,7 @@ func syncBelow(root, dir string) error {
 		return err
 	}
 	for ; dir != root; dir = filepath.Dir(dir) {
-		directory, err := rolefile.OpenDir(filepath.Dir(dir))
+		directory, err := openDir(filepath.Dir(dir))
 		if err != nil {
 			return err
 		}

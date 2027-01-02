@@ -18,10 +18,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const restoreUnderSlashEnv = "LEGION_LAUNCHER_TEST_RESTORE_UNDER_SLASH"
+const (
+	restoreUnderSlashEnv      = "LEGION_LAUNCHER_TEST_RESTORE_UNDER_SLASH"
+	restoreMakesUnderSlashEnv = "LEGION_LAUNCHER_TEST_RESTORE_MAKES_UNDER_SLASH"
+)
 
 func init() {
-	helperChildVariables = append(helperChildVariables, restoreUnderSlashEnv)
+	helperChildVariables = append(helperChildVariables, restoreUnderSlashEnv, restoreMakesUnderSlashEnv)
 }
 
 func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) {
@@ -82,12 +85,32 @@ func TestARestoreBelowASearchOnlyDirectorySyncsNothingAboveItsRoot(t *testing.T)
 
 func TestARestoreWhereEveryDirectoryIsOnTheDeviceOfSlashSyncsUpToItsRootAndNoFurther(t *testing.T) {
 	t.Parallel()
+	said, err := restoreUnderSlash(t)
+	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
+		[]string{"/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
+	if err != nil || !strings.Contains(said, want) {
+		t.Errorf("the restore below / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
+	}
+}
+
+func TestARestoreThatMakesItsRootInSlashSyncsSlash(t *testing.T) {
+	t.Parallel()
+	said, err := restoreUnderSlash(t, restoreMakesUnderSlashEnv+"=1")
+	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
+		[]string{"/", "/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
+	if err != nil || !strings.Contains(said, want) {
+		t.Errorf("the restore that makes /state in the / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
+	}
+}
+
+func restoreUnderSlash(t *testing.T, env ...string) (string, error) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	helper := exec.Command(self, reentry(t, "TestRestoreUnderSlashHelper")...)
-	helper.Env = append(os.Environ(), restoreUnderSlashEnv+"="+realTempDir(t))
+	helper.Env = append(append(os.Environ(), restoreUnderSlashEnv+"="+realTempDir(t)), env...)
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -95,11 +118,7 @@ func TestARestoreWhereEveryDirectoryIsOnTheDeviceOfSlashSyncsUpToItsRootAndNoFur
 		GidMappingsEnableSetgroups: false,
 	}
 	said, err := helper.CombinedOutput()
-	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
-		[]string{"/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
-	if err != nil || !strings.Contains(string(said), want) {
-		t.Errorf("the restore below / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
-	}
+	return string(said), err
 }
 
 func TestRestoreUnderSlashHelper(t *testing.T) {
@@ -118,15 +137,10 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 	if err := os.Chdir("/"); err != nil {
 		fail(err)
 	}
-	if err := os.Mkdir("/state", 0o700); err != nil {
-		fail(err)
-	}
-	var slash, state syscall.Stat_t
-	if err := syscall.Lstat("/", &slash); err != nil {
-		fail(err)
-	}
-	if err := syscall.Lstat("/state", &state); err != nil {
-		fail(err)
+	if os.Getenv(restoreMakesUnderSlashEnv) == "" {
+		if err := os.Mkdir("/state", 0o700); err != nil {
+			fail(err)
+		}
 	}
 	var synced []string
 	syncDirectory = func(directory *os.File) error {
@@ -135,6 +149,13 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 	}
 	path := filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
 	restored := writeRestored(path, []byte("{\"n\":1}\n"), nil, "/state")
+	var slash, state syscall.Stat_t
+	if err := syscall.Lstat("/", &slash); err != nil {
+		fail(err)
+	}
+	if err := syscall.Lstat("/state", &state); err != nil {
+		fail(err)
+	}
 	fmt.Printf("helper one device=%t restore=%v synced=%q\n", slash.Dev == state.Dev, restored, synced)
 	os.Exit(0)
 }
