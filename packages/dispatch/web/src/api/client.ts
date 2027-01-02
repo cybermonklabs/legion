@@ -401,10 +401,6 @@ export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
 
-export function isFollowerNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404 && error.code === "FOLLOWER_NOT_FOUND";
-}
-
 export async function removedEvenIfGone(
   removal: Promise<unknown>,
   gone: (error: unknown) => boolean
@@ -763,6 +759,19 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
 }
 
+function endedFollowRequest(
+  kind: Body<"/api/v2/follows/{follower}/{node}", "put">["kind"],
+  node: string,
+  follower: string
+): WriteRequest<void> {
+  return writeRequest(
+    "put",
+    "/api/v2/follows/{follower}/{node}",
+    { follower, node },
+    { kind, state: "stopped" }
+  ) as WriteRequest<void>;
+}
+
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
   return writeRequest("delete", "/api/v2/issues/{key}/subscribers/{session_id}", {
     key,
@@ -817,10 +826,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
-    id,
-    session_id: sessionId,
-  }) as WriteRequest<void>;
+  return endedFollowRequest("ask", id, sessionId);
 }
 
 export function deleteCommentRequest(id: string) {

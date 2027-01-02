@@ -3274,7 +3274,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
 
   await api.unsubscribeIssueSession("CORE-1", "planner/1", keyed("press-1"));
   await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-2"));
-  await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
 
@@ -3302,7 +3302,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       keepalive: true,
       key: null,
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v1/issues/CORE-1/claim",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3310,6 +3310,31 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       key: "press-5",
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
+    },
+  ]);
+});
+
+test("API client ends an agent's follow of a question under its key, by a PUT that says what the node is", async () => {
+  const stub = stubFetch(() => Response.json({ state: "stopped" }));
+  const api = createApiClient(stub.fetch);
+
+  await api.removeAskFollower("ask-1", "planner/1", keyed("press-1"));
+
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(String(body)),
+      keepalive: init?.keepalive,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { kind: "ask", state: "stopped" },
+      keepalive: true,
+      key: "press-1",
+      method: "PUT",
+      path: "/api/v2/follows/planner%2F1/ask-1",
     },
   ]);
 });

@@ -3,7 +3,6 @@ import type { PathsOf } from "./paths";
 
 export const GONE_ANSWERS = {
   "/api/v1/artifacts/{id}": "ARTIFACT_NOT_FOUND",
-  "/api/v1/asks/{id}/followers/{session_id}": "FOLLOWER_NOT_FOUND",
   "/api/v1/issues/{key}/claim": null,
   "/api/v1/projects/{key}/legion/daemon": "NOT_FOUND",
   "/api/v2/artifacts/{id}": "ARTIFACT_NOT_FOUND",

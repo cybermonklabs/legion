@@ -519,7 +519,7 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             message={
-              stoppedNote({ error: unfollow.error, method: "DELETE" }, "the unfollow", "made") ??
+              stoppedNote({ error: unfollow.error, method: "PUT" }, "the unfollow", "made") ??
               "Could not unfollow."
             }
             onRetry={unfollow.retry}

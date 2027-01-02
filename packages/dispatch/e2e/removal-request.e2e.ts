@@ -4,6 +4,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SAME_KEY_CHANGE_NOTE, SECOND_CHANGE_NOTE } from "../web/src/features/writes/write-words";
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -768,10 +769,13 @@ test("the dialog that unfollows an agent says that answers may still reach it un
 });
 
 for (const { ending, says } of [
-  { ending: "its repeat is refused", says: ` Dispatch's last answer: "refused".` },
-  { ending: "the reader stops it", says: "" },
+  {
+    ending: "its repeat is refused",
+    says: `Dispatch's last answer: "refused". ${SECOND_CHANGE_NOTE}`,
+  },
+  { ending: "the reader stops it", says: SAME_KEY_CHANGE_NOTE },
 ] as const) {
-  const lost = `Dispatch has not confirmed the unfollow: it may have been made.${says} A Retry sends the same change again, which is the same however often it is made.`;
+  const lost = `Dispatch has not confirmed the unfollow: it may have been made. ${says}`;
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
   test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
     browser,
@@ -781,9 +785,8 @@ for (const { ending, says } of [
     await withAlice(browser, async (page) => {
       const statuses: number[] = [];
       await page.route(
-        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+        (url) => url.pathname === `/api/v2/follows/${ASKER.session_id}/${seeded.askId}`,
         async (route) => {
-          if (route.request().method() !== "DELETE") return route.fallback();
           if (statuses.length > 0 && ending === "its repeat is refused") {
             return route.fulfill({
               json: { code: "SESSION_SCOPE", error: "refused" },
@@ -801,7 +804,7 @@ for (const { ending, says } of [
         .getByRole("dialog", { exact: true, name: "Unfollow" })
         .getByRole("button", { exact: true, name: "Confirm" })
         .click();
-      await expect.poll(() => statuses.at(0), "Dispatch made the unfollow").toBe(204);
+      await expect.poll(() => statuses.at(0), "Dispatch made the unfollow").toBe(200);
       if (ending === "the reader stops it") {
         await page.clock.fastForward(SEND_DEADLINE_MS + 1);
         await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
@@ -839,9 +842,10 @@ for (const { button, place, text } of [
       let reads = 0;
       let sends = 0;
       await page.route(
-        (url) => /\/(?:asks\/[^/]+|followers\/[^/]+|subscribers(?:\/[^/]+)?)$/u.test(url.pathname),
+        (url) =>
+          /\/(?:asks\/[^/]+|follows\/[^/]+\/[^/]+|subscribers(?:\/[^/]+)?)$/u.test(url.pathname),
         async (route) => {
-          if (route.request().method() !== "DELETE") {
+          if (route.request().method() === "GET") {
             reads += 1;
             return;
           }
@@ -876,10 +880,9 @@ test("a Retry of a refused unfollow counts as done once the question's one follo
   await setInterests([]);
   await withAlice(browser, async (page) => {
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      (url) => url.pathname === `/api/v2/follows/${ASKER.session_id}/${seeded.askId}`,
       async (route) => {
-        if (route.request().method() !== "DELETE") return route.fallback();
-        expect((await route.fetch()).status(), "the follower stopped following").toBe(204);
+        expect((await route.fetch()).status(), "the follower stopped following").toBe(200);
         return route.fulfill(refusedOnce);
       }
     );

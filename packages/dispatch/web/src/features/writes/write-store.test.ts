@@ -3487,6 +3487,48 @@ function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> =
   );
 }
 
+test.each([true, false])(
+  "an unfollow that an earlier build kept goes to the follow's own address under its key, sent before: %p",
+  async (sent) => {
+    await onFakeClock(async () => {
+      const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+      const tab = keptTab();
+      const key = keyMinted(Date.now());
+      const request: WriteRequest = {
+        body: { kind: "ask", state: "stopped" },
+        method: "PUT",
+        path: "/api/v2/follows/planner%2F1/ask-1",
+      };
+      try {
+        keptEntry(
+          tab,
+          key,
+          { status: sent ? "sending" : "queued" },
+          { method: "DELETE", path: "/api/v1/asks/ask-1/followers/planner%2F1" },
+          { detail: null, kind: "unfollow" }
+        );
+        tab.storage.setItem(
+          `dispatch.write:${key}`,
+          JSON.stringify({ ...(tab.kept(key) as object), keyed: false, sent })
+        );
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(writes.rows()).toMatchObject([
+          { key, keyed: true, kind: "unfollow", status: "sending" },
+        ]);
+        expect(tab.kept(key)).toMatchObject({ kind: "unfollow", request });
+        expect(send.mock.calls.map(([asked, bounds]) => [asked, bounds.key])).toEqual([
+          [request, key],
+        ]);
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
 test("an unsubscribe that an earlier build kept is sent as this build's own, under its key", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);

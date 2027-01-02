@@ -155,8 +155,6 @@ type Send = (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>;
 const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v1/artifacts/{id}": (api, bounds) =>
     api.send({ method: "DELETE", path: "/api/v1/artifacts/artifact-1" }, bounds),
-  "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
-    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
@@ -189,6 +187,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
     api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
+  "PUT /api/v2/follows/{}/{}": (api, bounds) =>
+    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
     api.cancelGoingRequest("going-1", "stopped", bounds),
   "PUT /api/v2/members/{}": (api, bounds) =>

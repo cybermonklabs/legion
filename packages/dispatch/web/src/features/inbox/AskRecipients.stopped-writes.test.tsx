@@ -18,9 +18,10 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endingOfRequest, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { SECOND_CHANGE_NOTE } from "../writes/write-words";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
@@ -54,8 +55,8 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the unfollow", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
+        method: "PUT",
+        stopped: endingOfRequest(new SendStoppedError(), askFollowerRequest("ask-1", "planner")),
       })
     );
   } finally {
@@ -83,7 +84,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry sends the same change again, which is the same however often it is made.'
+      `Dispatch has not confirmed the unfollow: it may have been made. Dispatch's last answer: "not yours to unfollow". ${SECOND_CHANGE_NOTE}`
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>
@@ -91,7 +92,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       </QueryClientProvider>
     );
     expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
-      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry can make this change a second time/u
     );
     pending.unmount();
 
@@ -153,9 +154,10 @@ test("AskRecipients goes with its last agent though an older unfollow was refuse
   const [first, second] = followers;
   if (first === undefined || second === undefined) throw new Error("the fixture has two followers");
   const refused = Promise.withResolvers<void>();
+  const taken = Promise.withResolvers<void>();
   const page = await renderRecipients({
     removeFollower: (_askId, sessionId) =>
-      sessionId === first.session_id ? refused.promise : Promise.resolve(),
+      sessionId === first.session_id ? refused.promise : taken.promise,
   });
   const recipients = () => screen.queryByRole("region", { name: "Recipients" });
   try {
@@ -168,6 +170,7 @@ test("AskRecipients goes with its last agent though an older unfollow was refuse
     realClock();
 
     await unfollowFirst(page.user, true);
+    await act(async () => taken.resolve());
     await tick(1_000);
     page.rerender({ followers: [] });
     expect(recipients()).not.toBeInTheDocument();
@@ -197,26 +200,6 @@ test("AskRecipients says that it unfollows the pressed follower alone, and takes
   }
 });
 
-test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollow done", async () => {
-  const page = await renderRecipients({
-    removeFollower: () =>
-      Promise.reject(new ApiError(404, { code: "FOLLOWER_NOT_FOUND", error: "not a follower" })),
-  });
-  const invalidated: unknown[] = [];
-  const original = page.queryClient.invalidateQueries.bind(page.queryClient);
-  page.queryClient.invalidateQueries = (filters, ...rest) => {
-    invalidated.push(filters?.queryKey);
-    return original(filters, ...rest);
-  };
-  try {
-    await unfollowFirst(page.user, false);
-    await waitFor(() => expect(invalidated).toContainEqual(["ask-thread", "ask-1"]));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  } finally {
-    page.unmount();
-  }
-});
-
 test("AskRecipients says that an unfollow of a question that is gone was refused", async () => {
   const page = await renderRecipients({
     removeFollower: () =>
@@ -232,13 +215,13 @@ test("AskRecipients says that an unfollow of a question that is gone was refused
   }
 });
 
-test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND as the unfollow done, also after a reload", async () => {
+test("AskRecipients and Pending changes end a refused unfollow once its Retry is answered, also after a reload", async () => {
   const refusedWith = (code: string, status: number) => async () =>
     Response.json({ code, error: "refused" }, { status });
   const network = globalThis.fetch;
   let answer = refusedWith("SESSION_SCOPE", 403);
   const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
-    init?.method === "DELETE" ? answer() : network(input, init);
+    init?.method === "PUT" ? answer() : network(input, init);
   const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
   const open = () =>
     renderRecipients({
@@ -255,7 +238,7 @@ test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND
     act(() => writesOf(page.queryClient).resume("alice"));
     expect(screen.getByRole("alert")).toHaveTextContent("Could not unfollow.");
 
-    answer = refusedWith("FOLLOWER_NOT_FOUND", 404);
+    answer = async () => Response.json({ state: "stopped" });
     act(() => within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }).click());
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(writesOf(page.queryClient).rows()).toEqual([]);
@@ -281,12 +264,14 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
       },
     });
   const network = globalThis.fetch;
-  let code = "ASK_NOT_FOUND";
+  let gone = true;
   let retries = 0;
   const answered = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    if (init?.method !== "DELETE") return network(input, init);
+    if (init?.method !== "PUT") return network(input, init);
     retries += 1;
-    return Response.json({ code, error: "not found" }, { status: 404 });
+    return gone
+      ? Response.json({ code: "ASK_NOT_FOUND", error: "not found" }, { status: 404 })
+      : Response.json({ state: "stopped" });
   };
   const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
   const unconfirmed = () =>
@@ -317,7 +302,7 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
     });
     unconfirmed();
 
-    code = "FOLLOWER_NOT_FOUND";
+    gone = false;
     retry();
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(writesOf(page.queryClient).rows()).toEqual([]);

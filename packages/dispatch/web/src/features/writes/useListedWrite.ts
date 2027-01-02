@@ -35,8 +35,10 @@ export interface ListedWrite {
   readonly variables: string | undefined;
 }
 
+const FOLLOW_PATH = /^\/api\/v2\/follows\/([^/]+)\//u;
+
 function agentIn(request: WriteRequest | undefined): string | undefined {
-  const agent = request?.path.split("/").at(-1);
+  const agent = FOLLOW_PATH.exec(request?.path ?? "")?.[1] ?? request?.path.split("/").at(-1);
   return agent === undefined ? undefined : decodeURIComponent(agent);
 }
 

@@ -704,9 +704,9 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
       busy: follow ? /Unfollowing/ : /Requesting/,
-      method: "DELETE",
+      method: follow ? "PUT" : "DELETE",
       url: follow
-        ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
+        ? new RegExp(`/api/v2/follows/${recipient}/${ask.id}$`)
         : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });

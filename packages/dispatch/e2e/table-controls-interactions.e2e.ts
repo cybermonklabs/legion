@@ -3329,8 +3329,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
   const writes = { held: [] as Route[], path: "" };
   await page.route(
     (url) => url.pathname === writes.path,
-    async (route) => {
-      if (route.request().method() !== "DELETE") return route.fallback();
+    (route) => {
       writes.held.push(route);
     }
   );
@@ -3366,7 +3365,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       const who = label === "Unfollow" ? replier.id : watcher;
       writes.path =
         label === "Unfollow"
-          ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
+          ? `/api/v2/follows/${replier.id}/${ask.id}`
           : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
