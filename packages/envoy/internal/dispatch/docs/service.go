@@ -199,7 +199,7 @@ type Service struct {
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
-	timers              map[uint64]clock.Timer
+	timers              map[uint64]settleTimer
 	settleLines         settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
@@ -397,7 +397,7 @@ func New(deps Deps) *Service {
 		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
+		timers:            make(map[uint64]settleTimer),
 		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,

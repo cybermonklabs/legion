@@ -315,7 +315,7 @@ func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan 
 			return
 		}
 		state.mu.Lock()
-		unstored := int64(state.pendingUpdates)
+		unstored := state.pendingUpdates.Load()
 		state.mu.Unlock()
 		unstored += state.durableAppends.Load()
 		if sent <= room.StateVector().Clock(client)+typingLead && unstored <= typingBacklog {

@@ -52,7 +52,7 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		},
 		{
 			name: "persistence update",
-			hold: func(_ *Service, state *roomState) { state.pendingUpdates = 1 },
+			hold: func(_ *Service, state *roomState) { state.pendingUpdates.Store(1) },
 		},
 		{
 			name:    "durable append",

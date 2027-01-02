@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -94,5 +95,51 @@ func TestADocumentTypedInWithoutAPauseGetsAVersionEachMinute(t *testing.T) {
 		if inVersion, inStore := strings.Count(markdown, word), strings.Count(stored, word); inVersion != 1 || inStore != 1 {
 			t.Errorf("%s is %d times in the last version and %d times in the stored document, want once in each", word, inVersion, inStore)
 		}
+	}
+}
+
+func TestTheSweepOfMarksKeepsTheTimeOfAnEditMadeDuringItsSettlement(t *testing.T) {
+	t.Parallel()
+	l := newSettledDocument(t)
+	l.service.settle, l.service.settlementLimits.unsettled = DefaultSettle, 0
+	l.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
+		return tree
+	})
+	before := l.version(t)
+	l.service.afterSettleRead = func(string) {
+		l.service.afterSettleRead = nil
+		l.edit(t, appendUnidentifiedBlocks(t, "typed during the settlement"))
+	}
+	l.fake.Advance(DefaultSettle)
+	first := l.version(t)
+	if first == before {
+		t.Fatalf("the document is still at version %d after the settlement that was due", before)
+	}
+	l.fake.Advance(DefaultSettle)
+	if l.version(t) == first {
+		t.Errorf("the document is still at version %d %v after an edit made during a settlement that left a mark to sweep", first, DefaultSettle)
+	}
+}
+
+func TestATryIsNotOvertakenOnceItsDocumentHasWaitedForAMinute(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service := &Service{clock: fake, settle: DefaultSettle, settlementLimits: defaultSettlementLimits}
+	state := newRoomState()
+	state.roomGeneration, state.unsettledSince = 1, fake.Now()
+	try := &settlement{settledRoom: settledRoom{service: service, state: state, generation: 1}}
+	try.takeUnsettled()
+	state.raiseByEditLocked(2)
+	if !try.overtakenLocked() {
+		t.Error("an edit overtook no settlement of a document that has waited for no minute")
+	}
+	fake.Advance(defaultSettlementLimits.unsettled)
+	if try.overtakenLocked() {
+		t.Error("an edit overtook the settlement of a document that has waited for a minute")
+	}
+	state.roomGeneration = 3
+	if !try.overtakenLocked() {
+		t.Error("a room that another change replaced did not overtake its settlement")
 	}
 }

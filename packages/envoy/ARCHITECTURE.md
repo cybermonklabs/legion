@@ -1085,10 +1085,11 @@ The six share one module, which pins their dependency versions, and one image; t
   It waits for its issue's lock as a step of `store.Pool.InBackground`: in memory, without a connection, and behind the writes that wait, for a few seconds.
   A settlement that a request or a stop waits for lets no write go first.
   A close waits at most 3 s in all for the places and the locks of its settlements, the lock of the document itself included, and the same holds for an accept or a reject.
-  A close that begins again, because its checks changed meanwhile, has no new 3 s (`WithOneSettlementWait` in `docs`).
+  The work of a settlement that has started does not count, so a close of a large document takes longer.
+  The 3 s belong to the request (`WithOneSettlementWait` in `docs`, set in `api/write_attempts.go`): a close that begins again, because its checks changed or because it met another write, has no new ones, and a status change of several issues shares them among all its issues.
   What is still owed then is armed again and settles later.
 
-- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
+- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (its times are in `docs/settlement_limit.go`, and what a stop stores in `docs/settlement_stops.go`).
   Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.
   The time that it waits for a place does not count, because the other settlements decide how long that is.
   A stop there changes nothing, so the document stays open and the stop counts as no failure.
@@ -1099,7 +1100,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The settlement before an accept, before the close of an issue, before a page's first edit and in a shutdown does not wait for the next try.
 
 - A process that stops keeps no browser and no issue for a settlement that is stuck.
-  It lets the browsers of a document go as soon as their edits are stored, and ends each settlement that still runs when the time of the stop's own settlements is over (`ShutdownDrainBudget` in `docs`).
+  It lets the browsers of a document go as soon as their edits are stored, and ends each settlement that still runs when the time of the stop's own settlements is over (`ShutdownDrainBudget` in `docs`), one that a request waits for included.
+  That time begins before the stop takes the lock of any room, because a commit that the database does not answer keeps its room's lock.
   So another process gets the document's lock, and the row in `doc_settlements_pending` tells it what is still owed.
 
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
