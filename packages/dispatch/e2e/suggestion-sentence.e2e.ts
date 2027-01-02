@@ -279,7 +279,7 @@ test("at 390 px the sheet opens where its list ends just below the text's own pl
   const topOf = (one: Locator) => one.evaluate((element) => element.getBoundingClientRect().top);
   await setSheet(page, "iphone", true);
   await expect(card).toBeVisible();
-  const text = documentEditor(page).getByText("early", { exact: true });
+  const text = documentEditor(page, { behindDialog: true }).getByText("early", { exact: true });
   const meeting = Math.floor((await topOf(text)) + tall - (await topOf(list)));
   for (const above of [1, 3, 5]) {
     await setSheet(page, "iphone", false);
