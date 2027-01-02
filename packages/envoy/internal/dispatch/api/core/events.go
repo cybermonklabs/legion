@@ -278,6 +278,8 @@ func visiblePlanSelectorsSQL() string {
 		selector = ""
 	case "hidden-writer":
 		writer = ""
+	case "hidden-both":
+		selector, writer = "", ""
 	}
 	return `select receipt.event_id, to_jsonb(receipt.selector_session)
 	from public.plan_selection_receipts receipt join public.events event on event.id = receipt.event_id

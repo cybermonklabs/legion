@@ -115,6 +115,8 @@ _CONTROLS = {
         "TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect",
     ],
     "cross-project-selector": ["TestPublicPlanEventConcealsForeignPrivateArchitect"],
+    "relay-no-verify-held": ["TestDaemonPlanRelayRequiresTheCurrentArchitectSession"],
+    "hidden-both": ["TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect"],
 }
 
 _CONTROL_TESTS = [
