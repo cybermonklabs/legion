@@ -229,6 +229,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/quint",
     ],
+    command_case = True,
     data = [
         "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",

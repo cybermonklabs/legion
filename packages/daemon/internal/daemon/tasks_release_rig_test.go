@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -64,8 +65,9 @@ func (l leftIssue) stands() phase.Phase { return stepPhases[l.steps[l.place-1]] 
 
 type leftIssueRig struct {
 	*tasksRig
-	left     leftIssue
-	sessions map[claim.Role]string
+	left       leftIssue
+	sessions   map[claim.Role]string
+	heldImport pgx.Tx
 }
 
 func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
