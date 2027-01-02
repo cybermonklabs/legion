@@ -4410,7 +4410,7 @@ func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch
 
 func earlierDispatchRefusal(err error) bool {
 	var refusal *dispatch.Error
-	return errors.As(err, &refusal) && refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRouteAtV2(err)
+	return errors.As(err, &refusal) && refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRoute(err)
 }
 
 func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) error {

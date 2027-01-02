@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1008,6 +1009,61 @@ func heldReturnGranted(source dispatch.WorkflowSnapshot) dispatch.WorkflowSnapsh
 	return granted
 }
 
+func TestAKeptReturnWaitsWhileItsTeamsWorkIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []struct{ name, begin, end string }{
+		{"the project is paused",
+			`insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the model provider is down')`,
+			`update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = '' where ended_at is null`},
+		{"the team's issue is stopped",
+			`update issues set stopped_by = key where key = '` + custodyTestIssue + `'`,
+			`update issues set stopped_by = '' where key = '` + custodyTestIssue + `'`},
+	} {
+		for _, outside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a task of another project %t", hold.name, outside), func(t *testing.T) {
+				t.Parallel()
+				var up atomic.Bool
+				g := newHeldReturnRig(t, outside, func(take dispatch.TaskTake) (int, any) {
+					if !up.Load() {
+						return http.StatusServiceUnavailable, map[string]string{"code": "UNAVAILABLE", "error": "Dispatch is down"}
+					}
+					return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+				})
+				set := func(statement string) {
+					t.Helper()
+					if _, err := g.st.Pool().Exec(t.Context(), statement); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_ = g.reconcile(g.daemon(nil), g.source)
+				sent := g.dispatch.requests()
+				if len(sent) != 1 {
+					t.Fatalf("Dispatch received %+v, want one return without an answer", sent)
+				}
+				request := sent[0].take.RequestID
+
+				up.Store(true)
+				set(hold.begin)
+				if err := g.reconcile(g.daemon(nil), g.source); err != nil {
+					t.Fatalf("reconcile while %s: %v", hold.name, err)
+				}
+				if sent, takes := g.dispatch.requests(), g.returnTakes(); len(sent) != 1 || !slices.Equal(takes, []heldReturnTake{{request: request}}) {
+					t.Fatalf("while %s Dispatch received %+v and the saved returns are %+v, want no second request and %s kept", hold.name, sent, takes, request)
+				}
+
+				set(hold.end)
+				if err := g.reconcile(g.daemon(nil), g.source); err != nil {
+					t.Fatalf("reconcile once the hold ended: %v", err)
+				}
+				sent, takes := g.dispatch.requests(), g.returnTakes()
+				if len(sent) != 2 || sent[1].take.RequestID != request || !slices.Equal(takes, []heldReturnTake{{request: request, attempt: heldReturnRepaired}}) {
+					t.Fatalf("once the hold ended Dispatch received %+v and the saved returns are %+v, want the same return %s granted", sent, takes, request)
+				}
+			})
+		}
+	}
+}
+
 type heldReturnRig struct {
 	t        *testing.T
 	st       *store.Store
@@ -1107,7 +1163,7 @@ func (g *heldReturnRig) requireReturn(sent heldReturnRequest, revision int64) {
 		teamIssue = g.team
 	}
 	take, retry := sent.take, sent.take.Retry
-	if sent.path != "/api/v2/issues/"+g.source.Issue+"/tasks/a/take" || take.TeamRun != g.run || take.ReadinessRevision != revision ||
+	if sent.path != "/api/internal/issues/"+g.source.Issue+"/tasks/a/take" || take.TeamRun != g.run || take.ReadinessRevision != revision ||
 		take.TeamIssue != teamIssue || take.ArchitectSession != heldReturnArchitect || take.HeldAttempt != "" || take.RequestID == "" ||
 		retry == nil || retry.Attempt != heldReturnFailed || retry.Receipt != "a-report" || retry.Round == nil ||
 		retry.Round.ID != heldReturnRound || !slices.Equal(retry.Findings, []string{"r-report", "t-report"}) {

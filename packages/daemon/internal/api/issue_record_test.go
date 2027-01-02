@@ -124,7 +124,7 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 func TestTheGoalRecordWorksWithAndWithoutDispatchTaskState(t *testing.T) {
 	t.Parallel()
 	const remote, document = "192.0.2.1:41000", "0c34d00c-61b9-4844-be6c-1ef49e9b2d8f"
-	const workflowPath = "/api/v2/issues/" + recordGoldenIssue + "/workflow"
+	const workflowPath = "/api/internal/issues/" + recordGoldenIssue + "/workflow"
 	pool := testpg.CloneStore(t, "legion_api_test").Pool()
 	kept := State{Issues: map[string]Issue{recordGoldenIssue: {
 		Key: recordGoldenIssue, Tree: recordGoldenIssue,
