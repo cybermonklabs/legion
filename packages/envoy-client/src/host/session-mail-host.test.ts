@@ -5189,6 +5189,40 @@ describe("what a start gives back", () => {
       }
     );
 
+    test.each([
+      { how: "stays, and Envoy is asked for it again", reason: "changed_elsewhere", stays: true },
+      { how: "ends with a word", reason: "private_project", stays: false },
+    ])(
+      "$how, where Envoy answers a later follow of another process before an open unfollow, and that process hears first that Envoy took it off as $reason",
+      async ({ reason, stays }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+        const unfollowed = idsOf(await handedOn(mail, UNFOLLOW));
+        const again = idsOf(await handedOn(other, FOLLOW));
+        await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+        const removal = { topic: "deploys", reason };
+        await other.host.save(news({ list: later(3n, "alerts"), takenOff: [removal] }));
+        const first = { saved: await topicsOf(world), sent: named(world.handed) };
+        await mail.host.save(news({ list: later(3n, "alerts"), answered: unfollowed }));
+        const open = [...(await world.view()).native.changes.values()];
+        expect({
+          first,
+          saved: await topicsOf(world),
+          sent: new Set(idsOf([...handed, ...world.handed])),
+          open: named(open),
+          told: await toldIn(world),
+        }).toEqual({
+          first: stays
+            ? { saved: ["alerts", "deploys"], sent: ["follow deploys"] }
+            : { saved: ["alerts"], sent: [] },
+          saved: stays ? ["alerts", "deploys"] : ["alerts"],
+          sent: new Set(idsOf(open)),
+          open: stays ? ["follow deploys"] : [],
+          told: stays ? [] : [refusedWords(removal)],
+        });
+      }
+    );
+
     describe("in both spellings", () => {
       const BOTH = SPELLINGS.map((topic) => ({ topic, kind: "follow" }) as const);
       const ASKED = SPELLINGS.map((topic) => `follow ${topic}`);
