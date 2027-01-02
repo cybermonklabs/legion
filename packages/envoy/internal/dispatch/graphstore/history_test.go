@@ -203,6 +203,8 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('OTHER', 'Other', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
 			select 'CORE-' || number, 'CORE', number, 'Named', '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 14) number`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'issue', key, 'issue', 'project', 'live', now(), created_by, 0 from issues`,
 		`alter table events enable row level security`,
 		`create policy seen_projects on events for select to dispatch_app
 			using (project_key = any((select dispatch_viewer_projects())::text[]))`,

@@ -26,7 +26,8 @@ const policyLater = "their rows store whose they are, and no policy asks for it 
 // relationshipPolicyTables are the tables with a policy of their own (RowSecurityRelationshipPolicyMigrations). Each other
 // one that stores keys stays open with policyLater, until its policy adds it here.
 var relationshipPolicyTables = []string{
-	"graph_nodes", "graph_tuples", "merge_window_stack_lending", "message_block_refs", "priority_members", "pull_request_heads",
+	"graph_nodes", "graph_tuples", "issue_resolved", "merge_window_stack_lending", "message_block_refs", "priority_members",
+	"pull_request_heads",
 }
 
 func init() {

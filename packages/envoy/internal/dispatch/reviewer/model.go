@@ -297,6 +297,7 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, t terms, p 
 			return nil
 		}
 	}
+	// arch: sends id=dispatch-model-writing in="Dispatch server" to="Model providers" via="HTTP or HTTPS Anthropic Messages, or HTTPS Azure Chat Completions" crosses="Going questions, rewrite or definition prompts, and model text" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND or DISPATCH_REWRITE_DEFINE_MODEL_KIND"
 	result, err = agentloop.Run(ctx, request)
 	// The call's first piece is the first try's that got one, as the run's first words are its
 	// first draft's: a retry after a try that streamed and broke keeps that try's moment, and a

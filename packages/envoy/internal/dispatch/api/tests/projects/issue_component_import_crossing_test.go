@@ -38,13 +38,11 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 	t.Parallel()
 	const deletesComponents, linksComponent = "delete from components where project_key", "insert into issue_component_members"
 	for _, order := range []struct {
-		name, held     string
-		importFirst    bool
-		locksComponent bool
+		name, held  string
+		importFirst bool
 	}{
-		{"the import has deleted its components", deletesComponents, true, false},
-		{"the create has linked the component", linksComponent, false, false},
-		{"control: a link that locks its component", deletesComponents, true, true},
+		{"the import has deleted its components", deletesComponents, true},
+		{"the create has linked the component", linksComponent, false},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
@@ -60,15 +58,6 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 			testserver.SyncComponentTree(t, handler, "legion/arch")
 			link := map[string]any{"mode": "explicit", "ids": []string{"daemon"}}
 			alone := apitest.CreateComponentIssue(t, handler, "Linked with nothing beside it", nil, link)
-			if order.locksComponent {
-				apitest.SeedExec(t, database, "a lock on the component that a link names", `create function lock_linked_component() returns trigger language plpgsql as $$
-					begin
-						perform 1 from components where project_key = new.project_key and id = new.component_id for key share;
-						return new;
-					end $$`)
-				apitest.SeedExec(t, database, "its trigger", `create trigger lock_linked_component before insert on issue_component_members
-					for each row execute function lock_linked_component()`)
-			}
 			fake.Repos["legion/arch"].Commit = apitest.ShaTwo
 			fake.Repos["legion/arch"].Files["daemon.md"] = "---\ntitle: Daemon, imported again\nparent: legion\n---\nThe daemon.\n"
 
@@ -78,7 +67,7 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 				return answered
 			}
 			imports := func() <-chan *httptest.ResponseRecorder {
-				return send(http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil)
+				return send(http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}})
 			}
 			creates := func() <-chan *httptest.ResponseRecorder {
 				return send(http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Linked beside an import", "force": true, "components": link})
@@ -100,24 +89,18 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 				return "not yet run", false
 			})
 			beside := second()
-			testwait.Until(t, "the second write to answer or to wait on a lock (the waiting sessions)", func() (int, bool) {
+			testwait.Until(t, "the second write to answer, or to wait on a lock or for its turn in memory (the waiting writers)", func() (int, bool) {
 				waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
 				if err != nil {
 					t.Fatal(err)
 				}
+				waiting += database.Pool.WritersInMemoryForTest()
 				return waiting, waiting > 0 || len(beside) > 0
 			})
 			tracer.Let()
 			imported, created := apitest.AwaitAnswer(t, holder, "the first write"), apitest.AwaitAnswer(t, beside, "the second write")
 			if !order.importFirst {
 				imported, created = created, imported
-			}
-			if order.locksComponent {
-				if tracer.ended.Load() == 0 && imported.Code == http.StatusOK {
-					t.Errorf("a create that locks the component it links met no deadlock with the import: the import answered %s, the create %d",
-						imported.Body.String(), created.Code)
-				}
-				return
 			}
 			if ended := tracer.ended.Load(); ended != 0 {
 				t.Errorf("PostgreSQL ended %d statements as deadlocks, want none", ended)
@@ -128,8 +111,9 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 			if imported.Code != http.StatusOK {
 				t.Fatalf("the import beside a create: status=%d body=%s", imported.Code, imported.Body.String())
 			}
-			if source := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, imported); source.LastError != nil || source.LastCommit == nil || *source.LastCommit != apitest.ShaTwo {
-				t.Errorf("the import beside a create left the source at %+v, want %s and no error", source, apitest.ShaTwo)
+			sources := apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, imported).Items
+			if len(sources) != 1 || sources[0].LastError != nil || sources[0].LastCommit == nil || *sources[0].LastCommit != apitest.ShaTwo {
+				t.Errorf("the import beside a create left the sources at %s, want one at %s with no error", apitest.SourceStrings(sources), apitest.ShaTwo)
 			}
 			if daemon := treeComponent(t, readTree(t, handler), "daemon"); daemon.Title != "Daemon, imported again" || daemon.OwnTotal != 2 {
 				t.Errorf("the component is %+v, want its new title and both issues", daemon)

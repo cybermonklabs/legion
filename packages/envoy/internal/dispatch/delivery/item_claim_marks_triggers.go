@@ -25,7 +25,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
 	return `select jsonb_agg(` + itemClaimHeadWrite + ` || jsonb_build_object(
             'own_issue_keys', array(
                 select distinct k.key
-                from public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
+                from public.pull_request_item_named_keys(h.head_ref, h.title) ak
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
@@ -59,7 +59,7 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', array(
                 select distinct k.key
-                from public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+                from public.pull_request_item_named_keys('', d.title) ak
                 cross join lateral unnest(
                     coalesce(ak.title_keys, '{}'::text[]) || ` + itemClaimDeliveryKeys + `
                 ) k(key)

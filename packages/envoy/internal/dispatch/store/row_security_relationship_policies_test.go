@@ -73,6 +73,7 @@ func TestARelationshipIsReadByWhoSeesEachItemThatItNames(t *testing.T) {
 			"message/left#b1 LEFT-1": left, "message/left#b2 RIGHT-1": both,
 		}},
 		{"priority_members", `select issue_key from priority_members`, map[string]string{"LEFT-1": left, "RIGHT-1": right}},
+		{"issue_resolved", `select issue_key from issue_resolved`, map[string]string{"LEFT-1": left, "RIGHT-1": right}},
 		{"graph_edges", `select from_id || ' ' || kind || ' ' || to_id from graph_edges where kind in ('mentions', 'followed_by')`, map[string]string{
 			"message/left#b1 mentions LEFT-1": left, "message/left#b2 mentions RIGHT-1": both, leftQuestion + " followed_by left-agent": left,
 			leftQuestion + " followed_by right-agent": both, rightQuestion + " followed_by right-agent": right,

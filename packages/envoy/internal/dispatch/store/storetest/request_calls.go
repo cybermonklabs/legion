@@ -900,7 +900,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"issue_resolved_recompute": {
-		Rows:   []string{catalogueIssues, catalogueIssueComponents},
+		Rows:   []string{catalogueIssues, catalogueIssueComponents, `select public.issue_resolved_recompute(array['CAT-1'], true)`},
 		Calls:  ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
 		Unread: map[string]string{"priority_members": "only a comment of the function names it"},
 	},

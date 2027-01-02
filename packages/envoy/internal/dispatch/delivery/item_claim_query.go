@@ -170,7 +170,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
         d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
     from deliveries d
     cross join decision dec
-    cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+    cross join lateral public.pull_request_item_named_keys('', d.title) ak
     where d.unread and not (dec.has_heads and dec.words_present)` + incomplete + `
 ), raw_own (issue_key) as (
     select k.key
@@ -184,7 +184,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     select k.key
     from heads h
     cross join decision dec
-    cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
+    cross join lateral public.pull_request_item_named_keys(h.head_ref, h.title) ak
     -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
     -- older commit named.
     cross join lateral unnest(

@@ -52,6 +52,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	if err != nil || args == nil {
 		return err
 	}
+	// arch: sends id=daemon-pg-intake in="Legion daemon" to="Postgres" via="Postgres wire protocol" crosses="Mirrored Dispatch issues and event-consumer positions" direction="two-way" when="dispatch_url"
 	tag, err := tx.Exec(ctx, putDispatchIssueSQL, args...)
 	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)

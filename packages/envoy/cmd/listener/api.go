@@ -846,6 +846,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 					return original, err
 				}
+				// arch: sends id=listener-agent-mail in="Envoy listener" to="Agents (their plugins and worker shim)" via="NATS (Core and JetStream) or the listener WebSocket relay" crosses="Direct messages, role messages, and topic events sent by agents" when="ENVOY_NATS_URL or ENVOY_INBOUND=listener on the agent"
 				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 			}
 			var handed *legionHandedOff
@@ -4253,6 +4254,7 @@ func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, top
 // route writes, however it writes it.
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
 	v1 := privateRoutes{mux: refusalCheckedRoutes{mux}, deps: d}
+	// arch: receives id=agent-envoy-registration at="Envoy listener"
 	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -4325,6 +4327,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d, logger))
+	// arch: receives id=daemon-envoy-roles at="Envoy listener"
 	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
@@ -4334,10 +4337,17 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), rowChanged, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known, d))
+	// arch: receives id=agent-envoy-lookups at="Envoy listener"
+	// arch: receives id=dispatch-envoy-agent-queries at="Envoy listener"
 	v1.Handle("/v1/sessions", sessionsHandler(d))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
+	// arch: receives id=agent-envoy-relay at="Envoy listener"
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
+	// arch: receives id=agent-envoy-send at="Envoy listener"
+	// arch: receives id=dispatch-envoy-send at="Envoy listener"
+	// arch: receives id=broker-listener-http-wake at="Envoy listener"
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	// arch: receives id=daemon-envoy-state at="Envoy listener"
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

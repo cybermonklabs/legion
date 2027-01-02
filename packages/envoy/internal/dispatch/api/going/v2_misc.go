@@ -30,5 +30,6 @@ func (s *Server) CreateGoingRequestV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// arch: receives id=web-going at="Dispatch server"
 	s.createGoingRequestFrom(w, r, caller, core.V2Body[createGoingRequestInput](r))
 }
