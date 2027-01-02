@@ -126,7 +126,8 @@
     },
     "./test-call": {
       "types": "./src/test-call.ts",
-      "bun": "./src/test-call.ts"
+      "bun": "./src/test-call.ts",
+      "default": "./src/test-call.ts"
     },
     "./timer-record": {
       "types": "./src/timer-record.ts",

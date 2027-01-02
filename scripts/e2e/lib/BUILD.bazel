@@ -265,6 +265,7 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/dispatch:reads_scripts_e2e_lib",
         "//packages/pi-shared:srcs",
+        "//packages/test-fixtures:srcs",
     ],
     directory = "",
     overlay = API_GENERATED,
