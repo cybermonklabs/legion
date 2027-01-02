@@ -31,25 +31,35 @@ func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause st
 	return writeEndedRight(ctx, tx, "credential", id.String(), cause)
 }
 
-// EndedRights answers each revoked right whose connections no copy of the broker has asked yet to be cut
-// (EndedRightsWritten).
-func (s *Store) EndedRights(ctx context.Context) ([]EndedRight, error) {
-	rows, err := s.pool.Query(ctx, `select number, kind, record, cause from ended_rights order by number`)
-	if err != nil {
-		return nil, fmt.Errorf("read the revoked rights: %w", err)
+// HandOnEndedRights gives write the newest revoked rights whose connections no copy of the broker has asked
+// yet to be cut, at most limit of them, and forgets them once write has stored the end of each in the
+// login's database. It answers how many they were. Two copies that ask at the same time get different
+// rights. Where it fails, the rights stay for the next one, also those whose end write has stored.
+func (s *Store) HandOnEndedRights(ctx context.Context, limit int, write func(context.Context, []EndedRight) error) (int, error) {
+	var rights []EndedRight
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select number, kind, record, cause from ended_rights order by number desc limit $1 for update skip locked`, limit)
+		if err != nil {
+			return fmt.Errorf("read the revoked rights: %w", err)
+		}
+		rights, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRight])
+		if err != nil {
+			return fmt.Errorf("read the revoked rights: %w", err)
+		}
+		if len(rights) == 0 {
+			return nil
+		}
+		numbers := make([]int64, len(rights))
+		for i, right := range rights {
+			numbers[i] = right.Number
+		}
+		if _, err := tx.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
+			return fmt.Errorf("forget the revoked rights: %w", err)
+		}
+		return nil
+	})
+	if err != nil || len(rights) == 0 {
+		return 0, err
 	}
-	rights, err := pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRight])
-	if err != nil {
-		return nil, fmt.Errorf("read the revoked rights: %w", err)
-	}
-	return rights, nil
-}
-
-// EndedRightsWritten forgets the revoked rights of numbers, once the end of each stands in the login's
-// database.
-func (s *Store) EndedRightsWritten(ctx context.Context, numbers []int64) error {
-	if _, err := s.pool.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
-		return fmt.Errorf("forget the revoked rights: %w", err)
-	}
-	return nil
+	return len(rights), write(ctx, rights)
 }
