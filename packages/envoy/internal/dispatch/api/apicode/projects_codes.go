@@ -9,7 +9,7 @@ var (
 )
 
 var (
-	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists, or a delivery-rank setting is already stored for the key.")
+	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists.")
 	ProjectNotFound = both("PROJECT_NOT_FOUND", http.StatusNotFound, "No project has the key the request names, or the caller cannot see it.")
 
 	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden, "The credential names a project and the request falls outside it: for example the write belongs to a project the credential does not cover or to none, or the request lists Legion admission blocks.")
