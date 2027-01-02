@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -82,7 +83,7 @@ func (size wavesSize) pools(t *testing.T) (shared, others int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return int(pool.MaxConns), cfg.NATS.PathPoolSize + cfg.NATS.HoldPoolSize + endsPoolSize
+	return int(pool.MaxConns), cfg.NATS.PathPoolSize + cfg.NATS.HoldPoolSize + natslogin.EndsPoolSize
 }
 
 // requireRoom ends the test before the first side where the processes of all sides can open more connections than
