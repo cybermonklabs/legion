@@ -1493,17 +1493,23 @@ var migratedTemplates = func() *templateLadder {
 	ladder.useBaseline = true
 	ladder.head = func(t *testing.T) string {
 		t.Helper()
-		var form strings.Builder
-		for _, index := range SearchIndexes() {
-			form.WriteString(index.Statement + "\n")
-		}
-		return serverTemplate(t, "dispatch_store_v1_", form.String(), migrateHeadTemplate)
+		return serverTemplate(t, headTemplatePrefix, headTemplateForm(), migrateHeadTemplate)
 	}
 	if withoutOwableIndexes {
 		ladder.atEach = dropOwableIndexesOfTemplate
 	}
 	return ladder
 }()
+
+const headTemplatePrefix = "dispatch_store_v1_"
+
+func headTemplateForm() string {
+	var form strings.Builder
+	for _, index := range SearchIndexes() {
+		form.WriteString(index.Statement + "\n")
+	}
+	return form.String()
+}
 
 // migrateHeadTemplate brings an empty database to the current version with Store.Migrate, whose
 // baseline supplies the old schema in one step, and builds the search indexes, as boot does.
@@ -1822,25 +1828,34 @@ const storeTestParallelism = 8
 // RunTestsForTest sets the package's default -parallel, compiles libpg_query's WebAssembly module,
 // takes its slots of the server's test connection budget (testdb.MainSlots), then runs its tests.
 // The module is compiled once for each process, at the first parse, which takes about ten seconds:
-// compiled here, it is no part of the time of whichever test parses first. A run that only lists
-// the tests (-test.list) parses nothing, so it compiles nothing. It drops every template the
+// compiled here, it is no part of the time of whichever test parses first. The template of the
+// newest version, which most tests copy, is made here for the same reason. A run that only lists
+// the tests (-test.list) needs neither, so it makes neither. It drops every template the
 // package's ladder built by testdb.TeardownDeadline counted from the tests' start, failing the run
 // on a drop error.
 func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	if os.Getenv(killedBuildChildEnv) == "" {
+	runsTests := os.Getenv(killedBuildChildEnv) == ""
+	if runsTests {
 		testwait.SkipChildTests("TestASearchIndexBuildInAProcessThatIsKilledChild")
 	}
 	pgmigratetest.PanicOnZeroDeadlineCuts(testwait.MainGiveUpAt())
-	if list := flag.Lookup("test.list"); list == nil || list.Value.String() == "" {
+	list := flag.Lookup("test.list")
+	lists := list != nil && list.Value.String() != ""
+	if !lists {
 		if _, err := pgparser.ParseToJSON("select 1"); err != nil {
 			panic("parse a statement with libpg_query before the tests: " + err.Error())
 		}
 	}
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		return 1
+	}
+	if runsTests && !lists && os.Getenv("DISPATCH_TEST_DATABASE_URL") != "" {
+		if err := makeServerTemplate(headTemplatePrefix, headTemplateForm(), migrateHeadTemplate); err != nil {
+			fmt.Fprintf(os.Stderr, "make the newest template before the tests: %v\n", err)
+		}
 	}
 	started := time.Now()
 	code := testwait.Run(m)

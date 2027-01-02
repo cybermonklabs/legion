@@ -77,7 +77,8 @@ For an earlier version, `templateLadder` builds one template from the nearest ea
 Without a template at or above that baseline, it runs the baseline and the uncovered migrations through the requested version.
 It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
 The template of the newest version belongs to the server, as `Open`'s does (below), and is named `dispatch_store_v1_<16 hex>_<12 hex>`.
-`storetest.ServerTemplate` finds or makes it for the first test that asks, and each test process of that login copies the same one, also where each test runs in a process of its own.
+The package's `TestMain` finds or makes it before the tests (`storetest.MakeServerTemplate`), so its time is no part of the test that asks first.
+`storetest.ServerTemplate` answers it to each test, and each test process of that login copies the same one, also where each test runs in a process of its own.
 Each copy looks for the template again, so one that a sweep dropped after this process lost its hold is made again.
 `migrateHeadTemplate` makes it: `Store.Migrate`, so the production baseline supplies the old schema in one step, and the search indexes.
 `server_template_test.go`, a file of the external test package `store_test`, gives the store's tests that function, since they cannot import `storetest`.

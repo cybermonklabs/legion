@@ -41,15 +41,9 @@ var functionsThatTheKeyFillRuns = map[string]string{
 // table. role_holders_mirror took it for a save and cleared the claims of all role holders.
 func TestTheKeyFillRunsNoFunctionThatNobodyJudged(t *testing.T) {
 	t.Parallel()
-	catalog := openOldCatalog(t)
-	var unkeyed []string
-	for _, name := range catalog.tables {
-		if statement := catalog.unkey[name]; statement != "" {
-			unkeyed = append(unkeyed, statement)
-		}
-	}
+	catalog := oldCatalogOf(t, seedOldCatalog(t))
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}
