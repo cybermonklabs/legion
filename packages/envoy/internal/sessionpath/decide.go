@@ -86,17 +86,18 @@ const (
 )
 
 // Read is what one read of a session's record found. The other fields belong to Recorded: Delete says
-// that the open record permits the delete of the old consumer, Change is the side of the newest change that
-// was made, "" where none was, and Place is its number. Back is set where the session has come back from the
-// new side.
+// that the open record permits the delete of the old consumer, GoesBack that it moves the session to the old
+// side, Change is the side of the newest change that was made, "" where none was, and Place is its number.
+// Back is set where the session has come back from the new side.
 type Read struct {
-	Found  Found
-	Open   bool
-	Delete bool
-	Change native.Side
-	Place  uint64
-	Kept   bool
-	Back   Return
+	Found    Found
+	Open     bool
+	GoesBack bool
+	Delete   bool
+	Change   native.Side
+	Place    uint64
+	Kept     bool
+	Back     Return
 }
 
 // Return is the stay on the old side of a session that the new side has served: its number, and where the
@@ -126,8 +127,9 @@ type Seen struct {
 	Answered  bool
 }
 
-// Decide says which side serves a session, and what is missing where that is NotKnown. told is nil where
-// no request of the session's program is at hand: for a repair, for a restart and for the relays.
+// Decide says which side serves a session, and what is missing where that is NotKnown, or is NotOld from an
+// earlier read. told is nil where no request of the session's program is at hand: for a repair, for a restart
+// and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
 // on, while the new side still delivers. "Not the old side" stays until another answer is known, since

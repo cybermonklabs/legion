@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 func TestARegistrationKeepsTheEvidenceItsTokenProved(t *testing.T) {
@@ -43,7 +44,7 @@ func TestARegistrationKeepsTheEvidenceItsTokenProved(t *testing.T) {
 	if evidence, found := read(t); found || evidence != nil {
 		t.Fatalf("an unregistered name's evidence = %+v, %t; want none, and no binding", evidence, found)
 	}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, "", 2); err != nil || !stored.Applied {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, serviceends.Origin{}, registeredAccount, pod, session, "", 2); err != nil || !stored.Applied {
 		t.Fatalf("the first write = %+v, %v; want it applied", stored, err)
 	}
 	if evidence, found := read(t); !found || evidence == nil || *evidence != registeredAccount {
@@ -51,14 +52,14 @@ func TestARegistrationKeepsTheEvidenceItsTokenProved(t *testing.T) {
 	}
 
 	other := oauthstore.PodEvidence{Account: "system:serviceaccount:example:other", Issuer: "https://other-issuer.example"}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, other, pod, session, "", 1); err != nil || stored.Applied {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, serviceends.Origin{}, other, pod, session, "", 1); err != nil || stored.Applied {
 		t.Fatalf("a write of a lower generation = %+v, %v; want it not applied", stored, err)
 	}
 	if evidence, _ := read(t); evidence == nil || *evidence != registeredAccount {
 		t.Fatalf("the evidence after a write of a lower generation = %+v; want %+v kept", evidence, registeredAccount)
 	}
 
-	if stored, err := s.RegisterPodSession(ctx, registrarA, oauthstore.PodEvidence{Account: other.Account}, pod, session, "", 3); err != nil || !stored.Applied {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, serviceends.Origin{}, oauthstore.PodEvidence{Account: other.Account}, pod, session, "", 3); err != nil || !stored.Applied {
 		t.Fatalf("a write whose issuer the broker could not name = %+v, %v; want it applied", stored, err)
 	}
 	if account, issuer := columns(t); account != nil || issuer != nil {
