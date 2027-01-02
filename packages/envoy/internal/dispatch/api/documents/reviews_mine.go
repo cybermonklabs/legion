@@ -130,22 +130,23 @@ func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, view
    select min(created_at) as oldest, max(created_at) as newest
    from (select created_at from mine order by created_at desc limit $2 offset $3) cut
  )
- select review.id::text, review.artifact_id::text, review.version, review.state,
-        review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
-        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
+ select artifact_reviews.id::text, artifact_reviews.artifact_id::text, artifact_reviews.version, artifact_reviews.state,
+        artifact_reviews.kind, artifact_reviews.carries_version, artifact_reviews.actor, artifact_reviews.reason,
+        artifact_reviews.ask_id::text, artifact_reviews.created_at, artifact_reviews.content_sha256,
+        artifact_reviews.content_sha256_source, artifact_reviews.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+topIssue("ar.issue_key")+`, (select count(*) from mine)
+        `+topIssue("ar.issue_key")+`, (select count(*) from mine), null::timestamptz
  from mine
- join artifact_reviews review on review.id = mine.id
- join artifacts ar on ar.id = review.artifact_id
+ join artifact_reviews on artifact_reviews.id = mine.id
+ join artifacts ar on ar.id = artifact_reviews.artifact_id
  left join lateral (
-   select id from events where issue_key = ar.issue_key and seq = review.event_seq
+   select id from events where issue_key = ar.issue_key and seq = artifact_reviews.event_seq
    union all
    select id from events
-   where ar.issue_key is null and artifact_id = ar.id and seq = review.event_seq
+   where ar.issue_key is null and artifact_id = ar.id and seq = artifact_reviews.event_seq
  ) e on true
  where mine.created_at between (select oldest from page) and (select newest from page)
- order by review.created_at desc, e.id desc nulls last, review.id desc
+ order by artifact_reviews.created_at desc, e.id desc nulls last, artifact_reviews.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
 		return MyReviewsRead{}, err
@@ -162,7 +163,8 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
 			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source, &row.ParentIssueKey,
-			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
+			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total,
+			&row.WithdrawnAt); err != nil {
 			return response, fmt.Errorf("scan my review: %w", err)
 		}
 		if err := json.Unmarshal(actor, &row.Actor); err != nil {

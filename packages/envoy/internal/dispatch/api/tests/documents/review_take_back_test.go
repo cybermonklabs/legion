@@ -54,39 +54,75 @@ func TestReviewHistoryMarksTheTakenBackApprovalAndItsCarry(t *testing.T) {
 	version := request.Approval.Version
 	carried := testserver.RequireStateVersionsPast(t, handler, database, artifact, version, 1)
 
+	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "A separately approved document", "Ship behind a flag.")
+	standing := apitest.ReviewDocument(t, handler, other.PrimaryArtifactID, "alice", "approved", "")
+
 	type review struct {
 		model.ArtifactReview
 		WithdrawnAt *time.Time `json:"withdrawn_at"`
 	}
+	checkDocument := func(t *testing.T, apiVersion int, want *time.Time) {
+		t.Helper()
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v%d/artifacts/%s/reviews", apiVersion, artifact), nil, "alice")
+		apitest.RequireTaken(t, "read artifact reviews", read, http.StatusOK)
+		var rows []review
+		if apiVersion == 1 {
+			rows = apitest.DecodeBody[[]review](t, read)
+		} else {
+			rows = apitest.DecodeBody[struct {
+				Items []review `json:"items"`
+			}](t, read).Items
+		}
+		if len(rows) != 3 || rows[0].Version != carried || rows[0].CarriesVersion == nil ||
+			*rows[0].CarriesVersion != version {
+			t.Fatalf("history = %+v, want the carry at v%d and two approvals of v%d", rows, carried, version)
+		}
+		for i, at := range []time.Time{answer, earlier} {
+			row := rows[i+1]
+			if row.Version != version || row.AskID == nil || *row.AskID != request.ID || !row.CreatedAt.Equal(at) {
+				t.Fatalf("review %d = %+v, want approval of v%d from ask %s at %s", i+1, row, version, request.ID, at)
+			}
+		}
+		for i, wantAt := range []*time.Time{want, want, &earlierWithdrawal} {
+			got := rows[i].WithdrawnAt
+			if (got == nil) != (wantAt == nil) || (wantAt != nil && !got.Equal(*wantAt)) {
+				t.Errorf("review %d for document v%d has withdrawn_at %v, want %v", i, rows[i].Version, got, wantAt)
+			}
+		}
+	}
 	check := func(t *testing.T, want *time.Time) {
 		t.Helper()
 		for _, apiVersion := range []int{1, 2} {
-			read := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v%d/artifacts/%s/reviews", apiVersion, artifact), nil, "alice")
-			apitest.RequireTaken(t, "read artifact reviews", read, http.StatusOK)
-			var rows []review
-			if apiVersion == 1 {
-				rows = apitest.DecodeBody[[]review](t, read)
-			} else {
-				rows = apitest.DecodeBody[struct {
+			t.Run(fmt.Sprintf("document reviews v%d", apiVersion), func(t *testing.T) {
+				checkDocument(t, apiVersion, want)
+			})
+			t.Run(fmt.Sprintf("my reviews v%d", apiVersion), func(t *testing.T) {
+				read := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v%d/me/reviews", apiVersion), nil, "alice")
+				apitest.RequireTaken(t, "read my reviews", read, http.StatusOK)
+				page := apitest.DecodeBody[struct {
 					Items []review `json:"items"`
-				}](t, read).Items
-			}
-			if len(rows) != 3 || rows[0].Version != carried || rows[0].CarriesVersion == nil ||
-				*rows[0].CarriesVersion != version {
-				t.Fatalf("v%d history = %+v, want the carry at v%d and two approvals of v%d", apiVersion, rows, carried, version)
-			}
-			for i, at := range []time.Time{answer, earlier} {
-				row := rows[i+1]
-				if row.Version != version || row.AskID == nil || *row.AskID != request.ID || !row.CreatedAt.Equal(at) {
-					t.Fatalf("v%d review %d = %+v, want approval of v%d from ask %s at %s", apiVersion, i+1, row, version, request.ID, at)
+					Rows  []review `json:"rows"`
+					Total int      `json:"total"`
+				}](t, read)
+				rows := page.Items
+				if apiVersion == 1 {
+					rows = page.Rows
 				}
-			}
-			for i, wantAt := range []*time.Time{want, want, &earlierWithdrawal} {
-				got := rows[i].WithdrawnAt
-				if (got == nil) != (wantAt == nil) || (wantAt != nil && !got.Equal(*wantAt)) {
-					t.Errorf("v%d review %d for document v%d has withdrawn_at %v, want %v", apiVersion, i, rows[i].Version, got, wantAt)
+				if len(rows) != 2 || page.Total != 2 {
+					t.Fatalf("my reviews = %s, want the carry and the standing direct review", read.Body)
 				}
-			}
+				if rows[0].ID != standing.ID || rows[0].WithdrawnAt != nil {
+					t.Errorf("standing review = %+v, want review %s without withdrawn_at", rows[0], standing.ID)
+				}
+				carry := rows[1]
+				if carry.ArtifactID != artifact || carry.Version != carried ||
+					carry.CarriesVersion == nil || *carry.CarriesVersion != version || carry.AskID != nil {
+					t.Fatalf("my carried approval = %+v, want the carry of document v%d to v%d", carry, version, carried)
+				}
+				if got := carry.WithdrawnAt; (got == nil) != (want == nil) || (want != nil && !got.Equal(*want)) {
+					t.Errorf("my carried approval has withdrawn_at %v, want %v", got, want)
+				}
+			})
 		}
 	}
 	t.Run("standing", func(t *testing.T) { check(t, nil) })
