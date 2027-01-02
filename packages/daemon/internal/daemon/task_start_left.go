@@ -384,6 +384,8 @@ func (s *taskStart) endOtherLaunches(ctx context.Context) (err error) {
 			if other.ProcessGeneration != 0 && other.EndedAt == nil {
 				return nil
 			}
+		case other.EndedAt == nil && taskLeftPlan(s.snapshot, other):
+			return nil
 		default:
 			if a, recorded := taskAttemptOf(s.snapshot, other.Attempt); recorded && a.Current && !taskReportReceipted(a, other) {
 				return nil
