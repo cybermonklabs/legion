@@ -119,6 +119,42 @@ rules:
         value: 0
         reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
 
+  - name: envoy_role_no_listener
+    summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
+    expr: '(max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < ${listeners} or absent_over_time(envoy_listener_role_pass_subscribed[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    for: 3m
+    params:
+      listeners:
+        value: 1
+        reason: One listener that takes the sends is enough, and the listener beside Dispatch never takes one. A listener that restarts or signs in again shows 0 or no sample for a moment, and the 3 minutes pass over it. The 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker. The absent clause fires where no listener serves the series.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. Where it asks for none, or there is none, nobody hands a send over, so a listener that takes none is no fault.
+
+  - name: envoy_role_no_service
+    summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+    expr: '(max(last_over_time(envoy_role_service_ready[2m])) < ${copies} or absent_over_time(envoy_role_service_ready[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    for: 3m
+    params:
+      copies:
+        value: 1
+        reason: One ready copy answers every caller. A copy that restarts alone is away for a moment, and the 3 minutes pass over it. The 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker. The absent clause fires where no copy serves the series.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
+  - name: envoy_role_sends_all_fail
+    summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+    expr: 'sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m]))) > ${sends} unless on(caller_kind) sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m])) > ${results}'
+    for: 0s
+    params:
+      sends:
+        value: 4
+        reason: A few sends can fail while a listener or a store restarts, and the callers repeat them. Five in 10 minutes without one result are a fault of the way that this kind of caller takes. increase() extrapolates, so each series is rounded to whole sends.
+      results:
+        value: 0
+        reason: One send with a result shows that the way works for this kind of caller. A refusal is a result too, except forbidden_caller, which each send of a caller without the right to send gets.
+
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
     expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}
