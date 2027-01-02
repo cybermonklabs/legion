@@ -732,8 +732,8 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
 // leader reads of the records of moves (TransferReads), the read of the successors of a role's holder,
-// whose answer lies below its account replies, the addresses of the server's answers about
-// those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
+// whose answer comes under the reply prefix that RoleDispatchListener adds, the addresses of the server's
+// answers about those records of moves (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
