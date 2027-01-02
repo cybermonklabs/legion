@@ -67,26 +67,27 @@ type taskSlotState struct {
 // custody and report transitions. Only the snapshot is serialized by the route.
 type TaskWorkflow struct {
 	report.TaskWorkflow
-	Status                string `json:"-"`
-	Plan                  *Plan  `json:"-"`
-	byAttempt             map[string]taskAttemptState
-	byTaskKey             map[string]taskSlotState
-	bySlug                map[string]int
-	checkState            map[taskCheckHead]taskCheckState
-	pullState             map[taskPullID]taskPullState
-	positionalSteps       []StepRead
-	otherPullObservations []TaskPull
-	namedPullObservations []TaskPull
-	openingInIssueRepo    bool
-	closeOpenPulls        []TaskPull
-	dependencies          map[string]resolvedTaskDependencies
-	blockedBy             []string
-	verificationArtifact  string
-	verificationVersion   int
-	cancelledClose        bool
-	nextChangeHeld        bool
-	nextChangeEarly       map[string]bool
-	mergeInclusions       map[MergeInclusion]bool
+	Status                 string `json:"-"`
+	Plan                   *Plan  `json:"-"`
+	byAttempt              map[string]taskAttemptState
+	byTaskKey              map[string]taskSlotState
+	bySlug                 map[string]int
+	checkState             map[taskCheckHead]taskCheckState
+	pullState              map[taskPullID]taskPullState
+	positionalSteps        []StepRead
+	otherPullObservations  []TaskPull
+	namedPullObservations  []TaskPull
+	openingInIssueRepo     bool
+	closeOpenPulls         []TaskPull
+	dependencies           map[string]resolvedTaskDependencies
+	blockedBy              []string
+	verificationArtifact   string
+	verificationVersion    int
+	cancelledClose         bool
+	nextChangeHeld         bool
+	nextChangeEarly        map[string]bool
+	mergeInclusions        map[MergeInclusion]bool
+	unverifiedJoinedInputs map[string][]string
 
 	forwardMergeManualResults bool
 }

@@ -232,23 +232,31 @@ func (w *TaskWorkflow) ReportMergeInclusion(attempt *TaskAttempt) (key MergeIncl
 // unknown evidence is not delivery (R51). Each set of inputs is read before any delivery changes, so
 // the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
+	w.unverifiedJoinedInputs = make(map[string][]string)
 	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
-		if a := &w.Attempts[i]; a.Delivered {
-			joined[a] = w.MergeContributors(a)
+		if attempt := &w.Attempts[i]; attempt.Delivered {
+			joined[attempt] = w.MergeContributors(attempt)
 		}
 	}
-	for a, contributors := range joined {
-		pull := w.DeliveryPull(a)
+	for attempt, contributors := range joined {
+		pull := w.DeliveryPull(attempt)
+		var missing []string
 		for _, input := range contributors {
-			// This fold runs before PassStands is set on the snapshot.
-			if input != a && unchangedTaskReport(w.mergeContributorTask(input), input) && w.attemptPassStands(input) {
+			if input == attempt {
 				continue
 			}
-			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
-				a.Delivered = false
-				break
+			task := w.mergeContributorTask(input)
+			// This fold runs before PassStands is set on the snapshot.
+			if unchangedTaskReport(task, input) && w.attemptPassStands(input) || w.pullHoldsJoinedInput(pull, input.Report) {
+				continue
 			}
+			attempt.Delivered = false
+			missing = append(missing, task.ID)
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			w.unverifiedJoinedInputs[attempt.ID] = slices.Compact(missing)
 		}
 	}
 }
@@ -256,6 +264,14 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Receipt) bool {
 	return w.pullHoldsReport(pull, receipt) &&
 		(pull.Head == receipt.Commit || pull.State != "merged" || slices.Contains(w.pullFacts(pull).provedReceipts, receipt.ID))
+}
+
+// UnverifiedJoinedInputNames gives the plan IDs of inputs that held this attempt's joined delivery.
+func (w *TaskWorkflow) UnverifiedJoinedInputNames(attempt *TaskAttempt) []string {
+	if attempt == nil {
+		return nil
+	}
+	return w.unverifiedJoinedInputs[attempt.ID]
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the

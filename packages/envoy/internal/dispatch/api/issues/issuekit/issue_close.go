@@ -310,8 +310,13 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			continue
 		}
 		missing = append(missing, task.ID)
-		if pull := workflow.DeliveryPull(attempt); pull != nil && attempt.Delivered && !pull.Protected && workflow.DeliveryMerge(pull) != "" {
+		pull := workflow.DeliveryPull(attempt)
+		if pull != nil && attempt.Delivered && !pull.Protected && workflow.DeliveryMerge(pull) != "" {
 			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has no matching protected finalization of its joined merge.", task.ID))
+			continue
+		}
+		if names := workflow.UnverifiedJoinedInputNames(attempt); len(names) > 0 {
+			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has not verified the joined inputs %s.", task.ID, strings.Join(names, ", ")))
 			continue
 		}
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
