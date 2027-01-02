@@ -136,3 +136,31 @@ func TestARuleWithoutItsRequirementIsUnread(t *testing.T) {
 		}
 	}
 }
+
+// Each rule type BranchRulesOf reads is one entry of ruleReads, beside the parameter that says what
+// it requires, so a rule type is added in one place and its requirement is added with it: an entry
+// that names a parameter refuses a bare rule of its type, and an entry that names none, as
+// merge_queue, reads one.
+//
+// Fails where the rule types are named twice, once in the switch that reads them and once in the
+// map of the parameters they require: there is no ruleReads, so the test does not build.
+func TestEachRuleTypeBranchRulesOfReadsNamesItsRequirement(t *testing.T) {
+	t.Parallel()
+	if len(ruleReads) == 0 {
+		t.Fatal("ruleReads names no rule type, so this test checks nothing")
+	}
+	for ruleType, reader := range ruleReads {
+		_, err := BranchRulesOf([]BranchRuleEvidence{{Type: ruleType}})
+		if refused := err != nil; refused != (reader.requires != "") {
+			t.Errorf("a bare %s rule: %v; want refused: %t (it requires %q)", ruleType, err, reader.requires != "", reader.requires)
+		}
+	}
+	for _, ruleType := range []string{"pull_request", "required_status_checks", "code_scanning"} {
+		if ruleReads[ruleType].requires == "" {
+			t.Errorf("ruleReads names no parameter that a %s rule requires", ruleType)
+		}
+	}
+	if result, err := BranchRulesOf([]BranchRuleEvidence{{Type: "merge_queue"}}); err != nil || !result.MergeQueue {
+		t.Errorf("a bare merge_queue rule: merge queue %t, %v; want read", result.MergeQueue, err)
+	}
+}
