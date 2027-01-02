@@ -23,13 +23,13 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
-	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make; with --records: check the records as a pull request's static check, which also refuses a record whose file the previous release already has")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
-	records := flag.Bool("records", false, "check only the accepted-migration records; with --release, against the previous release and the candidate")
-	release := flag.Bool("release", false, "with --records: a record fails the check when the candidate lacks its file or its exact bytes, or when the previous release already has its file; a release of main and a pull request's static check set it")
+	records := flag.Bool("records", false, "check only the accepted-migration records; with --release or --static, against the previous release and the candidate")
+	release := flag.Bool("release", false, "with --records: check the records as a release of main, which refuses a record when the candidate lacks its file or its exact bytes, and names in a warning a record whose file the previous release already has")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay | --static] PREVIOUS_RELEASE CANDIDATE")
-		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release | --static] PREVIOUS_RELEASE CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -38,11 +38,17 @@ func main() {
 		return
 	}
 	if *records {
-		if flag.NArg() != 2 || *replay || *static || *apply != "" {
+		if flag.NArg() != 2 || *replay || *release && *static || *apply != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
-		exitOnError(checkRecords(os.Stdout, flag.Arg(0), flag.Arg(1), *release))
+		run := recordsUnchecked
+		if *release {
+			run = recordsOfARelease
+		} else if *static {
+			run = recordsOfAStaticCheck
+		}
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), flag.Arg(1), run))
 		return
 	}
 	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {

@@ -186,9 +186,9 @@ LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass
   $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 expect_args 'a static check of a pull request, a new migration' 0 '' \
-  $'--records --release refs/tags/legion-v1.0.0 CANDIDATE\n--static refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
+  $'--records --static refs/tags/legion-v1.0.0 CANDIDATE\n--static refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
 CHECKER_REFUSAL=$refusal expect_args 'a static check of a pull request whose records step refuses' 1 "$refusal" \
-  '--records --release refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
+  '--records --static refs/tags/legion-v1.0.0 CANDIDATE' --static 1.0.0 CANDIDATE
 previous_commit=$(g rev-parse legion-v1.0.0)
 expect_args 'a previous-commit replay, a new migration' 0 '' \
   "--records $previous_commit CANDIDATE"$'\n'"--replay $previous_commit CANDIDATE" --previous-commit "$previous_commit" CANDIDATE

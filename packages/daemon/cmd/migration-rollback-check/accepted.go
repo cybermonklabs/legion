@@ -103,12 +103,20 @@ func (m migration) refuseStatements(out io.Writer, err error) error {
 	return fmt.Errorf("migration %s: %w", m.path, errors.Join(rest...))
 }
 
-func checkRecords(out io.Writer, previousRef, candidateRef string, release bool) error {
+type recordsRun int
+
+const (
+	recordsUnchecked recordsRun = iota
+	recordsOfARelease
+	recordsOfAStaticCheck
+)
+
+func checkRecords(out io.Writer, previousRef, candidateRef string, run recordsRun) error {
 	candidate, err := commit(candidateRef)
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
 	}
-	if !release {
+	if run == recordsUnchecked {
 		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so its records are not checked; a record applies only to a new file at its path with its SHA-256\n", candidate)
 		return nil
 	}
@@ -117,46 +125,60 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, release bool)
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
 	}
 	previousLabel := previousRef + " (" + previousCommit + ")"
-	if err := staleRecords(previousLabel, previousCommit, candidate); err != nil {
+	refusals, stale, err := staleRecords(previousLabel, previousCommit, candidate)
+	if err != nil {
 		return err
 	}
-	if len(acceptedMigrations) == 0 {
-		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s against previous release %s: no accepted-migration records\n", candidate, previousLabel)
-		return nil
+	if run == recordsOfAStaticCheck {
+		refusals = append(refusals, stale...)
+	} else {
+		for _, warning := range stale {
+			fmt.Fprintf(out, "::warning::%s\n", strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(warning.Error()))
+		}
 	}
-	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the recorded bytes of each of %d accepted-migration records, and previous release %s has none of them\n",
-		candidate, len(acceptedMigrations), previousLabel)
+	if err := errors.Join(refusals...); err != nil {
+		return err
+	}
+	switch {
+	case len(acceptedMigrations) == 0:
+		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s against previous release %s: no accepted-migration records\n", candidate, previousLabel)
+	case len(stale) > 0:
+		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s passes against previous release %s, where %d of its %d accepted-migration records name a file that release already has, as the warnings above say\n",
+			candidate, previousLabel, len(stale), len(acceptedMigrations))
+	default:
+		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the recorded bytes of each of %d accepted-migration records, and previous release %s has none of them\n",
+			candidate, len(acceptedMigrations), previousLabel)
+	}
 	return nil
 }
 
-func staleRecords(previousLabel, previousCommit, candidate string) error {
-	var problems []error
+func staleRecords(previousLabel, previousCommit, candidate string) (refusals, stale []error, err error) {
 	for _, record := range acceptedMigrations {
 		held, err := regularFileAt(candidate, record.path)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if !held {
-			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record from %s", record.version, record.path, candidate, recordsFile))
+			refusals = append(refusals, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record from %s", record.version, record.path, candidate, recordsFile))
 		} else {
 			sql, err := git("cat-file", "blob", candidate+":"+record.path)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 			if got := sha256Hex(sql); got != record.fileSHA256 {
-				problems = append(problems, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record from %s",
+				refusals = append(refusals, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record from %s",
 					record.version, record.path, candidate, got, record.fileSHA256, recordsFile))
 			}
 		}
 		released, err := regularFileAt(previousCommit, record.path)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if released {
-			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record from %s", record.version, record.path, previousLabel, recordsFile))
+			stale = append(stale, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record from %s", record.version, record.path, previousLabel, recordsFile))
 		}
 	}
-	return errors.Join(problems...)
+	return refusals, stale, nil
 }
 
 func sha256Hex(data []byte) string {

@@ -91,7 +91,9 @@ fi
 scratch=$(mktemp -d)
 CGO_ENABLED=1 go -C "$root" build -o "$scratch/checker" ./packages/daemon/cmd/migration-rollback-check
 records=(--records)
-if [[ -n $reserved || $mode == static ]]; then
+if [[ $mode == static ]]; then
+  records+=(--static)
+elif [[ -n $reserved ]]; then
   records+=(--release)
 fi
 verdict=records

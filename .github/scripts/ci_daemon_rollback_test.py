@@ -1147,7 +1147,7 @@ cat > "$5" <<'CHECKER'
 #!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$CHECKER_CALLS"
 if [[ $1 == --records ]]; then
-  if [[ $2 == --release ]]; then exit "${RELEASE_RECORDS_STATUS:-0}"; fi
+  if [[ $2 == --static ]]; then exit "${STATIC_RECORDS_STATUS:-0}"; fi
   exit 0
 fi
 exit "${CHECKER_STATUS:-0}"
@@ -1198,10 +1198,10 @@ class WrapperTest(InRepository):
         self.assertEqual(0, status, out)
         self.assertEqual([f"--static refs/tags/legion-v1.0.0 {head}"], calls)
 
-    def test_static_refuses_a_candidate_that_fails_the_release_record_check(self):
+    def test_static_refuses_a_candidate_that_fails_the_static_records_check(self):
         self.repo.git("rm", "-q", MIGRATION)
         head = self.repo.commit({})
-        self.env["RELEASE_RECORDS_STATUS"] = "7"
+        self.env["STATIC_RECORDS_STATUS"] = "7"
         status, out, calls = self.wrapper("--static", "1.0.0", head)
         self.assertEqual(7, status, out)
         self.assertNotIn(NO_VERDICT, out)
