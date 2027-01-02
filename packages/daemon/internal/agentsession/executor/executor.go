@@ -705,6 +705,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		started.Epoch = r.Epoch
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
 	}
+	exited = sup.exited
 	if err != nil {
 		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
 		// record once toolwrap has ended, never assumed: toolwrap makes the record running before
@@ -750,7 +751,6 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
-	exited = sup.exited
 	return nil
 }
 
