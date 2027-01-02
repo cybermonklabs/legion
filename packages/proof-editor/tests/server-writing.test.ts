@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { EngineHost } from "../src/engine-host.js";
 import { engineReader } from "../src/engine-reader.js";
 import { everyEscapeHandlers } from "../src/markdown-writer.js";
 import { createServerText, type Place, type ServerText } from "../src/server-text.js";
@@ -127,7 +128,36 @@ describe("words with every backslash", () => {
   });
 });
 
-describe("a piece that is written back", () => {
+interface CountedWay {
+  readonly parser: { readonly mock: { readonly calls: readonly unknown[] }; mockRestore(): void };
+  writeBack(markdown: string): unknown;
+}
+
+const WAYS = {
+  async readPieces(): Promise<CountedWay> {
+    const own = await createServerText(serverBlockSchema);
+    return {
+      parser: spyOn(own.editor, "parseMarkdown"),
+      writeBack(markdown) {
+        const piece = { markdown, place: "whole", source: "sent", writeBack: true } as const;
+        const [answer] = own.readPieces([piece]);
+        return answer.kind === "answered" ? answer.written : answer;
+      },
+    };
+  },
+  async upload(): Promise<CountedWay> {
+    const host = await EngineHost.create(serverBlockSchema);
+    return {
+      parser: spyOn(host, "read"),
+      writeBack(markdown) {
+        const written = host.upload({ markdown: markdown.trimEnd(), opens: false }, () => {});
+        return { ...written, markdown: `${written.markdown}\n` };
+      },
+    };
+  },
+};
+
+describe.each(["readPieces", "upload"] as const)("a text that %s writes back", (way) => {
   const LONG = "w".repeat(EVERY_ESCAPE_BYTES);
 
   test.each([
@@ -137,16 +167,15 @@ describe("a piece that is written back", () => {
     ["long words without a backslash", `a_b ${LONG}\n`, `a\\_b ${LONG}\n`, 2],
   ])("is written once and read no more than it needs: %s", async (_, given, markdown, readings) => {
     const writing = spyOn(everyEscapeHandlers, "paragraph");
-    const counted = await createServerText(serverBlockSchema);
-    const reading = [spyOn(counted.editor, "parseMarkdown"), spyOn(engineReader, "parse")];
+    const { parser, writeBack } = await WAYS[way]();
+    const trials = spyOn(engineReader, "parse");
     writing.mockClear();
     try {
-      const piece = { markdown: given, place: "whole", source: "sent", writeBack: true } as const;
-      expect(counted.readPieces([piece])[0]).toMatchObject({ written: { markdown, same: true } });
-      expect(reading.flatMap(({ mock }) => mock.calls)).toHaveLength(readings);
+      expect(writeBack(given)).toMatchObject({ markdown, same: true });
+      expect(parser.mock.calls.length + trials.mock.calls.length).toBe(readings);
       expect(writing).toHaveBeenCalledTimes(1);
     } finally {
-      for (const spy of [writing, ...reading]) spy.mockRestore();
+      for (const spy of [writing, parser, trials]) spy.mockRestore();
     }
   });
 });
