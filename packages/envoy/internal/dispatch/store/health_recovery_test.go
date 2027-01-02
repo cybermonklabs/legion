@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//nolint:paralleltest // each held probe must fail between its 250 ms bound and one second, and the probes after it must answer within one second while the failed connection stays held: wall-clock bounds load could break.
+//nolint:paralleltest // each held probe must reach the warm health connection within its 250 ms bound: a wall-clock bound load could break.
 func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	const bound = 250 * time.Millisecond
 	for _, probe := range []struct {
@@ -40,9 +40,21 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	} {
 		t.Run(probe.name, func(t *testing.T) {
 			gate := storetest.NewStatementGate()
-			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), gate)
+			closing, release := make(chan struct{}), make(chan struct{})
+			reached := sync.OnceFunc(func() { close(closing) })
+			base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
+				config.BeforeClose = func(conn *pgx.Conn) {
+					if isHealthConn(conn) {
+						reached()
+						<-release
+					}
+				}
+			})
+			database, link := storetest.LinkedStore(t, base, gate)
+			t.Cleanup(func() { close(release) })
+			meter := testwait.StartStallMeter(t)
 			ctx := context.Background()
-			want, err := database.Pool.HealthyWithin(ctx, time.Second)
+			want, err := database.Pool.HealthyWithin(ctx, testwait.UntilGiveUp(t))
 			if err != nil {
 				t.Fatalf("warm the health connection: %v", err)
 			}
@@ -54,20 +66,22 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			started := time.Now()
 			err = probe.call(ctx, database.Pool)
 			elapsed := time.Since(started)
-			if !errors.Is(err, context.DeadlineExceeded) || elapsed < bound || elapsed >= time.Second {
-				t.Fatalf("held health probe answered %v after %s; want deadline exceeded at %s and before 1s", err, elapsed, bound)
+			if !errors.Is(err, context.DeadlineExceeded) || elapsed < bound {
+				t.Fatalf("held health probe answered %v after %s; want deadline exceeded at %s", err, elapsed, bound)
 			}
+			testwait.EndedOnTime(t, meter, "the held health probe", started, started.Add(elapsed), bound, time.Second-bound)
 			if held == nil {
 				t.Fatal("the failed probe did not reach the warm health connection")
 			}
+			testwait.Receive(t, "the failed connection's BeforeClose, which holds it until the test ends", closing)
 
-			if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+			if err := database.Pool.PingHealthWithin(ctx, testwait.UntilGiveUp(t)); err != nil {
 				t.Errorf("next PingHealthWithin while the timed-out connection is held: %v; want success", err)
 			}
-			if got, err := database.Pool.HealthyWithin(ctx, time.Second); err != nil || got != want {
+			if got, err := database.Pool.HealthyWithin(ctx, testwait.UntilGiveUp(t)); err != nil || got != want {
 				t.Errorf("HealthyWithin while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
 			}
-			readCtx, cancel := context.WithTimeout(ctx, time.Second)
+			readCtx, cancel := context.WithTimeout(ctx, testwait.UntilGiveUp(t))
 			defer cancel()
 			if got, err := database.Pool.HealthyOn(readCtx, clock.Real()); err != nil || got != want {
 				t.Errorf("HealthyOn while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
@@ -90,7 +104,7 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			}
 		})
 		database, link := storetest.LinkedStore(t, base, gate)
-		if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
+		if err := database.Pool.PingHealthWithin(context.Background(), testwait.UntilGiveUp(t)); err != nil {
 			t.Fatalf("warm the health connection: %v", err)
 		}
 		failed := make(chan *pgx.Conn, 1)
