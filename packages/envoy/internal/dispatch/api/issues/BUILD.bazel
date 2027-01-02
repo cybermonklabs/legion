@@ -291,6 +291,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
