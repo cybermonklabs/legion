@@ -259,4 +259,98 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 			t.Fatalf("unreadable request produced replacement calls %+v, want one for UID %s", calls, podUpdatePod)
 		}
 	})
+	for _, obsoleteFirst := range []bool{false, true} {
+		name := "holding-file-first"
+		if obsoleteFirst {
+			name = "obsolete-file-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testMixedConvertedReports(t, obsoleteFirst)
+		})
+	}
+}
+
+func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
+	t.Helper()
+	const obsoleteKey = "998dfb0c-5706-49b6-97f8-eac095715847"
+	launches := map[string]struct {
+		number  uint64
+		binding string
+	}{
+		obsoleteKey:    {1, "revoked-binding"},
+		savedReportKey: {2, "authorized-binding"},
+	}
+	order := []string{savedReportKey, obsoleteKey}
+	if obsoleteFirst {
+		order[0], order[1] = order[1], order[0]
+	}
+	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	states, request := savedConvertedProofRequest(t)
+	for i, key := range order {
+		launch := launches[key]
+		file := filepath.Join(filepath.Dir(request), key+launcherwire.SavedRequestSuffix)
+		writeRoleFile(t, file, string(savedReportFile(t, launch.number, func(saved *launcherwire.SavedReport) {
+			saved.Issue, saved.Path, saved.Key, saved.Number = podUpdateIssue, podUpdateReportPath, key, uint64(i+1)
+			saved.BindingID = launch.binding
+			saved.Body = fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":%d,"binding_id":%q}`, launch.number, launch.binding)
+		})))
+	}
+	arrived := make(chan string, len(order))
+	accept := make(chan struct{})
+	reportOnce := map[string]func(){}
+	for _, key := range order {
+		reportOnce[key] = sync.OnceFunc(func() { arrived <- key })
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		key := r.Header.Get("Idempotency-Key")
+		launch := launches[key]
+		var body report.Submission
+		if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" ||
+			reportOnce[key] == nil || json.NewDecoder(r.Body).Decode(&body) != nil || body.Launch != launch.number || body.BindingID != launch.binding {
+			t.Errorf("unexpected request %s %s with key %s and launch %+v", r.Method, r.URL.Path, key, body)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch key {
+		case obsoleteKey:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"The sender no longer has authority for the launch."}`)
+		case savedReportKey:
+			select {
+			case <-accept:
+				w.Header().Set("Idempotency-Key", key)
+				_, _ = fmt.Fprint(w, `{"id":"receipt","status":"accepted"}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch cannot confirm the identity of the pull request yet."}`)
+			}
+		}
+		reportOnce[key]()
+	}))
+	t.Cleanup(server.Close)
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
+	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4))
+	rig.s.runtime = pod
+	for _, want := range order {
+		if got := testwait.ReceiveWithin(t, reportStateBound, "a mixed report", "Dispatch has not received each file", arrived); got != want {
+			t.Fatalf("the launcher submitted %s, want %s in saved order %v", got, want, order)
+		}
+	}
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+	expectConvertedReportCount(t, pod, 1)
+	rig.sweepSettled()
+	expectConvertedPodRetained(t, pod, "with one retryable report beside the unauthorized report")
+	t.Logf("issue %s, attempt %s, original pod UID %s: launch 2 still holds after HTTP 503, launch 1 cannot send after HTTP 403, send order %v",
+		podUpdateIssue, custodyTestAttempt, pod.uid, order)
+	close(accept)
+	expectConvertedReportCount(t, pod, 0)
+	expectConvertedPodEvicted(t, rig, pod, "after the still-authorized report was accepted")
 }
