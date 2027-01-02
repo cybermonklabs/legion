@@ -58,7 +58,7 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 		linked.ConnectionGeneration != 1 || !linked.AccessExpiresAt.IsZero() || !linked.RefreshExpiresAt.IsZero() {
 		t.Fatalf("the completion wrote %+v, %v", linked, err)
 	}
-	if token, err := connections.AccessToken(t.Context(), linked); err != nil || token != "throwaway_access_not_a_secret" {
+	if token, err := connections.AccessToken(t.Context(), database.Pool, linked); err != nil || token != "throwaway_access_not_a_secret" {
 		t.Errorf("the linked access token: %v", err)
 	}
 	var pending int
@@ -208,7 +208,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		if c.State != "connected" {
 			return c.State
 		}
-		token, err := connections.AccessToken(t.Context(), c)
+		token, err := connections.AccessToken(t.Context(), database.Pool, c)
 		if err != nil {
 			t.Fatal(err)
 		}

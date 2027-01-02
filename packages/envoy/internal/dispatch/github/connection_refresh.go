@@ -21,18 +21,24 @@ const (
 	refreshPoll           = 50 * time.Millisecond
 )
 
+// Refresh replaces the expired tokens of c with new ones from GitHub. It works on the server's own pool, for a request too: GitHub has
+// spent the old tokens once it answers, so the new ones have to be stored also where the request has ended.
 func (s *Connections) Refresh(ctx context.Context, c Connection, provider Provider) (Connection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
 	for {
 		claimant := uuid.NewString()
 		var sealed *string
-		claimed, err := scanConnection(s.pool.QueryRow(ctx, `update github_connections
-			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
-			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
-			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
-			returning `+connectionColumns+`, refresh_token`,
-			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, refreshLease.Seconds()),
-			principal, &sealed)
+		var claimed Connection
+		err := store.AsOwnerIn(ctx, s.pool, OwnerReadsOwnTokens, func(q store.Queryer) (err error) {
+			claimed, err = scanConnection(q.QueryRow(ctx, `update github_connections
+				set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
+				where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
+				and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
+				returning `+connectionColumns+`, refresh_token`,
+				c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, refreshLease.Seconds()),
+				principal, &sealed)
+			return err
+		})
 		if err != nil {
 			return c, fmt.Errorf("claim the GitHub connection's refresh: %w", err)
 		}

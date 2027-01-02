@@ -636,7 +636,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	if err != nil || connection.State != "connected" {
 		t.Fatalf("the account the lost COMMIT linked: %+v, %v", connection, err)
 	}
-	if token, err := rig.connections.AccessToken(t.Context(), connection); err != nil || token != linkGitHubAccess {
+	if token, err := rig.connections.AccessToken(t.Context(), rig.database.Pool, connection); err != nil || token != linkGitHubAccess {
 		t.Fatalf("the connection's token: %q, %v, want the exchanged one", token, err)
 	}
 }

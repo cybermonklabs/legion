@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Somebody who loses a project while Dispatch waits for GitHub no longer gets the lines of a file in a repository that this project names: `GET /api/v2/snippets` and `GET /repositories/{owner}/{repo}/snippet` ask again after each wait whether a project that the caller sees names the repository. Both run on the server's request pool (`OnRequestPool`). Who sees the repository is asked there in the role of requests; the caller's own GitHub token and the evidence of who may see the repository's files are read there as the tables' owner, under owner rules.
+time: 2027-01-02T06:50:00Z
+custom:
+  Issue: INFRA-10022

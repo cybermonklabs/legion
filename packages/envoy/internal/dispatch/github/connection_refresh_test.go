@@ -114,7 +114,7 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 			t.Errorf("a process read %+v, want connected at token generation %d", next, c.TokenGeneration+1)
 			continue
 		}
-		if token, err := first.AccessToken(t.Context(), next); err != nil || token != "rotated_access_not_a_secret" {
+		if token, err := first.AccessToken(t.Context(), database.Pool, next); err != nil || token != "rotated_access_not_a_secret" {
 			t.Errorf("the committed successor does not open: %v", err)
 		}
 	}
@@ -226,7 +226,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		if c.State != Connected {
 			return c, "", claimed
 		}
-		token, err := connections.AccessToken(t.Context(), c)
+		token, err := connections.AccessToken(t.Context(), database.Pool, c)
 		if err != nil {
 			t.Fatal(err)
 		}

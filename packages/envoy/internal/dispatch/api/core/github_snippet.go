@@ -67,7 +67,8 @@ func gitHubCommitRef(ref string) bool {
 	return commitid.Valid(strings.ToLower(ref))
 }
 
-func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, pool *store.Pool, reader dispatchgithub.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (GitHubSnippetFile, error) {
+// Read answers the file that blob names, and whether the caller waited for it. A file that the process holds is there at once.
+func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, pool *store.Pool, reader dispatchgithub.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (file GitHubSnippetFile, waited bool, err error) {
 	c.init()
 	repository := owner + "/" + name
 	var candidates []githubapp.RefFile
@@ -105,8 +106,14 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 		repositoryID, _ := strconv.ParseInt(id, 10, 64)
 		return GitHubSnippetFile{RepositoryID: repositoryID, Commit: commit, Path: path, Content: content}, held, nil
 	}
+	c.mu.Lock()
+	file, held, err := kept()
+	c.mu.Unlock()
+	if held {
+		return file, false, err
+	}
 	localKey := readKey + " " + GitHubReaderReadKey(reader.Key)
-	return c.Shared(ctx, localKey, kept, func(file GitHubSnippetFile, err error) {
+	file, err = c.Shared(ctx, localKey, kept, func(file GitHubSnippetFile, err error) {
 		if file.Commit == "" {
 			return
 		}
@@ -233,6 +240,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			return file, nil
 		}
 	})
+	return file, true, err
 }
 
 const gitHubSnippetReleaseBound = 2 * time.Second

@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:       routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		OwnerRules:  gitHubSnippetOwnerRules(),
 		Read:        gitHubSnippetReadClass,
 		Description: gitHubSnippetReadText + "Both API versions send Cache-Control: private, no-store. " + gitHubSnippetAnswerText,

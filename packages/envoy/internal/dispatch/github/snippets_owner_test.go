@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,7 +23,7 @@ var snippetTables = []string{
 
 var snippetRules = []ownerrule.Rule{
 	OwnerReadsSnippetAuthority, OwnerClaimsSnippetRead, OwnerReadsSnippetCache,
-	OwnerPublishesSnippetRead, OwnerReadsSnippetGenerations,
+	OwnerPublishesSnippetRead, OwnerReadsSnippetGenerations, OwnerReadsOwnTokens,
 }
 
 func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.Context, Reader) {
@@ -116,6 +118,14 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		claims[key] = claim
 	}
 	file := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "source\n"}
+	connections := NewConnections(database.Pool, testSigningKey)
+	connection, err := connections.Account(t.Context(), auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &heldProvider{answer: func(int) (githuboauth.Tokens, error) {
+		return githuboauth.Tokens{AccessToken: "rotated_access_not_a_secret", RefreshToken: "rotated_refresh_not_a_secret", AccessExpiresIn: time.Hour}, nil
+	}}
 	steps := []struct {
 		name string
 		rule ownerrule.Rule
@@ -146,6 +156,14 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		}},
 		{"Generations", OwnerReadsSnippetGenerations, func(ctx context.Context) error {
 			_, err := GenerationsForNobody(ctx, requests, []string{repository})
+			return err
+		}},
+		{"AccessToken", OwnerReadsOwnTokens, func(ctx context.Context) error {
+			_, err := connections.AccessToken(ctx, requests, connection)
+			return err
+		}},
+		{"Refresh", OwnerReadsOwnTokens, func(ctx context.Context) error {
+			_, err := connections.Refresh(ctx, connection, provider)
 			return err
 		}},
 	}
