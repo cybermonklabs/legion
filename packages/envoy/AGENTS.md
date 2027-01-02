@@ -103,6 +103,10 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A move of a document or an issue to another project: does a test make the move, and then search as a reader of each project for its comments, asks and messages?
     Otherwise search can miss them or show them in the wrong project.
 
+  - A statement that takes a page of keys as an array: was it measured with a large page, after more than five runs of the same prepared statement on one connection?
+    PostgreSQL can then choose a generic plan, which can underestimate the length of the array.
+    If the generic plan is slower, compare a transaction-local `plan_cache_mode=force_custom_plan`, as `IssuesPlanFacts` sets it in `internal/dispatch/api/issues/issue_list_v2.go`.
+
   - A statement whose answer reaches a reader: can that reader learn something that they may not see?
     No rule of the database checks this.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -157,6 +158,12 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
 		}
+		for _, session := range state.Sessions {
+			if session["session_id"] == sessionID {
+				core.WriteJSON(w, http.StatusOK, session)
+				return
+			}
+		}
 		stopped, known := state.StoppedSessions[sessionID]
 		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
 			core.WriteJSON(w, http.StatusNotFound, listenerwire.NoLiveSessionRefusal{
@@ -204,7 +211,7 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
 	return mux
 }
 

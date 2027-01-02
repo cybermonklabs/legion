@@ -1,6 +1,7 @@
 import type { CommentDelivery, DisplayTree } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
+  deliveryCauseText,
   sendNeverTried,
 } from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
@@ -135,7 +136,7 @@ export function CommentDeliveryList({
           delivery.error === null || ended
             ? undefined
             : line
-              ? delivery.error
+              ? deliveryCauseText(delivery.error)
               : failedSendWords(delivery.error, delivery);
         return (
           <li
@@ -170,7 +171,6 @@ export function CommentDeliveryList({
                   onClick={heldPress(retrying, () => onRetry(delivery, recipient)).onClick}
                   pending={retrying}
                   presentation="retry"
-                  surface="page"
                   variant="inline"
                 >
                   {retrying ? "Retrying…" : "Retry"}

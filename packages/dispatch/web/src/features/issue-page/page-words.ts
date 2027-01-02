@@ -14,6 +14,7 @@ import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./c
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
+import { TIMELINE_WORDS } from "./timeline/timeline-words";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -205,43 +206,14 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
 export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  chart: "Chart",
+  chart: "Timeline",
   cycle: "Steps that need each other",
   /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
-  /** Before the instant a row's actual times end. */
-  ended: "Ended",
-  /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
-   *  owner's plan, which carries the plan's tasks Legion does not run on their own
-   *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
-  legion_run: "Legion's run",
-  needs: "needs",
-  /** A row that holds no estimate: a task with no size, in its track and its facts, and under
-   *  Steps. */
   no_estimate: "No estimate",
-  /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
-   *  the default that carries it has a record. */
-  not_run: "Not run; the issue closed",
-  /** In the track of a task with an estimate, no record of its own and no planned start, that is
-   *  ended with no end (`GanttReason`'s last case): the chart draws no bar and writes no time. */
-  no_time: "No time recorded for this task",
   /** The line that marks now on the chart's axis. */
   now: "Now",
-  /** A row still open after its planned end: what its overrun, from that end to now, shows. */
-  past_planned_end: "Past its planned end",
-  serves: "Serves",
-  /** After the instant a row ended, in the track of a row whose end is known and whose start is
-   *  not: a record of its end landed, and none of its start. */
-  start_not_recorded: "; start not recorded",
-  /** Before the instant a row's actual times start. */
-  started: "Started",
-  /** Before the label of a row this row is blocked by, which had not ended when this row
-   *  started: what the arrow between them in the warning colour shows. */
-  started_before_end_of: "Started before the end of",
-  steps: "Steps",
   tasks: "Tasks",
-  /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
-  waits_on: DISPATCH_NAMES.needs,
 } as const);
 
 export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
@@ -342,9 +314,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  /** What the Plan view says over its chart of the issue's steps read refused before it first
-   *  answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which the
-   *  chart's actual bars are drawn from. */
   steps_unreadable: "Could not load Legion's runs.",
 } as const);
 
@@ -623,7 +592,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",
@@ -777,6 +746,7 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   DECISIONS_WORDS,
   VERIFICATION_WORDS,
   PLAN_WORDS,
+  TIMELINE_WORDS,
   NODE_REFERENCES_WORDS,
   ...PART_UNASKED_SOURCES,
 ]);

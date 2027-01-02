@@ -431,6 +431,48 @@ test("earlier turns load after reconnect when the view saw its first live turn b
   }
 });
 
+// SLOW(>=2s): a first turn live before any replay, a reconnect replay and a refused gap read.
+test("Retry of missing turns that Dispatch then refuses goes, and the focus stays in the conversation @phone", async ({
+  browser,
+}, testInfo) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([{ ...session, session_id: id }]);
+  await setAgentStreamResponder(id, true);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    await expect(view.getByTitle("Connection to the agent's conversation: Live")).toBeVisible();
+    await publishAgentStreamFrame(id, turn(3, "First turn received live."));
+    await expect(thread.locator("[data-message-id]")).toHaveCount(1);
+    await rebuildThroughResubscribe(id, {
+      earlier: "before turn 5",
+      frames: [turn(5, "First turn replayed."), turn(6, "Latest turn replayed.")],
+      session_id: id,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    const gap = thread.getByTestId("agent-history-gap");
+    const retry = gap.getByRole("button", { exact: true, name: "Retry missing turns" });
+    await expect(retry).toBeEnabled();
+
+    await page.route(`**/api/v1/agents/${id}/stream/history?**`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 })
+    );
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(gap.getByRole("button")).toHaveCount(0);
+    await expect(gap).toContainText("Could not load missing turns.");
+    await expect
+      .poll(() => view.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two page reads, a Send, and a branch notice that rebuilds the whole transcript.
 test("a live branch notice replaces the transcript and its cursor without losing Send or draft @phone", async ({
   browser,

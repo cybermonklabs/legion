@@ -1,7 +1,7 @@
 /** @stack real a pick by key writes the issue's priority, and a card that it moves to another lane
  *  keeps the focus on its control */
 import { createIssue, createProject, getIssue } from "./api";
-import { lowestContrast } from "./contrast";
+import { expectReadable } from "./contrast";
 import { listOf, listTrigger } from "./filters";
 import { untilRoutesSeeRequests } from "./held-press";
 import { openIssue } from "./keyboard-issue";
@@ -74,12 +74,10 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
       await page.emulateMedia({ colorScheme });
       for (const keys of ["Home", "End"]) {
         await page.keyboard.press(keys);
-        const { least, read } = await lowestContrast(
-          list,
-          '[role="option"] > span:not(:first-child)'
-        );
-        expect(read, "the words of five rows and four keys").toBe(9);
-        expect(least, `least contrast in ${colorScheme} after ${keys}`).toBeGreaterThanOrEqual(4.5);
+        expect(
+          await expectReadable(list, `in ${colorScheme} after ${keys}`),
+          "the words of five rows and four keys"
+        ).toBe(9);
       }
     }
     await page.keyboard.press("Escape");

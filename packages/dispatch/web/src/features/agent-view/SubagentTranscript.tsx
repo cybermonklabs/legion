@@ -9,10 +9,10 @@ import { Button, TextButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useMemo } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { StateMark, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { keepMessage } from "./AgentRuntimeThread";
 import { AgentTranscript } from "./AgentThread";
@@ -191,7 +191,7 @@ export function SubagentTranscript({
             <kbd className="font-sans">Esc</kbd> goes back
           </span>
         )}
-        {failed ? (
+        {failed && transcript.retry !== undefined ? (
           <Button onClick={transcript.retry} variant="link">
             Try again
           </Button>

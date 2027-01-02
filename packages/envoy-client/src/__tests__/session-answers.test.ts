@@ -161,7 +161,7 @@ describe("renderSessionAnswers", () => {
       },
     };
     expect(renderSessionAnswerItem(throughSession)).toStartWith(
-      "2026-10-27T11:00:00Z · user ana@example.com, acting through session 0123456789abcdef · answered your ask"
+      "2026-10-27T11:00:00Z · user ana@example.com, acting through agent 0123456789abcdef · answered your ask"
     );
     const throughToken = {
       ...answer,

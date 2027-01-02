@@ -230,7 +230,7 @@ describe("dispatch review", () => {
       },
     ]);
     expect(stdout).toBe(
-      `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through session ses-1.\n`
+      `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through agent ses-1.\n`
     );
   });
 
@@ -262,7 +262,7 @@ describe("dispatch review", () => {
       },
     ]);
     expect(stdout.split("\n")).toEqual([
-      `Recorded the review of design.md (document id artifact-design): changes_requested at version 2, by user ${PERSON}, acting through session ses-1.`,
+      `Recorded the review of design.md (document id artifact-design): changes_requested at version 2, by user ${PERSON}, acting through agent ses-1.`,
       'Reason: "Name the rollback path."',
       "",
     ]);
@@ -330,7 +330,7 @@ describe("dispatch review", () => {
         },
       ]);
       expect(stdout).toBe(
-        `Recorded the review of notes.md (document id 01234567-0000-4000-8000-00000000000b): approved at version 4, by user ${PERSON}, acting through session ses-1.\n`
+        `Recorded the review of notes.md (document id 01234567-0000-4000-8000-00000000000b): approved at version 4, by user ${PERSON}, acting through agent ses-1.\n`
       );
     }
   );
@@ -452,7 +452,7 @@ describe("dispatch review", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.split("\n")).toEqual([
-      `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through session ses-1.`,
+      `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through agent ses-1.`,
       "It also answered the open approval request (ask ask-9), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of spec.md alone, so no other document's review is shown here; dispatch doc-read --issue DSP-1 --artifact <document> prints the approval each of them now reads.",
       "",
     ]);

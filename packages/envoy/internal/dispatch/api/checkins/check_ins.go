@@ -42,7 +42,7 @@ type sessionCheckInView struct {
 	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
 	State         string     `json:"state" enum:"active,paused"`
 	IssueOpen     bool       `json:"issue_open"`
-	IntervalHours int        `json:"interval_hours" enum:"[1,2,4,12,24]"`
+	IntervalHours int        `json:"interval_hours" enum:"1,2,4,12,24"`
 	Prompt        string     `json:"prompt"`
 	NextDueAt     *time.Time `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 }

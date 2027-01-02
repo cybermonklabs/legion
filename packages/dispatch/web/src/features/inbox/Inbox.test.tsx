@@ -117,6 +117,9 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { ViewportAnchor } from "../../components/ViewportAnchor";
+import { appKeymap, DIALOG_SCOPE, takesText } from "../../hooks/keymap";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -125,9 +128,6 @@ import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -10297,6 +10297,18 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     await user.keyboard("{Escape}");
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
+
+    await user.keyboard("l");
+    const more = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^More for /,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Open page" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
 
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();

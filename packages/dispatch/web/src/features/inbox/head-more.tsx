@@ -1,31 +1,32 @@
-import { type KeyboardEvent, type ReactNode, useContext, useId, useRef, useState } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
-import { CopyButton } from "../../components/CopyButton";
-import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
+import type { MoreRowProps } from "../../components/BarAction";
+import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
-import { RefusalHost } from "../../components/refusal-host";
-import { useTooltips } from "../../components/tooltips";
-import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
-import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
+import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
+import { observeStrip } from "../../hooks/observe-strip";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { roveFocus } from "../shell/roving";
-import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { HeadActsContext, HeadMenuSectionContext } from "./head-acts";
+import { type AssignFacts, useAssignRow } from "./AssignToMe";
+import { HeadMenuSectionContext, useHeadPin } from "./head-acts";
 
-const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
+const GIVES_WAY = ["assign", "pin"] as const;
 
-function walkMenuItems(event: KeyboardEvent<HTMLElement>): void {
-  const { currentTarget: menu, key, target } = event;
-  if (key !== "ArrowDown" && key !== "ArrowUp") return;
-  if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
-  event.preventDefault();
-  roveFocus([...menu.querySelectorAll<HTMLElement>(ITEMS)], target, key === "ArrowDown" ? 1 : -1);
+type GivenWay = (typeof GIVES_WAY)[number];
+
+function headControls(more: HTMLElement | null): HTMLElement | null {
+  return more?.closest<HTMLElement>("[data-ask-head-controls]") ?? null;
+}
+
+function awayFrom(head: HTMLElement | null): readonly GivenWay[] {
+  return GIVES_WAY.filter(
+    (part) => !head?.querySelector(`[data-head-${part}]`)?.getClientRects().length
+  );
 }
 
 function answerControlNear(
@@ -58,14 +59,14 @@ export function AskMoreMenu({
   onSkipToAnswer,
   openPage,
   reference,
-  refusalIn,
+  refusalIn = null,
   reviews,
   sectionOf,
   sessionAuthor,
 }: {
-  acts?: { readonly className: string; readonly of: string } | undefined;
+  acts?: string | undefined;
   askId?: string;
-  assign?: { readonly className: string; readonly facts: AssignFacts } | undefined;
+  assign?: AssignFacts | undefined;
   label: string;
   namesQuestion: boolean;
   onNextChange?: () => void;
@@ -78,246 +79,129 @@ export function AskMoreMenu({
   sectionOf?: string | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
   const [reviewsOpen, setReviewsOpen] = useState(false);
-  const panelId = useId();
-  const panel = useRef<HTMLSpanElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
-  const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
-  const tooltips = useTooltips();
-  const headActs = useContext(HeadActsContext);
+  const [open, setOpen] = useState(false);
+  const [away, setAway] = useState<readonly GivenWay[]>([]);
+  const [copied, setCopied] = useState("");
+  const { copy, reset, status } = useCopyFeedback();
+  const box = useRef<HTMLSpanElement>(null);
+  const owner = useRef<HTMLAnchorElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
-  const shutAndHandOn = (to: HTMLElement | undefined) => {
-    setOpen(false);
-    (to ?? trigger.current)?.focus({ preventScroll: true });
+  const pin = useHeadPin(acts);
+  const close = () => setOpen(false);
+  useEffect(() => {
+    const head = headControls(box.current);
+    if (!open || head === null) return;
+    return observeStrip(head, () => setAway(awayFrom(head)), { childList: true, subtree: true });
+  }, [open]);
+  const section = sectionOf === undefined ? null : menuSection(sectionOf, close);
+  const assignRow = useAssignRow(assign, open ? close : undefined);
+  const copyRow = (words: string, what: string, text: string): MoreRowProps => {
+    const name = `Copy ${what} ${text}`;
+    return {
+      copied: copied === name ? status : "idle",
+      label: words,
+      name,
+      onPress: () => {
+        reset();
+        setCopied(name);
+        copy(text);
+      },
+      stays: true,
+    };
   };
-  const closeMenu = () => {
-    const menu = panel.current;
-    if (menu !== null && (!menu.hidden || menu.contains(menu.ownerDocument.activeElement))) {
-      shutAndHandOn(undefined);
-    }
-  };
-  const section = sectionOf === undefined ? null : menuSection(sectionOf, closeMenu);
-  const empty =
-    (acts === undefined || headActs(acts.of) === null) &&
-    section === null &&
-    assign === undefined &&
-    onNextChange === undefined &&
-    onShowInDocument === undefined &&
-    onSkipToAnswer === undefined &&
-    openPage === undefined &&
-    reference === undefined &&
-    reviews === undefined &&
-    sessionAuthor === undefined;
-  if (empty && open) setOpen(false);
-  usePanelDismiss({
-    dialogScope: "[data-ask-card]",
-    onOpenChange: setOpen,
-    open,
-    panelRef: panel,
-    triggerRef: trigger,
-  });
-  if (empty) return null;
+  const failed = typeof status === "object";
+  const copyReference =
+    reference === undefined
+      ? undefined
+      : copyRow("Copy reference", "reference", buildDispatchReference(reference));
+  const pinRow: MoreRowProps | undefined =
+    pin === null ? undefined : { label: pin.pinned ? "Unpin" : "Pin", onPress: pin.toggle };
+  const rows: readonly (MoreRowProps | MenuSection)[] = [
+    open && !away.includes("assign") ? undefined : assignRow,
+    open && !away.includes("pin") ? undefined : pinRow,
+    section === null ? undefined : { children: section, id: "section", kind: "section" as const },
+    onSkipToAnswer && {
+      label: "Skip to the answer",
+      onPress: () => {
+        const answer = answerControlNear(box.current, askId);
+        onSkipToAnswer();
+        answer?.scrollIntoView({ block: "center" });
+        answer?.focus({ preventScroll: true });
+      },
+    },
+    onShowInDocument && { label: "Show in the document", onPress: onShowInDocument },
+    onNextChange && { label: "Next change", onPress: onNextChange },
+    openPage === undefined
+      ? undefined
+      : { href: openPage, label: "Open page", onPress: () => owner.current?.click() },
+    reviews && {
+      label: "Reviews",
+      onPress: () => setReviewsOpen(true),
+      opens: "dialog" as const,
+    },
+    copyReference,
+    sessionAuthor && copyRow("Copy ID", "session ID", sessionAuthor.id),
+    sessionAuthor?.title === undefined
+      ? undefined
+      : copyRow("Copy title", "agent title", sessionAuthor.title),
+    sessionAuthor?.tmux === undefined
+      ? undefined
+      : {
+          ...copyRow(sessionAuthor.tmux, "tmux target", sessionAuthor.tmux),
+          children: <code className="font-mono">{sessionAuthor.tmux}</code>,
+        },
+  ].filter((row) => row !== undefined);
+  if (rows.length === 0) {
+    if (open) setOpen(false);
+    return null;
+  }
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the More button and its menu as one unit: focus that leaves both closes the menu, and while the menu is open the page's letter and digit keys stand down; the button and the menu items are its controls
     <span
-      className="relative inline-flex"
-      onBlur={({ currentTarget, relatedTarget }) => {
-        if (
-          !open ||
-          currentTarget.contains(relatedTarget) ||
-          relatedTarget?.hasAttribute(COPY_FALLBACK_ATTRIBUTE) === true
-        )
-          return;
-        setOpen(false);
-      }}
-      onKeyDown={(event) => {
-        if (open && !event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key))
-          event.stopPropagation();
-      }}
-      onKeyDownCapture={(event) => {
-        if (open && event.key === "Escape" && !inputMethodKey(event)) {
-          event.preventDefault();
-        }
-      }}
+      className="relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 ask-tight:[&>button]:w-7 @max-[14rem]/askhead:pointer-fine:[&>button]:w-6"
+      ref={box}
     >
-      {/* biome-ignore lint/plugin/native-control: the head's More trigger, a ghost control (dsGhostControl) that narrows below 14 rem of head and is held at 44 px on a coarse pointer by styles.css; the design IconButton takes no className, so it cannot do either */}
-      <button
-        aria-controls={panelId}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label={name}
-        className={`${tooltips ? dsGhostControl : dsPageGhostControl} ask-tight:justify-center ask-tight:px-1 @min-[14rem]/askhead:ask-tight:min-w-7 @max-[14rem]/askhead:pointer-fine:px-1`}
-        data-ask-more=""
-        onClick={(event) => {
-          if (!open) event.currentTarget.focus({ preventScroll: true });
-          setOpen((was) => !was);
+      <MoreMenu
+        actions={rows}
+        name={name}
+        onOpenChange={(next) => {
+          if (next) setAway(awayFrom(headControls(box.current)));
+          setOpen(next);
         }}
-        ref={trigger}
-        tabIndex={0}
-        title={tooltips ? name : undefined}
-        type="button"
-      >
-        <MoreIcon />
-      </button>
-      {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by its own walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
-      <span
-        aria-label={name}
-        // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under the issue's Details and Contents at z-40 and z-50 as its sibling notes do
-        className={`${pageMenu} absolute top-full right-0 z-30 mt-1 flex flex-col gap-1 border text-sm ${pagePaperBg} ${pageInkText}`}
-        data-anchored-panel=""
-        data-ask-more-menu=""
-        hidden={!open}
-        id={panelId}
-        onKeyDown={walkMenuItems}
-        ref={panel}
-        role="menu"
-        tabIndex={-1}
-      >
-        {assign === undefined ? null : (
-          <span className={`flex px-2 empty:hidden ${assign.className}`}>
-            <RefusalHost.Provider value={refusalIn ?? null}>
-              <HeadAssign
-                {...assign.facts}
-                inMenu
-                onSettled={open && refusalIn != null ? () => shutAndHandOn(undefined) : undefined}
-              />
-            </RefusalHost.Provider>
-          </span>
-        )}
-        {acts === undefined ? null : (
-          <span className={`flex flex-col empty:hidden ${acts.className}`}>
-            {headActs(acts.of, () => shutAndHandOn(undefined))}
-          </span>
-        )}
-        {!open || section === null ? null : (
-          <span className="flex flex-col empty:hidden" data-head-menu-section="">
-            {section}
-          </span>
-        )}
-        {onSkipToAnswer === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
-          <button
-            className="rounded-md px-2 py-1 text-left hover:underline"
-            onClick={() => {
-              const answer = answerControlNear(trigger.current, askId);
-              onSkipToAnswer();
-              answer?.scrollIntoView({ block: "center" });
-              shutAndHandOn(answer);
-            }}
-            role="menuitem"
-            type="button"
-          >
-            Skip to the answer
-          </button>
-        )}
-        {onShowInDocument === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
-          <button
-            className="rounded-md px-2 py-1 text-left hover:underline"
-            onClick={() => {
-              onShowInDocument();
-              shutAndHandOn(undefined);
-            }}
-            role="menuitem"
-            type="button"
-          >
-            Show in the document
-          </button>
-        )}
-        {onNextChange === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
-          <button
-            className="rounded-md px-2 py-1 text-left hover:underline"
-            onClick={() => {
-              onNextChange();
-              shutAndHandOn(undefined);
-            }}
-            role="menuitem"
-            type="button"
-          >
-            Next change
-          </button>
-        )}
+        open={open}
+        place="head"
+      />
+      <span hidden>
         {openPage === undefined ? null : (
-          <WorkspaceLink
-            className="rounded-md px-2 py-1 hover:underline"
-            data-inbox-owner=""
-            role="menuitem"
-            to={openPage}
-          >
+          <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
             Open page
           </WorkspaceLink>
         )}
-        {reviews === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
-          <button
-            aria-haspopup="dialog"
-            className="rounded-md px-2 py-1 text-left hover:underline"
-            data-ask-reviews=""
-            onClick={() => {
-              setOpen(false);
-              setReviewsOpen(true);
-            }}
-            role="menuitem"
-            type="button"
-          >
-            Reviews
-          </button>
-        )}
-        {reference === undefined ? null : (
-          <>
-            <span className="flex items-center justify-between gap-2 px-2">
-              Copy reference
-              <CopyRefButton
-                copiedMark={open}
-                failureIn={open ? failureHost : (refusalIn ?? failureHost)}
-                role="menuitem"
-                route={reference}
-                statusIn={open ? undefined : statusHost}
-              />
-            </span>
-            <span
-              className="block px-2 whitespace-normal [overflow-wrap:anywhere] empty:hidden"
-              data-ask-copy-failure=""
-              ref={setFailureHost}
-            />
-          </>
-        )}
-        {sessionAuthor === undefined ? null : (
-          <span className="flex flex-wrap items-center gap-2 px-2">
-            <CopyButton look="row" role="menuitem" value={sessionAuthor.id} what="session ID">
-              Copy ID
-            </CopyButton>
-            {sessionAuthor.title === undefined ? null : (
-              <CopyButton look="row" role="menuitem" value={sessionAuthor.title} what="agent title">
-                Copy title
-              </CopyButton>
-            )}
-            {sessionAuthor.tmux === undefined ? null : (
-              <CopyButton role="menuitem" showsValue value={sessionAuthor.tmux} what="tmux target">
-                <code className="font-mono">{sessionAuthor.tmux}</code>
-              </CopyButton>
-            )}
+        {reference === undefined || copyReference === undefined ? null : (
+          <span data-copy-ref={buildDispatchReference(reference)}>
+            <Button onClick={() => copyReference.onPress()}>Copy reference</Button>
           </span>
         )}
       </span>
       <span
         aria-label="Reference copy status"
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's menu layer (z-30, as the More menu above); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
-        ref={setStatusHost}
         role="status"
-      />
+      >
+        {open || (failed && refusalIn !== null) ? null : <CopyNote status={status} />}
+      </span>
+      {open || !failed || refusalIn === null
+        ? null
+        : createPortal(<CopyNote className="wrap-anywhere" status={status} />, refusalIn)}
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
           artifactId={reviews.artifactId}
           issueKey={reviews.issueKey}
           onClose={() => setReviewsOpen(false)}
-          restoreFocusTo={() => trigger.current}
+          restoreFocusTo={() => box.current?.querySelector<HTMLElement>("[data-ask-more]") ?? null}
         />
       )}
     </span>

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not, unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+    "description": "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not, unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone). A limited member, or an agent of theirs, can make only an agent a follower whose login names the project of the ask or the thread, or, where that is in no project, one that they see. Any other id, one that no agent has included, is refused alike with 400 FOLLOWER_INPUT, also where that agent follows already.",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

@@ -176,7 +176,7 @@ describe("dispatch answer", () => {
       },
     ]);
     expect(stdout.split("\n")).toEqual([
-      `Answered ask ${ASK_ID} on DSP-1 as user ${PERSON}, acting through session ses-1.`,
+      `Answered ask ${ASK_ID} on DSP-1 as user ${PERSON}, acting through agent ses-1.`,
       "Selected: Hold",
       'Text: "Hold until the Monday freeze lifts."',
       "",

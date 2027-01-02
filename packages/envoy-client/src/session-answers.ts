@@ -29,6 +29,8 @@ export const SESSION_ANSWERS_MARKER =
 const EARLIER_SESSION_ANSWERS_MARKER =
   "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
+const EARLIER_ACTING_SESSION = /^(\S+ · user \S+, acting through )session (?=\S+ · )/gm;
+
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
 export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route";
@@ -36,7 +38,10 @@ export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route
 export function sessionAnswersList(text: string): string | undefined {
   if (text.startsWith(SESSION_ANSWERS_MARKER)) return text;
   return text.startsWith(EARLIER_SESSION_ANSWERS_MARKER)
-    ? SESSION_ANSWERS_MARKER + text.slice(EARLIER_SESSION_ANSWERS_MARKER.length)
+    ? SESSION_ANSWERS_MARKER +
+        text
+          .slice(EARLIER_SESSION_ANSWERS_MARKER.length)
+          .replace(EARLIER_ACTING_SESSION, "$1agent ")
     : undefined;
 }
 

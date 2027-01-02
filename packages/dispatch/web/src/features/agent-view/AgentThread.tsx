@@ -48,6 +48,7 @@ import { JumpToLatest } from "../../components/JumpToLatest";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
@@ -81,7 +82,6 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import {
@@ -597,19 +597,25 @@ function HistoryPageButton({
   disabled,
   label,
   load,
+  retryName,
 }: {
   disabled: boolean;
   label: string;
   load?: (() => Promise<void>) | undefined;
+  retryName?: string | undefined;
 }): ReactNode {
   const { onClick } = useReadPress(disabled, () => load?.());
+  const retries = retryName !== undefined;
   return (
-    <div className="mt-1 xl:any-pointer-coarse:mt-2">
+    <div
+      className={`mt-1 xl:any-pointer-coarse:mt-2 ${retries ? "flex items-center any-pointer-coarse:min-h-11" : ""}`}
+    >
       <Button
+        aria-label={retryName}
         onClick={onClick}
         pending={disabled}
         tabIndex={disabled ? -1 : undefined}
-        variant="secondary"
+        variant={retries ? "link" : "secondary"}
       >
         {label}
       </Button>
@@ -647,19 +653,21 @@ function EarlierTurnsControl({
 
 function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   const error = control.kind === "gap" && control.error;
+  const refused = control.kind === "gap" && control.refused === true;
   return (
     <div className="pb-2" data-testid="agent-history-gap">
       <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
         <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
         {control.kind === "unavailable" ? <p>This agent cannot send earlier turns.</p> : null}
       </div>
-      {control.kind !== "unavailable" ? (
+      {control.kind === "unavailable" || refused ? null : (
         <HistoryPageButton
           disabled={control.kind !== "gap" || control.disabled}
-          label={error ? "Retry missing turns" : "Load missing turns"}
+          label={error ? "Retry" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
+          retryName={error ? "Retry missing turns" : undefined}
         />
-      ) : null}
+      )}
     </div>
   );
 }
@@ -670,7 +678,7 @@ function historyRowsKey(
 ): string {
   const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
   for (const [id, gap] of gaps ?? []) {
-    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && `${gap.error} ${gap.refused}`}`);
   }
   return rows.join("\n");
 }
@@ -896,8 +904,11 @@ export function AgentTranscript({
             ref={floorSpacer}
           />
         </ThreadPrimitive.Viewport>
-        {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2"
+          ref={jumpRef}
+        >
+          {follow.atEnd ? null : (
             <JumpToLatest
               fresh={follow.newCount}
               jump={() => {
@@ -905,8 +916,8 @@ export function AgentTranscript({
                 return null;
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </ErrorBoundary>
   );

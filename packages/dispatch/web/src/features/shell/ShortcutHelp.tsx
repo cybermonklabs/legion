@@ -3,14 +3,14 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import type { KeyBindingDescription, KeymapScope } from "../../hooks/keymap";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
-import type { KeyBindingDescription, KeymapScope } from "./keymap";
-import { useCloseOnNavigation } from "./useDialog";
 
 const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",

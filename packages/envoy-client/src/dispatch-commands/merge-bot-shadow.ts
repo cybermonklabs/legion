@@ -4,7 +4,7 @@ import type {
   MergeBotRankV2,
   MergeBotShadowRunV2,
   MergeBotShadowV2,
-} from "@legion/contracts/dispatch-api-v2";
+} from "@legion/contracts/dispatch-api-internal";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";

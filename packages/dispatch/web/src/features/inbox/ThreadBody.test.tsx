@@ -36,8 +36,10 @@ import {
   issueQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useReferenceQuery } from "../refs/reference-queries";
@@ -49,8 +51,6 @@ import {
 } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -1363,7 +1363,8 @@ for (const state of ["open", "answered"] as const) {
         ? head.querySelector("[data-ask-head-urgency]")?.textContent
         : (head.querySelector("[data-ask-state]")?.textContent ?? null)
     ).toBe(state === "open" ? "High" : null);
-    expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
+    await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+    expect(screen.getByRole("menuitem", { name: "Copy session ID planner" })).toBeInTheDocument();
   });
 }
 
@@ -1553,7 +1554,8 @@ test("the thread card of an open approval request offers its Reviews, as the rea
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => threadCardHead(ask.id));
-  expect(head.querySelectorAll("[data-ask-reviews]")).toHaveLength(1);
+  await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+  expect(screen.getAllByRole("menuitem", { name: "Reviews" })).toHaveLength(1);
 });
 
 test("a comment thread's card and an agent message's card offer no Snooze and no Assign to me", async () => {
