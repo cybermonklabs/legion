@@ -143,12 +143,16 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
 // caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+//
+// Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
+// one has such a repeat refused, since the server knows only that the write stands.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -313,6 +317,10 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 			if err := binding.shape.readBy(at); err != nil {
 				return fmt.Errorf("%s %s of module %s at %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, at.Huma.Path, err)
 			}
+		}
+		if binding.hooks.Recovery != nil && binding.hooks.AuthorizeStoredSuccess != nil {
+			return fmt.Errorf("%s %s of module %s: its binding gives a Recovery and AuthorizeStoredSuccess, and only one of them can answer a repeat",
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		}
 		needs := layer.Needs(facts)
 		for _, hook := range []struct {
