@@ -161,6 +161,7 @@ var sweepLeftOut = []struct {
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}",
 			"DELETE /api/v2/artifacts/{id}",
+			"DELETE /api/v2/projects/{key}",
 			"DELETE /api/v2/projects/{key}/access/persons/{email}",
 			"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 			"POST /api/v1/artifacts/{id}/rebuild",
@@ -172,6 +173,7 @@ var sweepLeftOut = []struct {
 			"POST /api/v2/artifacts/{id}/reviews",
 			"POST /api/v2/asks/{id}/instructed-rewrites",
 			"POST /api/v2/asks/{id}/rewrites",
+			"POST /api/v2/projects/{key}/restores",
 			"PUT /api/v1/asks/{id}/asked-of",
 			"PUT /api/v2/asks/{id}/rewrite",
 			"PUT /api/v2/issues/{key}/decisions/{block_id}/state",

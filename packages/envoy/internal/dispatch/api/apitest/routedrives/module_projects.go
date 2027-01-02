@@ -28,6 +28,14 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Target:    "/api/v2/projects/$project/access",
 		Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
 	},
+	"GET /api/v2/projects/{key}/deletion": {
+		Target:    "/api/v2/projects/$project/deletion",
+		Statement: apitest.StatementOf(`\bexists\s+\(select\s+1\s+from\s+legion_settings\b`),
+	},
+	"GET /api/v2/deleted-projects": {
+		Target:    "/api/v2/deleted-projects",
+		Statement: apitest.StatementOf(`\bfrom\s+project_deletions\s+d\b`),
+	},
 	"GET /api/v2/projects/{key}/privacy-state": {
 		Target:     "/api/v2/projects/$project/privacy-state",
 		FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",

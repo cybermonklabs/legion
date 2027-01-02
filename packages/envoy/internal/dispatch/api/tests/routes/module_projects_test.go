@@ -15,6 +15,8 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PUT /api/v2/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
+	"DELETE /api/v2/projects/{key}",
+	"POST /api/v2/projects/{key}/restores",
 })
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
