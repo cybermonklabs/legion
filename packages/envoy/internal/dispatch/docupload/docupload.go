@@ -241,6 +241,9 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	if reading.Refused != nil || reading.Open || len(reading.Broken) > 0 || old.Refused != nil {
 		return false
 	}
+	if reading.Written != nil && !reading.Written.Same {
+		return false
+	}
 	blocks := reading.Blocks
 	var text string
 	var starts []int

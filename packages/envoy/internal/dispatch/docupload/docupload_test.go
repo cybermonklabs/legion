@@ -39,7 +39,49 @@ func blockText(stored *pmdoc.RenderedDocument, block *pmdoc.Node) string {
 	return ""
 }
 
-func assemble(stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string) {
+func settled(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) docupload.Reading {
+	t.Helper()
+	given := 0
+	write := func(run doctext.Run) doctext.Writing {
+		for _, block := range run.Blocks {
+			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+				if pmdoc.IsTypedBlock(node.Type) && node.ID() == "" {
+					given++
+					node.SetID(fmt.Sprintf("given-%d", given))
+				}
+				return true
+			})
+		}
+		writings, err := codec.Write(t.Context(), []doctext.Run{run})
+		if err != nil || writings[0].Refused != nil {
+			t.Fatalf("write the blocks with their new ids: %v %v", err, writings)
+		}
+		return writings[0]
+	}
+	if whole := reading.Whole; whole != nil {
+		if whole.Written == nil {
+			written := write(doctext.Run{Blocks: whole.Blocks, Place: doctext.Whole})
+			whole.Written = &written
+		}
+		return reading
+	}
+	for index := range reading.Changes {
+		change := &reading.Changes[index]
+		if change.Written.Same {
+			continue
+		}
+		run := doctext.Run{Blocks: change.Blocks, Place: doctext.Inside, Footnotes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
+		if change.From == 0 {
+			run.Place = doctext.Opening
+		}
+		change.Written = write(run)
+	}
+	return reading
+}
+
+func assemble(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string) {
+	t.Helper()
+	reading = settled(t, codec, stored, reading)
 	if reading.Whole != nil {
 		return &pmdoc.Node{Type: "doc", Children: reading.Whole.Blocks}, strings.TrimRight(reading.Whole.Written.Markdown, "\n") + "\n"
 	}
@@ -58,7 +100,7 @@ func assemble(stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc
 		tree.Children = append(tree.Children, change.Blocks...)
 		if change.Inside == nil {
 			if len(change.Blocks) > 0 {
-				texts = append(texts, change.Written.Markdown)
+				texts = append(texts, strings.TrimRight(change.Written.Markdown, "\n"))
 			}
 			index++
 		} else {
@@ -126,7 +168,7 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 			if upload.Refusal != "" {
 				return
 			}
-			tree, text := assemble(stored, reading)
+			tree, text := assemble(t, doctext.Go(), stored, reading)
 			if text != upload.Document {
 				t.Errorf("stores %q, want %q", text, upload.Document)
 			}
@@ -146,7 +188,7 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	callout := func(first, last string) string {
 		lines := append([]string(nil), inside...)
 		lines[7], lines[300] = first, last
-		return "Before.\n\n:::callout{#c1 kind=\"note\"}\n" + strings.Join(lines, "\n\n") + "\n:::\n\nAfter.\n"
+		return "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n" + strings.Join(lines, "\n\n") + "\n:::\n\nAfter.\n"
 	}
 	stored := storedText(t, callout(inside[7], inside[300]))
 	text := callout("Another seventh.", inside[300]+"\n\n- and a list")
@@ -158,7 +200,7 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	if got := codec.bytes(); len(codec.pieces) != 4 || got > 1200 {
 		t.Errorf("read %d pieces with %d bytes for two changed places, each before and after (the whole text: %q)", len(codec.pieces), got, reading.Why)
 	}
-	if _, got := assemble(stored, reading); got != text {
+	if _, got := assemble(t, codec, stored, reading); got != text {
 		t.Error("the text put together is not the uploaded text")
 	}
 }
@@ -241,7 +283,7 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 		pieces, changes     int
 	}{
 		{name: "a block of the document", before: "Before.\n\n", after: "\n\nAfter.\n", changes: 2},
-		{name: "a block of a typed block", before: "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst.\n\n", after: "\n\nLast.\n:::\n", changes: 2},
+		{name: "a block of a typed block", before: "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n", after: "\n\nLast.\n:::\n", changes: 2},
 		{name: "words that the editor's code cannot cut out", before: "Before.\n\n", after: "\n\nAfter.\n", declines: true, pieces: 2, changes: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -260,7 +302,7 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 					t.Errorf("a change grew by %+v, want %+v", change.Grew, want)
 				}
 			}
-			tree, got := assemble(stored, reading)
+			tree, got := assemble(t, codec, stored, reading)
 			if got != text {
 				t.Errorf("stores %q, want %q", got, text)
 			}

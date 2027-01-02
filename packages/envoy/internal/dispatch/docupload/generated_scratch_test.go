@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -29,7 +30,34 @@ func storedOf(markdown string) (*pmdoc.RenderedDocument, bool) {
 	if err != nil || len(tree.Children) < 3 {
 		return nil, false
 	}
+	if again, err := pmdoc.Parse(text); err != nil || !again.Equal(tree) {
+		return nil, false
+	}
 	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}, true
+}
+
+func repeatsID(tree *pmdoc.Node) bool {
+	seen, repeats := map[string]bool{}, false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if pmdoc.IsTypedBlock(node.Type) {
+			repeats = repeats || seen[node.ID()]
+			seen[node.ID()] = true
+		}
+		return true
+	})
+	return repeats
+}
+
+var listMarker = regexp.MustCompile(`(?m)^([> ]*(?:(?:[-*+]|[0-9]+[.)]) +)*)[*+](\s)`)
+
+func oneMarker(text string) string {
+	for {
+		next := listMarker.ReplaceAllString(text, "$1-$2")
+		if next == text {
+			return text
+		}
+		text = next
+	}
 }
 
 var writtenLines = []string{
@@ -189,7 +217,7 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 			t.Fatal(err)
 		}
 		r := readings[0]
-		if r.Refused != nil || len(r.Blocks) < 3 {
+		if r.Refused != nil || r.Written == nil || !r.Written.Same || len(r.Blocks) < 3 {
 			return nil, false
 		}
 		next := strings.TrimRight(r.Written.Markdown, "\n") + "\n"
@@ -237,8 +265,16 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 	if whole.Refused != nil {
 		return kind, fmt.Sprintf("the whole text is refused: %v", whole.Refused)
 	}
-	tree, parts := assemble(stored, got)
-	if withoutEmpty(strings.TrimRight(whole.Written.Markdown, "\n")+"\n") != withoutEmpty(parts) {
+	tree, parts := assemble(t, codec, stored, got)
+	if repeatsID(tree) {
+		return "a repeated id", ""
+	}
+	settled(t, codec, stored, docupload.Reading{Whole: &whole})
+	if wanted := withoutEmpty(strings.TrimRight(whole.Written.Markdown, "\n") + "\n"); oneMarker(wanted) == oneMarker(withoutEmpty(parts)) {
+		if wanted != withoutEmpty(parts) {
+			kind += ", with another list marker"
+		}
+	} else {
 		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", whole.Written.Markdown, parts)
 	}
 	if !(&pmdoc.Node{Type: "doc", Children: filled(whole.Blocks)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {

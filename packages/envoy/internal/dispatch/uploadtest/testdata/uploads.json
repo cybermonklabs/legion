@@ -526,64 +526,64 @@
   },
   {
     "name": "typed block: a row of the table in it changes",
-    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
-    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
     "needs": "nothing"
   },
   {
     "name": "typed block: two far blocks in it change",
-    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
-    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
     "needs": "nothing"
   },
   {
     "name": "typed block: its first block goes and one comes at its end",
-    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
-    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
     "needs": "nothing"
   },
   {
     "name": "typed block: a line in it closes it",
-    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\n:::\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\n:::\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
     "document": "?",
     "needs": "nothing"
   },
   {
     "name": "typed block: a new question has text after its options",
     "stored": "Before.\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n",
     "refusal": "?",
     "needs": "more"
   },
   {
     "name": "typed block: a question gets a second list",
-    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\n1. more\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\n1. more\n:::\n\nAfter.\n",
     "refusal": "?",
     "needs": "more"
   },
   {
     "name": "typed block: a block beside a question with text after its options changes",
-    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter that.\n",
-    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter that.\n",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter that.\n",
+    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter that.\n",
     "needs": "nothing"
   },
   {
     "name": "typed block: a question with text after its options stays in a text that is read whole",
-    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter [that].\n\n[that]: https://example.com/a\n",
-    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter [that](https://example.com/a).\n",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter [that].\n\n[that]: https://example.com/a\n",
+    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter [that](https://example.com/a).\n",
     "needs": "more"
   },
   {
     "name": "typed block: a question with text after its options changes",
-    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
-    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore text\n:::\n\nAfter.\n",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore text\n:::\n\nAfter.\n",
     "refusal": "?",
     "needs": "more"
   },

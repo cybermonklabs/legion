@@ -64,8 +64,22 @@ func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
 	return c.call(json.RawMessage(request))
 }
 
-func (*bunCodec) Write(context.Context, []doctext.Run) ([]doctext.Writing, error) {
-	return nil, errors.New("unused")
+func (c *bunCodec) Write(_ context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
+	out := make([]doctext.Writing, len(runs))
+	for index, run := range runs {
+		lead := len(run.Before)
+		text, starts := c.writeBlocks(append(run.Before[:lead:lead], run.Blocks...))
+		if len(run.Blocks) == 0 || len(starts) == 0 {
+			out[index].Same = len(run.Blocks) == 0
+			continue
+		}
+		from := starts[lead]
+		out[index] = doctext.Writing{Markdown: text[from:], Same: true}
+		for _, start := range starts[lead:] {
+			out[index].Starts = append(out[index].Starts, start-from)
+		}
+	}
+	return out, nil
 }
 
 func (c *bunCodec) call(request any) ([]byte, error) {
@@ -111,7 +125,9 @@ func startsOf(text string, lines []int) []int {
 	}
 	out := make([]int, len(lines))
 	for index, line := range lines {
-		out[index] = starts[line]
+		if out[index] = len(text); line < len(starts) {
+			out[index] = starts[line]
+		}
 	}
 	return out
 }
@@ -222,6 +238,15 @@ func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Re
 		written := &doctext.Writing{Markdown: got.Markdown, Same: true}
 		written.Starts = startsOf(got.Markdown, got.Lines)
 		r.Written = written
+		for _, block := range r.Blocks {
+			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+				if pmdoc.IsTypedBlock(node.Type) && strings.HasPrefix(node.ID(), "e-") {
+					node.SetID("")
+					r.Written = nil
+				}
+				return true
+			})
+		}
 	}
 	return readings, nil
 }

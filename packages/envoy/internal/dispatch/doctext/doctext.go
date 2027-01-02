@@ -93,6 +93,9 @@ type Piece struct {
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
 // has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
 //
+// Broken lists each typed block whose content breaks the rule of its type, such as a question with text
+// after its options. A Stored piece is never refused for it.
+//
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
 // refused blocks.
 type Reading struct {
@@ -104,6 +107,16 @@ type Reading struct {
 	Refused error
 	Counts  Counts
 	Source  []pmdoc.SourceBlock
+	Broken  []BrokenBlock
+}
+
+// BrokenBlock is a typed block whose content breaks the rule of its type. Line counts from 1 and is
+// where the block opens in Piece.Markdown. Rule is what the type may hold, and Broke what stands there
+// instead.
+type BrokenBlock struct {
+	Type, ID    string
+	Line        int
+	Rule, Broke string
 }
 
 // Counts is what the limits on a document's size count. A difference of two can be negative. Counts
