@@ -1,3 +1,145 @@
 import type { ScopeTable } from "./keymap-entry";
 
-export const ISSUE_ACTIONS = {} as const satisfies ScopeTable;
+export const ISSUE_ACTIONS = {
+  status: {
+    label: "Focus the status",
+    keys: ["s"],
+    palette: true,
+    surface: "issue",
+  },
+  priority: {
+    label: "Focus the priority",
+    keys: ["p"],
+    palette: true,
+    surface: "issue",
+  },
+  "set-priority": {
+    label: "Set priority P0–P3",
+    keys: [],
+    fixedKeys: ["0", "1", "2", "3"],
+    palette: false,
+    surface: "issue",
+  },
+  labels: {
+    label: "Edit labels",
+    keys: ["l"],
+    palette: true,
+    surface: "issue",
+  },
+  title: {
+    label: "Edit the title",
+    keys: ["e"],
+    palette: true,
+    surface: "issue",
+  },
+  pin: {
+    label: "Pin or unpin the issue",
+    keys: ["Shift+P"],
+    palette: true,
+    surface: "issue",
+  },
+  back: {
+    label: "Back out of the focused header control",
+    keys: [],
+    fixedKeys: ["Escape"],
+    inEditable: true,
+    palette: false,
+    surface: "issue",
+  },
+  "tab-conversation": {
+    label: "Conversation tab",
+    keys: ["t c"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-spec": {
+    label: "Spec tab",
+    keys: ["t s"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-verification": {
+    label: "Verification tab",
+    keys: ["t k"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-decisions": {
+    label: "Decisions tab",
+    keys: ["t d"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-plan": {
+    label: "Plan tab",
+    keys: ["t p", "t e"],
+    palette: false,
+    surface: "issue",
+  },
+  "tab-threads": {
+    label: "Threads tab",
+    keys: ["t t"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-children": {
+    label: "Children tab",
+    keys: ["t h"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-artifacts": {
+    label: "Artifacts tab",
+    keys: ["t a"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-activity": {
+    label: "Activity tab",
+    keys: ["t v"],
+    palette: true,
+    surface: "issue",
+  },
+  "tab-collaborators": {
+    label: "Collaborators tab",
+    keys: ["t o"],
+    palette: true,
+    surface: "issue",
+  },
+  close: {
+    label: "Close issue",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+  reopen: {
+    label: "Reopen issue",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+  "set-p0": {
+    label: "Set priority P0",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+  "set-p1": {
+    label: "Set priority P1",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+  "set-p2": {
+    label: "Set priority P2",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+  "set-p3": {
+    label: "Set priority P3",
+    keys: [],
+    palette: true,
+    surface: "issue",
+  },
+} as const satisfies ScopeTable;

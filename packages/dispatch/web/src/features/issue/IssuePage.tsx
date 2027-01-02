@@ -27,7 +27,7 @@ import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
-import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
@@ -223,18 +223,18 @@ function outsideInputsAndAskCards(): boolean {
   return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
-const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
-  { keys: "t c", label: "Conversation tab", tab: "conversation" },
-  { keys: "t s", label: "Spec tab", tab: "spec" },
-  { keys: "t k", label: "Verification tab", tab: "verification" },
-  { keys: "t d", label: "Decisions tab", tab: "decisions" },
-  { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
-  { keys: "t t", label: "Threads tab", tab: "threads" },
-  { keys: "t h", label: "Children tab", tab: "children" },
-  { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
-  { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
-];
+const tabChords = [
+  "conversation",
+  "spec",
+  "verification",
+  "decisions",
+  "plan",
+  "threads",
+  "children",
+  "artifacts",
+  "activity",
+  "collaborators",
+] as const satisfies readonly IssueTab[];
 
 const PANEL_CONTENT = "issue-panel-content";
 const DOCUMENT_PANEL = "space-y-6 pt-2";
@@ -470,59 +470,44 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
+      action: "issue.status",
       effect: "moves the reader",
-      id: "status",
-      keys: "s",
-      label: "Focus the status",
       run: () => usableControl(STATUS_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(STATUS_TRIGGER_SELECTOR) !== null,
     },
     {
+      action: "issue.priority",
       effect: "moves the reader",
-      id: "priority",
-      keys: "p",
-      label: "Focus the priority",
       run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
     {
+      action: "issue.set-priority",
       effect: "moves nothing",
-      id: "set-priority",
-      keys: ["0", "1", "2", "3"],
-      label: "Set priority P0–P3",
       run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
     },
     {
+      action: "issue.labels",
       effect: "moves the reader",
-      id: "labels",
-      keys: "l",
-      label: "Edit labels",
       run: () => usableControl(LABELS_TRIGGER)?.click(),
       when: () => usableControl(LABELS_TRIGGER) !== null,
     },
     {
+      action: "issue.title",
       effect: "moves the reader",
-      id: "title",
-      keys: "e",
-      label: "Edit the title",
       run: () => usableControl(TITLE_BUTTON)?.click(),
       when: () => usableControl(TITLE_BUTTON) !== null,
     },
     {
+      action: "issue.pin",
       effect: "moves nothing",
-      id: "pin",
-      keys: "Shift+P",
-      label: "Pin or unpin the issue",
       run: () => usableControl(PIN_TOGGLE)?.click(),
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
     {
+      action: "issue.back",
       effect: "moves the reader",
-      id: "back",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back out of the focused header control",
       run: () => (document.activeElement as HTMLElement | null)?.blur(),
       when: () => {
         const active = document.activeElement;
@@ -533,11 +518,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         );
       },
     },
-    ...tabChords.map(({ keys, label, tab }) => ({
+    ...tabChords.map((tab) => ({
+      action: `issue.tab-${tab}` as const,
       effect: "moves the reader" as const,
-      id: `tab-${tab}`,
-      keys,
-      label,
       run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
       when: () => document.getElementById(tabButtonId("issue", tab)) !== null,
     })),
