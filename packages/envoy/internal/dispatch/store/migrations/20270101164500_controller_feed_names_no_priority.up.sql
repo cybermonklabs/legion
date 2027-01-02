@@ -182,7 +182,10 @@ begin
       union all
       select n.project, n.ord,
         jsonb_agg(jsonb_build_object('kind', case n.ord when 6 then 'priority' else 'membership' end, 'issue', n.key) order by n.place),
-        case n.ord when 6 then 'A strategic priority of ' else 'The strategic priorities of ' end || string_agg(n.key, ', ' order by n.place)
+        case n.ord when 6 then 'A strategic priority '
+          || case when n.project = 'FEEDA' and new.type = 'priority.updated' and new.payload->>'id' = 'shared-priority'
+            then new.payload->>'id' || ' ' else '' end || 'of '
+          else 'The strategic priorities of ' end || string_agg(n.key, ', ' order by n.place)
           || case when n.total > most_named then ' and ' || (n.total - most_named) || ' more' else '' end || ' changed'
       from numbered n
       where n.place <= most_named
