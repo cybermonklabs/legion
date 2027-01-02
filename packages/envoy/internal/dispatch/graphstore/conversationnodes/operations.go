@@ -109,7 +109,7 @@ type batch struct {
 	at      time.Time
 	checked map[nodeKey]bool
 	placed  map[nodeKey]bool
-	before  map[nodeKey]nodeRevision
+	before  map[nodeKey]string
 	ops     []NodeOperation
 	made    []nodeKey
 	current int
@@ -132,7 +132,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	}
 	b := &batch{
 		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
-		before: map[nodeKey]nodeRevision{}, ops: ops, made: make([]nodeKey, len(ops)),
+		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
 	}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
@@ -282,48 +282,38 @@ func (b *batch) refuseOldRevision(ctx context.Context, op NodeOperation, key nod
 	if err != nil || op.Revision == "" {
 		return err
 	}
-	if !current.named(op.Revision) {
+	if !stillNames(key.kind, op.Revision, current) {
 		return &Refusal{
-			Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current.current,
-			Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current.current),
+			Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
+			Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
 		}
 	}
 	b.checked[key] = true
 	return nil
 }
 
-// nodeRevision is the revision of a node before the write. changed is set for a comment alone: the seq of its last change.
-type nodeRevision struct {
-	current string
-	changed *int64
-}
-
-// named says whether an op that names revision may write the node. A reader can hold a revision that the release before took
-// from a delivery of the comment. That was no change of the comment, and its tuple is deleted, so a comment takes each revision
-// from its last change on.
-func (r nodeRevision) named(revision string) bool {
-	if r.changed == nil {
-		return revision == r.current
+// stillNames says whether an op that names revision may write a node whose revision is current. A reader can hold a later
+// revision of a comment, one that the release before took from a delivery of it. That was no change of the comment, and its
+// tuple is deleted, so a comment takes each revision from its current one on.
+func stillNames(kind, revision, current string) bool {
+	if kind != graphstore.KindComment {
+		return revision == current
 	}
-	seq, err := strconv.ParseInt(revision, 10, 64)
-	return err == nil && seq >= *r.changed
+	named, err := strconv.ParseInt(revision, 10, 64)
+	if err != nil {
+		return false
+	}
+	changed, err := strconv.ParseInt(current, 10, 64)
+	return err == nil && named >= changed
 }
 
-func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (nodeRevision, error) {
+func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string, error) {
 	if revision, read := b.before[key]; read {
 		return revision, nil
 	}
-	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	revision, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
 	if err != nil {
-		return nodeRevision{}, err
-	}
-	revision := nodeRevision{current: current}
-	if key.kind == graphstore.KindComment {
-		changed, err := graphstore.CommentChangedSeq(ctx, b.tx, key.id)
-		if err != nil {
-			return nodeRevision{}, err
-		}
-		revision.changed = &changed
+		return "", err
 	}
 	b.before[key] = revision
 	return revision, nil
@@ -612,9 +602,9 @@ func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphst
 	}
 	address := Address(key.kind, key.id)
 	return &Refusal{
-		Code: apicode.NodeChanged, Node: address, CurrentRevision: current.current,
+		Code: apicode.NodeChanged, Node: address, CurrentRevision: current,
 		Detail: fmt.Sprintf("a person who holds approve wrote the %s of node %s, and this op names no revision: read the node, "+
-			"then send the op again with its revision, now %s", approved, address, current.current),
+			"then send the op again with its revision, now %s", approved, address, current),
 	}
 }
 
