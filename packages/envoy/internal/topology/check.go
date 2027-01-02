@@ -71,6 +71,12 @@ func Stands(ctx context.Context, conn Requester, store topology.Store) (bool, er
 	return found, nil
 }
 
+// Metadata is the metadata of the stream, by its leader's answer, and whether the hub holds the stream.
+func Metadata(ctx context.Context, conn Requester, stream string) (map[string]string, bool, error) {
+	_, config, found, err := readStream(ctx, conn, stream)
+	return config.Metadata, found, err
+}
+
 func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {

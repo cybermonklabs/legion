@@ -1329,8 +1329,8 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	comment := apitest.CreateReferenceAPIComment(t, handler, source.Key, "see dispatch://"+target.Key)
 	commentRef := "dispatch://" + source.Key + "/comment/" + comment.ID
 	insertUnknownKindEdges(t, database, [][4]string{
-		{"future", "x#y", "issue", target.Key},
-		{"comment", comment.ID, "future", "x#y"},
+		{"invented_future", "x#y", "issue", target.Key},
+		{"comment", comment.ID, "invented_future", "x#y"},
 	})
 
 	incoming := apitest.GraphRequest(t, handler, url.Values{"to": {"dispatch://" + target.Key}})
@@ -1344,7 +1344,7 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 		}
 		mention, attached := byKind["mentions"], byKind["attached_to"]
 		if len(edges) != 2 || !apitest.BlockOf(mention.Node, "comment", comment.ID) || attached.Node.Kind != "artifact" || attached.Node.ID != target.PrimaryArtifactID {
-			t.Errorf("backlinks of %s = %#v; want the comment's mention, from its block, and the attached spec, nothing of kind future", target.Key, edges)
+			t.Errorf("backlinks of %s = %#v; want the comment's mention, from its block, and the attached spec, nothing of kind invented_future", target.Key, edges)
 		}
 	}
 
@@ -1354,7 +1354,7 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	} else {
 		edges := apitest.DecodeBody[model.GraphReferences](t, outgoing).Edges
 		if len(edges) != 1 || edges[0].Kind != "mentions" || edges[0].Node.Kind != "issue" || edges[0].Node.ID != target.Key {
-			t.Errorf("links of %s = %#v; want only the mention of %s, nothing of kind future", commentRef, edges, target.Key)
+			t.Errorf("links of %s = %#v; want only the mention of %s, nothing of kind invented_future", commentRef, edges, target.Key)
 		}
 	}
 
@@ -1377,8 +1377,8 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n\nThe plan lives in dispatch://"+issue.Key+" and dispatch://CORE/artifact/missing.\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "dispatch://CORE/artifact/design-notes")
 	insertUnknownKindEdges(t, database, [][4]string{
-		{"artifact", design.ID, "future", "x#y"},
-		{"future", "x#y", "artifact", design.RefKey},
+		{"artifact", design.ID, "invented_future", "x#y"},
+		{"invented_future", "x#y", "artifact", design.RefKey},
 	})
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
@@ -1390,7 +1390,7 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 		{Kind: "artifact", ToID: "CORE/missing"},
 		{Kind: "issue", ToID: issue.Key},
 	}; !reflect.DeepEqual(value.Outgoing, want) {
-		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind future", value.Outgoing)
+		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind invented_future", value.Outgoing)
 	}
 	if len(value.ReferencedBy) != 1 || value.ReferencedBy[0].Kind != "comment" || value.ReferencedBy[0].ID != comment.ID {
 		t.Errorf("referenced by = %#v; want only comment %q", value.ReferencedBy, comment.ID)
