@@ -224,7 +224,7 @@ Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_I
 Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
 Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
 Include memory for decoded headers and handler allocations when sizing the listener.
-The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
+When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
 On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
 Set message retention to 14 days on all three queues before starting the receiver and listener.
 Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
@@ -255,9 +255,7 @@ Run `envoy-infra intake resend --limit 10` with the operator's queue settings to
 The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
 The original arrival time still applies to the seven-day limit for CI events.
 
-On Pub/Sub, the resend command writes the same [backlog counts as the receiver](../cmd/intake-receiver/README.md#observations).
-The listener writes `acknowledged` at the time Pub/Sub confirms a work-queue acknowledgment, including after a delivery moves to the failed queue.
-Use the queue's native visible and in-flight message counts on Amazon.
+See the [infrastructure guide](../infra/README.md#webhook-intake) for the Pub/Sub and SQS backlog alarms and their notification destinations.
 
 ### Rolling out the exact-copy absence proof
 

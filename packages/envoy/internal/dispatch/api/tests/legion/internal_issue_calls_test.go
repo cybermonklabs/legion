@@ -234,6 +234,9 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	callers := newIssueCallers(t, tour, issue, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
+	for _, session := range []string{"ses-own", "ses-next"} {
+		apitest.SeedSession(t, tour.Database, session, core.LegionProjectOfForTest(issue.Key))
+	}
 	const public, internal = "/role-holder-session-set", "/role-holders"
 	set := func(tester string) map[string]any {
 		return map[string]any{

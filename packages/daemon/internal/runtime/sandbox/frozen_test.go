@@ -237,13 +237,14 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	}
 }
 
-func TestAPodThatAnEarlierDaemonEndedForItsSilenceIsNoEndFromOutside(t *testing.T) {
+func TestAPodThatAnEarlierDaemonEndedIsNoEndFromOutside(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, end string
 		want      runtime.PodEndReading
 	}{
-		{"the daemon ended it for its silence", "the launcher of pod p on node n did not answer" + endedForSilence, runtime.PodEndOurs},
+		{"the daemon ended it for its silence", "the launcher of pod p on node n did not answer" + endedByDaemon, runtime.PodEndOurs},
+		{"the daemon ended it on request", "somebody deleted the pod: its node is gone" + endedByDaemon, runtime.PodEndOurs},
 		{"it ended for another reason before a start replaced it", "Evicted", runtime.PodEndNotOurs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +282,7 @@ func TestAFrozenPodThatEndedBeforeTheNextLookIsStillTheCauseOfItsAgentsEnd(t *te
 			labels, name := claimLabels(claim.RoleTester), SandboxName(workerToken)
 			s := sandboxObject(t, name, sandboxUID, modeSuspended, labels)
 			s.SetAnnotations(map[string]string{endedPodAnnotation: tc.froze, frozenPodAnnotation: tc.froze,
-				endedPodEndAnnotation: "the launcher of pod p on node n did not answer" + endedForSilence})
+				endedPodEndAnnotation: "the launcher of pod p on node n did not answer" + endedByDaemon})
 			pod, deleted := podObject(name, recorded, sandboxUID, labels, runningStatus()), metav1.NewTime(rigNow)
 			pod.DeletionTimestamp, pod.Status.Phase = &deleted, tc.phase
 			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
@@ -731,5 +732,82 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, tc.podsFailed)
 			}
 		})
+	}
+}
+
+func TestADeletedPodEndsWhileItsAgentsWorkAndCountsAsNoFailure(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 4)
+	g := runningIssuePod(t, withPodFailures(told))
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	issue, _ := workerToken.Issue()
+	g.answers(name)
+
+	pod, err := g.r.DeleteIssuePod(g.ctx, issue, "somebody deleted the pod: its node is gone")
+
+	if err != nil || pod != name {
+		t.Fatalf("the delete = %q, %v; want the pod %s", pod, err, name)
+	}
+	g.eventually("the agent of the deleted pod to be seen as gone", func() bool { return g.observed(loc).Kind == runtime.Gone })
+	if obs := g.observed(loc); obs.PodEnd != "somebody deleted the pod: its node is gone"+endedByDaemon || obs.Cause.Kind == runtime.DeathPodFroze {
+		t.Errorf("the agent's end is %+v, want the given reason and no freeze", obs)
+	}
+	if len(told) != 0 {
+		t.Errorf("the daemon was told of the failure %+v, want none", <-told)
+	}
+	if pod, err := g.r.DeleteIssuePod(g.ctx, issue, "again"); err != nil || pod != "" {
+		t.Errorf("a second delete = %q, %v; want no pod", pod, err)
+	}
+}
+
+func TestAControllerDeleteKeepsAnAnsweringPodWithUnsentReports(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(takesReports))
+	g.suspendDelay.Store(int64(time.Hour))
+	spec := workerSpec(t)
+	loc := g.spawn(spec).Sandbox
+	g.answers(loc.Name)
+	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
+
+	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "retire its node"); pod != "" || err == nil || !strings.Contains(err.Error(), "1 unsent report") {
+		t.Fatalf("the delete of an answering pod with one report = %q, %v; want a refusal naming the report count", pod, err)
+	}
+	dropLauncher(t, g, spec.Claim)
+	g.eventually("the launcher's connection to be gone", func() bool {
+		_, connected := g.r.launchers.State(spec.Claim, loc.PodUID)
+		return !connected
+	})
+	unknown := "it is not known if the pod " + loc.PodUID + " holds unsent reports"
+	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "retire its node"); pod != "" || err == nil || !strings.Contains(err.Error(), unknown) {
+		t.Fatalf("the delete after the launcher's link dropped = %q, %v; want a refusal saying its reports are unknown", pod, err)
+	}
+	if mode := g.sandbox(loc.Name).mode(); mode != modeRunning {
+		t.Fatalf("the refused delete left the Sandbox %s, want Running", mode)
+	}
+	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
+	g.freeze(loc.Name, loc.PodUID)
+	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "the node stopped answering"); pod != loc.Name || err != nil {
+		t.Fatalf("the delete of a frozen pod with one report = %q, %v; want %s", pod, err, loc.Name)
+	}
+}
+
+func TestAPodThatAStartHoldsAndAnIssueWithoutAPodAreNotDeleted(t *testing.T) {
+	t.Parallel()
+	g := runningIssuePod(t)
+	name := SandboxName(workerToken)
+	issue, _ := workerToken.Issue()
+	release, free := g.r.tryLockPod(name)
+	if !free {
+		t.Fatal("the turn of the pod is taken before the test takes it")
+	}
+	if pod, err := g.r.DeleteIssuePod(g.ctx, issue, "its node is gone"); !errors.Is(err, runtime.ErrTurnBusy) || pod != "" {
+		t.Errorf("the delete while a start holds the pod = %q, %v; want runtime.ErrTurnBusy", pod, err)
+	}
+	release()
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Errorf("the Sandbox is %s after the refused delete, want %s", mode, modeRunning)
+	}
+	if pod, err := g.r.DeleteIssuePod(g.ctx, "LEGION-999", "its node is gone"); err != nil || pod != "" {
+		t.Errorf("the delete for an issue without a pod = %q, %v; want no pod", pod, err)
 	}
 }

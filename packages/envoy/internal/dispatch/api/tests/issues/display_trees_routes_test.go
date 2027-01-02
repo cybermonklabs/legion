@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -233,6 +234,7 @@ var plainTextFields = []plainTextField{
 	{model.IssueBlocker{}, "Title", plainIssueTitle},
 	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
 	{issues.IssueSummaryForTest{}, "Title", plainIssueTitle},
+	{issues.TimelineTaskForTest{}, "Label", "a timeline task's label is the first line of its plan task, or the name the server makes for it, drawn as plain words"},
 	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
 	{issues.IssueMapHeadForTest{}, "Title", plainIssueTitle},
 	{issues.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
@@ -354,7 +356,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -404,7 +406,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -655,17 +657,20 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	apitest.FillTextVersionsPast(t, world.Raw, atTheCut)
 	documents := readOpenAPIDocuments(t)
 
+	readsStoredText := func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
+			len(storedTextPathsOf(route, index)) > 0
+	}
+	visits := apptest.VisitsOfEntries(t, false, readsStoredText)
 	routes, reads := 0, 0
-	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	table := apptest.Table(false)
 	for answering := range core.AnsweringRoutes(table) {
-		route, name := *answering, answering.Method+" "+answering.Pattern
-		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
+		route, name := *answering, apptest.RouteName(*answering)
+		if !readsStoredText(route) {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
-		if len(paths) == 0 {
-			continue
-		}
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
@@ -696,6 +701,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		t.Run(run, func(t *testing.T) {
 			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
+			visits.Add(route)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

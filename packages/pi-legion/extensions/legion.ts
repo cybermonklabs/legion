@@ -743,7 +743,7 @@ export default function legionExtension(pi: PiApi): void {
       try {
         const client = await sessionDispatchClient(currentSessionID, ASSIGNEE_READ_MS);
         if (!client) throw new Error("the session has no Dispatch settings");
-        const details = await client.getIssue(issueKey);
+        const details = await client.getIssue(issueKey, []);
         const read = details ? Reflect.get(details, "assignee") : undefined;
         return typeof read === "string" ? read : undefined;
       } catch (error) {

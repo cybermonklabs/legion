@@ -152,6 +152,9 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 		{"a list deleted and another added in its place before two lists of their kind", paragraphs(1) + lists + paragraphs(20), nil, all(remove(1), add(1, "- z\n")), []blockSpan{{0, 3}}},
 		{"a paragraph added between two lists of one kind", "- a\n\n* b\n\n" + paragraphs(20), nil, add(1, "Added.\n"), nil},
 		{"a paragraph deleted between two lists of one kind", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, remove(1), nil},
+		{"a paragraph moved behind the list after it, whose marker it turns", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, func(doc *Node) {
+			doc.Children[1], doc.Children[2] = doc.Children[2], doc.Children[1]
+		}, nil},
 		{"a numbered list added between lists of both kinds", lists + "1. d\n\n- e\n\n" + paragraphs(20), nil, add(3, "1. z\n"), nil},
 		{"a rule first", "***\n\n" + paragraphs(20), nil, word(8), nil},
 		{"a footnote definition", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(7), nil},

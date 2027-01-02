@@ -24,11 +24,13 @@ Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
-    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+for package, target in re.findall(r'//([^\s:]*):(\S+)', pool):
+    if target == '*':
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+        if target in ('*', name):
+            print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
@@ -567,21 +569,26 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
 
-    def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
+    def test_a_file_of_scripts_e2e_selects_the_check_one_package_below_that_reads_it(self):
         self.write('.git/info/exclude', '/base\n/query\n/results\n')
         self.write('scripts/e2e/lib/BUILD.bazel')
-        for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
+        for name in ('program.ts', 'program.sh', 'testdata/program.ts', 'testdata/program.sh'):
             self.write('scripts/e2e/' + name)
         self.base = self.commit()
         own = 'source file //scripts:BUILD\nsh_test rule //scripts:bun_test\n'
         compiled = own + 'source file //scripts/e2e/lib:BUILD.bazel\n'
-        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
+        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n'
+                            for name in ('bun_test', 'bun_test_start_settings_checkout', 'typecheck'))
+        scan = ['//scripts/e2e/lib:bun_test_start_settings_checkout']
         workspace = self.comparison('')
         for name, text, rows, checks in (
             ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
             ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
             ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
-            ('program.sh', 'changed', own, []),
+            ('program.sh', 'changed', compiled, scan),
+            ('program.sh', None, compiled, scan),
+            ('added.sh', 'new', compiled, scan),
+            ('testdata/program.sh', 'changed', compiled, scan),
             ('testdata/program.ts', 'changed', own, []),
         ):
             with self.subTest(name=name, text=text):
@@ -916,6 +923,16 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+    def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        self.write('go.mod', 'module example.com/root\n')
+        (self.root / 'go.work').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/envoy:go_vet_linux', labels)
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
 
 
 class KeptGraphTest(RequiredFixture):

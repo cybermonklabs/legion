@@ -169,7 +169,7 @@ var jobs = [...]struct {
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
-	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
+	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction", "search-index-compaction-end"}},
 	jobSearchIndexWriteOut:            {"search index write-out", workerRole, nil, []string{"search-index-write-out"}},
 	jobSearchPagesWarm:                {"search pages warm-up", workerRole, nil, []string{"search-pages-warm"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},

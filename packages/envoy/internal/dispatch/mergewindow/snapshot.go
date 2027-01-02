@@ -77,9 +77,9 @@ type SnapshotInput struct {
 // read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
 // Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
 // whose rank the loader could not read is the unread fact of that rank, naming why. A repository
-// gives way when its ReadAt is older than GitHubReadBound at now; with no ReadAt, or before the
-// first read of its GitHub readiness facts that listed every open pull request
-// (GitHubReadinessCompleteAt), it is unread as a whole, "GitHub not read yet" (GiveWayUnreadSince).
+// gives way when its ReadAt is older than GitHubReadBound at now; with no ReadAt, or before a read
+// of its GitHub readiness facts that listed every open pull request (GitHubReadinessCompleteAt), it
+// is unread as a whole, "GitHub not read yet" (GiveWayUnreadSince).
 // That completion time has no age: once it is
 // recorded, events keep each pull request's facts current, and a fact of one pull request that
 // stays missing is that pull request's own unread fact. A read a pull request has owed for more

@@ -426,7 +426,7 @@ func taskLaunchOf(launch journal.Launch) claim.TaskLaunch {
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
-		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
+		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction, Unasked: !end.Work(),
 	}
 	if call := end.Overdue; call != nil {
 		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
@@ -464,7 +464,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true

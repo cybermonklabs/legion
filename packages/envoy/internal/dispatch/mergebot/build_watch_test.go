@@ -428,7 +428,7 @@ func TestBuildWatchReplaysWhatChangedWhileItsConnectionWasLost(t *testing.T) {
 			r := newBuildRig(t)
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
-			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{}}})
 			end := r.publishedEnd(plan, "Succeeded")
 			token := r.token(plan)
 			w := r.workers
@@ -512,7 +512,7 @@ func TestBuildWatchJournalsAPodsPhaseAfterItsTestEnds(t *testing.T) {
 	for i, name := range parts {
 		run := jobRun{objects: r.partObjects(i+1, 0, nil)}
 		if name == part {
-			run.pods = []runPod{{publishes: true, endHidden: true}}
+			run.pods = []runPod{{}}
 			r.publish(name, run)
 			continue
 		}
@@ -555,7 +555,7 @@ func TestBuildWatchLosesARunWhoseWorkerCopyIsDeletedBeforeItEnds(t *testing.T) {
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.admit(plan)
 			r.read()
-			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{}}})
 			if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobWorker)) != 1 || len(r.jr.kinds(BuildPodSeen)) != 1 {
 				t.Fatalf("control: the read after the worker copy and its running pod: state %v (%s), copies %+v, pods %+v; want pending with both journaled",
 					read.State, read.Reason, r.jr.kinds(BuildJobWorker), r.jr.kinds(BuildPodSeen))
@@ -700,7 +700,7 @@ func TestBuildWatchLosesARunWhoseWorkerCopyIsMissingFromTheListAfterAnExpiredCur
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.admit(plan)
 			r.read()
-			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{}}})
 			if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobWorker)) != 1 || len(r.jr.kinds(BuildPodSeen)) != 1 {
 				t.Fatalf("control: the read after the worker copy and its running pod: state %v (%s), copies %+v, pods %+v; want pending with both journaled",
 					read.State, read.Reason, r.jr.kinds(BuildJobWorker), r.jr.kinds(BuildPodSeen))
@@ -760,7 +760,7 @@ func TestBuildWatchLosesARunWhoseRunningCopyIsDeletedAfterAFailedPod(t *testing.
 			}
 			r.admit(part)
 			r.read()
-			r.publish(part, jobRun{objects: r.partObjects(arm, 0, nil), pods: []runPod{{fails: true}, {publishes: true, endHidden: !succeeded}}})
+			r.publish(part, jobRun{objects: r.partObjects(arm, 0, nil), pods: []runPod{{fails: true}, {succeeds: succeeded}}})
 			read := r.read()
 			failed := 0
 			for _, e := range r.jr.kinds(BuildPodEnd) {
@@ -808,7 +808,7 @@ func TestBuildWatchDeletesACopyByAListOnlyWhenItsCursorExpired(t *testing.T) {
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.admit(plan)
 			r.read()
-			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{}}})
 			if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobWorker)) != 1 || len(r.jr.kinds(BuildPodSeen)) != 1 {
 				t.Fatalf("control: the read after the worker copy and its running pod: state %v (%s), copies %+v, pods %+v; want pending with both journaled",
 					read.State, read.Reason, r.jr.kinds(BuildJobWorker), r.jr.kinds(BuildPodSeen))

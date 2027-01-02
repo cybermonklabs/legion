@@ -118,6 +118,7 @@ type renderPathCounts struct {
 	noteRendered       atomic.Uint64
 	noteIncremental    atomic.Uint64
 	noteUntouched      atomic.Uint64
+	noteBlockReads     atomic.Uint64
 	beforeFromRoom     atomic.Uint64
 	beforeFromWrite    atomic.Uint64
 	beforeRendered     atomic.Uint64
@@ -292,6 +293,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	switch {
 	case stale:
 	case taken && published.rendering.madeUnder(served):
+		r.scratch.hold(published.tree, len(blocks))
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering, view, blocks, inFragment)
@@ -432,6 +434,12 @@ func blockIDOf(view *crdt.ApplyView, node crdt.SharedType) string {
 	return id
 }
 
+func (s *noteScratch) hold(tree *pmdoc.Node, blocks int) {
+	if tree != nil && len(tree.Children) == blocks {
+		s.nodes = append(s.nodes[:0], tree.Children...)
+	}
+}
+
 func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, index int) (*pmdoc.Node, error) {
 	nodes := &r.scratch.nodes
 	if len(*nodes) != len(blocks) {
@@ -444,6 +452,7 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	if !ok {
 		return nil, pmdoc.ErrSchema
 	}
+	r.paths.noteBlockReads.Add(1)
 	tree, err := pmdoc.ReadBlockForRenderingInView(view, element)
 	if err != nil {
 		return nil, err
@@ -508,6 +517,7 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 }
 
 type takenPublish struct {
+	tree      *pmdoc.Node
 	rendering *layoutRendering
 	mark      forkReadMark
 }
@@ -533,7 +543,7 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	if !maps.Equal(view.StateVector(), rendering.forkVector) {
 		return takenPublish{}, false
 	}
-	return takenPublish{rendering: rendered, mark: mark}, true
+	return takenPublish{tree: rendering.tree, rendering: rendered, mark: mark}, true
 }
 
 func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering, view *crdt.ApplyView, touched []roomBlock, inFragment bool) {

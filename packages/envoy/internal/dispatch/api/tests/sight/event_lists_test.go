@@ -546,7 +546,7 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 			[]string{f.HiddenSession}, []string{`"session_id":`}, ""},
 		{plantedEvent{name: "the holders of the roles", kind: "issue.role_holders_changed",
 			payload: map[string]any{"key": f.Seen.Issue, "holders": []any{named(f.HiddenSession), named(seen)}, "previous_holders": []any{named(f.HiddenSession)}}},
-			[]string{f.HiddenSession}, []string{`"holders":[{`, `"previous_holders":[{`, seen}, ""},
+			[]string{f.HiddenSession}, []string{`"holders":[{`, seen}, `"previous_holders":[]`},
 		{plantedEvent{name: "the session that worked a step", kind: model.StepRecordedEventType, payload: map[string]any{"id": seenRun, "issue": f.Seen.Issue, "session": f.HiddenSession}},
 			[]string{f.HiddenSession}, []string{`"session":`}, ""},
 		{plantedEvent{name: "a run of a step after a visible one and one that the hidden project recorded", kind: model.StepRecordedEventType,

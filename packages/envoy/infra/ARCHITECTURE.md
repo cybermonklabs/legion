@@ -8,6 +8,15 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - `provider` registers the component types that the `host`, `aws` and `gcp` packages implement.
   `core` holds shared validation and rendering, and the component packages turn that configuration into cloud or host resources.
 
+- `core` defines the three webhook queues and which program can publish or consume each one.
+  It defines the backlog thresholds for the two work queues.
+  The AWS and Google Cloud components translate those roles into queue or topic permissions.
+  The Amazon page counts visible and in-flight messages.
+  On Google, Cloud Monitoring evaluates the sum of each work subscription's regional Pub/Sub backlog and pages separately when a subscription stops reporting.
+  [Webhook intake](README.md#webhook-intake) lists the policy settings.
+  The public receiver gets its own identity and can read only the signing secrets.
+  The listener and operator command use separate identities to take pending and failed events, respectively.
+
 - `eventstore` renders the ClickHouse server and its logins, the Keeper ensemble, the backup script and login, and the bus reader's configuration and environment without cloud SDK types.
   The AWS and Google Cloud components turn those outputs into their own resources, so both use the same files and the bus reader runs the configuration exercised by Envoy's store tests (`internal/dispatch/telemetry` in the parent module).
 

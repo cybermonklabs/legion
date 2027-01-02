@@ -661,6 +661,9 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		return nil, nil
 	}
 	if !attempt.Delivered {
+		if workflow.InputsHeld(attempt.TaskKey, "", []AttemptInput{{Attempt: attempt.ID}}) {
+			return nil, nil
+		}
 		stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 		if err != nil || !stands {
 			return nil, err

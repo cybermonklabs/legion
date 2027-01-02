@@ -9,7 +9,8 @@ import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/clie
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import { plainWrite, Writes } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
+import { Writes } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
 const restores: { mockRestore: () => void }[] = [];

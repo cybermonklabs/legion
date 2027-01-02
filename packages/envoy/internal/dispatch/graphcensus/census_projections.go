@@ -180,8 +180,9 @@ var projections = []projection{{
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
-		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added event" +
-		" named or a comment.delivery receipt says the listener took an attempt to",
+		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added, a" +
+		" thread.follower_added or a thread.follower_removed event named, or a comment.delivery receipt says the" +
+		" listener took an attempt to",
 	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
 	authored: true,
 	rows: `
