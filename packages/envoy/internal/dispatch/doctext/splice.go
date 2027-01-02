@@ -214,7 +214,7 @@ func eachWritten(blocks []*pmdoc.Node, written Writing) ([]pmdoc.Stretch, error)
 		if index == 0 && from != 0 || to < from || index+1 < len(blocks) && !strings.HasPrefix(markdown[to:], "\n\n") {
 			return misfit()
 		}
-		each[index] = pmdoc.Stretch{Blocks: []*pmdoc.Node{block}, Markdown: markdown[from:to], Starts: []int{0}}
+		each[index] = pmdoc.Stretch{Blocks: []*pmdoc.Node{block}, Markdown: markdown[from:to] + "\n", Starts: []int{0}}
 		if !utf8.ValidString(each[index].Markdown) || (from == to) != pmdoc.ShapeOf(block).Unwritten {
 			return misfit()
 		}

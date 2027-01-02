@@ -176,7 +176,7 @@ func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stret
 	if !ok {
 		return pmdoc.Stretch{}, fmt.Errorf("%w: the parts of block %d do not say where its blocks stand", refusal, block.old)
 	}
-	return pmdoc.Stretch{Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)), Starts: []int{0}, Offsets: offsets}, nil
+	return pmdoc.Stretch{Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)) + "\n", Starts: []int{0}, Offsets: offsets}, nil
 }
 
 func lineEndsBefore(text string) int { return len(text) - len(strings.TrimRight(text, "\n")) }

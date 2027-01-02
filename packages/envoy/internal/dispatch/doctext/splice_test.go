@@ -267,6 +267,38 @@ func TestAListInARowKeepsItsNeighboursApart(t *testing.T) {
 	}
 }
 
+func TestABlockKeepsALineEndOfItsOwn(t *testing.T) {
+	t.Parallel()
+	list := newBlocks(t, "- One\n")[0]
+	empty := &pmdoc.Node{Type: "paragraph"}
+	empty.SetID("empty")
+	list.Children[0].Children = append(list.Children[0].Children, empty)
+	const written = "- One\n"
+	offsets := []pmdoc.BlockOffset{{ID: list.ID(), Type: list.Type, From: 0, To: len(written)}}
+	codec := doctexttest.Failing(doctext.ErrUnavailable)
+	after := spliced(t, codec, stored(t, doctext.Go(), "End\n"), doctext.Change{
+		Blocks:  []*pmdoc.Node{list},
+		Written: &doctext.Writing{Markdown: written + "\n", Starts: []int{0}, Offsets: offsets, Same: true},
+		Grew:    countsOf(t, written),
+	})
+	if want := written + "\n\nEnd\n"; after.Markdown != want {
+		t.Fatalf("the text is %q, want %q", after.Markdown, want)
+	}
+	words := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Two"}}}
+	words.SetID(list.Children[0].Children[0].ID())
+	changed, item := *list, *list.Children[0]
+	item.Children = []*pmdoc.Node{words, empty}
+	changed.Children = []*pmdoc.Node{&item}
+	again := spliced(t, codec, after, doctext.Change{
+		From: 0, To: 1, Blocks: []*pmdoc.Node{&changed},
+		Inside:  &doctext.Within{From: len("- "), To: len("- One")},
+		Written: &doctext.Writing{Markdown: "Two", Same: true},
+	})
+	if want := "- Two\n\n\nEnd\n"; again.Markdown != want || again.Offsets[0].To != len(written) {
+		t.Errorf("the text is %q with the list at %v, want %q", again.Markdown, again.Offsets[0], want)
+	}
+}
+
 func countsOf(t *testing.T, markdown string) doctext.Counts {
 	t.Helper()
 	return readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Inside}).Counts
