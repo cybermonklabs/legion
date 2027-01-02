@@ -357,7 +357,11 @@ test("an edit that is applied and refused for its size says why until it is disc
   const transport = scriptedTransport(server);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
   try {
-    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const { queryClient } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel artifactId={artifactId} />,
+      transport.runtime
+    );
     await waitFor(() => expect(transport.connections).toHaveLength(1));
     admitWritable(transport.connections[0]);
     await user.click(await screen.findByRole("button", { name: "Apply to this document" }));
@@ -391,7 +395,10 @@ test("an edit that is applied and refused for its size says why until it is disc
     expect(screen.queryByText(why)).toBeNull();
     expect(transport.connections[2]?.destroyed).toBe(false);
     act(() => transport.connections[2]?.callbacks.onPending({ ...waiting, count: 0 }));
-    await waitFor(() => expect(transport.connections[2]?.destroyed).toBe(true));
+    await waitFor(() => {
+      expect(transport.connections[2]?.destroyed).toBe(true);
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
   } finally {
     getArtifactText.mockRestore();
   }
