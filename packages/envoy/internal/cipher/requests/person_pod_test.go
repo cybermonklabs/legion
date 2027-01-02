@@ -404,8 +404,8 @@ func TestBothGitHubAppAnswerLinesNameThePersonThePodWasEnrolledFor(t *testing.T)
 			person, launcherService, account := samisPod.person, samisPod.service, samisPod.account
 			pod := enrollmentRow{ID: "pod-of-" + samisPod.person, Kind: "pod", Operator: &person, Service: &launcherService, Subject: &account}
 			narrowing := GitHubAppNarrowing{Owner: "example-org", ReadOnly: true}
-			m.logGitHubAppAnswer(context.Background(), "request", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "request", "request-1")
-			m.logGitHubAppAnswer(context.Background(), "release", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "grant", "grant-1")
+			m.logGitHubAppAnswer(context.Background(), "request", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(m.live(), pod), pod, narrowing, "request", "request-1")
+			m.logGitHubAppAnswer(context.Background(), "release", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(m.live(), pod), pod, narrowing, "grant", "grant-1")
 
 			lines := loggedLines(t, capture, GitHubAppFieldAnsweredMessage)
 			if len(lines) != 2 {

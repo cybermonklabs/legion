@@ -210,11 +210,11 @@ func TestAPersonsPodActsForItsOwnerOnlyWhileTheRosterListsThem(t *testing.T) {
 
 	actsFor := func(enrollment string) string {
 		t.Helper()
-		row, err := m.enrollment(t.Context(), enrollment)
+		row, err := m.enrollment(t.Context(), m.live(), enrollment)
 		if err != nil {
 			t.Fatalf("read enrollment %s: %v", enrollment, err)
 		}
-		return deref(m.operatorOf(row))
+		return deref(m.operatorOf(m.live(), row))
 	}
 	if got := actsFor(owned); got != fixtureOperator {
 		t.Fatalf("%s's pod, the roster listing them, acts for %q, want %s", fixtureOperator, got, fixtureOperator)
@@ -234,11 +234,11 @@ func TestAPersonsPodActsForItsOwnerOnlyWhileTheRosterListsThem(t *testing.T) {
 	if got := actsFor(owned); got != "" {
 		t.Fatalf("%s's pod, the roster's read stale, acts for %q, want no person", fixtureOperator, got)
 	}
-	row, err := m.enrollment(t.Context(), owned)
+	row, err := m.enrollment(t.Context(), m.live(), owned)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.requester(t.Context(), m.Store.Pool, row, projectFacts{}); !errors.Is(err, podperson.ErrRosterUnavailable) {
+	if _, err := m.requester(t.Context(), m.Store.Pool, m.live(), row, projectFacts{}); !errors.Is(err, podperson.ErrRosterUnavailable) {
 		t.Fatalf("requester(the role pod, roster stale) = %v; want ErrRosterUnavailable, not a decision for an unmapped pod", err)
 	}
 	directory.Set(roster, fixtureOperator)

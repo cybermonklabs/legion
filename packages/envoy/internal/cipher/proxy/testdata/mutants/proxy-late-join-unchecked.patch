@@ -1,0 +1,16 @@
+# proxy-late-join-unchecked: a call that waited for its value past a read of its grant is held to nothing that
+# read found, so one whose name was withheld goes on until the next interval's read.
+# must fail: TestACallIsHeldToAReadThatAnsweredBeforeItJoined
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -237,7 +237,7 @@
+ 	}
+ 	w.open++
+ 	w.settleLocked()
+-	s.checkJoined(now, call)
++	// MUTANT: an earlier answer is not checked at the join.
+ 	return call
+ }
+ 

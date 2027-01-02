@@ -81,6 +81,27 @@ func TestProgramRecordsCheckJudgesAStacksFile(t *testing.T) {
 	}
 }
 
+func TestProgramRecordsCheckReadsAWSRoleDeclarationsWithoutAnIssuer(t *testing.T) {
+	t.Parallel()
+	const operator = "arn:aws:iam::123456789012:role/workloads/operator"
+	file := recordsFile(t, "system:serviceaccount:billing:watch", "notifications.team.program.billing", dispatchDocument(t))
+	for _, tc := range []struct {
+		name, service, says string
+		exit                int
+	}{
+		{"a whole role", "operator/-/*=" + operator, "is valid", 0},
+		{"an assumed-role session", "operator/-/*=arn:aws:sts::123456789012:assumed-role/operator/session", "BROKER_NATS_SERVICES", 2},
+		{"a service that requires Kubernetes", "session-watch/-/*=" + operator, "Kubernetes", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runRecordsCheck(t, programRecordsCheckCommand, file, "--nats-services", recordsServices+" "+tc.service)
+			if code != tc.exit || stdout != "" || !strings.Contains(stderr, tc.says) {
+				t.Fatalf("exit %d with stdout %q and stderr %q, want exit %d and %q on stderr", code, stdout, stderr, tc.exit, tc.says)
+			}
+		})
+	}
+}
+
 func TestProgramRecordsCheckNamesEachNewRightOfDispatchForAProgram(t *testing.T) {
 	t.Parallel()
 	const billing, topic = "system:serviceaccount:billing:watch", "notifications.team.program.billing"

@@ -175,7 +175,7 @@ func TestAnAccountASettingNamesIsNoPersonsPodAtLogin(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			svc, cluster, _ := podPersonFixture(t)
 			row.set(svc.Enroll)
-			svc.Enroll.Persons.Named = map[string]string{podAccount: row.why}
+			svc.Enroll.Persons.Named = podperson.NamedBy(map[string]string{podAccount: row.why})
 			verified, err := podTokenVerified(t, svc, podIssuer, podAccount, podUID)
 			if !errors.Is(err, row.want) || verified.Service != row.service || verified.Person == adaPerson {
 				t.Fatalf("VerifyServiceToken(%s, which %s names) = service %q, person %q, %v; want service %q, no pod owner, and %v", podAccount, row.name, verified.Service, verified.Person, err, row.service, row.want)

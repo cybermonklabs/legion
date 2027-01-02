@@ -516,9 +516,7 @@ seconds (a GKE pod's metadata server answers for the pod's own Google service ac
 projected Kubernetes token is not one of them: the broker's exchange mints no launcher credential
 for a Kubernetes identity, so no session could be registered under it, and a pod enrolls through
 its launcher or `agent-secrets enroll --pod` instead. A GitHub Actions run's token is not one of
-them either, for the same reason. On EC2 with no such credential file the machine source has
-nothing, since the broker takes no AWS identity itself: such a machine reaches the broker through a
-launcher's key directory, a sign-in or the helper.
+them either, for the same reason.
 
 The credential file may take its subject token from a file, a URL, AWS, an executable (with
 `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, as Google's libraries require) or an X.509
@@ -542,10 +540,16 @@ Which kind it is decides the token that mints the account's identity token with 
   federation's principal needs `iam.serviceAccounts.getOpenIdToken` on the account, which
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
-`AGENT_SECRETS_MACHINE_IDENTITY` still names the one identity to trade (`metadata` or `pool`,
-with its own variables; `kubernetes`, `oidc` and `github-actions` are refused, exit 2, before
-anything is traded), and then
-nothing is detected. Because the cache sits below
+For an Amazon EC2 machine, the Go `agent-secrets` CLI can use the instance role in
+`BROKER_AWS_MACHINE_ROLES`. Set `AGENT_SECRETS_MACHINE_IDENTITY=aws` and
+`AGENT_SECRETS_MACHINE_AUDIENCE` to the broker's AWS exchange audience. The CLI uses the instance
+credentials to request a signed role token from the regional AWS Security Token Service. The
+TypeScript client's cloud identity sources are Google credentials and Google metadata.
+[AWS role identity](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/infra#aws-role-identity)
+
+An explicit `AGENT_SECRETS_MACHINE_IDENTITY` selects `aws`, `metadata` or `pool` with its
+corresponding settings and skips identity detection. `kubernetes`, `oidc` and `github-actions` are
+refused with exit 2 before the command trades a token. Because the cache sits below
 the sign-in, a person who runs `agent-secrets login` acts as themselves from their next command
 on, while the machine's session stays for every process no person signed in for. A machine
 session a client before this one kept in the key directory, marked `machine-session`, is moved to
@@ -3322,7 +3326,8 @@ What the airlock does not stop is as much of the design as what it does:
   minutes after the last read that answered. A call
   handled for another grant of its session is held to both grants
   ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
-  The idle limit ends a tunnel too, whatever its grant does. The first `407` of a request whose read took the grant's values out of a
+  The idle limit ends a tunnel too, whatever its grant does. A generation change that binds the tunnel's host for a name of the session also ends it.
+  The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
   same grant carries none.
 

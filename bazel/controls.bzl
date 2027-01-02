@@ -22,6 +22,11 @@ data_control_test: one control patch applied to a copy of the data file it mutat
 where the patch no longer applies; the test only reports that it applied. It gives its patch as
 ControlPatchInfo too.
 
+control_binary: link a patched library into a program, for a test that runs the program both ways.
+
+ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
+and the mutant type-checked.
+
 control_inventory_test: every patch under the control directories has one control test that
 applies it, or a reason it has none. A test counts for the patch its apply step reads, which each
 control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold.
@@ -38,6 +43,7 @@ only these macros load, stay out of each control's own hash.
 
 load(
     "//bazel:control_rules.bzl",
+    "ControlPatchInfo",
     _control_inventory_test = "control_inventory_test",
     _control_must_fail_test = "control_must_fail_test_rule",
     _control_run_inventory_test = "control_run_inventory_test",
@@ -138,6 +144,61 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         expected_env = env,
         expected_env_inherit = env_inherit,
         **(budget | kwargs)
+    )
+
+_LIBRARY_SETTING = "//bazel/control:library"
+_PATCH_SETTING = "//bazel/control:patch"
+
+def _mutant_binary_transition_impl(_settings, attr):
+    return {_LIBRARY_SETTING: attr.library, _PATCH_SETTING: attr.patch_label}
+
+_mutant_binary_transition = transition(
+    implementation = _mutant_binary_transition_impl,
+    inputs = [],
+    outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
+)
+
+def _control_binary_impl(ctx):
+    target = ctx.attr.binary
+    binary = (target[0] if type(target) == "list" else target)[DefaultInfo]
+    out = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = out, target_file = binary.files_to_run.executable, is_executable = True)
+    return [
+        DefaultInfo(executable = out, files = depset([out]), runfiles = ctx.runfiles(files = [out])),
+        ControlPatchInfo(patch = ctx.file.patch),
+    ]
+
+_control_binary = rule(
+    implementation = _control_binary_impl,
+    attrs = {
+        "binary": attr.label(mandatory = True, cfg = _mutant_binary_transition),
+        "library": attr.string(mandatory = True),
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+        "patch_label": attr.string(mandatory = True),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+    executable = True,
+)
+
+def control_binary(name, binary, library, patch, **kwargs):
+    """The go_binary `binary`, linked with `patch` applied to the go_library `library`.
+
+    For a test that runs its control beside the unchanged program. A transitioned Go binary
+    uses the same executable runfile path as the stock binary. Export only the uniquely
+    named alias so both can run in one test. The test declares any runtime data beside the
+    alias. A library that `binary` does not link leaves it unchanged, so the test must
+    require its control to fail."""
+    library = native.package_relative_label(library)
+    if library.workspace_name:
+        fail("%s: a control can only patch a library in the main repository" % name)
+    _control_binary(
+        name = name,
+        binary = binary,
+        library = "//%s:%s" % (library.package, library.name),
+        patch = patch,
+        patch_label = str(native.package_relative_label(patch)),
+        testonly = True,
+        **kwargs
     )
 
 def control_must_fail_test(name, control):

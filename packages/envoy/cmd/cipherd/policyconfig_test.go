@@ -315,7 +315,7 @@ func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	}))
 	const inputs = `{"azure_login_secret":"","github_app_field_off":false,"github_app_field_requesters":[],"github_app_field_secrets":["ALPHA_KEY","ZETA_KEY"],"key_selection":"","prefix":"fixture/","project_checks":false,"registered_services":["reader","worker"],"second_prefix":"","second_source_prefix":"","service_account_mint_sources":{},"service_accounts":{"KEY":"fixture-reader@fixture-project.iam.gserviceaccount.com"},"service_enrollers":{},"signin_off":false,"source_prefix":"memory:fixture/","store_provider":"memory","uppercase_names_off":true}`
 	sum := sha256.Sum256([]byte(`{"descriptor_version":3,"inputs":` + inputs + `}`))
-	want := `{"defaulted":["BROKER_AZURE_LOGIN_SECRET","BROKER_GITHUB_APP_FIELD","BROKER_GITHUB_APP_FIELD_REQUESTERS","BROKER_PROJECT_ACCESS_URL","BROKER_SECRETS_SECOND_PREFIX","BROKER_SERVICE_ACCOUNT_MINT_SOURCES","BROKER_SERVICE_ENROLLERS","BROKER_SERVICE_LOGINS","BROKER_SIGNIN","BROKER_VM_SERVICES"],` +
+	want := `{"defaulted":["BROKER_AWS_MACHINE_ROLES","BROKER_AZURE_LOGIN_SECRET","BROKER_GITHUB_APP_FIELD","BROKER_GITHUB_APP_FIELD_REQUESTERS","BROKER_PROJECT_ACCESS_URL","BROKER_SECRETS_SECOND_PREFIX","BROKER_SERVICE_ACCOUNT_MINT_SOURCES","BROKER_SERVICE_ENROLLERS","BROKER_SERVICE_LOGINS","BROKER_SIGNIN","BROKER_VM_SERVICES"],` +
 		`"descriptor_version":3,"digest":"sha256:` + hex.EncodeToString(sum[:]) + `","inputs":` + inputs + "}\n"
 	if line != want {
 		t.Fatalf("the descriptor line is\n%s\nwant the RFC 8785 line\n%s", line, want)

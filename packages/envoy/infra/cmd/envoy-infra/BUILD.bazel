@@ -1,8 +1,10 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "envoy-infra_lib",
     srcs = [
+        "cloudsql_backup_probe.go",
+        "ecs_task_arn.go",
         "intake.go",
         "main.go",
         "role_token.go",
@@ -47,17 +49,25 @@ go_binary(
     x_defs = {"main.version": "9.9.9"},
 )
 
+_LOGIN_CENSUS_CASE = anchored(["TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary"])
+
 go_test(
     name = "envoy-infra_test",
     size = "small",  # keep
     srcs = [
         "census_test.go",
+        "cloudsql_backup_probe_test.go",
+        "ecs_task_arn_test.go",
         "intake_publish_test.go",
         "intake_test.go",
         "main_test.go",
         "reads_test.go",
         "role_token_test.go",
     ],
+    args = [
+        "-test.skip",
+        _LOGIN_CENSUS_CASE,
+    ],  # keep
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
@@ -90,6 +100,8 @@ go_test(
             "command": "stamped",
         },
     ])},  # keep
+    shards = 1,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
@@ -115,4 +127,16 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
     ],
+)
+
+# keep
+go_test_part(
+    name = "login_census_test",
+    size = "small",
+    of = "envoy-infra_test",
+    args = [
+        "-test.run",
+        _LOGIN_CENSUS_CASE,
+    ],
+    shared = True,
 )

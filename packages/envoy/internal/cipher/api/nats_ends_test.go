@@ -36,7 +36,15 @@ func parseEndedAccount(text string) (identity.Account, bool, error) {
 func newEndsRig(t *testing.T) *holdRig {
 	t.Helper()
 	rig := newHoldRig(t)
-	enrollments, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: rig.pool}, Subjects: identities(t)}, requests.PendingEnder{})
+	settings, err := boot.Load(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := boot.Open(t.Context(), settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollments, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: rig.pool}, Subjects: opened.Registry}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +64,7 @@ func (r *holdRig) requireNothingEnded(t *testing.T, when string) {
 func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
-	if _, err := rig.pool.Exec(t.Context(), `insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at) values ($1, 'example-pane', 'example', 1, now() + interval '1 hour')`,
-		rig.deps.Enroll.Subjects.MachinePrincipal(endedMachine)); err != nil {
+	if _, err := rig.pool.Exec(t.Context(), `insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at) values ('google:example-machine@example-project.iam.gserviceaccount.com', 'example-pane', 'example', 1, now() + interval '1 hour')`); err != nil {
 		t.Fatal(err)
 	}
 	for i, row := range []struct {

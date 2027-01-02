@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -25,6 +26,8 @@ const (
 	unknownID       = "00000000-0000-4000-8000-000000000000"
 	unknownRecord   = "0000000000000000000000000000000000000000000000000000000000000000"
 	lacksPower      = "ACCOUNT_LACKS_POWER"
+
+	sessionTokensRoute = "/v1/session-tokens"
 )
 
 func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
@@ -86,6 +89,8 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 			contentType: "application/json", body: `{"person":"` + powersApprover + `","issuer":"https://accounts.google.com","subject":"1","holder_subject":"1"}`, caller: dispatchCaller},
 		{method: http.MethodPost, pattern: "/v1/access-losses", path: "/v1/access-losses",
 			contentType: "application/json", body: `{}`, caller: dispatchCaller},
+		{method: http.MethodPost, pattern: sessionTokensRoute, path: sessionTokensRoute,
+			contentType: "application/json", body: `{}`, caller: dispatchCaller},
 		{method: http.MethodGet, pattern: grantLogRoute, path: grantLogQuery, caller: reviewCaller},
 	} {
 		for _, who := range callers {
@@ -108,6 +113,11 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 					return
 				}
 				switch route.pattern {
+				case sessionTokensRoute:
+					if status != http.StatusConflict || body["code"] != "NATIVE_PATH_REQUIRED" {
+						t.Fatalf("%s %s as %s = %d %v, want 409 NATIVE_PATH_REQUIRED: the broker has no BROKER_AGENT_TOKEN_SESSIONS",
+							route.method, route.pattern, who.name, status, body)
+					}
 				case introspection:
 					if status != http.StatusOK || body["active"] != false {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and an inactive token: a caller listed to read a token back must reach it",
@@ -126,6 +136,35 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// With its setting on, the broker reads a request for a session's token, and refuses an empty one for what
+// it lacks.
+func TestTheSettingTurnsTheSessionTokensOn(t *testing.T) {
+	t.Parallel()
+	cluster := oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "signing-key")
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		giveUp,
+		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": []}`)),
+		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
+		"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n")),
+		"BROKER_AGENT_TOKEN_SESSIONS=true",
+	}})
+	broker.AwaitRecord(t, "tokens for sessions with an agent token", map[string]any{"state": "on"})
+	status, body := newPlainBroker(broker.Addr).callAs(t, http.MethodPost, sessionTokensRoute, accountToken(t, cluster, clusterKey, apiAccount), "application/json", `{}`)
+	if status != http.StatusBadRequest || body["code"] != "SESSION_TOKEN_INVALID" {
+		t.Errorf("POST %s with an empty request = %d %v, want 400 SESSION_TOKEN_INVALID", sessionTokensRoute, status, body)
 	}
 }
 

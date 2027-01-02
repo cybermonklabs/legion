@@ -1,0 +1,19 @@
+# api-registration-left-counts-as-failed: a registration whose caller hung up is answered as a failure of the broker.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestARegistrationItsCallerLeavesIsNoFailure
+
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -1134,11 +1134,7 @@
+ // holds the policy's head, says nothing of the broker: writeUnwritten then writes no ERROR line, and the
+ // answer is counted cancelled (answer.Recorder.NoteCallerEnded).
+ func writeUnwritten(w http.ResponseWriter, op string, err error) {
+-	if errors.Is(err, context.Canceled) {
+-		answer.FromWriter(w).NoteCallerEnded()
+-		writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
+-		return
+-	}
++	// MUTANT: a caller that left is not told apart.
+ 	writeInternal(w, op, err)
+ }
+ 

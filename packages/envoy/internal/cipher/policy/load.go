@@ -388,6 +388,37 @@ func ValidGroupOwner(owner string) bool {
 	return ok && emailPattern.MatchString(address)
 }
 
+// ServiceLogin is a ServiceAccount BROKER_SERVICE_LOGINS lists: the service it logs in as, and the
+// names of the issuers its entry takes its token from.
+type ServiceLogin struct {
+	Service string
+	Issuers []string
+}
+
+// Attribution is which service each account is: ServicesByAccount the pods' accounts
+// (BROKER_SERVICES), ServiceLogins the accounts that log in as a service (BROKER_SERVICE_LOGINS),
+// and Machines the machines' accounts by their address (BROKER_VM_SERVICES). All are policy
+// settings, so the next generation can hold others, but none is a member of the configuration's
+// digest (Configuration): they travel beside it.
+type Attribution struct {
+	ServicesByAccount map[string]string
+	ServiceLogins     map[string]ServiceLogin
+	Machines          map[string]string
+}
+
+// MachineService is the service a machine's account proves under a, "" for one a does not list. The
+// identity provider's entry of the account, whose service is entry, is what this process started
+// with: it is of an account that either mounted generation lists, for the service one of them gives
+// it. So whoever reads an entry takes its service from here, and an account that the policy moves to
+// another service proves that one from the switch on. A nil Machines, a set no broker loaded, leaves
+// the answer to the entry.
+func (a Attribution) MachineService(account, entry string) string {
+	if a.Machines == nil {
+		return entry
+	}
+	return a.Machines[account]
+}
+
 // Loader reads the policy from the secret store: every secret whose name starts with the
 // configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
 // whether it has a current value.
@@ -397,8 +428,8 @@ type Loader struct {
 	Revisions Revisions
 	// Activation is how this process takes part in activating a higher profile generation, which a
 	// roll of profiles or configuration starts: the broker's own (cmd/cipherd), beside Revisions.
-	// Nil takes no part: it announces nothing, and a first load whose commit waits
-	// (policyrev.ErrActivationWaiting) fails NewCurrent.
+	// Nil takes no part: it announces nothing, and a first load whose commit needs an activation
+	// (policyrev.ErrActivationRequired) fails NewCurrent.
 	Activation Activation
 	// Configuration is the policy configuration the loader runs with, and the one whose digest
 	// the head certifies (Configuration.Descriptor, which NewCurrentOn hashes); the loader holds
@@ -423,6 +454,9 @@ type Loader struct {
 	//     so the broker serves dotted names alone; unset, both forms are served, as a deployment
 	//     serves them while its names move.
 	Configuration Configuration
+	// Attribution is the account attribution of the same settings, which each set the loader's
+	// Current publishes answers (Set.Attribution). The loader reads none of it.
+	Attribution Attribution
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its
 	// metadata can answer an older view; Current keeps and re-describes local reread anchors
@@ -452,6 +486,15 @@ type Loader struct {
 	// (podperson.Persons.RosterGroups), whose members a person's pod may act for.
 	// Groups' Want replaces the groups it reads, and a group a load leaves out admits nobody.
 	Rosters []string
+	// Beside is, for a candidate policy (NewCandidateOn), the policy this process serves, where the
+	// two read one store under one namespace: the candidate is then prepared from what that policy
+	// observed for the committed head, and lists nothing (prepareBeside). Nil has the candidate list
+	// its own store.
+	Beside *Current
+	// ListAgain says, for a candidate of a store of its own, whether an activation needs a newer
+	// listing of it (prepareAnew). It is asked only once the last listing is PrepareEvery old. Nil
+	// never lists again.
+	ListAgain func(context.Context) bool
 	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
 	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
 	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not
@@ -751,6 +794,7 @@ type Lookup struct {
 	// every other answer.
 	version     string
 	readVersion string
+	readInputs  *inputs
 	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as

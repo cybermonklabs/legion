@@ -83,7 +83,6 @@ type UserData struct {
 	STSURL     string
 	HTTP       *http.Client
 	Source     oauth2.TokenSource
-	Accounts   map[string]string
 	Retry      *Retry
 	Now        func() time.Time
 
@@ -120,7 +119,7 @@ func (m *UserData) userData(req MintRequest) (UserDataValue, error) {
 		return UserDataValue{}, err
 	}
 	secret := parsed.UserData
-	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
+	if _, err := boundAccount(req, secret.ServiceAccount); err != nil {
 		return UserDataValue{}, err
 	}
 	if req.Person == "" {

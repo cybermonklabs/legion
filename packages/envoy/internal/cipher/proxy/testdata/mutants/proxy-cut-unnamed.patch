@@ -1,0 +1,17 @@
+# proxy-cut-unnamed: the completion line of a call the watch ended after its answer had begun says
+# answered and nothing more, as that of a call that ran to its end does.
+# must fail: TestACompletionLineNamesTheRefusalThatEndedItsCall
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/record.go
++++ b/packages/envoy/internal/cipher/proxy/record.go
+@@ -245,9 +245,6 @@
+ 	if status == 0 {
+ 		status = http.StatusInternalServerError
+ 	}
+-	if cut := w.cut.Load(); cut != nil {
+-		w.policy.NoteCut(*cut)
+-	}
+ 	if w.carried || w.code == "" && status < http.StatusBadRequest {
+ 		w.policy.LogAnswered(log)
+ 		return

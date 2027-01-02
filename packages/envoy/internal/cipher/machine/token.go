@@ -7,10 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -33,6 +36,9 @@ type ServiceAccount struct {
 	Service string
 	Host    string
 	Person  string
+	// Under is the policy set the account was checked with, nil for a Service whose enrollments have
+	// no policy.
+	Under *policy.Set
 }
 
 type TokenCredential struct {
@@ -45,7 +51,11 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 	if err != nil {
 		return ServiceAccount{}, err
 	}
-	return s.verifyKubernetes(ctx, token, claims)
+	set, err := s.Enroll.CapturedPolicy(ctx)
+	if err != nil {
+		return ServiceAccount{}, err
+	}
+	return s.verifyKubernetes(ctx, set, token, claims)
 }
 
 func (s *Service) VerifyServiceCaller(ctx context.Context, token string) (ServiceAccount, error) {
@@ -53,10 +63,14 @@ func (s *Service) VerifyServiceCaller(ctx context.Context, token string) (Servic
 	if err != nil {
 		return ServiceAccount{}, err
 	}
-	if _, listed := s.Enroll.ServiceLogins[claims.Subject]; !listed && s.Enroll.Persons.Rostered(claims.Issuer, claims.Subject) {
+	set, err := s.Enroll.CapturedPolicy(ctx)
+	if err != nil {
+		return ServiceAccount{}, err
+	}
+	if _, listed := s.Enroll.LoginOf(set, claims.Subject); !listed && s.Enroll.Persons.Rostered(claims.Issuer, claims.Subject) {
 		return ServiceAccount{}, ErrPersonAccount
 	}
-	return s.verifyKubernetes(ctx, token, claims)
+	return s.verifyKubernetes(ctx, set, token, claims)
 }
 
 func (s *Service) verifyAccountToken(ctx context.Context, token string) (identity.AccountClaims, error) {
@@ -93,9 +107,9 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 	return ""
 }
 
-func (s *Service) verifyKubernetes(ctx context.Context, token string, claims identity.AccountClaims) (ServiceAccount, error) {
+func (s *Service) verifyKubernetes(ctx context.Context, set *policy.Set, token string, claims identity.AccountClaims) (ServiceAccount, error) {
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
-	login, listed := s.Enroll.ServiceLogins[claims.Subject]
+	login, listed := s.Enroll.LoginOf(set, claims.Subject)
 	if !listed {
 		person, err := s.Enroll.Persons.PersonOfPod(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
 		switch {
@@ -108,7 +122,7 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 		}
 		return ServiceAccount{
 			AccountClaims: claims, Service: podperson.LoginService, Host: namespace + "/" + name,
-			Person: person,
+			Person: person, Under: set,
 		}, nil
 	}
 	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
@@ -116,7 +130,7 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 	}
 	return ServiceAccount{
 		AccountClaims: claims, Service: login.Service, Host: namespace + "/" + name,
-		Person: s.Enroll.PersonOf(claims.Issuer, login.Service, claims.Subject, ""),
+		Person: s.Enroll.PersonOf(set, claims.Issuer, login.Service, claims.Subject, ""), Under: set,
 	}, nil
 }
 
@@ -152,7 +166,7 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 	if account.PodUID != "" {
 		login.Operator = account.Person
 	}
-	id, err := s.Enroll.IssueTokenLogin(ctx, login)
+	id, err := s.issueTokenLogin(ctx, account, login)
 	if enroll.KeyHeld(err) {
 		return TokenCredential{}, ErrKeyHoldsLiveCredential
 	}
@@ -163,4 +177,36 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 		return TokenCredential{}, err
 	}
 	return TokenCredential{ID: id.String(), ExpiresAt: expires}, nil
+}
+
+// issueTokenLogin writes login, account's, while the policy still logs account in as the service
+// VerifyServiceToken found it to be, for the person a pod's account is mapped to under that policy.
+// The request it answers is spent by now, so a policy that moves meanwhile is decided under here
+// again rather than answered to a caller who cannot send it twice.
+func (s *Service) issueTokenLogin(ctx context.Context, account ServiceAccount, login enroll.TokenLogin) (uuid.UUID, error) {
+	var tries policy.Tries
+	for {
+		set, err := s.Enroll.CapturedPolicy(ctx)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if !tries.Under(set) {
+			return uuid.Nil, enroll.ErrPolicyMoved
+		}
+		if set != nil {
+			listing, listed := s.Enroll.LoginOf(set, account.Subject)
+			// A rostered person's pod logs in as podperson.LoginService while no entry names it.
+			if listed != (account.Service != podperson.LoginService) || listed && (listing.Service != account.Service || !oidc.NamesIssuer(listing.Issuers, account.Issuer)) {
+				return uuid.Nil, fmt.Errorf("%w: BROKER_SERVICE_LOGINS no longer logs %s in as %q", ErrAccountNotListed, account.Subject, account.Service)
+			}
+			if listed && account.PodUID != "" {
+				login.Operator = s.Enroll.PersonOf(set, account.Issuer, account.Service, account.Subject, "")
+			}
+		}
+		login.Under = set
+		id, err := s.Enroll.IssueTokenLogin(ctx, login)
+		if !errors.Is(err, enroll.ErrPolicyMoved) {
+			return id, err
+		}
+	}
 }

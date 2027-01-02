@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -31,14 +32,100 @@ func Bind(loader policy.Loader, st *store.Store) policy.Loader {
 }
 
 // Bound loads a serving fixture on st's revision head, using the request machine's clock for
-// listing starts and pending values as well as its ticker. Nil keeps the real clock.
+// listing starts and pending values as well as its ticker. Nil keeps the real clock. A loader of a
+// profile generation above the head's is activated first (ActivateGeneration), since no load
+// raises the generation.
 func Bound(t testing.TB, loader policy.Loader, st *store.Store, clk clock.Clock) *policy.Current {
 	t.Helper()
+	if err := ActivateGeneration(t.Context(), loader, st, clk); err != nil {
+		t.Fatalf("activate the bound policy's profile generation: %v", err)
+	}
 	current, err := policy.NewCurrentOn(t.Context(), Bind(loader, st), 24*time.Hour, clk)
 	if err != nil {
 		t.Fatalf("bound policy: %v", err)
 	}
 	return current
+}
+
+// activationProcess and activationAddress are the process and the address ActivateGeneration
+// records while its activation runs.
+const (
+	activationProcess = "policytest-activation"
+	activationAddress = "https://policytest-activation.example"
+)
+
+// ActivateGeneration raises st's head to loader's profile generation, where that is above the
+// head's, through the one transaction that may (store.ActivatePolicy): a process that holds
+// loader's complete load as its candidate is recorded at an address of its own, and the request
+// names that candidate and every address st records. So each process a test has recorded must hold
+// the candidate too, or the activation is refused. A database with no head, and a head of loader's
+// generation or above, stay as they are, for the next load to commit over or be refused by. It
+// leaves no process and no address of its own, and no Current: a policy the test holds publishes
+// what it did.
+//
+// The store holds a candidate's age to the database's clock, and clk may be a fake that stands
+// elsewhere, so the activation runs on a listing dated by the database, and the head's validation
+// is then dated by clk, which is the clock a fence reads its age on.
+//
+// It fails nothing itself, for a hook that runs off the test's goroutine.
+func ActivateGeneration(ctx context.Context, loader policy.Loader, st *store.Store, clk clock.Clock) (err error) {
+	head, err := st.PolicyIdentity(ctx)
+	if err != nil || head.Revision == 0 || loader.Profiles.Generation() <= head.ProfileGeneration {
+		return err
+	}
+	loader = Bind(loader, st)
+	loader.Activation = nil
+	holder, err := policy.NewCandidateOn(ctx, loader, clk)
+	if err != nil {
+		return fmt.Errorf("load the candidate: %w", err)
+	}
+	candidate, listed, _ := holder.PreparedCandidate()
+	defer func() {
+		ctx := context.WithoutCancel(ctx)
+		ended := st.EndPolicyReplica(ctx, activationProcess)
+		_, _, retired := st.RetirePolicyAddress(ctx, activationAddress)
+		err = errors.Join(err, ended, retired)
+	}()
+	if _, err := st.RegisterPolicyReplica(ctx, store.PolicyReplica{
+		Process: activationProcess, Serves: activationAddress, Serving: true, LiveFor: time.Hour,
+		ProfileGeneration: head.ProfileGeneration, ProfileFileDigest: head.ProfileFileDigest,
+		ConfigurationDigest: head.ConfigurationDigest, SnapshotDigest: head.SnapshotDigest,
+		PreparedGeneration: candidate.ProfileGeneration, PreparedProfileFileDigest: candidate.ProfileFileDigest,
+		PreparedConfigurationDigest: candidate.ConfigurationDigest, PreparedSnapshotDigest: candidate.SnapshotDigest, PreparedAt: listed,
+	}); err != nil {
+		return fmt.Errorf("record the process that holds the candidate: %w", err)
+	}
+	addresses, err := st.PolicyAddresses(ctx)
+	if err != nil {
+		return err
+	}
+	serves := make([]string, len(addresses))
+	for i, address := range addresses {
+		serves[i] = address.Serves
+	}
+	if err := st.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&candidate.Started); err != nil {
+		return err
+	}
+	receipt, _, err := st.ActivatePolicy(ctx, ActivationRequest(candidate, serves...), candidate)
+	if err != nil {
+		return err
+	}
+	_, err = st.Pool.Exec(ctx, `update policy_head set validated_at = $1 where singleton and validated_revision = $2`, listed, receipt.Revision)
+	return err
+}
+
+// ActivationRequest is the request that activates candidate at addresses, as an apply renders one.
+func ActivationRequest(candidate policyrev.Candidate, addresses ...string) policyrev.ActivationRequest {
+	generation := strconv.FormatInt(candidate.ProfileGeneration, 10)
+	return policyrev.ActivationRequest{
+		Version:             policyrev.ActivationRequestVersion,
+		ID:                  "activate-" + generation + "-" + candidate.ProfileFileDigest + "-" + candidate.ConfigurationDigest,
+		ProfileGeneration:   generation,
+		ProfileFileDigest:   candidate.ProfileFileDigest,
+		ConfigurationDigest: candidate.ConfigurationDigest,
+		Addresses:           addresses,
+		Apply:               policyrev.ActivationApply{Repository: "example/deploy", Commit: "0123abcd", WorkflowRun: "1", Attempt: "1"},
+	}
 }
 
 // BoundCurrent is a bound memory-store policy with no profiles file.
@@ -68,14 +155,16 @@ func BoundMetered(t testing.TB, loader policy.Loader, st *store.Store, registry 
 	return current
 }
 
-// Roll deploys file through a new bound Current at the next generation, even for a rollback.
+// Roll deploys file through a new bound Current at the next generation, even for a rollback. It
+// activates that generation (Bound), and current, which holds no candidate, stays at its own.
 func Roll(t testing.TB, current *policy.Current, secrets secretstore.Store, st *store.Store, file string, services ...string) *policy.Current {
 	t.Helper()
 	return BoundProfiled(t, secrets, st, NextGeneration(t, current, file), services...)
 }
 
-// NextGeneration keeps file's entries but activates them at a generation above the published
-// head, including when restoring earlier content. Its bytes are then parsed by the real reader.
+// NextGeneration keeps file's entries at a generation above current's published head, including
+// when restoring earlier content. Its bytes are then parsed by the real reader. It activates
+// nothing: Bound and ActivateGeneration do.
 func NextGeneration(t testing.TB, current *policy.Current, file string) string {
 	t.Helper()
 	var document map[string]json.RawMessage

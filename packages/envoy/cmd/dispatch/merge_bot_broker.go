@@ -121,7 +121,7 @@ func mergeBotWithoutBroker(modes mergebot.Modes, repos []string) error {
 	if len(writing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE and DISPATCH_BROKER_SERVICE_ACCOUNT", strings.Join(writing, ", "))
+	return fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles. Set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE, plus either DISPATCH_BROKER_SERVICE_ACCOUNT for the Google service account or %s for the AWS role token file", strings.Join(writing, ", "), brokertokens.AWSTokenFileSetting)
 }
 
 func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error) {
@@ -129,8 +129,8 @@ func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error)
 		return nil, nil
 	}
 	cfg := boot.MergeBotBroker
-	if cfg.Account == "" {
-		return nil, errors.New("DISPATCH_BROKER_SERVICE_ACCOUNT is unset: set it to the Google service account that the secrets broker at DISPATCH_BROKER_URL serves as dispatch-writer")
+	if cfg.Account == "" && cfg.AWSTokenFile == "" {
+		return nil, errors.New("DISPATCH_BROKER_SERVICE_ACCOUNT is unset and " + brokertokens.AWSTokenFileSetting + " is unset. Set the Google service account or the AWS role token file for the secrets broker's dispatch-writer session")
 	}
 	cfg.Log = log
 	return brokertokens.New(cfg)

@@ -16,8 +16,8 @@ type approveCapability struct {
 	host, entryDigest string
 }
 
-func approveCapabilityOf(profiles policy.Profiles, rules proxyrules.Rules, upstreams []config.PrivateUpstream) (approveCapability, bool) {
-	for _, binding := range rules.Names {
+func approveCapabilityOf(profiles policy.Profiles, upstreams []config.PrivateUpstream) (approveCapability, bool) {
+	for _, binding := range profiles.FileRules().Names {
 		if binding.Name != oauth.ApproveName || binding.Way != proxyrules.WayDPoP || binding.Inline == nil || len(binding.Inline.Hosts) != 1 {
 			continue
 		}
@@ -31,12 +31,26 @@ func approveCapabilityOf(profiles policy.Profiles, rules proxyrules.Rules, upstr
 	return approveCapability{}, false
 }
 
-func (c approveCapability) settings(proxyURL string, proxyRoots func() string) *oauth.ApproveSettings {
-	return &oauth.ApproveSettings{EntryDigest: c.entryDigest, ProxyURL: proxyURL, ProxyRoots: proxyRoots, Host: c.host}
+// approveSettings and approveKind serve the capability by the profiles file of the set each trade
+// and each connection captured, since this process can switch to a file that moves or drops it.
+func approveSettings(upstreams []config.PrivateUpstream, proxyURL string, proxyRoots func() string) *oauth.ApproveSettings {
+	return &oauth.ApproveSettings{
+		Entry: func(set *policy.Set) (oauth.MintedEntry, bool) {
+			c, served := approveCapabilityOf(set.FileProfiles(), upstreams)
+			return oauth.MintedEntry{Digest: c.entryDigest, Hosts: []string{c.host}}, served
+		},
+		ProxyURL: proxyURL, ProxyRoots: proxyRoots,
+	}
 }
 
-func (c approveCapability) kind(store *oauthstore.Store) requests.MintedKind {
-	return requests.MintedKind{Name: oauth.ApproveName, Word: oauth.ApproveWord, Grants: oauthstore.ApproveGrants{Store: store}, EntryDigest: c.entryDigest}
+func approveKind(store *oauthstore.Store, upstreams []config.PrivateUpstream) requests.MintedKind {
+	return requests.MintedKind{
+		Name: oauth.ApproveName, Word: oauth.ApproveWord, Grants: oauthstore.ApproveGrants{Store: store},
+		Entry: func(set *policy.Set) (string, bool) {
+			c, served := approveCapabilityOf(set.FileProfiles(), upstreams)
+			return c.entryDigest, served
+		},
+	}
 }
 
 func logApproveCapability(c approveCapability, served bool) {

@@ -831,7 +831,8 @@ func mintRefusal(t *testing.T, secretType, value string) string {
 	case policy.TypeGoogleServiceAccount:
 		_, err = (&secrets.GoogleServiceAccount{}).Mint(t.Context(), req)
 	case policy.TypeAzureLogin:
-		_, err = secrets.AzureLogin{SecretName: req.Source}.Mint(t.Context(), req)
+		req.AzureLoginSecret = req.Source
+		_, err = secrets.AzureLogin{}.Mint(t.Context(), req)
 	default:
 		t.Fatalf("no minter of type %q", secretType)
 	}

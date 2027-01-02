@@ -162,6 +162,14 @@ const (
 )
 
 func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
+	return parseNATSServices(raw, identities, func(setting, text, account string) (identity.Account, error) {
+		return identities.ParseAccountFor(identity.UseNATS, setting, text, account)
+	})
+}
+
+type natsAccountParser func(setting, text, account string) (identity.Account, error)
+
+func parseNATSServices(raw string, identities boot.Settings, parseAccount natsAccountParser) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
@@ -177,7 +185,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		return nil, fmt.Errorf("%s: the entries hold parts of one nkey seed; the values they hold are not printed", NATSServicesVariable)
 	}
 	for _, text := range entries {
-		entry, err := parseNATSService(text, identities)
+		entry, err := parseNATSService(text, identities, parseAccount)
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +224,7 @@ func RecordServices(raw string) ([]natsgrant.Service, error) {
 	for i, text := range entries {
 		entries[i], _, _ = cutIssuerNames(text)
 	}
-	listed, err := ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
+	listed, err := parseNATSServices(strings.Join(entries, " "), boot.Settings{}, boot.ParseAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -242,13 +250,13 @@ func oneFanoutAccount(services []NATSService) error {
 	return fmt.Errorf("%s names one account or its issuers in %q and others in %q; fan-out signs in as both with its own account, so name the same in both", NATSServicesVariable, a.Text, b.Text)
 }
 
-func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
+func parseNATSService(text string, identities boot.Settings, parseAccount natsAccountParser) (NATSService, error) {
 	form := func() error {
 		var kinds []string
 		for _, kind := range NATSServiceKinds() {
 			kinds = append(kinds, string(kind))
 		}
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account %s, got %q", NATSServicesVariable, strings.Join(kinds, ", "), strings.Join(boot.NATSAccountForms(), " or "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account %s, got %q", NATSServicesVariable, strings.Join(kinds, ", "), strings.Join(boot.AccountForms(), " or "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -338,7 +346,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	default:
 		return NATSService{}, form()
 	}
-	parsed, err := identities.ParseNATSAccount(NATSServicesVariable, text, account)
+	parsed, err := parseAccount(NATSServicesVariable, text, account)
 	if errors.Is(err, boot.ErrAccountForm) {
 		return NATSService{}, form()
 	}

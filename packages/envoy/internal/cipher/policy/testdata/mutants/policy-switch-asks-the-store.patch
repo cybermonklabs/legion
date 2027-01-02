@@ -1,0 +1,16 @@
+# policy-switch-asks-the-store: a switch to a later revision describes each source that changed, so a secret store
+# that is down keeps every operation of the process from the policy at the head.
+# must fail: TestASwitchToALaterRevisionAsksTheStoreNothing
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/candidate.go
++++ b/packages/envoy/internal/cipher/policy/candidate.go
+@@ -604,7 +604,7 @@
+ 		}
+ 		describes := map[string]string{}
+ 		differing(in, prepared, previous, describes)
+-		if set, recent, made := c.recordedAt(ctx, in, loader, head, prepared, previous, describes); made {
++		if set, recent, made := c.recordedAt(ctx, in, loader, head, prepared, previous, describes); made && false { // MUTANT: the record is never enough.
+ 			return true, c.install(in, set, recent, false), nil
+ 		}
+ 		merged, recent := copyOf(prepared), maps.Clone(c.recent)

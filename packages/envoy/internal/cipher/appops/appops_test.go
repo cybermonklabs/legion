@@ -26,7 +26,7 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 		policytest.AppProfile("OWN_APP"),
 		`{"name": "REFUSED_READ", "source": "REFUSED_APP", "github": {"accounts": ["stranger"], "permissions": {"metadata": "read"}}}`,
 	))
-	executor := &appops.Executor{Store: store, Bindings: map[string]appops.Binding{
+	executor := &appops.Executor{Bindings: map[string]appops.Binding{
 		"dispatch":       {Source: "LEGION_APP", AppID: "123456"},
 		"legion-daemond": {Source: "OWN_APP", AppID: "123456"},
 		"missing":        {Source: "MISSING_APP", AppID: "123456"},
@@ -45,12 +45,12 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 		t.Fatalf("Unresolved = %q, want %q", got, want)
 	}
 
-	unanswered := &appops.Executor{
-		Store:    secretstoretest.Failing{Store: store, ReadErr: errors.New("the store is unavailable")},
-		Bindings: map[string]appops.Binding{"dispatch": {Source: "LEGION_APP", AppID: "123456"}},
-	}
+	// A value the store does not give leaves its secret served at the load.
+	down := policytest.ProfiledCurrent(t, secretstoretest.Failing{Store: store, ReadErr: errors.New("the store is unavailable")}, policytest.ProfilesFile(
+		`{"name": "GITHUB_READ", "source": "LEGION_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
+	unanswered := &appops.Executor{Bindings: map[string]appops.Binding{"dispatch": {Source: "LEGION_APP", AppID: "123456"}}}
 	want = []string{"dispatch=LEGION_APP:123456: the store did not answer LEGION_APP's value: the store is unavailable"}
-	if got := unanswered.Unresolved(t.Context(), current.Get(), nil); !slices.Equal(got, want) {
+	if got := unanswered.Unresolved(t.Context(), down.Get(), nil); !slices.Equal(got, want) {
 		t.Fatalf("Unresolved with a store that answers nothing = %q, want %q", got, want)
 	}
 }

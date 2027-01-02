@@ -171,6 +171,83 @@ func TestARevokedGrantEndsACallWhoseBodyIsStillComing(t *testing.T) {
 	}
 }
 
+func TestALimitedSlackPostWaitsForItsBodyDuringAGrantWatch(t *testing.T) {
+	post := func(t *testing.T, r *rig, watched *watchedGrants, registry *metrics.Registry, body string) grantedCall {
+		t.Helper()
+		return newGrantedCall(t, r, watched, registry, limitedPlaceholder, http.MethodPost, "https://"+slackAPIHost+slackPostPath, body,
+			"Authorization", "Bearer "+limitedPlaceholder, "Content-Type", slackJSON)
+	}
+	for _, row := range []struct {
+		name          string
+		removeChannel bool
+	}{
+		{name: "allowed body still arriving"},
+		{name: "channel removed from a sent post", removeChannel: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, watched, registry := newCarriedRig(t, slackRules(), slackAPIHost)
+			secret := requests.AirlockSecret{
+				Slots: map[string]string{requests.SlotValue: slackValue},
+			}
+			grantSlack(r, limitedPlaceholder, testGrantID, limitedTo(channelA, channelB), secret)
+			firstBody := postTo(channelA)
+			r.answerWith(func(w http.ResponseWriter, req *http.Request, sent proxyrulestest.Request) bool {
+				if sent.Body == firstBody {
+					<-req.Context().Done()
+					return true
+				}
+				_, _ = io.WriteString(w, "Slack accepted the post")
+				return true
+			})
+			first := post(t, r, watched, registry, firstBody).start(t, io.NopCloser(strings.NewReader(firstBody)))
+			r.awaitSent(t, "the first post to reach Slack and hold the grant's watch open")
+			if row.removeChannel {
+				grant, err := watched.AirlockConnection(t.Context(), limitedPlaceholder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := grant.Names[slackName]
+				name.Channels = []string{channelB}
+				grant.Names = map[string]requests.AirlockGrantName{slackName: name}
+				watched.setConnection(limitedPlaceholder, grant)
+				r.watchTick(t)
+				endedWith(t, "the sent post whose channel was removed", []*heldCall{first}, http.StatusForbidden, codeChannelNotAllowed,
+					"the channel is not one its project's owner named")
+				if sent := r.requests(); len(sent) != 1 {
+					t.Fatalf("Slack saw %d requests; want only the original post", len(sent))
+				}
+				return
+			}
+
+			body := postTo(channelB)
+			slow, finish := post(t, r, watched, registry, body).startAllButLast(t)
+			awaitCalls(t, registry, 2)
+			reads := r.grants.valueReads(testGrantID)
+			r.proxy.DropName(slackName)
+			r.watchTick(t)
+			awaitWatchesArmed(t, r, r.fake(t).Now().Add(watchInterval))
+			if got := r.grants.valueReads(testGrantID); got != reads+1 {
+				t.Fatalf("the watch read values %d times after the second post joined; want once", got-reads)
+			}
+			if cuts := r.logs.cuts(); len(cuts) != 0 {
+				t.Fatalf("the watch cut an allowed Slack post before its body arrived: %v", cuts[0].fields)
+			}
+			if sent := r.requests(); len(sent) != 1 {
+				t.Fatalf("Slack saw %d requests with the second body incomplete; want only the first post", len(sent))
+			}
+			finish()
+			got := testwait.Receive(t, "Slack to answer the complete post", slow.done)
+			if got.err != nil || got.answer.StatusCode != http.StatusOK || got.body != "Slack accepted the post" {
+				t.Fatalf("the allowed post got %+v; want Slack's 200 and acceptance", got)
+			}
+			sent := r.requests()
+			if len(sent) != 2 || sent[1].Body != body || sent[1].Header.Get("Authorization") != "Bearer "+slackValue {
+				t.Fatalf("Slack saw %d requests; want the first post and the complete second post with the released token", len(sent))
+			}
+		})
+	}
+}
+
 // TestARevokedGrantEndsWhatTheProxyAsksForACall: before it hands a call on, the proxy can have to
 // ask for it: GitHub whose repository an id names, the token endpoint for the access token the call
 // carries or asks for, and the broker's store for that token's placeholder and for the grant a

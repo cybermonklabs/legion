@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/requests/policy_fence.go
++++ b/packages/envoy/internal/cipher/requests/policy_fence.go
+@@ -194,7 +194,7 @@
+ 	}
+ 	ctx = policy.OneCatchUp(ctx)
+ 	var got T
+-	err := m.Policy.AcrossSwitches(func() (err error) {
++	err := func(try func() error) error { return try() }(func() (err error) {
+ 		before := m.Policy.Get()
+ 		got, err = withCatchUp(ctx, m, op)
+ 		var ahead preparedAhead

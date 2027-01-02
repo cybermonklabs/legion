@@ -1,0 +1,16 @@
+# proxy-stream-close-waits-for-its-reader: the end of an HTTP/1.1 call that is not an upgrade leaves its
+# socket to net/http's own close, which waits five seconds on a command that reads nothing.
+# must fail: TestAStreamedAnswerNobodyReadsIsClosedWithinFifteenSecondsOfTheCommit
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -786,7 +786,7 @@
+ 		if call.r.ProtoMajor == 1 || (g == call.presented && why.status == http.StatusProxyAuthRequired) {
+ 			conn.over = true
+ 		}
+-		s.clock.AfterFunc(closeBound, func() { s.closeLeft(call) })
++		// MUTANT: wait for the command to read the TLS close.
+ 	}
+ 	fields := s.callFields(call.id, call.info.callFor(call.chosen), call.r, why.status, why.why)
+ 	go func() {

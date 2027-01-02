@@ -1,0 +1,14 @@
+# nats-daemon-projects-ignores-committed-generation: a scoped daemon can sign in through a broker that is still serving an earlier policy.
+# package: ./cmd/cipherd/
+# must fail: TestBrokerBinaryRefusesAScopedDaemonWhileItCannotFollowActivation/stale_scoped_login
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -826,7 +826,7 @@
+ 	}
+ 	var current *policy.Current
+ 	if entry.Kind == config.NATSDaemon && !entry.AllProjects {
+-		current = deps.Policy
++		deps.DaemonProjectsAtHead = nil
+ 	}
+ 	return decideAtHead(ctx, deps, current, func(ctx context.Context, _ *policy.Set) (Decision, error) {
+ 		grant, err := liveEntryGrant(ctx, deps, *entry, caller.Issuer)

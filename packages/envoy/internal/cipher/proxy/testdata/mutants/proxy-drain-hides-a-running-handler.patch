@@ -1,0 +1,16 @@
+# proxy-drain-hides-a-running-handler: a drain whose time runs out while a handler still runs answers
+# the end of its time alone, as one that ended every call does.
+# must fail: TestShutdownSaysThatAHandlerStillRuns
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/conn.go
++++ b/packages/envoy/internal/cipher/proxy/conn.go
+@@ -255,7 +255,7 @@
+ 	case <-ended:
+ 		return nil
+ 	case <-ctx.Done():
+-		return fmt.Errorf("%w: %w", ErrStillAnswering, ctx.Err())
++		return fmt.Errorf("the open calls: %w", ctx.Err()) // MUTANT: nothing says a handler still runs.
+ 	}
+ }
+ 

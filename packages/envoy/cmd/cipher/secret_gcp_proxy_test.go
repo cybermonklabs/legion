@@ -40,7 +40,7 @@ const (
 
 type gcpAirlockGrant struct{}
 
-func (gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
+func (g gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
 	if placeholder != gcpAirlockPlaceholder {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
@@ -49,7 +49,21 @@ func (gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) 
 		Names: map[string]requests.AirlockGrantName{
 			gcpAirlockName: {Type: "google-login", Slots: map[string]string{requests.SlotValue: gcpAirlockPlaceholder}},
 		},
+		Policy: g.policy(),
 	}, nil
+}
+
+// policy is the one policy this grant is decided under, of profile generation 0.
+func (g gcpAirlockGrant) policy() requests.AirlockPolicy {
+	return requests.AirlockPolicy{Rules: g.AirlockRules()}
+}
+
+func (gcpAirlockGrant) HoldsPolicy(context.Context, requests.AirlockPolicy) (bool, error) {
+	return true, nil
+}
+
+func (g gcpAirlockGrant) HeadPolicy(context.Context) (requests.AirlockPolicy, error) {
+	return g.policy(), nil
 }
 
 func (gcpAirlockGrant) AirlockValues(_ context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
@@ -139,7 +153,7 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca, err := proxy.NewAuthority(certFile, keyFile, proxy.AuthorityOptions{})
+	ca, err := proxy.NewAuthorities(map[int64]proxy.MountedPair{0: {CertFile: certFile, KeyFile: keyFile}}, proxy.AuthorityOptions{}, map[int64][]string{0: {gcpAirlockHost}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,7 +79,7 @@ func TestTheTailscaleMinterTakesItsBindingFileAndExchangeFromTheSettings(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 		return m.Minters[policy.TypeTailscaleFederation].Mint(t.Context(), secrets.MintRequest{
 			Name: tailnetName, Source: source, Type: policy.TypeTailscaleFederation, Value: tailnetValue,
 		})

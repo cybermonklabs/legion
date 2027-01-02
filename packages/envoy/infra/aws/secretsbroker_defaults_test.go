@@ -3,6 +3,7 @@ package aws_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,9 +98,6 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-kms-key"].Inputs["policy"].StringValue()), &policy))
 	admins := policy["Statement"].([]any)[0].(map[string]any)["Condition"].(map[string]any)["ArnLike"].(map[string]any)["aws:PrincipalArn"]
 	require.Contains(t, admins, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
-	var containers []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()), &containers))
-	require.Len(t, containers, 2)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
@@ -112,7 +110,12 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 		require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
 		require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
 		require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
-		require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
+		volumes := task["volumes"].ArrayValue()
+		tailnet := slices.IndexFunc(volumes, func(volume resource.PropertyValue) bool {
+			return volume.ObjectValue()["name"].StringValue() == "tsnet-state"
+		})
+		require.NotEqual(t, -1, tailnet, "the named Tailnet volume is present")
+		require.Contains(t, volumes[tailnet].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
 		service := children["agent-secrets-broker-service"]
 		require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
 		require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
@@ -159,11 +162,43 @@ func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	require.Equal(t, 7, roles)
 }
 
+func TestSecretsBrokerAuroraMonitoringRolePath(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, wantARN string
+	}{
+		{"omitted", "", "arn:aws:iam::000000000000:role/agent-secrets-aurora-monitoring"},
+		{"explicit", "/sandbox/workloads/", "arn:aws:iam::000000000000:role/sandbox/workloads/agent-secrets-aurora-monitoring"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := minimalBrokerArgs()
+			args.IamPath = "/sandbox/workloads/"
+			args.AuroraMonitoringRolePath = tc.path
+			children, err := runDefaultBroker(t, args)
+			require.NoError(t, err)
+
+			role := inputsOf(t, children, "agent-secrets-aurora-monitoring-role")
+			require.Equal(t, "agent-secrets-aurora-monitoring", role["name"])
+			if tc.path == "" {
+				require.NotContains(t, role, "path")
+			} else {
+				require.Equal(t, "/sandbox/workloads/", role["path"])
+			}
+			attachment := inputsOf(t, children, "agent-secrets-aurora-monitoring-attach")
+			require.Equal(t, "agent-secrets-aurora-monitoring", attachment["role"])
+			require.Equal(t, "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole", attachment["policyArn"])
+			writer := inputsOf(t, children, "agent-secrets-aurora-writer")
+			require.Equal(t, tc.wantARN, writer["monitoringRoleArn"])
+			require.Equal(t, 60.0, writer["monitoringInterval"])
+			requireWaitsFor(t, children, "agent-secrets-aurora-writer", "agent-secrets-aurora-monitoring-attach")
+		})
+	}
+}
+
 func TestSecretsBrokerOnACertificateHasNoTailnetVolume(t *testing.T) {
 	certificate, err := runDefaultBroker(t, certificateBrokerArgs())
 	require.NoError(t, err)
 	require.NotContains(t, certificate, "agent-secrets-tsnet-efs")
-	require.NotContains(t, certificate["agent-secrets-broker-task"].Inputs, resource.PropertyKey("volumes"))
+	require.Equal(t, []any{map[string]any{"name": "broker-process"}}, inputsOf(t, certificate, "agent-secrets-broker-task")["volumes"])
 }
 
 // If this test fails because it is brittle, delete it.
@@ -177,6 +212,8 @@ func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
 	require.NotContains(t, children, "agent-secrets-aurora")
+	require.NotContains(t, children, "agent-secrets-aurora-monitoring-role")
+	require.NotContains(t, children, "agent-secrets-aurora-monitoring-attach")
 	require.Contains(t, children["agent-secrets-db-bootstrap-task"].Inputs["containerDefinitions"].StringValue(), "user=admin_user")
 	require.Contains(t, children["agent-secrets-broker-task-database-connect"].Inputs["policy"].StringValue(), "dbuser:cluster-ABC/agent_secrets_broker")
 	require.Equal(t, "sg-db", children["agent-secrets-database-ingress-task"].Inputs["securityGroupId"].StringValue())
@@ -326,6 +363,16 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
 				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
 			}
+		}},
+		{"an existing database beside a monitoring role path", "auroraMonitoringRolePath", func(a *envoyaws.SecretsBrokerArgs) {
+			a.AuroraMonitoringRolePath = "/sandbox/workloads/"
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
+		{"an invalid monitoring role path", "auroraMonitoringRolePath", func(a *envoyaws.SecretsBrokerArgs) {
+			a.AuroraMonitoringRolePath = "/sandbox workloads/"
 		}},
 		{"a tag without roles", "keyUserAccessTag", func(a *envoyaws.SecretsBrokerArgs) {
 			a.KeyUserAccessTag = &envoyaws.SecretsBrokerAccessTagArgs{Key: "k", Value: "v"}

@@ -18,11 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
+// ErrAgentTokenEnded refuses to store a token for an agent token that Dispatch has revoked.
+var ErrAgentTokenEnded = errors.New("oauthstore: the agent token has been revoked")
+
 // HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and
-// answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost. A trade
-// calls it after the lock of the ends and before every lock on a row, since a loss takes these locks
-// before those of the tokens. A name that the transaction holds already is not locked again. A new name
-// outside a decision (accesscount.Track) is an error, since nothing could be compared.
+// answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost, and
+// ErrAgentTokenEnded where the agent token of claims has been revoked. A trade calls it after the lock of
+// the ends and before every lock on a row, since a loss takes these locks before those of the tokens. A
+// name that the transaction holds already is not locked again. A new name outside a decision
+// (accesscount.Track) is an error, since nothing could be compared.
 func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	state, err := txOf(ctx)
 	if err != nil {
@@ -37,6 +41,10 @@ func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	for _, project := range claims.Projects {
 		names = append(names, accesscount.Project(project))
 	}
+	agentToken := accesscount.AgentToken(claims.AgentToken)
+	if claims.AgentToken != "" {
+		names = append(names, agentToken)
+	}
 	names = slices.DeleteFunc(names, func(name accesscount.Name) bool { return state.held[name] })
 	decision := accesscount.From(ctx)
 	if decision == nil && len(names) > 0 {
@@ -45,6 +53,9 @@ func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	counts, err := accesscount.Share(ctx, state.tx, names)
 	if err != nil {
 		return err
+	}
+	if counts[agentToken] > 0 {
+		return ErrAgentTokenEnded
 	}
 	if decision.Moved(counts) {
 		return accesscount.ErrMoved
@@ -121,9 +132,14 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 		return err
 	}
 	var counts []accesscount.Name
-	var ids, persons, projects, limited []string
+	var ids, persons, projects, limited, revocations, agentTokens []string
 	var limitedAt []time.Time
 	for _, loss := range losses {
+		if loss.AgentToken != "" {
+			counts = append(counts, accesscount.AgentToken(loss.AgentToken))
+			revocations, agentTokens = append(revocations, loss.ID), append(agentTokens, loss.AgentToken)
+			continue
+		}
 		ids, persons, projects = append(ids, loss.ID), append(persons, loss.Person), append(projects, loss.Project)
 		if loss.Person == "" {
 			counts = append(counts, accesscount.Project(loss.Project))
@@ -144,8 +160,11 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	if len(limited) > 0 {
 		batch.Queue(limitMembers, limited, limitedAt)
 	}
-	for _, statement := range endLost {
+	for _, statement := range endGrants {
 		batch.Queue(statement, ids, persons, projects)
+	}
+	for _, statement := range endTokens {
+		batch.Queue(statement, ids, persons, projects, revocations, agentTokens)
 	}
 	batch.Queue(hideLostProjects, persons, projects)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
@@ -165,8 +184,14 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 	for _, loss := range losses {
 		id, err := uuid.Parse(loss.ID)
 		person := fold.Login(loss.Person)
+		agentToken, unknown := uuid.Parse(loss.AgentToken)
 		switch {
 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
+		case loss.AgentToken != "":
+			if unknown == nil && loss.Person == "" && loss.Project == "" && !loss.Limited {
+				loss.ID, loss.AgentToken = id.String(), agentToken.String()
+				named = append(named, loss)
+			}
 		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
 		case loss.Limited && loss.Project != "":
 		case len(person) > maxLostName, len(loss.Project) > maxLostName:
@@ -182,14 +207,14 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 // losses at the same time waits here for this one's end, and then finds them.
 func storeLosses(ctx context.Context, tx pgx.Tx, losses []wire.AccessLoss) ([]wire.AccessLoss, error) {
 	n := len(losses)
-	ids, persons, projects, limited, recorded := make([]string, n), make([]string, n), make([]string, n), make([]bool, n), make([]time.Time, n)
+	ids, persons, projects, limited, recorded, agentTokens := make([]string, n), make([]string, n), make([]string, n), make([]bool, n), make([]time.Time, n), make([]string, n)
 	for i, loss := range losses {
-		ids[i], persons[i], projects[i], limited[i], recorded[i] = loss.ID, loss.Person, loss.Project, loss.Limited, loss.RecordedAt
+		ids[i], persons[i], projects[i], limited[i], recorded[i], agentTokens[i] = loss.ID, loss.Person, loss.Project, loss.Limited, loss.RecordedAt, loss.AgentToken
 	}
-	rows, err := tx.Query(ctx, `insert into access_losses (id, person, project, limited, recorded_at)
-		select id, person, project, limited, recorded_at
-			from unnest($1::uuid[], $2::text[], $3::text[], $4::boolean[], $5::timestamptz[]) as told (id, person, project, limited, recorded_at) order by id
-		on conflict do nothing returning id::text`, ids, persons, projects, limited, recorded)
+	rows, err := tx.Query(ctx, `insert into access_losses (id, person, project, limited, recorded_at, agent_token)
+		select id, person, project, limited, recorded_at, agent_token
+			from unnest($1::uuid[], $2::text[], $3::text[], $4::boolean[], $5::timestamptz[], $6::text[]) as told (id, person, project, limited, recorded_at, agent_token) order by id
+		on conflict do nothing returning id::text`, ids, persons, projects, limited, recorded, agentTokens)
 	if err != nil {
 		return nil, fmt.Errorf("store the losses: %w", err)
 	}
@@ -231,10 +256,10 @@ const lossOfEach = `live
 	join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project)
 		on loss.person = who.person collate "C" and loss.project = what.project`
 
-var endLost = []string{
-	deleteLostGrants("result_grants"), deleteLostGrants("approve_grants"),
-	endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens"),
-}
+var (
+	endGrants = []string{deleteLostGrants("result_grants"), deleteLostGrants("approve_grants")}
+	endTokens = []string{endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens")}
+)
 
 func deleteLostGrants(table string) string {
 	return `with live as (select id as held, lower((extra ->> 'person') collate "C") as person, extra ->> 'projects' as projects from ` + table + `),
@@ -246,15 +271,18 @@ func deleteLostGrants(table string) string {
 // expired one opens nothing, and its login at the hub has ended with it at the latest
 // (natscallout.loginEnd). The minute is for the hub's clock. A machine's token that is held for
 // somebody (oauthwire.Claims.HeldFor) ends as they are limited, and stays as they lose one project: a
-// machine has its projects by the operator's entry.
+// machine has its projects by the operator's entry. $4 and $5 are the losses of agent tokens and those
+// tokens: they are no rows of the first three, where they would name everybody.
 func endLostTokens(table string) string {
 	return `with live as materialized (
 			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
-				lower((request #>> '{session,extra,held_for}') collate "C") as holder
+				lower((request #>> '{session,extra,held_for}') collate "C") as holder, request #>> '{session,extra,agent_token}' as agent_token
 			from ` + table + ` where expires_at > now() - interval '1 minute'),
 		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
 			union all select live.signature, live.request_id, loss.id from live
-				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),
+				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''
+			union all select live.signature, live.request_id, loss.id from live
+				join unnest($4::uuid[], $5::text[]) as loss (id, agent_token) on loss.agent_token = live.agent_token),
 		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
 		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
 		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)

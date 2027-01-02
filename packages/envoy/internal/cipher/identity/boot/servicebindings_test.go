@@ -29,6 +29,11 @@ func TestPolicyServiceBindingsNeedNoIdentityLoader(t *testing.T) {
 	}
 	_, err = boot.LoadWithServiceBindings(vmOnly, bindings)
 	requireRefusal(t, err, "BROKER_VM_SERVICES", "BROKER_GOOGLE_OIDC_AUDIENCE")
-	_, err = boot.LoadServiceBindings(func(string) string { return "worker=not-an-account" })
+	_, err = boot.LoadServiceBindings(func(name string) string {
+		if name == "BROKER_VM_SERVICES" {
+			return "worker=not-an-account"
+		}
+		return ""
+	})
 	requireRefusal(t, err, "BROKER_VM_SERVICES")
 }

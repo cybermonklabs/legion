@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -27,21 +27,16 @@ func reasonNaming(n int) string {
 }
 
 // storedBeforeTheCap writes the request a broker from before record.CheckReasonProjects stored for
-// reason: the request object verified as every read verifies it, then Create past its creation
-// rules (createChecked), so the record and the rows are exactly those Create writes.
+// reason: Create on m while its policy asks Dispatch about no project, which holds a reason to no
+// cap, so the record and the rows are exactly those Create writes.
 func storedBeforeTheCap(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, names ...string) Request {
 	t.Helper()
-	obj, err := record.VerifyRequestObject(signRequest(t, m, key, reason, names...), m.Audience, m.Skew, time.Now())
+	under := m.ProjectsUnder
+	m.ProjectsUnder = func(*policy.Set, projectaccess.Access) projectaccess.Access { return nil }
+	defer func() { m.ProjectsUnder = under }()
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, reason, names...), "")
 	if err != nil {
-		t.Fatalf("VerifyRequestObject: %v", err)
-	}
-	enr, err := m.enrollment(t.Context(), enrollmentID)
-	if err != nil {
-		t.Fatalf("read the enrollment: %v", err)
-	}
-	req, err := m.createChecked(t.Context(), m.principalOf(enr), enr, "", obj, names, nil, "")
-	if err != nil {
-		t.Fatalf("createChecked(%v): %v", names, err)
+		t.Fatalf("Create(%v) before the cap: %v", names, err)
 	}
 	return req
 }
@@ -317,7 +312,7 @@ func TestASessionReadsARequestStoredOverTheCapByEveryProjectItsReasonNames(t *te
 			if err := m.HideRequestFromSession(t.Context(), pending.ID, other); !errors.Is(err, want) {
 				t.Errorf("HideRequestFromSession(the stored request, another session of %s naming %v) = %v; want %v", fixtureOperator, c.named, err, want)
 			}
-			if err := m.hideGrantFromSession(t.Context(), *granted.GrantID, other); !errors.Is(err, want) {
+			if err := m.hideGrantFromSession(t.Context(), m.live(), *granted.GrantID, other); !errors.Is(err, want) {
 				t.Errorf("hideGrantFromSession(the stored grant, another session of %s naming %v) = %v; want %v", fixtureOperator, c.named, err, want)
 			}
 		})

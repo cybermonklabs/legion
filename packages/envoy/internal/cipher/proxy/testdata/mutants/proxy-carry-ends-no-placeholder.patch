@@ -6,13 +6,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -449,7 +449,8 @@
- 		}
- 		status, code, why := s.grantRefusal(ctx, "values", err)
- 		if cut := (cutCall{status, code, why}); cut.endsCalls() {
--			s.refuseCarriers(g, read, &cut)
-+			// MUTANT: what the values read failed with ends every call of the grant.
-+			s.refuseCalls(g, read, nil, &cut)
+@@ -540,7 +540,7 @@
+ 		if grantOver(err) {
+ 			s.endGrantCalls(g, nil, refused)
+ 		} else if refused.cut.endsCalls() {
+-			s.refuseCarriers(g, read, &refused.cut)
++			s.refuseCalls(g, read, nil, &refused.cut)
  		}
  	}()
  }
