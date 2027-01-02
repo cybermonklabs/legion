@@ -2314,7 +2314,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So the second one to store its answer ends the repository's evidence, as an event of GitHub does, and every process asks GitHub again before it answers lines.
   An answer that another one or an event has overtaken is stored too, as evidence that has ended, so that a third read which overlaps both still finds that it differs.
   An answer that differs from the stored one becomes evidence only if its read took its claim after the stored one was written, so a public one opens no file of a read that learned the repository is private.
-  An answer without the repository's id is stored as one that confirms no visibility, and it sends no lines: an installation event of GitHub names repositories by their ids alone, so none could end it.
+  An answer without the repository's id is stored as one that confirms no visibility, and it sends no lines: nothing says whose lines they are.
   Files are stored under the repository's name, which can pass to another repository.
   So an answer with another id than the stored one deletes the stored files of the name and ends its evidence, and so does the first id of a name that has files and no stored id.
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.

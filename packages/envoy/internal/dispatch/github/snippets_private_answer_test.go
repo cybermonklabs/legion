@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -314,5 +315,55 @@ func TestTwoOverlappingReadsThatBothFindTheRepositoryPublicStoreBothFiles(t *tes
 				}
 			}
 		})
+	}
+}
+
+func TestTheMigrationThatEndsGitHubsAnswersLeavesNothingToServe(t *testing.T) {
+	t.Parallel()
+	reads := newOverlappingReads(t)
+	_, reader := linkedReader(t, reads.database)
+	c := reads.claim(t, "main.go")
+	if published, err := Publish(t.Context(), reads.database.Pool, c, Publication{
+		RepositoryID: reads.repositoryID, Decision: &Decision{Visibility: Public, DecidedAt: c.StartedAt},
+		Reader: &reader.Key, Proof: &Proof{Granted: true, MadeAt: c.StartedAt},
+		Files: []File{{Commit: reads.commit, Path: "main.go", Content: "package main"}}, Blob: "main/main.go", ResolvedAt: c.StartedAt,
+	}); err != nil || !published {
+		t.Fatalf("publish the answer of a public repository: %v %v", published, err)
+	}
+	type standing struct {
+		public, proved bool
+		rows           snippetRows
+	}
+	stands := func() standing {
+		t.Helper()
+		authority, err := Authority(t.Context(), reads.database.Pool, reads.repository, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return standing{reads.verdictForAnyone(t) == Serve, authority.Proof != nil, countSnippetRows(t, t.Context(), reads.database.Pool)}
+	}
+	before := stands()
+	if !before.public || !before.proved || before.rows.files != 1 || before.rows.refs != 1 {
+		t.Fatalf("before the migration %+v stands, want the public answer, the proof, the file and the branch", before)
+	}
+	listener, err := reads.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(t.Context(), "listen "+AuthorityChannel); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := fs.ReadFile(store.Migrations(), "migrations/20270102050300_github_answers_ended.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, reads.database, string(migration))
+	after := stands()
+	if after.public || after.proved || after.rows.files != 0 || after.rows.refs != 0 {
+		t.Errorf("after the migration %+v stands, want nothing that a reader can be served", after)
+	}
+	if _, err := listener.Conn().WaitForNotification(testwait.Context(t)); err != nil {
+		t.Errorf("no server is told to drop its copies: %v", err)
 	}
 }
