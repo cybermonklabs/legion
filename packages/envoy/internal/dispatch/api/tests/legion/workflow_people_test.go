@@ -759,6 +759,43 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 	see(next, true)
 }
 
+// An agent in a free place of its issue's pod holds its role under the place's claim, and the page
+// addresses the role by that claim: the agent's own workflow read lists a message that waits there.
+func TestWorkflowPeopleListsARoleNoticeForItsHolderInAFreePlace(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewPeopleReviewFixture(t)
+	const placed = "ses_snapshot_placed_retro"
+	place := testserver.ClaimTokenOf(f.Issue.Key, "place-1")
+	retro := testserver.PeopleSession(t, f.Tour, f.Issue, placed)
+	apitest.WantStatus(t, "publish the retro in a free place", testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/role-holder-session-set",
+		f.Daemon, map[string]any{
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{
+				{Role: "architect", Session: apitest.TourSession}, {Role: "retro", Session: placed, Claim: place},
+			},
+			"actor": map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
+		}), http.StatusOK)
+	recipient := "role:" + place
+	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
+		"body": "How did the run go?", "target": recipient, "delivery": "btw",
+	}, "alice")
+	rig := &testserver.RoleRouteReplies{Database: f.Tour.Database}
+	if session, state, _ := rig.MessageAttempt(t, notice); session != "" || state != "pending" {
+		t.Fatalf("the delivery to %s = %q, %q, want an unpinned pending attempt", recipient, session, state)
+	}
+	for _, reader := range []struct {
+		caller testserver.TourCaller
+		want   bool
+	}{{retro, true}, {f.Architect, false}} {
+		seen := false
+		for _, row := range testserver.ReadPeopleSnapshot(t, f.Tour, f.Issue, reader.caller).People.Notices {
+			seen = seen || row.ID == notice.ID && row.Recipient == recipient
+		}
+		if seen != reader.want {
+			t.Errorf("session %s sees the notice to %s = %t, want %t", reader.caller.Token, recipient, seen, reader.want)
+		}
+	}
+}
+
 func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewPeopleReviewFixture(t)

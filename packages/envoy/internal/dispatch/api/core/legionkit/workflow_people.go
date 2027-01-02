@@ -1,6 +1,7 @@
 package legionkit
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -71,7 +72,7 @@ func readWorkflowPeopleFor(ctx context.Context, q core.Queryer, issue string, ca
 		}
 		architect = role.DaemonProven && role.Role == core.SpecWriterArchitectRole
 		if role.DaemonProven && role.Role != "" {
-			issueRoleRoute = "role:" + LegionRoleTokenOf(issue, role.Role)
+			issueRoleRoute = "role:" + cmp.Or(role.Claim, LegionRoleTokenOf(issue, role.Role))
 		}
 	}
 	return people.ForRecipient(person, session, issueRoleRoute, architect), nil

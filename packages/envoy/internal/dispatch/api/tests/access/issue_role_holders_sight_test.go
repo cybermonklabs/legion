@@ -26,6 +26,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 	type holders struct{ Holders []holder }
 	type legion struct {
 		Role       string
+		RoleToken  string `json:"role_token"`
 		ReplacedBy string `json:"replaced_by"`
 	}
 	type agent struct {
@@ -41,15 +42,19 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 		}
 	}
 	hidden := f.HiddenSession
+	byName, place := testserver.ClaimTokenOf(f.Seen.Issue, "architect"), testserver.ClaimTokenOf(f.Seen.Issue, "place-3")
 	for _, published := range []struct {
 		name            string
 		set             []legionkit.IssueRoleHolderSetEntryForTest
 		each, one       map[string][]holder
 		heldAndReplaced map[string][]string
+		address, typed  map[string]string
 	}{
 		{
 			name: "both hold one role",
-			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}, {Role: "architect", Session: hidden}, {Role: "tester", Session: tester}},
+			set: []legionkit.IssueRoleHolderSetEntryForTest{
+				{Role: "architect", Session: first, Claim: byName}, {Role: "architect", Session: hidden, Claim: place}, {Role: "tester", Session: tester},
+			},
 			each: map[string][]holder{
 				apitest.SightOutsider: {{"architect", first}, {"tester", tester}},
 				apitest.SightControl:  {{"architect", first}, {"architect", hidden}, {"tester", tester}},
@@ -62,10 +67,12 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightOutsider: {first + " architect", tester + " tester"},
 				apitest.SightControl:  {first + " architect", hidden + " architect", tester + " tester"},
 			},
+			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
+			typed:   map[string]string{apitest.SightOutsider: byName, apitest.SightControl: byName},
 		},
 		{
 			name: "the hidden agent holds it alone",
-			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: hidden}, {Role: "tester", Session: tester}},
+			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: hidden, Claim: place}, {Role: "tester", Session: tester}},
 			each: map[string][]holder{
 				apitest.SightOutsider: {{"tester", tester}},
 				apitest.SightControl:  {{"architect", hidden}, {"tester", tester}},
@@ -78,6 +85,8 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightOutsider: {first + " architect", tester + " tester"},
 				apitest.SightControl:  {first + " architect, then " + hidden, hidden + " architect", tester + " tester"},
 			},
+			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
+			typed:   map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
 		},
 	} {
 		testserver.PublishRoleHolderSessionSet(t, f.Rig.Handler, f.Seen.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}})
@@ -109,6 +118,9 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 							continue
 						}
 						held := agent.SessionID + " " + agent.Legion.Role
+						if agent.Legion.Role == "architect" && agent.Legion.RoleToken != published.address[login] {
+							t.Errorf("%s gives %s the address %s of architect, want %s", path, agent.SessionID, agent.Legion.RoleToken, published.address[login])
+						}
 						if agent.Legion.ReplacedBy != "" {
 							held += ", then " + agent.Legion.ReplacedBy
 						}
@@ -119,6 +131,11 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 					if !slices.Equal(got, want) {
 						t.Errorf("%s lists the role holders %q, want %q", path, got, want)
 					}
+				}
+				written := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/comments",
+					map[string]any{"body": "To the architect.", "mentions": []map[string]any{{"target": "role:" + byName}}}, login))
+				if len(written.Mentions) != 1 || written.Mentions[0].Target != "role:"+published.typed[login] {
+					t.Errorf("a comment to role:%s has the mentions %+v, want role:%s", byName, written.Mentions, published.typed[login])
 				}
 			})
 		}

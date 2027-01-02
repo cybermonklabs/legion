@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The addressing that each agent of an issue starts with says how to reach a sibling role whose agent
+  runs under another name, for example in a free place of the pod: mention the role in a Dispatch
+  comment (`dispatch comment --mention-role`). Before, it gave only the Envoy topic of the role's name,
+  which no session holds then.
+time: 2027-01-02T10:33:00Z
+custom:
+  Issue: INFRA-8609

@@ -4336,6 +4336,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
+- The address that `collaborators` gives for a role is the claim token stored for the holder that the list of one session per role names, and the token of the role's name where the list names none or its holder has no claim (`IssueRoleHolderSet.AddressOf`, `internal/dispatch/api/core/legionkit/issue_role_holders.go`).
+  An agent in a free place of its issue's pod, a task agent and an agent with a plan's name claim their own names, and no session claims the token of the role's name.
+  So where a comment or a message names a role by that token, Dispatch writes the address of the role's agent as its target (`ReadRoleAddresses`, `internal/dispatch/api/core/conversationkit/role_addresses.go`).
+  A holder that claims the role's own name keeps its messages, and a holder that the writer does not see is left out.
+  An agent that holds a role of the issue can name another role of it without the rest of the token, as in `role:architect`.
+  A message that an agent publishes through Envoy to that token is kept for nobody until its hour ends.
+
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
   Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.
   A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.

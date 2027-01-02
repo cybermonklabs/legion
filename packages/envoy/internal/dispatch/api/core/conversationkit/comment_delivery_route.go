@@ -38,6 +38,7 @@ type commentRoute struct {
 type CommentResolution struct {
 	Mentions      []model.Mention `json:"-" dispatch:"private"`
 	route         commentRoute
+	addresses     RoleAddresses
 	DecidesRoutes bool `json:"-" dispatch:"private"`
 }
 
@@ -47,7 +48,7 @@ func (resolved CommentResolution) routeSuppression() (suppressed bool, suppresse
 		return false, "", nil
 	}
 	for _, mention := range resolved.Mentions {
-		if mention.Target == route {
+		if mention.Target == resolved.addresses.Of(route) {
 			return true, route, mention.SessionID
 		}
 	}
@@ -55,7 +56,7 @@ func (resolved CommentResolution) routeSuppression() (suppressed bool, suppresse
 }
 
 func (s *Server) resolveCommentDeliveries(
-	ctx context.Context, owner core.Owner, input core.CommentInput, targets []string, delivery string,
+	ctx context.Context, owner core.Owner, writer model.Actor, input core.CommentInput, targets []string, delivery string,
 ) (CommentResolution, error) {
 	if len(targets) == 0 {
 		return CommentResolution{}, nil
@@ -64,14 +65,29 @@ func (s *Server) resolveCommentDeliveries(
 	if err != nil {
 		return CommentResolution{}, err
 	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return CommentResolution{}, err
+	}
+	addresses, err := s.ReadRoleAddresses(ctx, pool, writer, owner.IssueKey, append(slices.Clone(targets), route.route))
+	if err != nil {
+		return CommentResolution{}, err
+	}
 	decidesRoutes := route.route != "" || sessionRoutes || input.ReplyTo != nil || input.Anchor != nil || owner.ArtifactID != nil
 	resolved := CommentResolution{
-		Mentions:      make([]model.Mention, len(targets)),
+		Mentions:      make([]model.Mention, 0, len(targets)),
 		route:         route,
+		addresses:     addresses,
 		DecidesRoutes: decidesRoutes,
 	}
-	for index, target := range targets {
-		resolved.Mentions[index] = MentionForTarget(target, delivery)
+	named := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		address := addresses.Of(target)
+		if _, repeated := named[address]; repeated {
+			continue
+		}
+		named[address] = struct{}{}
+		resolved.Mentions = append(resolved.Mentions, MentionForTarget(address, delivery))
 	}
 	return resolved, nil
 }
