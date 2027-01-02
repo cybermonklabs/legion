@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const checkRunJournalMirrorVersion = 20270101063133
+const (
+	checkRunJournalMirrorVersion       = 20270101063133
+	dropMergeWindowPostAttemptsVersion = 20270102030001
+)
 
 const windowVerdictsInBoth = `
 	with old as (
@@ -113,249 +113,6 @@ func TestTheCheckRunJournalMigrationRefusesARowItDidNotCopy(t *testing.T) {
 	}
 }
 
-func TestEachJournalHoldsWhatABuildWritesToTheOther(t *testing.T) {
-	t.Parallel()
-	store := oldJournal(t)
-	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
-		t.Fatal(err)
-	}
-	for _, write := range []struct{ name, sql, query, want string }{
-		{"the release before posts a new verdict", `insert into merge_window_verdicts values ('o/q', 'new', 31, 'success', 'Ready', '', now(), true)`,
-			`select check_run_id || ' ' || app_id from check_run_verdicts where head_sha = 'new'`, "31 0"},
-		{"this release patches it", `update check_run_verdicts set title = 'Patched', app_id = 7 where head_sha = 'new' and check_name = 'merge-window'`,
-			`select title from merge_window_verdicts where head_sha = 'new'`, "Patched"},
-		{"the release before patches the same run", `update merge_window_verdicts set confirmed = false where head_sha = 'new'`,
-			`select app_id || ' ' || confirmed from check_run_verdicts where head_sha = 'new'`, "7 false"},
-		{"the release before posts another run", `insert into merge_window_verdicts values ('o/q', 'new', 32, 'action_required', 'Not judged', '', now(), true)
-			on conflict (repo, head_sha) do update set check_run_id = excluded.check_run_id, conclusion = excluded.conclusion, confirmed = true`,
-			`select check_run_id || ' ' || conclusion || ' ' || app_id from check_run_verdicts where head_sha = 'new'`, "32 action_required 0"},
-		{"this release forgets it", `delete from check_run_verdicts where head_sha = 'new' and check_name = 'merge-window'`,
-			`select count(*) from merge_window_verdicts where head_sha = 'new'`, "0"},
-		{"the release before forgets a verdict", `delete from merge_window_verdicts where head_sha = 'unread'`,
-			`select count(*) from check_run_verdicts where head_sha = 'unread'`, "0"},
-		{"this release reserves an attempt", `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:2', now(), 'merge-window')`,
-			`select id || ' ' || installation from merge_window_post_attempts where installation like '%:2'`, "6 mirrored:installation:2"},
-		{"the release before gives it a head", `update merge_window_post_attempts set repo = 'o/q', head_sha = 'two', unresolved = true, creates_run = true where id = 6`,
-			`select head_sha || ' ' || unresolved || ' ' || installation from check_run_post_attempts where id = 6`, "two true installation:2"},
-		{"the release before defers its observation", `update merge_window_post_attempts set observe_after = to_timestamp(100) where id = 6`,
-			`select extract(epoch from observe_after)::int::text from check_run_post_attempts where id = 6`, "100"},
-		{"this release makes it due", `update check_run_post_attempts set observe_after = null where id = 6`,
-			`select count(observe_after) from merge_window_post_attempts where id = 6`, "0"},
-		{"this release defers its observation", `update check_run_post_attempts set observe_after = to_timestamp(200) where id = 6`,
-			`select extract(epoch from observe_after)::int::text from merge_window_post_attempts where id = 6`, "200"},
-		{"the release before makes it due", `update merge_window_post_attempts set observe_after = null where id = 6`,
-			`select count(observe_after) from check_run_post_attempts where id = 6`, "0"},
-		{"this release defers it again", `update check_run_post_attempts set observe_after = to_timestamp(200) where id = 6`,
-			`select extract(epoch from observe_after)::int::text from merge_window_post_attempts where id = 6`, "200"},
-		{"the release before holds its head", `update merge_window_post_attempts set success_held_until = to_timestamp(300) where id = 6`,
-			`select extract(epoch from success_held_until)::int || ' ' || extract(epoch from observe_after)::int from check_run_post_attempts where id = 6`, "300 200"},
-		{"this release holds its head", `update check_run_post_attempts set success_held_until = to_timestamp(400) where id = 6`,
-			`select extract(epoch from success_held_until)::int || ' ' || extract(epoch from observe_after)::int from merge_window_post_attempts where id = 6`, "400 200"},
-		{"this release stores its receipt", `update check_run_post_attempts set received_run_id = 41 where id = 6`,
-			`select received_run_id || ' ' || installation from merge_window_post_attempts where id = 6`, "41 mirrored:installation:2"},
-		{"this release prunes it", `delete from check_run_post_attempts where id = 6`,
-			`select count(*) from merge_window_post_attempts where id = 6`, "0"},
-		{"the release before prunes an attempt", `delete from merge_window_post_attempts where id = 1`,
-			`select count(*) from check_run_post_attempts where id = 1`, "0"},
-		{"another check posts at the same head", `insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ('o/q', 'fails', 'Merge order', 51, 'success', 'First', '', now())`,
-			`select string_agg(check_run_id::text, ' ') from merge_window_verdicts where head_sha = 'fails'`, "12"},
-		{"another check reserves an attempt", `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:3', now(), 'Merge order')`,
-			`select count(*) from merge_window_post_attempts where installation like '%:3'`, "0"},
-		{"another check's rows go", `delete from check_run_verdicts where check_name = 'Merge order'`,
-			`select string_agg(head_sha, ' ' order by head_sha) from merge_window_verdicts where repo = 'o/q'`, "fails passes"},
-	} {
-		execFixture(t, t.Context(), store, write.name, write.sql)
-		if got := journalText(t, store, write.query); got != write.want {
-			t.Errorf("%s: the other journal answers %q, want %q", write.name, got, write.want)
-		}
-		requireJournalsEqual(t, store, write.name)
-	}
-}
-
-func TestAnAttemptCountsOnceInTheTwoJournalsTogether(t *testing.T) {
-	t.Parallel()
-	store := oldJournal(t)
-	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
-		t.Fatal(err)
-	}
-	execScript(t, t.Context(), store, "three attempts of each build", `
-		insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', now() from generate_series(1, 3);
-		insert into check_run_post_attempts (installation, attempted_at, check_name) select 'installation:1', now(), 'merge-window' from generate_series(1, 3)`)
-	both := journalText(t, store, `select count(*) from (select id from merge_window_post_attempts where installation = 'installation:1'
-		union all select id from check_run_post_attempts where installation = 'installation:1') attempts`)
-	one := journalText(t, store, `select count(*) from check_run_post_attempts where installation in ('installation:1', 'mirrored:installation:1')`)
-	if both != "9" || one != "9" {
-		t.Errorf("the sum over both tables counts %s attempts and the sum over the new one %s, want the 9 that were made", both, one)
-	}
-}
-
-func TestAWriteOfAnAttemptWaitsForAnyOther(t *testing.T) {
-	t.Parallel()
-	store := oldJournal(t)
-	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	writes := map[string]string{
-		"the release before's deletion": `delete from merge_window_post_attempts where id = -1`,
-		"the release before's receipt":  `update merge_window_post_attempts set received_run_id = 7, observe_after = null where id = -1`,
-		"this release's reservation":    `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:3', now(), 'merge-window')`,
-		"this release's observation":    `update check_run_post_attempts set unresolved = false, observe_after = now() where id = -1`,
-	}
-	for first, holds := range writes {
-		for second, waits := range writes {
-			t.Run(first+" then "+second, func(t *testing.T) {
-				holder, err := store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = holder.Rollback(context.Background()) }()
-				waiter, err := store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = waiter.Rollback(context.Background()) }()
-				for _, statement := range []string{holds, `set local idle_in_transaction_session_timeout = 0`} {
-					if _, err := holder.Exec(ctx, statement); err != nil {
-						t.Fatal(err)
-					}
-				}
-				answered := started(func() error { _, err := waiter.Exec(ctx, waits); return err })
-				requireBlockedBy(t, store, holder, waiter, answered)
-				if err := holder.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if err := <-answered; err != nil {
-					t.Fatal(err)
-				}
-			})
-		}
-	}
-}
-
-// A build stores GitHub's answer in two statements. A stall between them ends no transaction, and
-// another process at the journal's lock does not hold the answer up.
-func TestTheAnswerToAPostWaitsForNoLockAndOutlastsAStall(t *testing.T) {
-	t.Parallel()
-	store := oldJournal(t)
-	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	holder, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	for _, statement := range []string{`delete from check_run_post_attempts where id = -1`, `set local idle_in_transaction_session_timeout = 0`} {
-		if _, err := holder.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const attempt = `(select id from merge_window_post_attempts where head_sha = 'unanswered')`
-	for _, answer := range []struct{ name, first, second, want string }{
-		{"the release before stores a run",
-			`insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-				values ('o/q', 'unanswered', 51, 'failure', 'Held', '', now())
-				on conflict (repo, head_sha) do update set check_run_id = excluded.check_run_id, confirmed = excluded.confirmed`,
-			`update merge_window_post_attempts set unresolved = false where id = ` + attempt, "51 true false"},
-		{"this release stores a run",
-			`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
-				values ('o/q', 'unanswered', 'merge-window', 52, 'failure', 'Held', '', now())
-				on conflict (repo, head_sha, check_name) do update set check_run_id = excluded.check_run_id, confirmed = excluded.confirmed`,
-			`update check_run_post_attempts set unresolved = false where id = ` + attempt, "52 true false"},
-		{"the release before stores a refusal",
-			`update merge_window_post_attempts set unresolved = false where id = ` + attempt,
-			`update merge_window_verdicts set confirmed = false where repo = 'o/q' and head_sha = 'unanswered'`, "52 false false"},
-		{"this release stores a refusal",
-			`update check_run_post_attempts set unresolved = false where id = ` + attempt,
-			`update check_run_verdicts set confirmed = true where repo = 'o/q' and head_sha = 'unanswered' and check_name = 'merge-window'`, "52 true false"},
-	} {
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		for _, statement := range []string{`set local lock_timeout = '500ms'`, answer.first} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s: %s: %v", answer.name, statement, err)
-			}
-		}
-		testwait.Span(t, 1300*time.Millisecond, "the process has to stall for longer than the second after which the journal's lock ends a transaction")
-		if _, err := tx.Exec(ctx, answer.second); err != nil {
-			t.Fatalf("%s, after the stall: %v", answer.name, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("%s: %v", answer.name, err)
-		}
-		if got := journalText(t, store, `select v.check_run_id || ' ' || v.confirmed || ' ' || a.unresolved from check_run_verdicts v
-			join check_run_post_attempts a using (repo, head_sha, check_name) where v.head_sha = 'unanswered'`); got != answer.want {
-			t.Errorf("%s: the journal holds %s, want %s", answer.name, got, answer.want)
-		}
-		requireJournalsEqual(t, store, answer.name)
-	}
-}
-
-// A process that stops can have two connections at the journal's lock, the merge window's and the
-// merge bot's. The lock is one for every installation, so the writes of all of them wait for both.
-func TestAStoppedProcessHoldsUpAnotherInstallationForUnderThreeSeconds(t *testing.T) {
-	t.Parallel()
-	store := oldJournal(t)
-	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	begin := func(t *testing.T) pgx.Tx {
-		t.Helper()
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		return tx
-	}
-	for build, write := range map[string]string{
-		"the release before": `insert into merge_window_post_attempts (installation, attempted_at) values ('installation:stopped', now())`,
-		"this release":       `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:stopped', now(), 'merge-window')`,
-	} {
-		t.Run(build, func(t *testing.T) {
-			window, bot, other := begin(t), begin(t), begin(t)
-			if _, err := window.Exec(ctx, write); err != nil {
-				t.Fatal(err)
-			}
-			answered := started(func() error { _, err := bot.Exec(ctx, write); return err })
-			err, early := awaitBlockedBy(t, store, BackendPID(window), BackendPID(bot), answered)
-			for _, statement := range []string{
-				`set local lock_timeout = '3s'`,
-				`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:2', now(), 'merge-window')`,
-			} {
-				if _, err := other.Exec(ctx, statement); err != nil {
-					t.Fatalf("another installation's write behind the stopped process: %v", err)
-				}
-			}
-			if err := other.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if !early {
-				err = <-answered
-			}
-			if err != nil {
-				t.Fatalf("the stopped process's second write: %v", err)
-			}
-			for name, tx := range map[string]pgx.Tx{"window": window, "bot": bot} {
-				if _, err := tx.Exec(ctx, `select 1`); !ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
-					t.Errorf("the stopped %s's next statement answers %v, want its session ended with %s", name, err, pgerrcode.IdleInTransactionSessionTimeout)
-				}
-			}
-		})
-	}
-	if rows := journalText(t, store, `select string_agg(installation, ', ') from check_run_post_attempts where id > 5`); rows != "installation:2, installation:2" {
-		t.Errorf("the journal holds the attempts of %s, want the two of installation:2 alone", rows)
-	}
-	requireJournalsEqual(t, store, "two stopped processes")
-}
-
 func TestTheCheckRunJournalDownMigrationKeepsBothBuildsRows(t *testing.T) {
 	t.Parallel()
 	store := oldJournal(t)
@@ -382,4 +139,77 @@ func TestTheCheckRunJournalDownMigrationKeepsBothBuildsRows(t *testing.T) {
 		t.Fatalf("migrate again after the way back: %v", err)
 	}
 	requireJournalsEqual(t, store, "the second copy")
+}
+
+const journalRows = `
+	select string_agg(r, E'\n' order by r) from (
+		select to_jsonb(v)::text r from check_run_verdicts v
+		union all select (to_jsonb(a) || jsonb_build_object('installation', regexp_replace(a.installation, '^mirrored:', '')))::text from check_run_post_attempts a
+	) journal`
+
+func TestTheMergeWindowsOldJournalGoesAndEachValueStays(t *testing.T) {
+	t.Parallel()
+	store := oldJournal(t)
+	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, t.Context(), store, "an attempt of this release", `
+		insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:2', now(), 'merge-window')`)
+	before := journalText(t, store, journalRows)
+	if copied := journalText(t, store, `select count(*) from check_run_post_attempts where installation like 'mirrored:%'`); copied != "4" {
+		t.Fatalf("%s attempts carry the name of a copy before the deletion, want the 4 of the release before", copied)
+	}
+	if err := store.migrate(t.Context(), migrationsThrough(t, dropMergeWindowPostAttemptsVersion)); err != nil {
+		t.Fatal(err)
+	}
+	if after := journalText(t, store, journalRows); after != before {
+		t.Errorf("after the deletion the journal holds\n%s\nwant\n%s", after, before)
+	}
+	if installations := journalText(t, store, `select string_agg(id || ' ' || installation, ', ' order by id) from check_run_post_attempts`); installations !=
+		"1 installation:1, 2 installation:1, 3 installation:1, 4 broker:checks, 6 installation:2" {
+		t.Errorf("the attempts are %s, want each under its own installation", installations)
+	}
+	if left := journalText(t, store, `select coalesce(string_agg(name, ', ' order by name), '') from (
+		select oid::regprocedure::text name from pg_proc where pronamespace = 'public'::regnamespace
+			and prosrc ~ 'merge_window_(verdicts|post_attempts)|check_run_journal_lock|mirrored:'
+		union all select tgname from pg_trigger where not tgisinternal and tgrelid in ('check_run_verdicts'::regclass, 'check_run_post_attempts'::regclass)
+		union all select relname from pg_class where relname ~ '^merge_window_(verdicts|post_attempts)') asks`); left != "" {
+		t.Errorf("after the deletion %s still ask for the old journal", left)
+	}
+	execScript(t, t.Context(), store, "a post of this release", `
+		insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:1', now(), 'merge-window');
+		update check_run_verdicts set confirmed = false where head_sha = 'passes' and check_name = 'merge-window'`)
+	if id := journalText(t, store, `select max(id) from check_run_post_attempts`); id != "7" {
+		t.Errorf("the next attempt is number %s, want 7", id)
+	}
+}
+
+func TestTheOldJournalStaysWhereItHoldsAValueThatTheNewOneLacks(t *testing.T) {
+	t.Parallel()
+	for _, held := range []struct{ name, table, write, refusal string }{
+		{"a verdict that was not copied", "merge_window_verdicts", `insert into merge_window_verdicts values ('o/q', 'alone', 31, 'success', 'Ready', '', now(), true)`,
+			"merge_window_verdicts has 5 rows: check_run_verdicts lacks 1 and differs in 0"},
+		{"a verdict that differs", "merge_window_verdicts", `update merge_window_verdicts set title = 'Later' where head_sha = 'fails'`,
+			"merge_window_verdicts has 4 rows: check_run_verdicts lacks 0 and differs in 1"},
+		{"an attempt that was not copied", "merge_window_post_attempts", `insert into merge_window_post_attempts (installation, attempted_at) values ('installation:1', now())`,
+			"merge_window_post_attempts has 5 rows: check_run_post_attempts lacks 1 and differs in 0"},
+		{"an attempt that differs", "merge_window_post_attempts", `update merge_window_post_attempts set received_run_id = 99 where id = 2`,
+			"merge_window_post_attempts has 4 rows: check_run_post_attempts lacks 0 and differs in 1"},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			store := oldJournal(t)
+			if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
+				t.Fatal(err)
+			}
+			execScript(t, t.Context(), store, held.name, `alter table `+held.table+` disable trigger user; `+held.write+`; alter table `+held.table+` enable trigger user`)
+			before := journalText(t, store, `select count(*) from `+held.table)
+			err := store.migrate(t.Context(), migrationsThrough(t, dropMergeWindowPostAttemptsVersion))
+			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), held.refusal) {
+				t.Fatalf("the deletion answered %v, want the refusal %q", err, held.refusal)
+			}
+			if after := journalText(t, store, `select count(*) from `+held.table); after != before {
+				t.Errorf("%s holds %s rows after the refusal, want %s", held.table, after, before)
+			}
+		})
+	}
 }
