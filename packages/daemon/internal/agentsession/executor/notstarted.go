@@ -508,14 +508,13 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 	}
 	e.removeCall(r.Session, r.Call, output)
 	if attempt == nil && errors.Is(cause, sessionlog.ErrCancelled) {
-		if kept, ok := e.keptAttempt(r.Session, r.Call); !ok || kept.Attempt == uuid.Nil {
-			// The log answered that the call's turn was cancelled and reserved nothing, so nothing
-			// forked for this Run, and this executor keeps no earlier attempt of the call that
-			// could have. No tool_started can follow a cancel, and the driver ends the cancelled
-			// call, so this Run writes nothing.
-			e.forgetUnproven(r.Session, r.Call)
-			return fmt.Errorf("executor: %s was refused before anything was reserved, and no earlier attempt of it is kept: %w", r.Call, cause)
-		}
+		// The log refused to reserve this attempt because the call's turn was cancelled, so
+		// nothing forked for it. The log checks the cancel before it looks for an earlier
+		// attempt, so whether one exists is not known here, and an earlier attempt that was
+		// cancelled can never have its tool_started. The cause stays ErrCancelled, which the
+		// driver settles as the cancel, and this Run writes nothing.
+		e.forgetUnproven(r.Session, r.Call)
+		return fmt.Errorf("executor: the log refused this attempt of %s before anything forked for it: %w", r.Call, cause)
 	}
 	if !definitive {
 		e.forgetUnproven(r.Session, r.Call)

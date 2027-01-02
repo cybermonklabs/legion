@@ -1534,10 +1534,11 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	if !errors.Is(err, sessionlog.ErrCancelled) {
 		t.Fatalf("a Run of a call whose turn was cancelled answered %v, want ErrCancelled", err)
 	}
-	// The log refused to reserve the call's first attempt, so nothing can have forked for it, and
-	// the answer must not say that whether anything forked is unknown.
-	if !strings.Contains(err.Error(), "before anything was reserved") {
-		t.Fatalf("a Run of a call whose turn was cancelled answered %v; want it refused before anything was reserved", err)
+	// The log refused to reserve the call's attempt, so nothing forked for it. The answer says so,
+	// and not that whether anything forked is unknown, which the driver would reconcile.
+	if !strings.Contains(err.Error(), "the log refused this attempt of cancelled before anything forked for it") ||
+		strings.Contains(err.Error(), "whether anything forked is unknown") {
+		t.Fatalf("a Run of a call whose turn was cancelled answered %v; want the log's refusal of this attempt before any fork", err)
 	}
 	if fileExists(r.file("cancelled-ran")) || r.record("cancelled") != nil {
 		t.Fatal("a Run of a cancelled turn's call ran its tool or left its record")
