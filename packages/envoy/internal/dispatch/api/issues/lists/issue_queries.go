@@ -208,7 +208,7 @@ func issueAdvancesTermsOn(chain, live string) string {
 	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
 }
 
-var issueAdvancesFilterTermsAtCut = IssueAdvancesFilterTermsWalking(advancesLiveAtCut, "", `join issues c on c.parent_key = a.key`, nil)
+var issueAdvancesFilterTermsAtCut = IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, nil)
 
 var issueAdvancesFilterTermsStored = `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
@@ -359,18 +359,20 @@ const IssueListAdvancesJoin = issuekit.IssueAdvancesJoin + ` collate "C"`
 const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`
 
-const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
-
 func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {
-	return IssueAdvancesFilterTermsWalking(live, ` join issues si on si.key = s.key`, refs.IssueChildrenLateral("c", "a.key"), seen)
+	return IssueAdvancesFilterTermsWalking(live, false, seen)
 }
 
-func IssueAdvancesFilterTermsWalking(live, stated, children string, seen func(alias string) string) string {
-	seedSeen, childSeen := "", ""
+func IssueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string) string {
+	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
-		seedSeen, childSeen = ` and `+seen("si"), ` and `+seen("c")
+		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
+	}
+	children := refs.IssueChildrenLateral("c", "a.key")
+	if atCut {
+		children = `join issues c on c.parent_key = a.key`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
@@ -384,7 +386,7 @@ func IssueAdvancesFilterTermsWalking(live, stated, children string, seen func(al
 		from advances_relations
 		group by key
 	), advances_spread as (
-		select s.key, s.named, 0 as depth from advances_stated s` + stated + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
+		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
 		from advances_spread a ` + children + `

@@ -118,9 +118,7 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 		closedAsked = `true`
 	}
 	return `with recursive ` + issuekit.PrioritiesLiveAtCutTerm + `, ` +
-		IssueAdvancesFilterTermsWalking(advancesLiveAtCut,
-			` join public.issues present_si on present_si.key = s.key`+asof.IssueThen("present_si", cut, "si", "key", "project_key"),
-			`cross join lateral `+issuekit.IssueCandidateChildren(`a.key`, `c.key, c.project_key`, `c`, ``), issueSeenV2("$19")) + `, ` +
+		IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, issueSeenV2("$19")) + `, ` +
 		listingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`, closedAsked) + `, ` +
 		issuePriorityFilterTermsAtCut(rows, cut, issueListProjectFilterV2) + `, matched as (
 		select ` + ordered + `
