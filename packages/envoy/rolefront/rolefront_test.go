@@ -12,40 +12,50 @@ func settings(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
 
-func TestLoadReadsTheModeAndTheGroupForm(t *testing.T) {
+func TestLoadReadsTheModeTheGroupFormAndThePrincipalPrefix(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		mode, form string
-		enforced   bool
-		group      string
-		refusal    string
+		mode, form, principal string
+		enforced              bool
+		group                 string
+		workload              bool
+		refusal               string
 	}{
-		"unset is off":                {enforced: false},
-		"off is off":                  {mode: "off", enforced: false},
-		"off keeps a form":            {mode: "off", form: "access-dispatch-{role}@example.com", group: "access-dispatch-admin@example.com"},
-		"enforce with a form":         {mode: "enforce", form: "access-dispatch-{role}@example.com", enforced: true, group: "access-dispatch-admin@example.com"},
-		"spaces around":               {mode: " enforce ", form: " access-{role}@example.com ", enforced: true, group: "access-admin@example.com"},
-		"enforce needs a form":        {mode: "enforce", refusal: "SERVER_ROLE_GROUP is required when SERVER_ROLE_FRONT is enforce"},
-		"another mode":                {mode: "on", refusal: "SERVER_ROLE_FRONT must be off or enforce"},
-		"a capital mode":              {mode: "Enforce", refusal: "SERVER_ROLE_FRONT must be off or enforce"},
-		"no role place":               {mode: "enforce", form: "access-dispatch@example.com", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"two role places":             {mode: "enforce", form: "{role}-{role}@example.com", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"the role in the domain":      {mode: "enforce", form: "access@{role}.example.com", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"no domain":                   {mode: "enforce", form: "access-{role}", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"a capital letter":            {mode: "enforce", form: "Access-{role}@example.com", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"two addresses":               {mode: "enforce", form: "a-{role}@example.com,b@example.com", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"a malformed form while off":  {mode: "off", form: "nothing", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
-		"the role alone before the @": {mode: "enforce", form: "{role}@example.com", enforced: true, group: "admin@example.com"},
+		"unset is off":                     {enforced: false},
+		"off is off":                       {mode: "off", enforced: false},
+		"off keeps a form":                 {mode: "off", form: "access-dispatch-{role}@example.com", group: "access-dispatch-admin@example.com"},
+		"off keeps a principal prefix":     {mode: "off", principal: "wp-", workload: true},
+		"enforce with a form and a prefix": {mode: "enforce", form: "access-dispatch-{role}@example.com", principal: "wp-", enforced: true, group: "access-dispatch-admin@example.com", workload: true},
+		"spaces around":                    {mode: " enforce ", form: " access-{role}@example.com ", principal: " wp- ", enforced: true, group: "access-admin@example.com", workload: true},
+		"enforce needs a form":             {mode: "enforce", principal: "wp-", refusal: "SERVER_ROLE_GROUP is required when SERVER_ROLE_FRONT is enforce"},
+		"enforce needs a principal prefix": {mode: "enforce", form: "access-{role}@example.com", refusal: "SERVER_ROLE_PRINCIPAL_PREFIX is required when SERVER_ROLE_FRONT is enforce"},
+		"a capital prefix":                 {mode: "enforce", form: "access-{role}@example.com", principal: "WP-", refusal: "SERVER_ROLE_PRINCIPAL_PREFIX must be the lowercase start"},
+		"a prefix with an @":               {mode: "enforce", form: "access-{role}@example.com", principal: "wp-@", refusal: "SERVER_ROLE_PRINCIPAL_PREFIX must be the lowercase start"},
+		"a prefix with a space":            {mode: "enforce", form: "access-{role}@example.com", principal: "w p-", refusal: "SERVER_ROLE_PRINCIPAL_PREFIX must be the lowercase start"},
+		"a malformed prefix while off":     {mode: "off", principal: "wp_", refusal: "SERVER_ROLE_PRINCIPAL_PREFIX must be the lowercase start"},
+		"another mode":                     {mode: "on", refusal: "SERVER_ROLE_FRONT must be off or enforce"},
+		"a capital mode":                   {mode: "Enforce", refusal: "SERVER_ROLE_FRONT must be off or enforce"},
+		"no role place":                    {mode: "enforce", form: "access-dispatch@example.com", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"two role places":                  {mode: "enforce", form: "{role}-{role}@example.com", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"the role in the domain":           {mode: "enforce", form: "access@{role}.example.com", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"no domain":                        {mode: "enforce", form: "access-{role}", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"a capital letter":                 {mode: "enforce", form: "Access-{role}@example.com", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"two addresses":                    {mode: "enforce", form: "a-{role}@example.com,b@example.com", principal: "wp-", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"a malformed form while off":       {mode: "off", form: "nothing", refusal: "SERVER_ROLE_GROUP must be one lowercase group address"},
+		"the role alone before the @":      {mode: "enforce", form: "{role}@example.com", principal: "wp-", enforced: true, group: "admin@example.com", workload: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			front, err := Load(settings(map[string]string{"SERVER_ROLE_FRONT": tc.mode, "SERVER_ROLE_GROUP": tc.form}), "SERVER_ROLE_FRONT", "SERVER_ROLE_GROUP")
+			front, err := Load(settings(map[string]string{"SERVER_ROLE_FRONT": tc.mode, "SERVER_ROLE_GROUP": tc.form, "SERVER_ROLE_PRINCIPAL_PREFIX": tc.principal}),
+				"SERVER_ROLE_FRONT", "SERVER_ROLE_GROUP", "SERVER_ROLE_PRINCIPAL_PREFIX")
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 					t.Fatalf("Load = %v, want a refusal containing %q", err, tc.refusal)
 				}
-				if tc.form != "" && strings.Contains(err.Error(), tc.form) {
-					t.Fatalf("the refusal %q repeats the setting's value", err)
+				for _, value := range []string{tc.form, tc.principal} {
+					if value != "" && strings.Contains(err.Error(), value) {
+						t.Fatalf("the refusal %q repeats a setting's value", err)
+					}
 				}
 				var refused *SettingError
 				if !errors.As(err, &refused) || !strings.HasPrefix(tc.refusal, refused.Setting+" ") {
@@ -61,6 +71,9 @@ func TestLoadReadsTheModeAndTheGroupForm(t *testing.T) {
 			}
 			if got := front.Group("admin"); got != tc.group {
 				t.Fatalf("Group(admin) = %q, want %q", got, tc.group)
+			}
+			if _, got := front.WorkloadPrincipal("wp-a@p.iam.gserviceaccount.com"); got != tc.workload {
+				t.Fatalf("WorkloadPrincipal(wp-a@...) = %v, want %v", got, tc.workload)
 			}
 		})
 	}
@@ -83,7 +96,7 @@ func TestTheZeroFrontIsOffAndNamesNoRole(t *testing.T) {
 
 func TestRolesReadsTheGroupsOfTheFrontsForm(t *testing.T) {
 	t.Parallel()
-	front, err := Enforce("access-dispatch-{role}@example.com")
+	front, err := Enforce("access-dispatch-{role}@example.com", "wp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +163,7 @@ func TestRolesReadsTheGroupsOfTheFrontsForm(t *testing.T) {
 
 func TestRolesReadsTheHeaderInAnyCase(t *testing.T) {
 	t.Parallel()
-	front, err := Enforce("access-{role}@example.com")
+	front, err := Enforce("access-{role}@example.com", "wp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +177,7 @@ func TestRolesReadsTheHeaderInAnyCase(t *testing.T) {
 
 func TestNamedCutsThePrefixOfTheRolesThatHaveIt(t *testing.T) {
 	t.Parallel()
-	front, err := Enforce("access-broker-{role}@example.com")
+	front, err := Enforce("access-broker-{role}@example.com", "wp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +198,7 @@ func TestNamedCutsThePrefixOfTheRolesThatHaveIt(t *testing.T) {
 
 func TestRolesFromReadsTheNamedHeaderAlone(t *testing.T) {
 	t.Parallel()
-	front, err := Enforce("access-broker-{role}@example.com")
+	front, err := Enforce("access-broker-{role}@example.com", "wp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +221,7 @@ func TestRolesFromReadsTheNamedHeaderAlone(t *testing.T) {
 
 func TestEachRefusalNamesItsHeader(t *testing.T) {
 	t.Parallel()
-	front, err := Enforce("access-broker-{role}@example.com")
+	front, err := Enforce("access-broker-{role}@example.com", "wp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,5 +277,41 @@ func TestPrincipalReadsOneServiceAccountAddress(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkloadPrincipalNamesTheServiceAccountsOfThePrefix(t *testing.T) {
+	t.Parallel()
+	front, err := Enforce("access-broker-{role}@example.com", "wp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		address  string
+		workload string
+		ok       bool
+	}{
+		"a workload principal":         {address: "wp-legion-infra-daemon@theorem-agent-infra.iam.gserviceaccount.com", workload: "legion-infra-daemon", ok: true},
+		"one in another project":       {address: "wp-cipherd@theorem-app-cipher.iam.gserviceaccount.com", workload: "cipherd", ok: true},
+		"one in capitals":              {address: "WP-Legion-Worker@Theorem-Agent-Infra.iam.gserviceaccount.com", workload: "legion-worker", ok: true},
+		"another service account":      {address: "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"},
+		"the prefix later in the name": {address: "legion-wp-worker@theorem-agent-infra.iam.gserviceaccount.com"},
+		"the prefix alone":             {address: "wp-@theorem-agent-infra.iam.gserviceaccount.com"},
+		"a person of the prefix":       {address: "wp-ada@example.com"},
+		"a lookalike domain":           {address: "wp-a@p.iam.gserviceaccount.com.example.com"},
+		"a compute account":            {address: "123-compute@developer.gserviceaccount.com"},
+		"an empty address":             {address: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			workload, ok := front.WorkloadPrincipal(tc.address)
+			if ok != tc.ok || workload != tc.workload {
+				t.Fatalf("WorkloadPrincipal(%q) = %q, %v; want %q, %v", tc.address, workload, ok, tc.workload, tc.ok)
+			}
+		})
+	}
+	var off Front
+	if _, ok := off.WorkloadPrincipal("wp-a@p.iam.gserviceaccount.com"); ok {
+		t.Fatal("a front with no principal prefix names a workload principal")
 	}
 }
