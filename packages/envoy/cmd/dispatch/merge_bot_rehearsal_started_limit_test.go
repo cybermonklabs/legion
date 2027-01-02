@@ -124,6 +124,14 @@ func (f *startedRunFaults) counts() (reads, refusals [2]int, jobs int) {
 	return f.runReads, f.refusals, f.jobsRefused
 }
 
+func (f *startedRunFaults) age(h *mergeBotRuntime, id uuid.UUID, n int, sent, read, mode string) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at := ageStartedPush(h, id, n, sent, read)
+	f.mode = mode
+	return at
+}
+
 func startedSQL(t *testing.T, h *mergeBotRuntime, sql string, args ...any) {
 	t.Helper()
 	if _, err := h.database.Pool.Exec(t.Context(), sql, args...); err != nil {
@@ -193,7 +201,7 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	first := s.Pushes[0]
 	t.Logf("bound %s staging %s push %s to https://github.com/%s/actions/runs/%d with stamp %s", h.live.run, s.ID, first.Ref, runtimeRepo, first.Run, first.BuildReadAt)
 	faults.mu.Lock()
-	faults.sha, faults.run, faults.mode = s.SHA, first.Run, "jobs"
+	faults.sha, faults.run = s.SHA, first.Run
 	faults.mu.Unlock()
 
 	started := time.Now()
@@ -205,12 +213,13 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	end $$;
 	create trigger refuse_started_limit_stamp before update of build_read_at on merge_bot_staging_pushes
 	for each row execute function refuse_started_limit_stamp()`)
-	aged := ageStartedPush(h, s.ID, 1, "6 hours 31 minutes", "31 minutes")
+	const jobsError = "started-limit rehearsal jobs listing unavailable"
+	aged := faults.age(h, s.ID, 1, "6 hours 31 minutes", "31 minutes", "jobs")
 	waitStartedLog(h, primary, "started-limit rehearsal stamp write unavailable")
 	waitStartedRow(h, s.ID, "the bot to finish the jobs-error pass", func(row mergebot.Staging) bool {
 		_, _, jobs := faults.counts()
 		return jobs > 0 && (len(row.Pushes[0].Cancelled) != 0 ||
-			strings.Contains(primary.Output.String(), "started-limit rehearsal jobs listing unavailable"))
+			strings.Contains(primary.Output.String(), jobsError))
 	})
 	row := stillOnlyStartedPush(h, s.ID, "jobs listing HTTP 503 after a successful run read")
 	reads, _, jobs := faults.counts()
@@ -252,19 +261,15 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	t.Logf("both pre-limit controls held run %d at aged send/read 6h29m/31m and 6h31m/29m (%s)", first.Run, time.Since(started))
 
 	started = time.Now()
-	// Keep the aged write and the change to the held-HTTP phase ordered for new passes.
-	faults.mu.Lock()
-	aged = ageStartedPush(h, s.ID, 1, "6 hours 31 minutes", "31 minutes")
-	faults.mode = "race"
-	faults.mu.Unlock()
-	if _, ok := testwait.Within[struct{}](faults.entered, 20*time.Second); !ok {
-		t.Fatal("primary did not reach the bound-run HTTP gate")
-	}
 	secondary := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		h.serveGitHub(w, r.WithContext(context.WithValue(r.Context(), startedReplicaKey{}, 1)))
 	}})
 	h.broker.Upstream(secondary.Listener.Addr().String(), secondary.Config.Handler)
 	peer := h.startServerAt(secondary.URL)
+	aged = faults.age(h, s.ID, 1, "6 hours 31 minutes", "31 minutes", "race")
+	if _, ok := testwait.Within[struct{}](faults.entered, 20*time.Second); !ok {
+		t.Fatal("primary did not reach the bound-run HTTP gate")
+	}
 	refreshed := waitStartedRow(h, s.ID, "second replica to stamp while the primary read is held", func(row mergebot.Staging) bool {
 		return row.Pushes[0].BuildReadAt.After(aged)
 	}).Pushes[0].BuildReadAt
@@ -290,9 +295,7 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	if lost.Pushes[0].Run != first.Run || !lost.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("loss did not name the old incomplete run %d: %+v", first.Run, lost.Pushes[0])
 	}
-	faults.mu.Lock()
-	faults.mode, faults.holdCompletion = "", false
-	faults.mu.Unlock()
+	faults.phase("")
 	second := waitStartedRow(h, s.ID, "the retry to bind a different real GitHub Actions run", func(row mergebot.Staging) bool {
 		return len(row.Pushes) >= 2 && row.Pushes[1].Run != 0
 	}).Pushes[1]
@@ -305,6 +308,33 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	faults.mu.Lock()
 	faults.run, faults.mode = second.Run, "jobs"
 	faults.mu.Unlock()
+	startedSQL(t, h, `create function refuse_started_limit_completion() returns trigger language plpgsql as $$ begin
+		if old.completed_at is null and new.completed_at is not null then
+			raise exception 'started-limit rehearsal completion write unavailable';
+		end if;
+		return new;
+	end $$;
+	create trigger refuse_started_limit_completion before update of completed_at on merge_bot_staging_pushes
+	for each row execute function refuse_started_limit_completion();
+	create trigger refuse_started_limit_stamp before update of build_read_at on merge_bot_staging_pushes
+	for each row execute function refuse_started_limit_stamp()`)
+	aged = ageStartedPush(h, s.ID, 2, "6 hours 31 minutes", "31 minutes")
+	faults.mu.Lock()
+	faults.holdCompletion = false
+	faults.mu.Unlock()
+	const completionError = "started-limit rehearsal completion write unavailable"
+	row = waitStartedRow(h, s.ID, "the bot to finish a pass whose completed run could not be stored", func(row mergebot.Staging) bool {
+		return len(row.Pushes) != 2 || len(row.Pushes[1].Cancelled) != 0 ||
+			strings.Contains(primary.Output.String(), completionError) || strings.Contains(peer.Output.String(), completionError)
+	})
+	if len(row.Pushes) != 2 || len(row.Pushes[1].Cancelled) != 0 || !row.Pushes[1].CompletedAt.IsZero() || !row.Pushes[1].BuildReadAt.Equal(aged) {
+		t.Fatalf("completion write failure changed the staged retry: %+v", row)
+	}
+	t.Logf("run %d survived a failed completion write and a refused good-read stamp after aging (%s)", second.Run, time.Since(started))
+	startedSQL(t, h, `drop trigger refuse_started_limit_completion on merge_bot_staging_pushes;
+		drop trigger refuse_started_limit_stamp on merge_bot_staging_pushes`)
+
+	started = time.Now()
 	completed := waitStartedRow(h, s.ID, "GitHub's completion of the retry to be recorded", func(row mergebot.Staging) bool {
 		return !row.Pushes[1].CompletedAt.IsZero()
 	}).Pushes[1]
