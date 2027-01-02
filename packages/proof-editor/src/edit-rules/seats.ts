@@ -20,11 +20,11 @@ export interface PlacedNodes {
 }
 
 export class Gap extends Error {
-  readonly block: number | undefined;
+  readonly seat: number;
 
-  constructor(block: number | undefined) {
+  constructor(seat: number) {
     super("the blocks beside a change were not given");
-    this.block = block;
+    this.seat = seat;
   }
 }
 
@@ -128,6 +128,11 @@ export function givenThrough(
   });
 }
 
+export function notGivenIn({ at, count }: Seats): readonly number[] {
+  const given = new Set(at);
+  return Array.from({ length: count ?? 0 }, (_, seat) => seat).filter((seat) => !given.has(seat));
+}
+
 function inEachSeat(
   { children }: ProseMirrorNode,
   { at, count = 0 }: Seats,
@@ -143,10 +148,7 @@ export function replacedBlocks(
   [start, startSeats]: readonly [ProseMirrorNode, Seats],
   [doc, seats]: readonly [ProseMirrorNode, Seats]
 ): readonly PlacedNodes[] {
-  const given = new Set(startSeats.at);
-  const notGiven = Array.from({ length: startSeats.count ?? 0 }, (_, seat) => seat).filter(
-    (seat) => !given.has(seat)
-  );
+  const notGiven = notGivenIn(startSeats);
   const before = inEachSeat(start, startSeats, notGiven);
   const after = inEachSeat(doc, seats, notGiven);
   return changesBetween(before, after).map(({ from, to, nodes }) => ({
@@ -155,34 +157,29 @@ export function replacedBlocks(
   }));
 }
 
-function plus(index: number | undefined, distance: number): number | undefined {
-  return index === undefined ? undefined : index + distance;
-}
-
-interface Within {
-  readonly path: readonly number[];
-  readonly block: number | undefined;
-}
-
 interface Comparison {
   readonly seats?: Seats;
-  readonly within?: Within;
+  readonly path?: readonly number[];
 }
 
-function seatOfInsertion(at: number, seats: Seats, within: Within | undefined): number {
-  const after = at === 0 ? 0 : seats.at[at - 1] + 1;
-  const before = at === seats.at.length ? seats.count : seats.at[at];
+function seatOfInsertion(index: number, { at, count }: Seats, path: readonly number[]): number {
+  const after = index === 0 ? 0 : at[index - 1] + 1;
+  const before = at[index] ?? count;
   if (before === after) return after;
-  if (within !== undefined) throw new Gap(within.block);
-  throw new Gap(at === 0 ? plus(seats.was[at], -1) : plus(seats.was[at - 1], 1));
+  throw new Gap(path[0] ?? (index === 0 && before !== undefined ? before - 1 : after));
+}
+
+function seatMissingBehind(index: number, { at }: Seats): number {
+  let last = index;
+  while (at[last + 1] === at[last] + 1) last++;
+  return at[last] + 1;
 }
 
 export function movedSeats(
   before: ProseMirrorNode,
   after: ProseMirrorNode,
-  { seats = seatsOf(before), within }: Comparison = {}
+  { seats = seatsOf(before), path = [] }: Comparison = {}
 ): { readonly puts: readonly PlacedNodes[]; readonly seats: Seats } {
-  const path = within?.path ?? [];
   const puts: PlacedNodes[] = [];
   const at: number[] = [];
   const was: (number | undefined)[] = [];
@@ -204,7 +201,7 @@ export function movedSeats(
   for (const change of changesBetween(before.children, after.children)) {
     keepTo(change.from);
     if (change.from === change.to) {
-      const from = seatOfInsertion(change.from, seats, within);
+      const from = seatOfInsertion(change.from, seats, path);
       for (const index of change.nodes.keys()) {
         at.push(from + moved + index);
         was.push(undefined);
@@ -214,18 +211,15 @@ export function movedSeats(
       continue;
     }
     const parts = apart(change, seats);
-    if (parts === undefined) {
-      throw new Gap(within === undefined ? plus(seats.was[change.from], 1) : within.block);
-    }
+    if (parts === undefined) throw new Gap(path[0] ?? seatMissingBehind(change.from, seats));
     for (const { from, to, nodes } of parts) {
       const seat = seats.at[from];
       const inPlace = to - from === 1 && nodes.length === 1;
       if (inPlace && changedInside(before.child(from), nodes[0])) {
         const held = seats.inside.get(from);
-        const block = within === undefined ? seats.was[from] : within.block;
         const own = movedSeats(before.child(from), nodes[0], {
           seats: held,
-          within: { path: [...path, seat], block },
+          path: [...path, seat],
         });
         puts.push(...own.puts);
         if (held !== undefined) inside.set(at.length, own.seats);

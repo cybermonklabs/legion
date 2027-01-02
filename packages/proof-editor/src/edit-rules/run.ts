@@ -18,6 +18,7 @@ import {
   Gap,
   givenThrough,
   movedSeats,
+  notGivenIn,
   type PlacedNodes,
   replacedBlocks,
   type Seats,
@@ -61,10 +62,6 @@ function timesHeld(doc: ProseMirrorNode, id: string): number {
     return !node.isTextblock;
   });
   return times;
-}
-
-function lackingBlock(at: number | undefined): Lacking {
-  return new Lacking(at === undefined ? { is: "document" } : { is: "blocks", at: [at] });
 }
 
 export function putOf({ where, nodes }: PlacedNodes): Put {
@@ -138,15 +135,10 @@ export class Run {
   }
 
   edge(side: "start" | "end"): number {
-    const atStart = side === "start";
-    const { at, count } = this.#seats;
-    if (atStart ? at[0] !== 0 : (at.at(-1) ?? -1) + 1 !== count) {
-      const given = new Set(this.#startSeats.at);
-      const seats = Array.from({ length: this.request.blockCount }, (_, seat) => seat);
-      const lacking = seats.filter((seat) => !given.has(seat)).at(atStart ? 0 : -1);
-      throw lackingBlock(lacking);
-    }
-    return atStart ? 0 : this.#doc.content.size;
+    const { at, count = 0 } = this.#seats;
+    const seat = side === "start" ? 0 : count - 1;
+    if (count > 0 && !at.includes(seat)) throw this.#lacksSeat(seat);
+    return side === "start" ? 0 : this.#doc.content.size;
   }
 
   block(id: string): HeldBlock | undefined {
@@ -205,7 +197,15 @@ export class Run {
   }
 
   lacksBlockAt(pos: number): Lacking {
-    return lackingBlock(this.#seats.was[this.#doc.resolve(pos).index(0)]);
+    return this.#lacksSeat(this.#seats.at[this.#doc.resolve(pos).index(0)]);
+  }
+
+  #lacksSeat(seat: number): Lacking {
+    const { at, was } = this.#seats;
+    const index = at.indexOf(seat);
+    const before = at.filter((own) => own < seat).length;
+    const block = index === -1 ? notGivenIn(this.#startSeats)[seat - before] : was[index];
+    return new Lacking(block === undefined ? { is: "document" } : { is: "blocks", at: [block] });
   }
 
   step(next: ProseMirrorNode, deleted?: Step["deleted"]): Step {
@@ -233,7 +233,7 @@ export class Run {
     try {
       return compare();
     } catch (error) {
-      if (error instanceof Gap) throw lackingBlock(error.block);
+      if (error instanceof Gap) throw this.#lacksSeat(error.seat);
       throw error;
     }
   }

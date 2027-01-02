@@ -51,11 +51,15 @@ go_test_part(
         "-test.run",
         anchored(["TestEachEditGetsOneAnswer"]),
     ],
-    data = ["//packages/proof-editor:reads_doctexttest"],
+    data = [
+        "//packages/proof-editor:reads_doctexttest",
+        "//packages/proof-editor:srcs",
+    ],
     deadline = 60,
     shared = True,
     tools = [
         "bun",
+        "bun_checkout",
         "source_tree",
     ],
 )
@@ -63,8 +67,8 @@ go_test_part(
 # keep
 go_test_by_hand(
     name = "edits_v8",
-    gotags = ["editorengine"],
     of = "editcompare_test",
+    gotags = ["editorengine"],
     tests = ["TestTheEditorInV8GivesOneAnswer"],
 )
 
