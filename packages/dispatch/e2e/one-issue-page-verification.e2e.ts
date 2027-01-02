@@ -11,7 +11,6 @@ import {
   createProject,
   getIssueCoverage,
   getIssueResults,
-  putIssueRoleHolders,
   recordCheckResult,
   recordDeploy,
 } from "./api";
@@ -147,7 +146,6 @@ test("the Verification tab is worked by the keyboard alone, and a check draws it
   page,
 }) => {
   const seeded = await seedWholeIssue();
-  await putIssueRoleHolders(seeded.key, [{ role: "tester", session: recorderActor.id }]);
   await recordCheckResult(
     seeded.key,
     {
@@ -194,8 +192,8 @@ test("the Verification tab is worked by the keyboard alone, and a check draws it
   ).toMatch(/mono/i);
   await expect(
     row.getByTestId("verification-result-role").first(),
-    "the passed check's newest result does not name its agent by the role it holds"
-  ).toHaveText("tester");
+    "the passed check's newest result does not say its agent holds no role of the issue"
+  ).toHaveText("no role of this issue");
 
   const walk = tabWalk(page, 60);
   await walk(
