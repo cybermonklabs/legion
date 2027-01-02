@@ -47,8 +47,9 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor",
 	}
 	floorPublish, floorSubscribe := "envoy.dispatch.historical-mail-floor-reply.*", "envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor"
-	hostPublish := slices.DeleteFunc(slices.Clone(listenerPublish), func(entry string) bool { return entry == floorPublish })
-	hostSubscribe := slices.DeleteFunc(slices.Clone(listenerSubscribe), func(entry string) bool { return entry == floorSubscribe })
+	intakePublish, intakeSubscribe := "envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake.*.* controller-feed-intake"
+	hostPublish := slices.DeleteFunc(slices.Clone(listenerPublish), func(entry string) bool { return entry == floorPublish || entry == intakePublish })
+	hostSubscribe := slices.DeleteFunc(slices.Clone(listenerSubscribe), func(entry string) bool { return entry == floorSubscribe || entry == intakeSubscribe })
 	dispatchPublish := []string{
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.marked-expiry.v1",
@@ -105,6 +106,8 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	} {
 		require.NotContains(t, grant.Publish, floorPublish, "%s answers a question about a mailbox's floor, which a host listener does not serve", name)
 		require.NotContains(t, grant.Subscribe, floorSubscribe, "%s takes a question about a mailbox's floor, which a host listener does not serve", name)
+		require.NotContains(t, grant.Publish, intakePublish, "%s answers a feed intake, which a host listener does not take", name)
+		require.NotContains(t, grant.Subscribe, intakeSubscribe, "%s takes a feed intake, which a host listener does not take", name)
 	}
 	for _, entry := range slices.Concat(listenerSubscribe, dispatchSubscribe) {
 		require.NotContains(t, edgeGrant.Subscribe, entry, "Edge subscribes to a listener's or Dispatch's controller entry")
@@ -154,8 +157,11 @@ func TestTheTopologyServiceMakesTheControllerStreams(t *testing.T) {
 // runs, writes a marked notice: the listener beside Dispatch runs it too, as a dispatch entry on
 // production and as a dispatch-listener entry (DispatchListener) elsewhere. A
 // receipt is written by a listener that relays a session or takes the feed intake, which the listener
-// beside Dispatch does not. So each family's writers, level 9's exemption and the builders whose grant
-// publishes the subject (a dispatch entry's for Dispatch) are one set.
+// beside Dispatch does not. Each answer of a controller service is written by the logins that serve
+// it alone: Dispatch answers the delivery service and the cutover operator, a listener that is not an
+// edge one answers an edge's claim, and a listener that is not a host's answers the feed intake and the
+// question about a mailbox's floor. So each family's writers, level 9's exemption and the builders whose
+// grant publishes the subject (a dispatch entry's for Dispatch) are one set.
 func TestTheControllerNoticeWritersAreTheLoginsThatWriteThem(t *testing.T) {
 	t.Parallel()
 	dispatchEntry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
@@ -172,6 +178,11 @@ func TestTheControllerNoticeWritersAreTheLoginsThatWriteThem(t *testing.T) {
 	}{
 		{topology.MarkedExpirySubject, []string{"Dispatch", "DispatchListener", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}},
 		{topology.ControllerFeedReceiptSubjects, []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}},
+		{"envoy.dispatch.controller-delivery-reply.*", []string{"Dispatch"}},
+		{"envoy.dispatch.edge-controller-claim-reply.>", []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}},
+		{"envoy.controller-feed.intake-answers.>", []string{"Listener", "WebhookListener"}},
+		{"envoy.dispatch.controller-projection-reply.*", []string{"Dispatch"}},
+		{"envoy.dispatch.historical-mail-floor-reply.*", []string{"Listener", "WebhookListener"}},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			var writers []string
