@@ -847,12 +847,14 @@ async function resizeFromColumns(page: Page, table: Locator, other: Locator): Pr
       await narrower.click();
     }
     const minimum = await headerContentBox(stage);
-    expect(minimum.width, "the available Stage content width is at least 3em").toBeGreaterThanOrEqual(
-      3 * minimum.em - 0.5
-    );
-    expect(minimum.width, "Narrower reaches 3em of available Stage content width").toBeLessThanOrEqual(
-      3 * minimum.em + 0.5
-    );
+    expect(
+      minimum.width,
+      "the available Stage content width is at least 3em"
+    ).toBeGreaterThanOrEqual(3 * minimum.em - 0.5);
+    expect(
+      minimum.width,
+      "Narrower reaches 3em of available Stage content width"
+    ).toBeLessThanOrEqual(3 * minimum.em + 0.5);
     await expect(narrower).toHaveAttribute("aria-disabled", "true");
     const floorWidth = await headerWidth(stage);
     await narrower.click({ force: true });
@@ -1000,7 +1002,9 @@ test("the resting Columns button keeps its geometry when its menu mounts @phone"
   await expect(builder).toHaveAttribute("aria-expanded", "false");
   const before = await readTrigger(builder);
   await builder.tap();
-  await expect(menu.getByRole("button", { name: "Make Stage narrower", exact: true })).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: "Make Stage narrower", exact: true })
+  ).toBeVisible();
   await expect(react).toHaveAttribute("aria-expanded", "true");
   await expect(builder).toBeHidden();
   await expect(columns).toHaveCount(1);
@@ -1039,9 +1043,8 @@ for (const width of [390, 1280]) {
               const x = left + width / 2;
               const y = top + height / 2;
               const edge = Math.max(22, width / 2) - 1;
-              const [leftHit, rightHit] = [x - edge, x + edge].map(
-                (point) =>
-                  document.elementFromPoint(point, y)?.closest("button")?.getAttribute("aria-label")
+              const [leftHit, rightHit] = [x - edge, x + edge].map((point) =>
+                document.elementFromPoint(point, y)?.closest("button")?.getAttribute("aria-label")
               );
               return { action: button.getAttribute("aria-label"), leftHit, rightHit };
             })
