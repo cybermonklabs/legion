@@ -328,6 +328,7 @@ type Plan struct {
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
+	ProductionCheckRole        string
 }
 
 // PlanDocument is the document an owner gave as an issue's plan: its artifact id and the version

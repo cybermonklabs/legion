@@ -73,6 +73,10 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
 			duty.role = role
 			generated = append(generated, duty)
 		}
+		if w.Plan.ProductionCheckRole != "" {
+			duty.role = generatedProduction
+			generated = append(generated, duty)
+		}
 	}
 	return generated
 }
