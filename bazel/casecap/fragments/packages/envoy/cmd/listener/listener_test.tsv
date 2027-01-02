@@ -644,7 +644,16 @@
 ["TestListsRefuseAfterTheBoundWhileNATSIsDown"]	270
 ["TestListsRefuseAfterTheBoundWithAStaleCopy"]	270
 ["TestListsRefuseUntilTheirCopiesCompleteAFirstRead"]	270
+["TestLivenessRenewalAllowsPredecessorTakeover"]	270
+["TestLivenessRenewalControl"]	270
+["TestLivenessRenewalDoesNotShadowADelete"]	270
+["TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops"]	270
+["TestLivenessRenewalKeepsAnExistingRegistrationLive"]	270
 ["TestLivenessRenewalKeepsRoleThroughClear"]	270
+["TestLivenessRenewalLeavesHandedBackClaimAlone"]	270
+["TestLivenessRenewalMakesNoDeliveryChanges"]	270
+["TestLivenessRenewalRefusesStaleEpochAndAdoptsNoClaim"]	270
+["TestLivenessRenewalRequiresAuthorityAfterDelete"]	270
 ["TestLivenessRenewalRequiresTheRegisteredProcess"]	270
 ["TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice"]	270
 ["TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber"]	270

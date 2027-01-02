@@ -277,7 +277,10 @@ func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (ke
 }
 
 func (a Admission) provenBy(proof string) bool {
-	held := a.admitted.record
+	return a.admitted.record.ProvesRegistration(proof)
+}
+
+func (held KnownSession) ProvesRegistration(proof string) bool {
 	if proof == "" || held.ProofHash == "" {
 		return false
 	}

@@ -1450,15 +1450,13 @@ Oh My Pi and Claude Code plugins shows them too.
 
 ### Live, unresponsive, gone
 
-A session's `state` is computed from `last_seen`, the time it last registered, and from nothing
-else: not from its presence in the list, not from a process, a terminal pane or a transcript's
-modification time.
+A session's `state` is computed from `last_seen`, the time of its last registration or accepted liveness renewal.
 
 | State | What it means |
 | --- | --- |
-| `live` | It registered within the live window, `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
-| `unresponsive` | It last registered longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
-| `gone` | It last registered before the gone horizon, or Envoy holds no record of it. |
+| `live` | Its latest registration or liveness renewal is within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
+| `unresponsive` | Its latest registration or liveness renewal is older than the live window and within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). It keeps its role and issue claims, and messages sent to it are stored until it answers again. |
+| `gone` | Its latest registration or liveness renewal is older than the gone horizon, or Envoy has no record of it. |
 
 The listener keeps a copy of the session records. `GET /v1/sessions` answers from that copy and
 measures each session's age at the current time, with one exception. When the copy stops following
@@ -1475,27 +1473,35 @@ a session measures its age at the current time throughout. So during that time
 `GET /v1/registry/<id>`, a role answer's `holder_state`, `last_seen` in a 404 and a Legion agent's
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
+`POST /v1/sessions/renew` accepts the `session_id`, exact `client_instance_id`, and an optional `holder_epochs` map from role names to epochs.
+It accepts the registration proof and the same presence fields as a registration.
+The request must prove authority over the recorded session.
+An accepted renewal answers `204` and requests no relay, creates or changes no consumer, and writes no interests.
+The listener updates an existing session's last-seen time and renews only claims held by that process at their stated epochs.
+An outdated epoch on a claim of that process is reported in a `409` response with `role_refusals`.
+
+After a DELETE removes the session entry, renewal can still keep an existing legacy claim from an unnamed contender or the reaper while its process renews.
+Role lookup can still report that legacy holder as lapsed.
+A successor that names the old session as its predecessor can claim the role after the DELETE.
+For a role the role service serves, the listener writes presence after DELETE only if the service reports that the same session, process, and epoch still hold the role.
+
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
 hold the role can release a role claim.
 A listener that is neither an edge nor a host's own first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
 Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
-The reaper keeps a claim renewed inside the live
-window whatever its holder's session record says: a holder renews its claim by registering, and
-the process that holds it keeps the role. Past that window the reaper weighs the claim on its
-holder's session, as it always has: it keeps the claim while that session is not yet `gone` and
-releases it once it is, for a claim that names a process and one that names none alike, so an
-`unresponsive` holder keeps its role. The one claim the reaper releases while its holder's session
-still answers is one a hand-back marked, and then only once its own renewal has lapsed, since no
-registration renews a marked claim. The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5
-minutes by default), a period of its own and not the session reaper's. No lookup, publish or
-failed delivery releases one. A Legion role whose agent process exits is `gone` once the daemon deletes its registration, so the soft claim of a successor under another session id takes the role without waiting out the live window; that claim replaces the
-holder, it does not release the claim.
+The reaper keeps a claim renewed inside the live window whatever its holder's session record says.
+The process that holds the claim renews it by registering or by calling the liveness route with the epoch it holds.
+Past that window the reaper weighs the claim on its holder's session and keeps the claim while that session is not yet `gone`.
+The reaper applies this rule to claims with or without a client instance.
+A marked hand-back can be reaped after its renewal lapses even while the session is live.
+The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default) on its own schedule.
+Lookup, publish, and failed-delivery operations leave the claim in place.
+After the daemon deletes a stopped process's registration, a successor can replace its claim immediately by naming that session as its predecessor.
 
-A role is held by a process, not by a session id alone. A claim records the client instance that
-made it and the moment that process last answered for it, which is every registration that
-process sends, so a second process that resumes a live session's id is refused the role that
-session holds (`409` naming the session), and its hand-back of the role's topic frees nothing,
-while the process holding the claim keeps the role through both. Such a hand-back does not take
+A role claim names its session and the client instance that holds it.
+A soft claim by a second process under the same session id receives `409` while the holder continues renewing the claim.
+A hand-back under the shared session id leaves the live holder's claim in place.
+Such a hand-back does not take
 the lane topic out of the record either, because one interest record serves every process under
 one session id and that topic is the interest half of a claim that still stands, written there
 by the claim itself: `POST /v1/interests/unsubscribe` answers in `removed` each topic the request

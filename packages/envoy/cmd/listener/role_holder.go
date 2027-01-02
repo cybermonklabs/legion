@@ -170,7 +170,7 @@ func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role s
 	if claim.HeldByProcess(claimantInstanceID) {
 		return roleTakenFromHolder, nil
 	}
-	if registry.ClaimRenewedWithin(claim, liveWindow) {
+	if registry.ClaimRenewedWithin(claim, liveWindow) || registry.ClaimLivenessRenewedWithin(claim, liveWindow) {
 		return roleHeldByAnotherProcess, nil
 	}
 	if viewErr := registry.RoleViewErr(); viewErr != nil {

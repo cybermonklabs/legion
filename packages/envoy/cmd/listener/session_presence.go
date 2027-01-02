@@ -80,11 +80,42 @@ func (p *presenceWriter) write(ctx context.Context, entry session.SessionEntry, 
 	defer cancel()
 	shown, _ := clock.WithShownDeadline(bounded)
 	record := presenceRecord(entry, clientInstanceID)
-	_, _, err := bus.BoundedOnConnection(shown, p.client, func() (uint64, error) {
-		return presence.Write(shown, p.client.Connection(), record.SessionID, record)
+	return p.putPresence(shown, record, false)
+}
+
+func (p *presenceWriter) renewed(ctx context.Context, entry session.SessionEntry, afterDelete bool) error {
+	if p == nil {
+		return nil
+	}
+	bounded, cancel := clock.WithShownTimeout(p.clock, ctx, requestBoundAtLeast(presenceCallTimeout))
+	defer cancel()
+	return p.putPresence(bounded, presenceRecord(entry, entry.ClientInstanceID), afterDelete)
+}
+
+func (p *presenceWriter) putPresence(ctx context.Context, record native.Presence, preserve bool) error {
+	_, _, err := bus.BoundedOnConnection(ctx, p.client, func() (uint64, error) {
+		toWrite := record
+		conn := p.client.Connection()
+		if preserve {
+			js, err := jetstream.New(conn)
+			if err != nil {
+				return 0, err
+			}
+			present, err := presence.ReadSession(ctx, js, record.SessionID)
+			if err != nil {
+				return 0, err
+			}
+			for _, each := range present.Entries {
+				if each.ClientInstanceID == record.ClientInstanceID && each.Record != nil {
+					toWrite = *each.Record
+					break
+				}
+			}
+		}
+		return presence.Write(ctx, conn, toWrite.SessionID, toWrite)
 	})
 	if err != nil {
-		p.noteFailed(entry.SessionID, err)
+		p.noteFailed(record.SessionID, err)
 		return err
 	}
 	p.noteWritten()

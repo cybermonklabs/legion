@@ -2404,6 +2404,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return nil, claim, roleUnclaimed, nil
 			case holder == body.SessionID:
 				verdict, err = roleOwnSessionVerdict(ctx, d.registry, body.Role, claim, claimantInstanceID, liveWindow)
+			case holder != previous && d.registry.ClaimLivenessRenewedWithin(claim, liveWindow):
+				verdict = roleStaysWithHolder
 			default:
 				claimantInstance := claimantInstanceID
 				if claimantInstance == "" {
@@ -4333,6 +4335,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	}, logger, d.checkCounters, d.privateProjects, d.known, d))
 	v1.Handle("/v1/sessions", sessionsHandler(d))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
+	v1.HandleFunc(livenessRenewalPattern, livenessRenewalHandler(d, machineID, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))

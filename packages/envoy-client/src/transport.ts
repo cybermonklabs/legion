@@ -439,6 +439,17 @@ export type SubscribeInput = {
   readonly onUnanswered?: () => void;
 };
 
+export type RenewLivenessInput = Pick<
+  SubscribeInput,
+  "sessionID" | "registrationProof" | "capabilities" | "place" | "fenced"
+> & {
+  readonly clientInstanceID: string;
+  readonly holderEpochs?: Readonly<Record<string, number>>;
+  readonly directory?: string;
+  readonly title?: string;
+  readonly plugin?: SubscribeInput["plugin"];
+};
+
 export function newClientInstanceID(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0")
@@ -709,6 +720,7 @@ export class EnvoySendUnconfirmedError extends Error {
 
 export type EnvoyClient = {
   readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
+  readonly renewLiveness?: (input: RenewLivenessInput) => Promise<void>;
   readonly unsubscribe: (input: UnsubscribeInput) => Promise<void>;
   readonly getInterest: (sessionID: string) => Promise<Interest>;
   readonly send: (input: SendInput) => Promise<SendResult | KeyTakenResult>;
@@ -723,10 +735,13 @@ export type EnvoyClient = {
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
+type EnvoyClientWithLiveness = EnvoyClient & Required<Pick<EnvoyClient, "renewLiveness">>;
+
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
   subscribe: "refused",
+  renewLiveness: "refused",
   unsubscribe: "refused",
   getInterest: "refused",
   setRole: "refused",
@@ -847,7 +862,7 @@ export function resolveCallTiming(
   };
 }
 
-export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
+export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClientWithLiveness {
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
   const interestWaitMs = (attempts + 1) * timeoutMs + (attempts - 1) * retryDelayMs;
@@ -1148,7 +1163,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     else await postInTurn(call, input.sessionID, body, options);
   };
 
-  const client: EnvoyClient = {
+  const client: EnvoyClientWithLiveness = {
     subscribe: async (input) => {
       const body = answerJson(
         await postInTurn("subscribe", input.sessionID, subscribeBody(input), {
@@ -1171,6 +1186,34 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           throw new Error("the listener gave an unreadable registration answer");
         throw error;
       }
+    },
+    renewLiveness: async (input) => {
+      await post(
+        "renewLiveness",
+        "/v1/sessions/renew",
+        {
+          session_id: input.sessionID,
+          client_instance_id: input.clientInstanceID,
+          registration_proof: input.registrationProof,
+          holder_epochs: input.holderEpochs,
+          dir: input.directory,
+          title: input.title,
+          capabilities: input.capabilities,
+          host: machineID(),
+          machine_label: machineLabel(),
+          tmux_place: input.place,
+          plugin: input.plugin?.name,
+          plugin_version: input.plugin?.version,
+        },
+        {
+          actingSession: input.sessionID,
+          retry: false,
+          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.registrationProof === undefined
+            ? {}
+            : { registrationProof: input.registrationProof }),
+        }
+      );
     },
     unsubscribe: (input) => removeTopics("unsubscribe", input),
     getInterest: async (sessionID) =>

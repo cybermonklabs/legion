@@ -621,6 +621,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			renewed.RenewedAt = registeredAt
+			renewed.LivenessRenewedAt = 0
 			if adopting || claim.HolderEpoch() == 0 {
 				newEpoch, _, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
@@ -658,6 +659,51 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 
 func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
 	return liveWindow > 0 && r.now().Sub(time.UnixMilli(claim.LastAnsweredAt())) < liveWindow
+}
+
+var ErrLivenessSuperseded = errors.New("the role no longer has the stated holder epoch")
+
+func (r *Registry) RenewClaimLiveness(ctx context.Context, role, sessionID, instance string, holderEpoch uint64, registeredAt int64) (bool, error) {
+	if err := r.refusal(role); err != nil {
+		return false, err
+	}
+	claim, err := r.RoleClaimFromLeader(ctx, role)
+	if err != nil || claim.HandedBack || !claim.HeldByClaimant(sessionID, instance) {
+		return false, err
+	}
+	if holderEpoch == 0 || claim.HolderEpoch() != holderEpoch {
+		return false, ErrLivenessSuperseded
+	}
+	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
+		role:     role,
+		attempts: 1,
+		writes: func(claim RoleClaim) bool {
+			return !claim.HandedBack && claim.HeldByClaimant(sessionID, instance) && claim.HolderEpoch() == holderEpoch
+		},
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			if registeredAt == 0 {
+				claim.LivenessRenewedAt = r.now().UnixMilli()
+			} else {
+				claim.RenewedAt = registeredAt
+				claim.LivenessRenewedAt = 0
+			}
+			data, err := encodeRoleClaim(claim)
+			if err != nil {
+				return nil, err
+			}
+			return func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, claim.Revision) }, nil
+		},
+		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
+	})
+	if outcome == roleClaimWriteLanded {
+		r.renewalFailures.clear(renewalFailureKey{role: role, sessionID: sessionID})
+	}
+	return outcome == roleClaimWriteLanded, err
+}
+
+func (r *Registry) ClaimLivenessRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
+	return !claim.HandedBack && claim.LivenessRenewedAt > 0 && liveWindow > 0 &&
+		r.now().Sub(time.UnixMilli(claim.LivenessRenewedAt)) < liveWindow
 }
 
 type RenewalFailure struct {

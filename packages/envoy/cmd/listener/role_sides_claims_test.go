@@ -17,12 +17,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -466,5 +468,85 @@ func TestTheFormerHolderOfARoleOfTheServiceNamesItNoMore(t *testing.T) {
 	rig.registersFor(t, former, sidesHolder, lane)
 	if rig.follows(t, sidesHolder, lane) {
 		t.Error("while the service is away the former controller gets the notice lane back")
+	}
+}
+
+func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		name := "crashed after DELETE"
+		if running {
+			name = "still renewing after DELETE"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := onlyService(t)
+			later := r.serviceOnAClock(t)
+			oldToken := r.register(t, sidesHolder, clearProcess, "INFRA")
+			claim := func(token, id, process, previous string) *httptest.ResponseRecorder {
+				t.Helper()
+				return r.claimRole(t, token, "/v1/roles/set", map[string]any{
+					"session_id": id, "client_instance_id": process, "role": sidesRole, "soft": true,
+					"previous_session_id": previous,
+				})
+			}
+			requireStatus(t, claim(oldToken, sidesHolder, clearProcess, ""), http.StatusOK, "take the service role")
+			before := r.lease(t, sidesRole)
+			if before.Holder == nil || before.Holder.Session != sidesHolder ||
+				before.Holder.ClientInstanceID != clearProcess || before.Holder.HolderState != native.HolderLive {
+				t.Fatalf("the service role before DELETE = %+v", before)
+			}
+			kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if clearPresenceRevision(t, kv, sidesHolder, clearProcess) == 0 {
+				t.Fatal("the counted registration wrote no presence")
+			}
+			presence := &presenceRecords{kv: kv}
+			clk := r.harness.sessionClock
+			clk.Advance(max(0, presence.storedAt(t, sidesHolder, clearProcess).Sub(clk.Now())) + time.Millisecond)
+			requireStatus(t, r.call(t, http.MethodDelete, oldToken, "/v1/sessions/"+sidesHolder+"?client_instance_id="+clearProcess, ""),
+				http.StatusOK, "DELETE the old registration and presence")
+			if clearPresenceRevision(t, kv, sidesHolder, clearProcess) != 0 {
+				t.Fatal("the old process's presence survived the DELETE")
+			}
+			body := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, before.HolderEpoch)
+			renew := func() *httptest.ResponseRecorder {
+				return r.call(t, http.MethodPost, oldToken, clearRenewPath, body)
+			}
+			established := session.LiveWindow + time.Second
+			later(established)
+			if running {
+				if answer := renew(); answer.Code != http.StatusNoContent {
+					t.Errorf("renew the process with the service's role: status %d (%s), want 204", answer.Code, answer.Body.String())
+				}
+				later(-established)
+				held := r.lease(t, sidesRole)
+				if held.Holder == nil || held.Holder.HolderState != native.HolderLive || held.HolderEpoch != before.HolderEpoch {
+					t.Errorf("the service role after renewal = %+v, want the original live holder", held)
+				}
+			}
+			otherToken := r.register(t, sidesOther, clearOtherProcess, "INFRA")
+			if !running {
+				requireStatus(t, claim(otherToken, sidesOther, clearOtherProcess, sidesHolder), http.StatusOK, "replace the crashed predecessor at once")
+				later(-established)
+				successor := r.lease(t, sidesRole)
+				if successor.Holder == nil || successor.Holder.Session != sidesOther || successor.HolderEpoch <= before.HolderEpoch {
+					t.Fatalf("the successor did not take the lease: %+v", successor)
+				}
+				answer := renew()
+				if answer.Code != http.StatusConflict && answer.Code != http.StatusNotFound {
+					t.Errorf("renewal of a replaced holder: status %d (%s), want 404 or 409", answer.Code, answer.Body.String())
+				}
+				if clearPresenceRevision(t, kv, sidesHolder, clearProcess) != 0 {
+					t.Error("the late renewal recreated the replaced process's presence")
+				}
+				after := r.lease(t, sidesRole)
+				if after.Holder == nil || after.Holder.Session != sidesOther || after.HolderEpoch != successor.HolderEpoch {
+					t.Errorf("the late renewal changed the successor's lease: %+v", after)
+				}
+				return
+			}
+			requireStatus(t, claim(otherToken, sidesOther, clearOtherProcess, ""), http.StatusConflict, "refuse a contender while the original process renews")
+		})
 	}
 }

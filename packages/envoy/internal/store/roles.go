@@ -30,6 +30,7 @@ type RoleClaim struct {
 	BoundGrantID          string `json:"holder_epoch_grant_id,omitempty"`
 	ClientInstanceID      string `json:"client_instance_id,omitempty"`
 	RenewedAt             int64  `json:"renewed_at,omitempty"`
+	LivenessRenewedAt     int64  `json:"liveness_renewed_at,omitempty"`
 	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
 	HandedBack            bool   `json:"handed_back,omitempty"`
 	Revision              uint64 `json:"-"`
