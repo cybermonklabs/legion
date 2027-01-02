@@ -161,7 +161,7 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 		return false, false, err
 	}
 	if waiting {
-		return false, true, nil
+		return false, false, nil
 	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
