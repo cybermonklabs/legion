@@ -21,3 +21,8 @@ const OwnerReadsPodMetrics ownerrule.Rule = "read and demand pod metrics for vis
 // OwnerChecksAnswersCursor finds whether the event log still holds the event that a session answers
 // cursor names. The cursor's holder may no longer read that event, and gets only its stale answer.
 const OwnerChecksAnswersCursor ownerrule.Rule = "check that the log still holds an answers cursor's event"
+
+// OwnerFindsUnsubscribeRequests finds the unsubscribe requests of one session and which of them are open. No index finds
+// the events of a session for a request, and a hidden answer would leave its request open. The caller gets only the
+// requests that they may see.
+const OwnerFindsUnsubscribeRequests ownerrule.Rule = "find a session's open unsubscribe requests"

@@ -11,6 +11,7 @@ import (
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v1/settings/delivery": {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
+	"GET /api/internal/issues/{key}/base-merges": {Target: "/api/internal/issues/$issue/base-merges", Statement: apitest.StatementOf(`\bfrom\s+pull_request_heads\b`)},
 	"GET /api/internal/merge-bot/first-readiness": {Target: "/api/internal/merge-bot/first-readiness?repo=" + apitest.DriveWindowRepo + "&numbers=1",
 		Statement: apitest.StatementOf(`\bjoin\s+merge_bot_first_readiness\b`)},
 	"GET /api/internal/merge-bot/state": {Target: "/api/internal/merge-bot/state?repo=" + apitest.DriveWindowRepo + "&at=" + time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),

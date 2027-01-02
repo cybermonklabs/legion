@@ -42,11 +42,11 @@ type unsubscribeRequestsV2Query struct {
 
 const subscriptionSessionColumn = "payload ->> 'session_id'"
 
-var unseenUnsubscribeRequestsStatement = `
+var seenUnsubscribeRequestsStatement = `
 	select coalesce(array_agg(request.id), '{}') from events request
 	left join artifacts document on document.id = request.artifact_id
 	where request.id = any($1::bigint[])
-	  and ` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+	  and (` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2") + `) is not true`
 
 func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
 	viewer = *model.ServerViewer
@@ -71,16 +71,16 @@ func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 	return session, viewer, false, true
 }
 
-func unseenUnsubscribeRequests(ctx context.Context, q core.Queryer, viewer model.Viewer, recorded []int64) ([]int64, error) {
+func seenUnsubscribeRequests(ctx context.Context, q core.Queryer, viewer model.Viewer, recorded []int64) ([]int64, error) {
 	if len(recorded) == 0 || access.SeesEveryRow(viewer) {
-		return nil, nil
+		return recorded, nil
 	}
 	defer access.Span(ctx)()
-	var unseen []int64
-	if err := q.QueryRow(ctx, unseenUnsubscribeRequestsStatement, recorded, access.VisibilityArgument(viewer)).Scan(&unseen); err != nil {
-		return nil, fmt.Errorf("read which unsubscribe requests the caller may not see: %w", err)
+	var seen []int64
+	if err := q.QueryRow(ctx, seenUnsubscribeRequestsStatement, recorded, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read which unsubscribe requests the caller may see: %w", err)
 	}
-	return unseen, nil
+	return seen, nil
 }
 
 func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
@@ -107,14 +107,14 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 	for index, request := range requests {
 		recorded[index] = request.ID
 	}
-	unseen, err := unseenUnsubscribeRequests(r.Context(), pool, viewer, recorded)
+	seen, err := seenUnsubscribeRequests(r.Context(), pool, viewer, recorded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	open := make([]unsubscribeRequest, 0, len(requests))
 	for _, request := range requests {
-		if request.Open && !slices.Contains(unseen, request.ID) {
+		if request.Open && slices.Contains(seen, request.ID) {
 			open = append(open, unsubscribeRequest{
 				EventID: events.EnvelopeEventID(request.ID), Topics: request.Topics, RequestedAt: request.RequestedAt,
 			})
@@ -163,11 +163,11 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if err != nil {
 		return nil, fmt.Errorf("read the owner of event %d: %w", requestID, err)
 	}
-	unseen, err := unseenUnsubscribeRequests(ctx, tx, viewer, []int64{requestID})
+	seen, err := seenUnsubscribeRequests(ctx, tx, viewer, []int64{requestID})
 	if err != nil {
 		return nil, err
 	}
-	if len(unseen) != 0 {
+	if len(seen) == 0 {
 		return nil, missing
 	}
 	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(session)); err != nil {
