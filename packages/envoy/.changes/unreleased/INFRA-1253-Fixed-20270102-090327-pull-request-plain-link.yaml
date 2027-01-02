@@ -1,0 +1,5 @@
+kind: Fixed
+body: In Details on the new issue page, the address of a pull request that is stored as a plain link is shown under Pull requests, not under Links.
+time: 2027-01-02T09:03:27Z
+custom:
+  Issue: INFRA-1253

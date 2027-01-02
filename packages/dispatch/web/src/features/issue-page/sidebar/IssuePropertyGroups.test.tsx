@@ -1019,6 +1019,45 @@ test.each([...READ_GATES])(
   }
 );
 
+test("a pull request's address stored as a plain link is drawn under Pull requests, not Links", async () => {
+  const address = "https://github.com/acme/web/pull/9";
+  const notes = "https://example.com/notes";
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    external_links: [
+      { kind: "url", url: address },
+      { kind: "url", url: notes },
+    ],
+  });
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+        headers: { "Content-Type": "application/json" },
+      })
+  );
+  const view = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const pullRequests = await drawnRow(PROPERTY_LABELS.pull_request);
+    await waitFor(() =>
+      expect(
+        within(pullRequests).getByRole("link"),
+        "the pull request was not drawn under Pull requests"
+      ).toHaveAttribute("href", address)
+    );
+    expect(
+      within(detailsRow(PROPERTY_LABELS.external_links))
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    ).toEqual([notes]);
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    restore();
+  }
+});
+
 test("Review reads the reader's unread replies only once Details is open, Review is unfolded and the first paint is done", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
