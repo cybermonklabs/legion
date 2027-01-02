@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func formerNameNotice(t *testing.T, current string) {
 		t.Fatal(err)
 	}
 	subs := &mergeStateSubscribers{renames: renames}
-	subs.set(registry)
+	subs.set(registry, nil, slog.Default())
 	if err := mergestate.Open(t.Context(), client, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +127,10 @@ func formerNameNotice(t *testing.T, current string) {
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_rename", MachineID: "machine-1"}, []string{oldTopic, mergestate.Topic(canonical)}); err != nil {
 		t.Fatal(err)
 	}
-	if got := subs.Sessions(canonical); !slices.Equal(got, []string{"ses_rename"}) {
+	if got := followersOf(t, subs, canonical).Sessions(canonical); !slices.Equal(got, []string{"ses_rename"}) {
 		t.Fatalf("renamed sessions=%v", got)
 	}
-	subscriptions, err := subs.Subscriptions()
+	subscriptions, err := followersOf(t, subs).Subscriptions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +160,8 @@ func TestMergeStateRenameAliasLeavesAnotherRepositoryInAnotherCaseAlone(t *testi
 		t.Fatal(err)
 	}
 	subs := &mergeStateSubscribers{renames: renames}
-	subs.set(registry)
-	subscriptions, err := subs.Subscriptions()
+	subs.set(registry, nil, slog.Default())
+	subscriptions, err := followersOf(t, subs).Subscriptions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +169,8 @@ func TestMergeStateRenameAliasLeavesAnotherRepositoryInAnotherCaseAlone(t *testi
 	if len(subscriptions) != 1 || subscriptions[0].PullRequest != want || !slices.Equal(subscriptions[0].Sessions, []string{"ses_site"}) {
 		t.Fatalf("the subscription to %s became %+v, want %+v for ses_site", topic, subscriptions, want)
 	}
-	if got := subs.Sessions(mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "1"}); len(got) != 0 {
+	renamed := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "1"}
+	if got := followersOf(t, subs, renamed).Sessions(renamed); len(got) != 0 {
 		t.Fatalf("the renamed repository acme/newrepo#1 found the sessions %v, want none", got)
 	}
 }

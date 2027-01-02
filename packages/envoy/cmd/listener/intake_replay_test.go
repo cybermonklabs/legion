@@ -848,12 +848,12 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 		}
 		t.Cleanup(registry.StopWatch)
 		subscriptions := &mergeStateSubscribers{}
-		subscriptions.set(registry)
+		subscriptions.set(registry, nil, nil)
 		pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 		if _, err := registry.Upsert(store.Interest{SessionID: "ses_intake_merge", MachineID: "intake-merge"}, []string{"notifications.github.acme.widgets.pr.7.>"}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "merge subscriber to be visible", func() bool { return len(subscriptions.Sessions(pull)) == 1 })
+		testwait.Eventually(t, "merge subscriber to be visible", func() bool { return len(followersOf(t, subscriptions, pull).Sessions(pull)) == 1 })
 		if err := mergestate.Open(ctx, client, 1); err != nil {
 			t.Fatal(err)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			subscribers := &mergeStateSubscribers{renames: renames}
-			subscribers.set(registry)
+			subscribers.set(registry, nil, slog.Default())
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subscribers, Publisher: client, Now: func() time.Time { return now }}
 			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: &renameMergeGitHub{t: t}, Installation: oneInstallation, Now: listener.Now,
 				NewResolver: func() mergestate.RepositoryResolver {

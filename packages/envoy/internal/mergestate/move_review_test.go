@@ -12,6 +12,10 @@ type rereviewMoveSubscribers struct {
 	moves map[PullRequest]PullRequest
 }
 
+func (s rereviewMoveSubscribers) Read(context.Context, ...PullRequest) (Followers, error) {
+	return s, nil
+}
+
 func (s rereviewMoveSubscribers) MovedRepository(p PullRequest) (PullRequest, bool) {
 	next, ok := s.moves[p]
 	return next, ok

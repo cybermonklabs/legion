@@ -22,6 +22,8 @@ var testPR = PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 
 type staticSubscribers map[PullRequest][]string
 
+func (s staticSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
 func (s staticSubscribers) Sessions(p PullRequest) []string { return s[p] }
 
 func (s staticSubscribers) Subscriptions() ([]Subscription, error) {

@@ -21,6 +21,8 @@ import (
 
 type subscriptionList []Subscription
 
+func (l subscriptionList) Read(context.Context, ...PullRequest) (Followers, error) { return l, nil }
+
 func (l subscriptionList) Sessions(p PullRequest) []string {
 	var out []string
 	for _, s := range l {
@@ -332,8 +334,8 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 	started := time.Unix(100, 0)
 	pushed := started.Add(20 * time.Second)
 	pushes := []pass{
-		{"push to the head", func(l *Listener) error { return l.headPushed(testPR, "main") }},
-		{"close", func(l *Listener) error { return l.closePushed(testPR, "main", false) }},
+		{"push to the head", func(l *Listener) error { return l.headPushed(t.Context(), testPR, "main") }},
+		{"close", func(l *Listener) error { return l.closePushed(t.Context(), testPR, "main", false) }},
 	}
 	for _, p := range slices.Concat(passes, pushes) {
 		for _, stays := range []bool{false, true} {
@@ -382,7 +384,7 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}})
 	listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 		delete(subs, testPR)
-		if err := listener.headPushed(testPR, "main"); err != nil {
+		if err := listener.headPushed(t.Context(), testPR, "main"); err != nil {
 			t.Error(err)
 		}
 	}}
@@ -394,6 +396,28 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 			t.Fatalf("the scan left sequence %d, want %d: the first renewal that this listener stores owes a fresh read", r.OwedSeq, want)
 		}
 		subs[testPR] = []string{"s1"}
+	}
+}
+
+func TestTheFirstScanOwesOneReadOfAStandingConflictWhoseFollowerTheRefreshAtStartDidNotKnow(t *testing.T) {
+	t.Parallel()
+	listener, bucket, _ := newTestListener(staticSubscribers{})
+	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}, Reached: []string{"s1"},
+		Standing: &Event{Head: "old-head", Base: "main"}})
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := readRecord(t, bucket, testPR); r.OwedSeq != 3 {
+		t.Fatalf("control: the refresh moved the sequence to %d although it knew no follower", r.OwedSeq)
+	}
+	listener.Subscribers = staticSubscribers{testPR: {"s1"}}
+	for scan := range 2 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		if r, _ := readRecord(t, bucket, testPR); r.OwedSeq != 4 || !r.Owed {
+			t.Fatalf("scan %d left sequence %d and owed=%t, want 4 and true: a push during the start can have moved the head", scan+1, r.OwedSeq, r.Owed)
+		}
 	}
 }
 

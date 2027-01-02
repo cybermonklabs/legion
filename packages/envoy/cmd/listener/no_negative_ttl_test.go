@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -542,7 +543,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			t.Fatalf("register the merge-state subscriber: %v", err)
 		}
 		subscribers := &mergeStateSubscribers{}
-		subscribers.set(registry)
+		subscribers.set(registry, nil, slog.Default())
 		bucket := &mergestate.Bound{Client: client}
 		body := mustJSON(t, mergestate.Record{PullRequest: pull, Pending: &mergestate.Event{Head: sha, Base: "main", ConfirmedAt: time.Now().UnixMilli()}})
 		if _, err := bucket.Create(mergestate.Key(pull), body); err != nil {

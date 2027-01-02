@@ -16,12 +16,20 @@ import (
 )
 
 type mergeStateSubscribers struct {
-	registry atomic.Pointer[store.Registry]
-	renames  ghrename.Renames
-	aliases  map[[2]string][2]string
+	lists   atomic.Pointer[followLists]
+	renames ghrename.Renames
+	aliases map[[2]string][2]string
 }
 
-func (s *mergeStateSubscribers) set(registry *store.Registry) {
+type followLists struct {
+	registry *store.Registry
+	log      *store.ListFollowers
+	logger   *slog.Logger
+}
+
+var errFollowListsNotOpen = errors.New("the lists of who follows a pull request are not open yet")
+
+func (s *mergeStateSubscribers) set(registry *store.Registry, log *store.ListFollowers, logger *slog.Logger) {
 	for _, pair := range s.renames.Pairs() {
 		formerOwner, formerRepo, _ := strings.Cut(pair.Former, "/")
 		currentOwner, currentRepo, _ := strings.Cut(pair.Current, "/")
@@ -31,18 +39,70 @@ func (s *mergeStateSubscribers) set(registry *store.Registry) {
 		s.aliases[[2]string{contracts.SanitizeSubjectSegment(formerOwner), contracts.SanitizeSubjectSegment(formerRepo)}] =
 			[2]string{contracts.SanitizeSubjectSegment(strings.ToLower(currentOwner)), contracts.SanitizeSubjectSegment(strings.ToLower(currentRepo))}
 	}
-	s.registry.Store(registry)
+	s.lists.Store(&followLists{registry: registry, log: log, logger: logger})
 }
 
-func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
-	registry := s.registry.Load()
-	if registry == nil {
-		return nil
+func (s *mergeStateSubscribers) names(p mergestate.PullRequest) []mergestate.PullRequest {
+	names := []mergestate.PullRequest{{Owner: contracts.SanitizeSubjectSegment(p.Owner), Repo: contracts.SanitizeSubjectSegment(p.Repo), Number: p.Number}}
+	for former, current := range s.aliases {
+		if strings.EqualFold(current[0], names[0].Owner) && strings.EqualFold(current[1], names[0].Repo) {
+			names = append(names, mergestate.PullRequest{Owner: former[0], Repo: former[1], Number: p.Number})
+		}
 	}
-	want := mergestate.PullRequest{Owner: contracts.SanitizeSubjectSegment(p.Owner), Repo: contracts.SanitizeSubjectSegment(p.Repo), Number: p.Number}
+	return names
+}
+
+func (s *mergeStateSubscribers) Read(ctx context.Context, pulls ...mergestate.PullRequest) (mergestate.Followers, error) {
+	lists := s.lists.Load()
+	if lists == nil {
+		return nil, errFollowListsNotOpen
+	}
+	listed, err := s.inLog(ctx, lists.log, pulls)
+	if err != nil {
+		lists.logger.Warn("merge state goes by the interest registry alone: the lists in the log cannot be read at the moment",
+			slog.Int("pull_requests", len(pulls)), slog.String("error", err.Error()))
+	}
+	followers := &mergeStateFollowers{subscribers: s, registry: lists.registry, listed: listed, byPull: map[mergestate.PullRequest][]string{}}
+	for _, interest := range listed {
+		for _, topic := range interest.Topics {
+			if p, ok := mergestate.NamesPullRequest(topic); ok {
+				followers.byPull[p] = append(followers.byPull[p], interest.SessionID)
+			}
+		}
+	}
+	return followers, nil
+}
+
+func (s *mergeStateSubscribers) inLog(ctx context.Context, log *store.ListFollowers, pulls []mergestate.PullRequest) ([]store.Interest, error) {
+	if log == nil {
+		return nil, nil
+	}
+	if len(pulls) == 0 {
+		return log.List(ctx)
+	}
+	var subjects []string
+	for _, p := range pulls {
+		for _, name := range s.names(p) {
+			subjects = append(subjects, mergestate.Topic(name))
+		}
+	}
+	return log.Following(ctx, subjects...)
+}
+
+// mergeStateFollowers joins the two places that say what a session follows: the interest registry, for a
+// session that the listener delivers to, and the lists in the log, for every other one. A session can be in
+// both while it moves.
+type mergeStateFollowers struct {
+	subscribers *mergeStateSubscribers
+	registry    *store.Registry
+	listed      []store.Interest
+	byPull      map[mergestate.PullRequest][]string
+}
+
+func (f *mergeStateFollowers) Sessions(p mergestate.PullRequest) []string {
 	var sessions []string
-	collect := func(want mergestate.PullRequest) {
-		for _, interest := range registry.MatchAllMachines(mergestate.Topic(want)) {
+	for _, want := range f.subscribers.names(p) {
+		for _, interest := range f.registry.MatchAllMachines(mergestate.Topic(want)) {
 			if interest.Stopped {
 				continue
 			}
@@ -53,29 +113,20 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 				sessions = append(sessions, interest.SessionID)
 			}
 		}
-	}
-	collect(want)
-	for former, current := range s.aliases {
-		if strings.EqualFold(current[0], want.Owner) && strings.EqualFold(current[1], want.Repo) {
-			collect(mergestate.PullRequest{Owner: former[0], Repo: former[1], Number: p.Number})
-		}
+		sessions = append(sessions, f.byPull[want]...)
 	}
 	slices.Sort(sessions)
 	return slices.Compact(sessions)
 }
 
-func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, error) {
-	registry := s.registry.Load()
-	if registry == nil {
-		return nil, nil
-	}
-	interests, err := registry.List()
+func (f *mergeStateFollowers) Subscriptions() ([]mergestate.Subscription, error) {
+	interests, err := f.registry.List()
 	if err != nil {
 		return nil, err
 	}
 	index := map[mergestate.PullRequest]int{}
 	var out []mergestate.Subscription
-	for _, interest := range interests {
+	for _, interest := range slices.Concat(interests, f.listed) {
 		if interest.Stopped {
 			continue
 		}
@@ -84,7 +135,7 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 			if !ok {
 				continue
 			}
-			if current, ok := s.aliases[[2]string{p.Owner, p.Repo}]; ok {
+			if current, ok := f.subscribers.aliases[[2]string{p.Owner, p.Repo}]; ok {
 				p.Owner, p.Repo = current[0], current[1]
 			}
 			p.TopicOnly = true

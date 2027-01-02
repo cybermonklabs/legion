@@ -50,7 +50,7 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 		if !found {
 			continue
 		}
-		if err := l.moveRecord(frozen, destination); err != nil {
+		if err := l.moveRecord(ctx, frozen, destination); err != nil {
 			return nil, err
 		}
 	}
@@ -60,7 +60,15 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 	return records(ctx, l.Bucket, AllKeys, l.log())
 }
 
-func (l *Listener) moveRecord(source Record, destination PullRequest) error {
+func (l *Listener) moveRecord(ctx context.Context, source Record, destination PullRequest) error {
+	var followers []string
+	if source.Pending != nil {
+		read, err := l.Subscribers.Read(ctx, destination)
+		if err != nil {
+			return err
+		}
+		followers = read.Sessions(destination)
+	}
 	_, _, err := update(l.Bucket, destination, false, func(r *Record) error {
 		if r.MovedTo != nil {
 			r.MovedTo, r.MoveCommitted = nil, false
@@ -89,10 +97,8 @@ func (l *Listener) moveRecord(source Record, destination PullRequest) error {
 		for _, queued := range source.Queued {
 			r.queue(original(queued.Event), queued.Session)
 		}
-		if source.Pending != nil {
-			for _, session := range l.Subscribers.Sessions(destination) {
-				r.queue(original(*source.Pending), session)
-			}
+		for _, session := range followers {
+			r.queue(original(*source.Pending), session)
 		}
 		if r.Standing != nil {
 			r.Reached = append([]string(nil), r.Delivered[r.Standing.Head]...)

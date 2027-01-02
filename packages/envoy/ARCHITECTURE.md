@@ -2168,7 +2168,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A count mismatch starts one key listing at a time, and the listener removes absent subjects only if the stream and watch stayed at the sampled revision.
   If writes interrupt reconciliation, the listener starts a fresh watch.
   The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.
+  A session is subscribed by its row in the interest bucket or, on the new message path, by its newest list in the log, which the listener reads through `store.ListFollowers`; a session that has both gets one copy.
+  One reading of the index serves a whole scan, so the log's leader gets a few requests for each scan and not one for each pull request.
+  While the index gives no answer, the listener goes by the interest bucket alone and logs a WARN: the news waits for no list, and the first scan that the index answers copies each standing conflict to the followers that it adds.
   Each delivery lease holder refreshes subscribed records when its term starts.
+  The refresh can come before the index knows each follower, so the first scan that finds a follower of a record that the refresh left out owes that record a read, a standing conflict included.
   Any pod that accepted a delivery before its merge-state store opened also refreshes those records once after opening, whether active or standby.
   Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
   A copy's message id is that of the session's three-token agent subject whichever subject it is stored on, so `ENVOY_GITHUB_MERGE_STATE_FORM`, which moves the copies onto the merge-state form, tells no session twice of one head.

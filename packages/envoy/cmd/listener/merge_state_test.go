@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func followersOf(t *testing.T, subs *mergeStateSubscribers, pulls ...mergestate.PullRequest) mergestate.Followers {
+	t.Helper()
+	followers, err := subs.Read(t.Context(), pulls...)
+	if err != nil {
+		t.Fatalf("read who follows %v: %v", pulls, err)
+	}
+	return followers
+}
 
 func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T) {
 	t.Parallel()
@@ -24,8 +34,8 @@ func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T)
 	}
 	subs := &mergeStateSubscribers{}
 	pr6058 := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	if got := subs.Sessions(pr6058); got != nil {
-		t.Fatalf("before the registry is set, %s has sessions %v", pr6058.Number, got)
+	if _, err := subs.Read(t.Context(), pr6058); err == nil {
+		t.Fatal("before the registry is set, a read of the followers answers")
 	}
 	for session, topics := range map[string][]string{
 		"ses_owner":   {"notifications.github.cybermonklabs.legion.pr.6058.>"},
@@ -38,14 +48,15 @@ func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T)
 			t.Fatalf("subscribe %s: %v", session, err)
 		}
 	}
-	subs.set(registry)
-	if got, want := subs.Sessions(pr6058), []string{"ses_kind", "ses_owner"}; !slices.Equal(got, want) {
+	subs.set(registry, nil, slog.Default())
+	if got, want := followersOf(t, subs, pr6058).Sessions(pr6058), []string{"ses_kind", "ses_owner"}; !slices.Equal(got, want) {
 		t.Fatalf("sessions of #6058 %v, want %v", got, want)
 	}
-	if got := subs.Sessions(mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6204"}); got != nil {
+	pr6204 := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6204"}
+	if got := followersOf(t, subs, pr6204).Sessions(pr6204); got != nil {
 		t.Fatalf("#6204, which only a monitor covers, has sessions %v", got)
 	}
-	subscriptions, err := subs.Subscriptions()
+	subscriptions, err := followersOf(t, subs).Subscriptions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,11 +96,11 @@ func TestMergeStateSubscribersLeaveOutAStoppedRow(t *testing.T) {
 		return ok && row.Stopped
 	})
 	subs := &mergeStateSubscribers{}
-	subs.set(registry)
-	if got := subs.Sessions(p); !slices.Equal(got, []string{live}) {
+	subs.set(registry, nil, slog.Default())
+	if got := followersOf(t, subs, p).Sessions(p); !slices.Equal(got, []string{live}) {
 		t.Fatalf("sessions of #6058 %v, want only %s", got, live)
 	}
-	subscriptions, err := subs.Subscriptions()
+	subscriptions, err := followersOf(t, subs).Subscriptions()
 	if err != nil {
 		t.Fatal(err)
 	}
