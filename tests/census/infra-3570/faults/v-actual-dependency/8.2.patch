@@ -1,0 +1,36 @@
+Fault: Admission treats a delegated child like any blocker, so its two protected merges end the parent's wait before the child's verified close
+Expect: ^both merges are protected and the child is open: after of [A-Z0-9]+-1 started: 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -236,10 +236,13 @@
+ 		}
+ 		result := resolvedTaskDependencies{inputs: inputs, ready: ready, legacy: legacy}
+ 		if task.ChildIssue != "" {
+-			result.delegated, err = r.verifiedClose(ctx, task.ChildIssue)
++			delivered, err := r.issueDelivery(ctx, task.ChildIssue)
+ 			if err != nil {
+ 				return err
+ 			}
++			if len(delivered) != 0 {
++				result.delegated = &delivered[len(delivered)-1]
++			}
+ 		}
+ 		w.dependencies[task.TaskKey()] = result
+ 	}
+@@ -409,12 +412,12 @@
+ 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
+ 			return true, nil
+ 		}
+-		result, err := r.verifiedClose(ctx, input.ChildIssue)
+-		if err != nil || result == nil {
++		results, err := r.issueDelivery(ctx, input.ChildIssue)
++		if err != nil || len(results) == 0 {
+ 			return false, err
+ 		}
+ 		local[input.ChildIssue] = true
+-		current = append(current, *result)
++		current = append(current, results...)
+ 		return true, nil
+ 	}
+ 	for _, names := range [][]string{taskNeeds(task), task.Attests} {
