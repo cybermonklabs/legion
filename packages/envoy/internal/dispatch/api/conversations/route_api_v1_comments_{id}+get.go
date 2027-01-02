@@ -21,7 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "Read one comment with its thread." +
 		" With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read " +
 		"replaced_session for its confirmed role handover. Pending settlement returns a retryable 503. A principal " +
-		"mismatch, an older listener that lacks the successor endpoint, and historical reads omit replaced_session." +
+		"mismatch and an older listener that lacks the successor endpoint omit replaced_session. A read at a past " +
+		"time gives it only for a direct post that the caller reads as the confirmed successor of its session." +
 		" A comment read or event has reply_block when the reply names a comment block or an ask part. " +
 		"Otherwise reply_block is null. Its fields include node, ref, block_id, text and removed. text is an " +
 		"excerpt limited to " + strconv.Itoa(refs.BlockExcerptRunes) + " characters. The excerpt ends before any reference that crosses the cut. If " +

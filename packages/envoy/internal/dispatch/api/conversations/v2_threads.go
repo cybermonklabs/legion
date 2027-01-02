@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +69,10 @@ func v2MessageIDs() *core.IdRoute {
 }
 
 type commentReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	core.AsOfQuery  `dispatch:"private"`
+	Include         []string `query:"include,comma" enum:"blocks"`
+	DeliveryTarget  string   `query:"delivery_target"`
+	DeliveryAttempt int      `query:"delivery_attempt"`
 }
 
 type commentThreadV2 struct {
@@ -83,6 +87,7 @@ func commentThreadOf(read conversationkit.CommentRead) commentThreadV2 {
 type commentReadV2 struct {
 	commentThreadV2
 	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	ReplacedSession    string                   `json:"replaced_session,omitempty" description:"The session that the attempt named by delivery_target and delivery_attempt went to, where the caller's own session has taken over the role from it, or the session of a direct post that the caller's session has replaced."`
 	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
 }
 
@@ -102,6 +107,7 @@ type ResolveCommentStateInput struct {
 }
 
 type issueCommentsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Artifact       string `query:"artifact"`
 }
@@ -122,6 +128,11 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 type messageReadV2 struct {
 	messageThreadV2
 	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+}
+
+type commentCorrectionsV2Query struct {
+	core.AsOfQuery         `dispatch:"private"`
+	postCorrectionsV2Query `dispatch:"private"`
 }
 
 type postCorrectionsV2Query struct {
@@ -200,7 +211,8 @@ func (s *Server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.AdmitsDirectPostRead(w, r) {
+	direct, ok := s.admitsDirectPostReadAs(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -208,9 +220,14 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	query := core.V2Query[commentReadV2Query](r)
+	includeBlocks := slices.Contains(query.Include, "blocks")
+	if core.RefuseAtCut(w, r, apiform.RefuseFormAtCut(r.Context(), includeBlocks, "include=blocks", "the blocks of a comment keep no past state")) {
+		return
+	}
 	decision := new(suggestionDecisionRead)
-	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
+	who := s.RequestReader(r)
+	read, blocks, err := s.readCommentThread(r.Context(), who, id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
 		suggestionDecision: decision,
 	})
@@ -218,11 +235,19 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	replaced, err := s.commentDeliveryPredecessor(r, who, read.Comment, core.RequestSession(r), query.DeliveryTarget, query.DeliveryAttempt)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if direct != "" {
+		replaced = direct
+	}
 	if decision.At == "" {
 		decision = nil
 	}
 	routing.WriteJSON(w, http.StatusOK, commentReadV2{
-		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, ReplacedSession: replaced, SuggestionDecision: decision,
 	})
 }
 
@@ -300,7 +325,7 @@ func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	query := core.V2Query[postCorrectionsV2Query](r)
+	query := core.V2Query[commentCorrectionsV2Query](r).postCorrectionsV2Query
 	window, err := correctionsWindow(&query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -533,6 +558,7 @@ func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 }
 
 func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, commentsAtCutReadBound)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -541,6 +567,16 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	trees := texttrees.Wanted(r)
+	read := func() (any, error) {
+		return conversationkit.Of(s.Server).ShapedCommentPageV2(r.Context(), who, owner, artifact, query.PageQuery, trees)
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		if s.RequireIssueV2(w, r, key) {
+			conversationkit.Of(s.Server).AnswerPastCommentListV2(w, r, cut, trees, read)
+		}
+		return
+	}
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -550,18 +586,8 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
-		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-		if err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query.PageQuery), nil
-	})
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, read)
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {

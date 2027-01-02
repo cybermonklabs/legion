@@ -271,10 +271,12 @@ func TestAReadForAHandoverTellsNoOtherAgentWhetherTheRoleIsHeld(t *testing.T) {
 			"body": "A word to who takes it over.", "mentions": []map[string]any{{"target": "role:" + role}}, "delivery": "btw",
 		}, apitest.SightOutsider, uuid.NewString())).ID
 		testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, comment)
-		asked := url.Values{"delivery_session": {agentOfSeen}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"}}
-		got := w.Rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/comments/"+comment+"?"+asked.Encode(), token, nil))
-		if got.Code != want {
-			t.Errorf("the read of a comment that mentions %s: %d %s, want %d", role, got.Code, got.Body, want)
+		for address, session := range map[string]string{"/api/v1/comments/": "delivery_session", "/api/v2/comments/": "session"} {
+			asked := url.Values{session: {agentOfSeen}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"}}
+			got := w.Rig.Serve(caller.Presenting(t, http.MethodGet, address+comment+"?"+asked.Encode(), token, nil))
+			if got.Code != want {
+				t.Errorf("the read at %s of a comment that mentions %s: %d %s, want %d", address, role, got.Code, got.Body, want)
+			}
 		}
 	}
 	reads(roleOfHidden, http.StatusOK)

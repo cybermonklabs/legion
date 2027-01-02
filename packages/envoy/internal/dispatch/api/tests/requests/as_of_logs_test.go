@@ -272,48 +272,7 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDT")
-	world.Comment(t, map[string]any{"body": "Written before the cut."})
-	target := "/api/v1/issues/" + world.Issue + "/events"
-	world.Settle(t)
-	thenRead := testserver.ListRead(t, world.Handler, target, apitest.ListReadOptions{})
-	present := apitest.ListETagOf(t, thenRead, "the issue's log at the cut")
-	then := thenRead.Body.Bytes()
-	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
-
-	read := func(what, target, etag string) (int, string, []byte) {
-		t.Helper()
-		response := testserver.ListRead(t, world.Handler, target, apitest.ListReadOptions{Etag: etag})
-		if strings.Contains(target, "as_of=") && response.Header().Get(contracts.DispatchAsOfHeader) == "" {
-			t.Errorf("%s answered %d with no %s: the route answers the present", what, response.Code, contracts.DispatchAsOfHeader)
-		}
-		return response.Code, response.Header().Get("ETag"), response.Body.Bytes()
-	}
-	status, atTheCut, body := read("the log as of the cut, holding the present's ETag", testserver.WithAsOf(t, target, cut), present)
-	if status != http.StatusOK || !bytes.Equal(body, then) {
-		t.Fatalf("the log as of the cut, holding the present's ETag: status=%d body=%s, want 200 and the log read at the cut", status, apitest.AbbreviateAnswer(body))
-	}
-	if atTheCut == "" || atTheCut == present {
-		t.Fatalf("the log as of the cut goes out under the ETag %q, and the present log under %q: want an ETag of its own", atTheCut, present)
-	}
-	if status, _, _ := read("the log as of the cut, holding its ETag", testserver.WithAsOf(t, target, cut), atTheCut); status != http.StatusNotModified {
-		t.Errorf("the log as of the cut, holding its own ETag: status=%d, want 304", status)
-	}
-	later := takeCut()
-	if status, etag, _ := read("the log as of a later cut, holding the first cut's ETag", testserver.WithAsOf(t, target, later), atTheCut); status != http.StatusOK || etag == atTheCut {
-		t.Errorf("the log as of a later cut, holding the first cut's ETag: status=%d ETag=%q, want 200 under an ETag of its own", status, etag)
-	}
-
-	world.Comment(t, map[string]any{"body": "Written after the cut."})
-	world.Settle(t)
-	if status, etag, body := read("the present log, holding the ETag at the cut", target, atTheCut); status != http.StatusOK || etag == atTheCut || bytes.Equal(body, then) {
-		t.Errorf("the present log, holding the ETag at the cut: status=%d ETag=%q, want 200 holding the comment written after the cut under the present's ETag", status, etag)
-	}
-	if status, _, _ := read("the present log, holding the present's ETag at the cut", target, present); status != http.StatusOK {
-		t.Errorf("the present log, holding the ETag the present had at the cut: status=%d, want 200: a comment moved it", status)
-	}
-	if status, etag, body := read("the log as of the cut after a later write", testserver.WithAsOf(t, target, cut), ""); status != http.StatusOK || etag != atTheCut || !bytes.Equal(body, then) {
-		t.Errorf("the log as of the cut after a later write: status=%d ETag=%q body=%s, want 200 under %q holding the log read at the cut",
-			status, etag, apitest.AbbreviateAnswer(body), atTheCut)
-	}
+	requireAnETagOfItsOwnAtACut(t, world, takeCut, "/api/v1/issues/"+world.Issue+"/events", func(body string) {
+		world.Comment(t, map[string]any{"body": body})
+	})
 }

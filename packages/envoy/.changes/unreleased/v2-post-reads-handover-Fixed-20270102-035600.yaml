@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/comments/{id}` names the session that the caller's session replaced in
+  `replaced_session`, as the `/api/v1` read does. It takes the caller's session in `session`, where
+  `/api/v1` takes `delivery_session`, and the delivery in `delivery_target` and `delivery_attempt`.
+  Until the delivery is settled and the listener confirms the replacement, it is
+  `503 ENVOY_UNAVAILABLE`.
+time: 2027-01-02T03:56:00Z
+custom:
+  Issue: INFRA-10465

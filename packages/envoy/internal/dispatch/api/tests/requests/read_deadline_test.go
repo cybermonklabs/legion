@@ -395,6 +395,8 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
 		{"/api/v2/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
 		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
+		{"/api/v1/issues/" + issue + "/comments?as_of=" + past, "($2 = '' or anchor->>'artifact_id' = $2)", "[]", 58 * time.Second},
+		{"/api/v2/issues/" + issue + "/comments?as_of=" + past, "order by page.created_at, page.id", `"items":`, 58 * time.Second},
 		{"/api/v2/nodes?person=alice", "select 1 from placed counted", `"items":`, 27470 * time.Millisecond},
 		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {

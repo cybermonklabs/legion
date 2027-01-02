@@ -557,9 +557,24 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = current
 	brokered.Broker.Says(token, answer)
-	path := "/api/v1/comments/" + comment.ID + "?" + (url.Values{
-		"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
-	}).Encode()
+	read := func(address string, query url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		return brokered.Serve(caller.Presenting(t, http.MethodGet, address+comment.ID+"?"+query.Encode(), token, nil))
+	}
+	handover := func(session, target, attempt string) url.Values {
+		return url.Values{"session": {session}, "delivery_target": {target}, "delivery_attempt": {attempt}}
+	}
+	reads := func(when string, want int) (old, now *httptest.ResponseRecorder) {
+		t.Helper()
+		old = read("/api/v1/comments/", url.Values{"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"}})
+		now = read("/api/v2/comments/", handover(current, "role:"+role, "1"))
+		for version, answer := range map[string]*httptest.ResponseRecorder{"/api/v1": old, "/api/v2": now} {
+			if answer.Code != want {
+				t.Errorf("the controller's read at %s %s returned %d: %s, want %d", version, when, answer.Code, answer.Body, want)
+			}
+		}
+		return old, now
+	}
 
 	setState := func(state string) {
 		t.Helper()
@@ -569,32 +584,43 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 		}
 	}
 	setState("pending")
-	pending := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if pending.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read during settlement returned %d, want a retryable 503", pending.Code)
-	}
+	reads("during settlement", http.StatusServiceUnavailable)
 
 	setState("sent")
-	notRecorded := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if notRecorded.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
-	}
+	reads("before the handover record", http.StatusServiceUnavailable)
 
 	listener.Claim(role, "ses_role_later", true)
-	moved := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if moved.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read during a second claim returned %d, want a retryable 503", moved.Code)
-	}
+	reads("during a second claim", http.StatusServiceUnavailable)
 	listener.Claim(role, current, true)
 	listener.ReplaceAs(original, current, "named:"+apitest.BrokerTestProject+":"+apitest.BrokerTestPerson)
-	ready := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if ready.Code != http.StatusOK {
-		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
+	old, now := reads("after settlement", http.StatusOK)
+	before := apitest.DecodeBody[conversationkit.CommentReadForTest](t, old)
+	after := apitest.DecodeBody[struct {
+		model.Comment
+		ReplacedSession string `json:"replaced_session"`
+	}](t, now)
+	for version, got := range map[string]struct {
+		replaced   string
+		deliveries []model.CommentDelivery
+	}{"/api/v1": {before.ReplacedSession, before.Comment.Deliveries}, "/api/v2": {after.ReplacedSession, after.Deliveries}} {
+		if got.replaced != original || len(got.deliveries) != 1 || got.deliveries[0].SessionID == nil || *got.deliveries[0].SessionID != original {
+			t.Errorf("the read at %s named predecessor %q and deliveries %+v, want the original recipient %s", version, got.replaced, got.deliveries, original)
+		}
 	}
-	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, ready)
-	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
-		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
-		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)
+	for what, query := range map[string]url.Values{
+		"names no try":          {"session": {current}},
+		"names no session":      {"delivery_target": {"role:" + role}, "delivery_attempt": {"1"}},
+		"names another's id":    handover("ses_role_later", "role:"+role, "1"),
+		"names another try":     handover(current, "role:"+role, "2"),
+		"names a session's try": handover(current, "session:"+original, "1"),
+	} {
+		answer := read("/api/v2/comments/", query)
+		if _, told := apitest.DecodeBody[map[string]any](t, answer)["replaced_session"]; answer.Code != http.StatusOK || told {
+			t.Errorf("a read that %s returned %d: %s, want the comment without replaced_session", what, answer.Code, answer.Body)
+		}
+	}
+	if answer := read("/api/v2/comments/", handover(current, "role:"+role, "first")); answer.Code != http.StatusBadRequest {
+		t.Errorf("a read whose delivery_attempt is no number returned %d: %s, want 400", answer.Code, answer.Body)
 	}
 }
 

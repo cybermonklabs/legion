@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -164,6 +163,8 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		{"the deleted message under its issue", issue + "/messages/" + message, true, []string{message}},
 		{"the deleted message's own read", "/api/v1/messages/" + message, true, []string{message}},
 		{"the quoting message's own read", "/api/v1/messages/" + quote, true, []string{message}},
+		{"the issue's /api/v2 comments", "/api/v2/issues/" + world.Issue + "/comments", true, []string{reply, askReply}},
+		{"the deleted ask reply's /api/v2 read", "/api/v2/comments/" + askReply, true, []string{askReply}},
 		{"the issue's asks with their threads", issue + "/asks?thread=1", true, []string{askReply}},
 		{"the ask's own read", "/api/v1/asks/" + ask, true, []string{askReply}},
 		{"the inbox", "/api/v1/inbox?assignee=me", true, []string{askReply}},
@@ -301,6 +302,15 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 	})
 }
 
+func correctionsIn(doc any) []any {
+	read, _ := doc.(map[string]any)
+	if items, paged := read["items"].([]any); paged {
+		return items
+	}
+	entries, _ := read["entries"].([]any)
+	return entries
+}
+
 // TestAPostsHistoryAtACutHoldsTheEntriesThen: both history routes answer at a cut the entries the
 // post's edit and delete events at or before the cut wrote, newest first, paged by ?before=
 // within them (decision 17). A comment and an issue message edited before the cut and again after
@@ -341,9 +351,8 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	world.Settle(t)
 
 	bodies := func(doc any) []any {
-		entries, _ := doc.(map[string]any)["entries"].([]any)
 		bodies := []any{}
-		for _, entry := range entries {
+		for _, entry := range correctionsIn(doc) {
 			bodies = append(bodies, entry.(map[string]any)["body"])
 		}
 		return bodies
@@ -361,6 +370,8 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 		{"a comment deleted after the cut", "/api/v1/comments/" + doomed + "/history", []any{"", ""}, []any{""}, true},
 		{"a comment an older build edited before the history began", "/api/v1/comments/" + legacy + "/history",
 			[]any{"The comment as an older build edited it."}, []any{}, false},
+		{"a comment an older build edited before the history began, on /api/v2", "/api/v2/comments/" + legacy + "/corrections",
+			[]any{"The comment as an older build edited it."}, []any{}, false},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			if got := bodies(world.ReadNow(t, row.target)); !slices.Equal(got, row.present) {
@@ -373,7 +384,11 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 			if marked := doc.(map[string]any)["deleted_at"] != nil; marked != row.deleted {
 				t.Errorf("the history at the cut carries a deleted_at %t, want %t: the mark is the post's present one", marked, row.deleted)
 			}
-			paged, _ := world.ReadAt(t, row.target+"?"+url.Values{"before": {later.Format(time.RFC3339Nano)}}.Encode(), cut)
+			before := later.Format(time.RFC3339Nano)
+			if strings.HasPrefix(row.target, "/api/v2/") {
+				before += ",1"
+			}
+			paged, _ := world.ReadAt(t, row.target+"?"+url.Values{"before": {before}}.Encode(), cut)
 			if got := bodies(paged); !slices.Equal(got, row.then) {
 				t.Errorf("the page before a later time at the cut is %v, want %v", got, row.then)
 			}
@@ -886,15 +901,17 @@ const deliveredPosts = apitest.DeliveredPosts
 // rows that requireNoMoreOfALongerLog allows.
 func TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	requireNoMoreOfALongerLog(t, apitest.CommentListOf, 1000)
+	requireNoMoreOfALongerLog(t, func(issue string) []string {
+		return []string{apitest.CommentListOf(issue), "/api/v2/issues/" + issue + "/comments?limit=100"}
+	}, 1000)
 }
 
 // TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog: an agent's answers read at a cut keep to the
 // rows that requireNoMoreOfALongerLog allows.
 func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	requireNoMoreOfALongerLog(t, func(string) string {
-		return "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
+	requireNoMoreOfALongerLog(t, func(string) []string {
+		return []string{"/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
 	}, 5000)
 }
 
@@ -907,7 +924,7 @@ func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 // window alone, the planner looks each up by its key whether or not the statement holds it to that.
 // A read of more than most rows fails too, for a statement whose first count already reads the
 // whole log.
-func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
+func requireNoMoreOfALongerLog(t *testing.T, targetsOn func(issue string) []string, most float64) {
 	t.Helper()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
@@ -973,7 +990,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 	}
 	vacuum("")
 	lengthen()
-	apitest.RequireNoMoreWork(t, []string{targetOn(world.Issue)}, 0, read, lengthen)
+	apitest.RequireNoMoreWork(t, targetsOn(world.Issue), 0, read, lengthen)
 }
 
 const askedQuestions = apitest.AskedQuestions
@@ -1637,23 +1654,31 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 	})).ID
 	cut := takeCut()
 	for _, read := range []struct{ name, target, object string }{
-		{"the comment's own read", "/api/v1/comments/" + comment, "comment"},
-		{"the ask's own read", "/api/v1/asks/" + ask, "ask"},
+		{"the comment's own read", "/api/v1/comments/" + comment, "/comment"},
+		{"the ask's own read", "/api/v1/asks/" + ask, "/ask"},
+		{"the comment's /api/v2 read", "/api/v2/comments/" + comment, ""},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			if present, _ := world.ReadNow(t, read.target).(map[string]any)[read.object].(map[string]any); present["anchor_block"] == nil {
+			anchored := func(doc any) map[string]any {
+				object, _ := doc.(map[string]any)
+				if member := strings.TrimPrefix(read.object, "/"); member != "" {
+					object, _ = object[member].(map[string]any)
+				}
+				return object
+			}
+			if present := anchored(world.ReadNow(t, read.target)); present["anchor_block"] == nil {
 				t.Fatalf("the present read gives no anchor_block: %s", apitest.AbbreviateValue(present))
 			}
 			doc, absent := world.ReadAt(t, read.target, cut)
-			object, _ := doc.(map[string]any)[read.object].(map[string]any)
+			object := anchored(doc)
 			if value, given := object["anchor_block"]; given {
-				t.Errorf("/%s/anchor_block at the cut is %s, which no record at the cut gives: the read leaves it out", read.object, apitest.AbbreviateValue(value))
+				t.Errorf("%s/anchor_block at the cut is %s, which no record at the cut gives: the read leaves it out", read.object, apitest.AbbreviateValue(value))
 			}
-			if !apitest.NamedAbsent(absent, "/"+read.object+"/anchor_block") {
-				t.Errorf("the answer at the cut names %v absent, want /%s/anchor_block", absent, read.object)
+			if !apitest.NamedAbsent(absent, read.object+"/anchor_block") {
+				t.Errorf("the answer at the cut names %v absent, want %s/anchor_block", absent, read.object)
 			}
 			if object["anchor"] == nil {
-				t.Errorf("/%s/anchor at the cut is not given: the anchor is the row's", read.object)
+				t.Errorf("%s/anchor at the cut is not given: the anchor is the row's", read.object)
 			}
 		})
 	}
@@ -1905,6 +1930,11 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		{"a session whose reply came after the cut", "/api/v1/messages/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 		{"a conversation written after the cut", "/api/v1/messages/" + laterID + "?session=s1", http.StatusNotFound, "", http.StatusOK},
 		{"a read that names no session", "/api/v1/messages/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
+		{"the root's session, on /api/v2", "/api/v2/comments/" + root.ID + "?session=s1", http.StatusOK, "", http.StatusOK},
+		{"a session whose reply came after the cut, on /api/v2", "/api/v2/comments/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
+		{"a conversation written after the cut, on /api/v2", "/api/v2/comments/" + laterID + "?session=s1", http.StatusNotFound, "COMMENT_NOT_FOUND", http.StatusOK},
+		{"a read that names no session, on /api/v2", "/api/v2/comments/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
+		{"the corrections of a session whose reply came after the cut", "/api/v2/comments/" + root.ID + "/corrections?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			if now := read(t, row.target, false); now.Code != row.nowStatus {
@@ -1921,9 +1951,15 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
 				}
-				thread := apitest.DecodeBody[conversations.MessageReadForTest](t, then)
-				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {
-					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", thread.Message.ID, len(thread.Replies), root.ID)
+				thread := apitest.DecodeBody[struct {
+					ID      string `json:"id"`
+					Message struct {
+						ID string `json:"id"`
+					} `json:"message"`
+					Replies []json.RawMessage `json:"replies"`
+				}](t, then)
+				if id := thread.ID + thread.Message.ID; id != root.ID || len(thread.Replies) != 1 {
+					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", id, len(thread.Replies), root.ID)
 				}
 			}
 		})

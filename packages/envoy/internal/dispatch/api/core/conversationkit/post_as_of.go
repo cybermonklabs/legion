@@ -16,6 +16,21 @@ var (
 	undatedCommentAttempt = asof.UndatedCommentAttempt()
 )
 
+const requiredByTheCommentType = "packages/envoy-client and the web app read a comment of the present as a Comment of packages/contracts, whose type requires this member."
+
+// CommentFieldsV2 are the members that an /api/v2 answer leaves out of the comment at prefix at a past time.
+func CommentFieldsV2(prefix string) []asof.AbsentField {
+	required := []string{
+		"body", "reply_block/text", "reply_block/removed", "anchor/orphaned", "anchor/block_id",
+		"deliveries/*/state", "deliveries/*/reply_id", "deliveries/*/envelope_id", "deliveries/*/resolve_error",
+		"deliveries/*/created_at", "deliveries/*/delivery", "deliveries/*/session_id",
+	}
+	for index, member := range required {
+		required[index] = prefix + "/" + member
+	}
+	return asof.StillRequiring(requiredByTheCommentType, asof.CommentFields(prefix), required...)
+}
+
 func LeaveOutUndatedAttempts[Attempt any](ctx context.Context, place string, attempts []Attempt, state func(Attempt) string, members []string) {
 	for index, attempt := range attempts {
 		if state(attempt) != "" {
