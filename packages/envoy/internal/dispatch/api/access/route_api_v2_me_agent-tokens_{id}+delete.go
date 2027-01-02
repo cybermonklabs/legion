@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
 
 		Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		Description: "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first " +
 			"revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a " +

@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Own: goingapi.OwnAccess},
 
 		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight:             routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules:        []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +

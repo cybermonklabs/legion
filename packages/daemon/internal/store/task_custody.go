@@ -588,6 +588,36 @@ func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
 
+// EndedSessionlessTaskLaunches reads the launches of issue's own team that ended here before any session
+// registered and whose end this daemon has not sent to Dispatch.
+func (s *Store) EndedSessionlessTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
+		where l.issue = $1 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+		order by l.attempt, l.launch`, issue)
+}
+
+// RecordSessionlessTaskExecutionEnd sends Dispatch, once, the local end of a launch of issue's own team that
+// ended before any session registered.
+func (s *Store) RecordSessionlessTaskExecutionEnd(ctx context.Context, saved SavedTaskLaunch) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ended time.Time
+		err := tx.QueryRow(ctx, `update task_agent_launches l set execution_ended_at = l.ended_at
+			from task_issue_custody t where t.team_run = l.team_run and t.issue = l.issue
+			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid and l.team_run = $5::uuid
+			  and l.task_key = $6 and l.claim_token = $7 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+			returning l.ended_at`, saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Task, saved.Claim).Scan(&ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ended = ended.UTC().Truncate(time.Microsecond)
+		return queueTaskLaunchExecution(ctx, tx, saved.Issue, workerevent.TaskLaunchExecution{SourceIssue: saved.Issue, Attempt: saved.Attempt,
+			Launch: saved.Launch, Execution: report.LaunchExecution{BindingID: saved.BindingID, TeamRun: saved.TeamRun, EndedAt: &ended}})
+	})
+}
+
 type NativeTaskScope struct {
 	Claim             claim.Token
 	ProcessGeneration uint64

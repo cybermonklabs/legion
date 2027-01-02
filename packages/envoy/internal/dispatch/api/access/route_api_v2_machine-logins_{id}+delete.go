@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes a machine login"},
 
 		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names revokes " +

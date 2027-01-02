@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "a push subscription belongs to the browser that made it"},
 
 		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: routing.Caller{Kind: routing.CallerBrowserSignIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules:  []ownerrule.Rule{store.OwnerManagesPushSubscriptions},
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
 		Handler:     (&Server{Server: s}).deletePushSubscription,

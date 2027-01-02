@@ -206,6 +206,7 @@ TARGET_AMBIGUOUS
 TASK_HANDBACK_MISMATCH
 THREAD_ROOTLESS
 WORKFLOW_NOT_SHOWN
+WRITE_RECEIPT_UNACCEPTED
 
 # The request did not arrive whole: the same request can succeed when it is sent again.
 REQUEST_BODY_UNREADABLE
