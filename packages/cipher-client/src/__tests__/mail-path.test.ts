@@ -267,8 +267,9 @@ test("a token of another list names what differs, and is traded again at its hal
 });
 
 test.each(["own", undefined])("an answer whose envoy_sends is %p says so", async (said) => {
-  const { client } = await rig((count) =>
-    granted(count, { envoy_path: "native", ...(said && { envoy_sends: said }) })
+  const { client } = await rig(
+    (count) => granted(count, { envoy_path: "native", ...(said && { envoy_sends: said }) }),
+    { paths: ["native"] }
   );
   expect((await client.token()).sends).toBe(said ?? "");
 });
