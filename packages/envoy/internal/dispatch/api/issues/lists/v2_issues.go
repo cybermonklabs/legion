@@ -166,7 +166,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"a rank, which does not change the order. Each page reads its ranks from one snapshot, whose time is read_at. A row's "+
 	"sort_key does not depend on which other issues the list matches: to order more keys than one list takes, read them in "+
 	"several lists, and merge the rows by sort_key in byte order. Such a list matches at most %d issues, on which at most %d "+
-	"others wait: more is 400 CAP_EXCEEDED, and limit=0 counts a longer list all the same. continuation=true and "+
+	"issues wait: more is 400 CAP_EXCEEDED, and limit=0 counts a longer list all the same. continuation=true and "+
 	"changed_after beside it are 400 INVALID_QUERY. created is fixed: an issue that matches the filters, and that "+
 	"the reader may see, from the first page to the last comes exactly once. The other orders are moving: an issue whose "+
 	"status, close, place in the board order or delivery rank changes during the read can come twice or not at all. "+
