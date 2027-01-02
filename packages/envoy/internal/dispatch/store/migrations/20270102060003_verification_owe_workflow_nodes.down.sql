@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_nodes_insert on workflow_nodes;
+drop trigger verification_owe_workflow_nodes_update on workflow_nodes;
+drop trigger verification_owe_workflow_nodes_delete on workflow_nodes;
