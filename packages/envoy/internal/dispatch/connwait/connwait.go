@@ -115,6 +115,9 @@ func Apart(ctx context.Context) context.Context {
 type Wait struct {
 	context.Context
 	timing     *accesslog.Timing
+	places     *Places
+	ahead      *Places
+	placed     bool
 	done       chan struct{}
 	stopParent func() bool
 
@@ -134,17 +137,89 @@ func newWait(ctx context.Context, timing *accesslog.Timing) *Wait {
 	return w
 }
 
-// Begin starts a wait of the request whose line timing is, under bounds. End ends it.
-func Begin(ctx context.Context, timing *accesslog.Timing, bounds Bounds) *Wait {
+// Begin starts a wait of the request whose line timing is, under bounds, at the pool whose places are
+// places. It returns once the request has its place, or once the wait has ended without one. End ends
+// the wait. ahead is nil, or the places of another pool that the request goes to next: a new request
+// is let in only while that pool has room too, so that it does not start and then wait there.
+func Begin(ctx context.Context, timing *accesslog.Timing, bounds Bounds, places, ahead *Places) *Wait {
 	w := newWait(ctx, timing)
+	w.places, w.ahead = places, ahead
 	w.begin(bounds, time.Now())
+	w.enter()
 	return w
 }
 
-// End ends the wait. connected reports whether it got its connection.
-func (w *Wait) End(connected bool) {
+// End ends the wait. connected reports whether it got its connection. The places it returns then are
+// those that the caller gives one back to once the connection goes back (Places.GiveBack).
+func (w *Wait) End(connected bool) *Places {
 	w.end(connected)
 	w.stopParent()
+	if connected {
+		w.timing.NoteStart()
+	}
+	if !w.placed {
+		return nil
+	}
+	w.placed = false
+	if connected {
+		return w.places
+	}
+	w.places.GiveBack()
+	return nil
+}
+
+func (w *Wait) enter() {
+	if w.Err() != nil {
+		return
+	}
+	if w.timing.Started() || w.timing.Unbounded() {
+		w.places.take()
+		w.placed = true
+		return
+	}
+	var stood bool
+	if w.placed, stood = w.awaitPlaces(); w.placed && stood {
+		w.leaveLine()
+	}
+}
+
+// awaitPlaces gets a new request its place once the pool ahead has room too. It keeps no place at the
+// pool ahead, and none here while it stands in line there, so neither pool counts a request that is
+// elsewhere.
+func (w *Wait) awaitPlaces() (got, stood bool) {
+	started := w.timing.StartCame()
+	for {
+		got, inLine := w.places.await(started, w.done)
+		stood = stood || inLine
+		if !got || w.ahead == nil || w.timing.Started() || w.ahead.hasRoom() {
+			return got, stood
+		}
+		w.places.GiveBack()
+		stood = true
+		if room, _ := w.ahead.await(started, w.done); !room {
+			return false, stood
+		}
+		w.ahead.GiveBack()
+	}
+}
+
+// leaveLine gives a request that stood in line at least half its first bound for the connection
+// itself: the line serves the one that has waited longest, whose bound has all but passed.
+func (w *Wait) leaveLine() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != nil && w.err == nil {
+		w.timer.Reset(max(w.bounds.First/2, time.Until(w.began.Add(w.bounds.First))))
+	}
+}
+
+// started reports whether the request has had a connection of its own. A wait that joined a shared
+// read has started once that read has had one.
+func (w *Wait) started() bool {
+	if w.places != nil {
+		return w.timing.Started()
+	}
+	return w.timing.Connected()
 }
 
 // Done is closed when the wait's parent ends or the wait is refused.
@@ -165,12 +240,12 @@ func (w *Wait) begin(bounds Bounds, began time.Time) {
 		return
 	}
 	if refusedBefore(w, w.timing) != nil || w.refusedForTest() {
-		w.refuseLocked(w.timing.Connected())
+		w.refuseLocked(w.started())
 		return
 	}
 	w.bounds, w.began = bounds, began
 	left := bounds.Later
-	if !w.timing.Connected() && !w.timing.Unbounded() {
+	if !w.started() && !w.timing.Unbounded() {
 		left = bounds.First - w.timing.UnconnectedWait()
 	}
 	if left <= 0 {
@@ -190,7 +265,7 @@ func (w *Wait) connect() {
 func (w *Wait) noteWaitedLocked() {
 	switch {
 	case w.began.IsZero() || w.timing.Unbounded():
-	case w.timing.Connected():
+	case w.started():
 		w.timing.AddLaterWait(time.Since(w.began))
 	default:
 		w.timing.AddUnconnectedWait(time.Since(w.began))
@@ -228,12 +303,12 @@ func (w *Wait) expire() {
 		w.timer.Reset(w.bounds.Later)
 		return
 	}
-	connected := w.timing.Connected()
-	if left := w.bounds.Later - time.Since(w.began); connected && left > 0 {
+	started := w.started()
+	if left := w.bounds.Later - time.Since(w.began); started && left > 0 {
 		w.timer.Reset(left)
 		return
 	}
-	w.refuseLocked(connected)
+	w.refuseLocked(started)
 }
 
 func (w *Wait) finish(err error) {

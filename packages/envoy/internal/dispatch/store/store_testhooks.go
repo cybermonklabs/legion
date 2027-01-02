@@ -299,5 +299,5 @@ func afterSessionStep(ctx context.Context, state SessionTuplesState) error {
 // RequestTimerForTest is the tracer that times a request on a store and bounds its waits for a
 // connection, before tracer.
 func RequestTimerForTest(tracer pgx.QueryTracer, bounds connwait.Bounds) pgx.QueryTracer {
-	return withRequestTime(tracer, requestTimer{bounds: &bounds})
+	return withRequestTime(tracer, requestTimer{bounds: &bounds, places: &requestPlaces{}})
 }

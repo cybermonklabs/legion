@@ -39,7 +39,7 @@ func (l *fullPoolLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 			return 0, time.Time{}, nil
 		}
 	}
-	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), poolBounds)
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), poolBounds, connwait.NewPlaces(1), nil)
 	select {
 	case <-wait.Done():
 		err := wait.Err()

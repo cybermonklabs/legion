@@ -259,6 +259,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_WAIT_FIRST":             {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_WAIT_LATER":             {"invalid-secret", nil},
+	"DISPATCH_CONNECTION_REQUEST_SHARE":          {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
 	"DISPATCH_CREATE_HELD_PLAN_FIELDS":           {"invalid-secret", nil},
 	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
