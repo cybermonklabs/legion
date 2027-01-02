@@ -98,6 +98,42 @@
     "order": {
       "type": "integer"
     },
+    "status": {
+      "enum": [
+        "not_started",
+        "under_way",
+        "blocked",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status_note": {
+      "maxLength": 200,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status_set_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status_set_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "tasks": {
       "items": {
         "type": "string"
@@ -131,6 +167,10 @@
     "expected_first_at",
     "expected_set_at",
     "expected_set_by",
+    "status",
+    "status_note",
+    "status_set_at",
+    "status_set_by",
     "missing_tasks",
     "issue_details",
     "ask_details",
