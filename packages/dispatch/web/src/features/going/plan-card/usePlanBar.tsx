@@ -17,6 +17,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
+import { STOPPING_LABEL } from "../../writes/write-words";
 import { HISTORY_TITLE } from "../history/history-route";
 import {
   forgetOpenAsk,
@@ -226,6 +227,7 @@ interface Ticket {
   readonly line: LineOf;
   readonly mode: ApprovalMode | undefined;
   readonly said: readonly string[];
+  stopAnswered?: boolean;
   stopLost?: boolean;
   readonly typed: string;
   readonly waits: Ticket | undefined;
@@ -1685,6 +1687,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     }
     ticket.cancelled = true;
     setShown((current) => (current?.ticket === ticket ? { ...current, stopped: true } : current));
+    void ticket.ending?.then(() => {
+      ticket.stopAnswered = true;
+      if (mounted.current) {
+        setShown((current) => (current?.ticket === ticket ? { ...current } : current));
+      }
+    });
   };
 
   const openKept = (kept: StoredRun, asNew = false) => {
@@ -1924,9 +1932,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         text:
           ticket.stopLost === true
             ? STOP_NOT_CONFIRMED
-            : shown.lostPlan
-              ? PLAN_GONE_WITH_THE_STOP
-              : STOPPED_BEFORE_CHANGES,
+            : ticket.stopAnswered !== true
+              ? shown.lostPlan
+                ? `${STOPPING_LABEL} ${PLAN_GONE}`
+                : STOPPING_LABEL
+              : shown.lostPlan
+                ? PLAN_GONE_WITH_THE_STOP
+                : STOPPED_BEFORE_CHANGES,
       }
     : startFailed !== undefined
       ? {
