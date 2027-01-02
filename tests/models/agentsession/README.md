@@ -230,6 +230,7 @@ The full session group is always available through at least one slot.
 The fault group lists `exCrash` twice so a crash can land inside a Run's release window and leave a still-starting toolwrap for a new driver to reconcile.
 [`steps-agree.sh`](steps-agree.sh) checks that both steps offer the same progress and fault choices, with the same weights in the log model.
 The log model's `fault` must list each entry of `faultWeighted` as often: the name of a log action that wraps it under the same name, or the protocol action's body where the log model inlines it. A wrapper is compared by its name, not its body; an inlined body that calls `P::` for a name the log model wraps differs.
+The check reads only the log module that defines `fault`, and indentation, spacing and line breaks do not change a branch; a string that spans lines, an empty element or a mismatched bracket stops the check with exit 2.
 Keep `fault`, `faultWeighted`, `stepOnce`, `stepWeighted`, `progress`, `sessionProgress` and `stopProgress` in `protocol.qnt`, and `step`, `sessionProgress` and `stopProgress` in the log model, each on one line.
 
 ## Turn liveness
