@@ -17,8 +17,10 @@ import (
 // builds reads them when it runs.
 //
 // Served names each operation of the module whose address the server served before the module took it
-// over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
-// of these, so no answer changes, and Huma reads those of every other operation.
+// over, by its method and its path, as "GET /agents" or, under /api/internal alone,
+// "GET /api/internal/agents". The server's decoder goes on reading the requests of these, so no answer
+// changes, and Huma reads those of every other operation. An address leaves the list once nobody can
+// tell the two readers apart; until then Huma refuses no request there.
 type Module struct {
 	Name  string
 	Build func(core.Deps) Built
