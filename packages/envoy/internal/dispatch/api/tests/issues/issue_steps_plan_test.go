@@ -242,8 +242,7 @@ func TestTheStepsOfAParentNameTheBoundChildOnlyToAReaderWhoSeesIt(t *testing.T) 
 	const daemonToken = "child-binding-daemon"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
 	apitest.RequireTaken(t, "write the parent's plan", rig.Send(t, daemonToken, http.MethodPut, "/api/v1/issues/"+parent+"/plans/"+uuid.NewString(), map[string]any{
-		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "generation": 1, "source": "owner",
-		"artifact_id": uuid.NewString(), "version": 1,
+		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "generation": 1, "source": "default",
 		"tasks": []map[string]any{
 			{"id": "delegated", "role": "implementer", "child_issue": child, "needs": []string{}},
 			{"id": "own", "role": "implementer", "needs": []string{}},
