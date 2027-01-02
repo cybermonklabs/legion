@@ -463,7 +463,7 @@ func searchAsOfMatchedDocuments(cut string) string {
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
-         i.title, i.status, a.project_key, a.slug, a.name,
+         i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return searchAsOfDocumentsThen(cut, columns, `
