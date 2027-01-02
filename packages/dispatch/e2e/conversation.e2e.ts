@@ -335,7 +335,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     let reads: "answered" | "refused" | "held" = "answered";
     const gate = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/comment-threads`,
       async (route) => {
         if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
         if (reads === "refused") {
@@ -405,7 +405,7 @@ test("a refresh of the comments that failed says so beside the old rows, and its
     let reads: "answered" | "refused" | "held" = "answered";
     const gate = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/comment-threads`,
       async (route) => {
         if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
         if (reads === "refused") {

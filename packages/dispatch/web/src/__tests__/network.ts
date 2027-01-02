@@ -97,7 +97,7 @@ const shellHandlers: RequestHandler[] = [
       })
     )
   ),
-  http.get("/api/v1/reference-reads", async ({ request }) => {
+  http.get("/api/v2/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
@@ -106,15 +106,15 @@ const shellHandlers: RequestHandler[] = [
 ];
 
 const SINGLE_READS = [
-  "asks/*",
-  "comments/*",
-  "issues/*/summary",
-  "projects/*/artifacts/*/summary",
-  "reference-targets",
-  "references",
-  "references/questions",
-  "agents/*/artifacts/*",
-  "projects/*/architecture",
+  "v1/asks/*",
+  "v2/comments/*",
+  "v1/issues/*/summary",
+  "v1/projects/*/artifacts/*/summary",
+  "v1/reference-targets",
+  "v1/references",
+  "v1/references/questions",
+  "v1/agents/*/artifacts/*",
+  "v1/projects/*/architecture",
 ] as const;
 
 interface SingleRead {
@@ -124,7 +124,7 @@ interface SingleRead {
 }
 
 function singleReadOf(read: string): SingleRead | undefined {
-  const prefix = "/api/v1/";
+  const prefix = "/api/";
   if (!read.startsWith(prefix) || read.includes("#")) return undefined;
   const url = new URL(read, TEST_ORIGIN);
   if (url.pathname !== read.split("?", 1)[0]) return undefined;
@@ -147,29 +147,31 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   }
   const { path, route, url } = named;
   const query = url.searchParams;
-  const [, second = "", , fourth = ""] = path;
-  const single = (): Promise<unknown> => {
+  const [, , id = "", , slug = ""] = path;
+  const single = async (): Promise<unknown> => {
     switch (route) {
-      case "asks/*":
-        return api.getAsk(second);
-      case "comments/*":
-        return api.getComment(second);
-      case "issues/*/summary":
-        return api.getIssueSummary(second);
-      case "projects/*/artifacts/*/summary":
-        return api.getProjectDocumentSummary(second, fourth);
-      case "reference-targets":
+      case "v1/asks/*":
+        return api.getAsk(id);
+      case "v2/comments/*": {
+        const { comment, replies } = await api.getComment(id);
+        return { ...comment, replies };
+      }
+      case "v1/issues/*/summary":
+        return api.getIssueSummary(id);
+      case "v1/projects/*/artifacts/*/summary":
+        return api.getProjectDocumentSummary(id, slug);
+      case "v1/reference-targets":
         return api.getReferenceTargets(query.getAll("ref"));
-      case "references":
+      case "v1/references":
         return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
-      case "references/questions": {
+      case "v1/references/questions": {
         const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
         return api.getReferenceQuestions(kind, query.get("id") ?? "");
       }
-      case "agents/*/artifacts/*":
-        return api.getAgentArtifact(second, fourth);
-      case "projects/*/architecture":
-        return api.getArchitecture(second);
+      case "v1/agents/*/artifacts/*":
+        return api.getAgentArtifact(id, slug);
+      case "v1/projects/*/architecture":
+        return api.getArchitecture(id);
     }
   };
   try {

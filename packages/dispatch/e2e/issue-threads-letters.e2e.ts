@@ -36,7 +36,7 @@ const SECOND_REPLY = "The second thread's reply.";
 
 const REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
-const COMMENT_READS = /\/api\/v1\/comments\//;
+const COMMENT_READS = /\/api\/v2\/comments\//;
 
 const AGENT_LIST_READS = /\/api\/v2\/agents\/[^/]+\/comments/;
 

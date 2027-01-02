@@ -1,8 +1,8 @@
 /** @stack real the tab walks every page of the server's paged comments route and reads the issue's
  *  asks and handoffs over 3,500 comments the server holds, and the rows bound the page's
  *  long tasks from the press, which neither a recording nor a builder can stand in for */
-import type { CommentThreadPage } from "@legion/contracts";
 
+import { commentThreadPage } from "../web/src/api/comment-pages";
 import { getMyState, putIssueState } from "./api";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { viewPanel } from "./issue-views";
@@ -60,7 +60,7 @@ async function commentPage(response: Response, url: URL): Promise<CommentPage> {
   const status = response.status();
   if (status !== 200) return { asked, before: undefined, status, threads: [] };
   try {
-    const answer = (await response.json()) as CommentThreadPage;
+    const answer = commentThreadPage(await response.json());
     return {
       asked,
       before: answer.before,
@@ -92,15 +92,11 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
   page.on("crash", () => {
     errors.push({ at: Date.now(), text: "the page crashed" });
   });
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/comments`;
+  const path = `/api/v2/issues/${encodeURIComponent(key)}/comment-threads`;
   const read: Promise<CommentPage>[] = [];
   page.on("response", (response) => {
     const url = new URL(response.url());
-    if (
-      response.request().method() === "GET" &&
-      url.pathname === path &&
-      url.searchParams.get("order") === "activity"
-    ) {
+    if (response.request().method() === "GET" && url.pathname === path) {
       read.push(commentPage(response, url));
     }
   });
@@ -299,7 +295,7 @@ async function drawsEveryCardInBounds(
     expect
       .soft(
         pageFaults,
-        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=activity (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
+        `the page read ${pages.length} pages of GET /api/v2/issues/${seed.key}/comment-threads (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
       )
       .toEqual({ endedOnNull: true, extra: 0, missing: 0, notFollowed: 0, unread: 0 });
     expect
@@ -396,7 +392,7 @@ test.describe(() => {
     const context = await asUser(browser, "alice", DESKTOP);
     try {
       const page = await context.newPage();
-      const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/comments`;
+      const path = `/api/v2/issues/${encodeURIComponent(seed.key)}/comment-threads`;
       await page.route(
         (url) => url.pathname === path,
         (route) =>
