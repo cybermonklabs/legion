@@ -5,11 +5,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -78,14 +76,6 @@ Which transports should we expose?
 		t.Fatalf("set JSON server attributes on the ask: %v", err)
 	}
 	wantOptions := []model.AskOption{{Label: "REST", Description: "Use HTTP."}, {Label: "gRPC", Description: "Use protobuf."}}
-	ask := asks.Ask{
-		ID: "11111111-1111-4111-8111-111111111111", State: "answered",
-		Answer: &model.AskAnswer{
-			User: "alice", At: time.Date(2026, time.October, 8, 12, 0, 0, 0, time.UTC),
-			Selected: []string{"REST", "gRPC"}, Text: new("Expose both."),
-		},
-	}
-	const copied = "22222222-2222-4222-8222-222222222222"
 	for _, form := range []blockAttributeForm{{"markdown", parsed}, {"Yjs", roundTripBlockAttributeForm(t, parsed)}, {"JSON", patched}} {
 		t.Run(form.name, func(t *testing.T) {
 			node := form.block(t, "ask")
@@ -98,17 +88,11 @@ Which transports should we expose?
 					got.id, got.urgency, got.multiple, got.question, got.options, wantOptions)
 			}
 			view := pmdoc.AskOf(node)
-			if selected, _ := view.Selected(); !slices.Equal(selected, ask.Answer.Selected) {
-				t.Errorf("the answered copy holds the selection %q, want %q", selected, ask.Answer.Selected)
+			if selected, _ := view.Selected(); !slices.Equal(selected, []string{"REST", "gRPC"}) {
+				t.Errorf("the answered copy holds the selection %q, want %q", selected, []string{"REST", "gRPC"})
 			}
-			if words, _ := view.Answer(); words != *ask.Answer.Text {
-				t.Errorf("the answered copy holds the answer %q, want %q", words, *ask.Answer.Text)
-			}
-			if !withoutUnkeptAskAttributes(node) {
-				t.Error("withoutUnkeptAskAttributes took no selection and no answer off the answered copy")
-			}
-			if keptAskState(ask, copied)(node) {
-				t.Error("keptAskState changed attributes that already match the answered copy")
+			if words, _ := view.Answer(); words != "Expose both." {
+				t.Errorf("the answered copy holds the answer %q, want %q", words, "Expose both.")
 			}
 		})
 	}

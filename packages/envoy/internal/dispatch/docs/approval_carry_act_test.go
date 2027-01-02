@@ -81,21 +81,14 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if same, err := renderedWithoutAskServerAttributes(before, after); err != nil || !same {
-				t.Fatalf("the answers left the document reading %q (%v), want it as it was but for its ask blocks' server-owned attributes:\n%s", after, err, before)
+			if after != before {
+				t.Fatalf("the answers left the document reading %q, want it as it was:\n%s", after, before)
 			}
-			if strings.Count(after, ` state="answered" answered_by="alice" answered_at="`) != 2 || strings.Contains(after, "selected=") {
-				t.Fatalf("the answers left the document reading %q, want each block holding its state, answerer and time and no answer's words", after)
+			if latest := latestVersionNumber(t, service, artifactID); latest != approved {
+				t.Fatalf("the answers left the document at version %d, want version %d and no other", latest, approved)
 			}
-			if latest := latestVersionNumber(t, service, artifactID); latest != approved+1 {
-				t.Fatalf("the answers left the document at version %d, want version %d, the one version they wrote", latest, approved+1)
-			}
-			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 2 || approvals != 1 {
-				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version %d carried to version %d",
-					reviews, approvals, approved, approved+1)
-			}
-			if reason := approvedReasonAt(t, service, artifactID, approved+1); reason != attributeRemovalReason(approved) {
-				t.Fatalf("the review carried to version %d reads %q, want %q", approved+1, reason, attributeRemovalReason(approved))
+			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version %d alone", reviews, approvals, approved)
 			}
 			for _, block := range []string{"region", "wave"} {
 				if ask := blockAskOn(t, service, artifactID, block); ask.State != "answered" || ask.Answer == nil || ask.Answer.User != "alice" {
@@ -104,18 +97,6 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 			}
 		})
 	}
-}
-
-func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
-	trees := make([]*pmdoc.Node, 2)
-	for index, markdown := range []string{a, b} {
-		tree, err := pmdoc.ParseRendering(markdown)
-		if err != nil {
-			return false, err
-		}
-		trees[index], _ = withoutAskServerAttributes(tree)
-	}
-	return renderSame(trees[0], trees[1])
 }
 
 func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {
@@ -174,8 +155,8 @@ func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 			answerActAsk(t, service, artifactID, "wave", model.AskAnswer{User: test.by, Selected: []string{"One"}, At: approvedAt.Add(time.Second), Act: test.act})
 			settleCurrentGeneration(t, service, artifactID)
 			answered := latestVersionNumber(t, service, artifactID)
-			if answered <= added {
-				t.Fatalf("the answer left the document at version %d, want a version past %d", answered, added)
+			if answered != added {
+				t.Fatalf("the answer left the document at version %d, want version %d and no other", answered, added)
 			}
 			reviews, approvals := carriedReviews(t, database, artifactID)
 			if !test.carries {

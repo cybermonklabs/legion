@@ -91,33 +91,25 @@ func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing
 				t.Fatalf("take the live document's token: %v", err)
 			}
 			renders := countRenders(t)
-			for _, form := range []struct {
-				name string
-				read func(context.Context, string, bool) (AskedText, error)
-			}{
-				{"the text a reader of asks reads", service.TextWithAsks},
-				{"the kept form", service.KeptText},
-			} {
-				before := len(renders())
-				text, err := form.read(context.Background(), artifactID, false)
-				counted := len(renders()) - before
-				if err != nil {
-					t.Fatalf("%s: read the document's text: %v", form.name, err)
-				}
-				if text.Markdown != document.markdown || text.Token != live {
-					t.Errorf("%s: the read answered %q with token %q, want the version's markdown %q and the live document's token %q",
-						form.name, text.Markdown, text.Token, document.markdown, live)
-				}
-				var asks []string
-				for _, entry := range text.Asks {
-					asks = append(asks, entry.BlockID)
-				}
-				if !slices.Equal(asks, document.asks) {
-					t.Errorf("%s: the read answered asks for the blocks %q, want %q", form.name, asks, document.asks)
-				}
-				if counted != document.renders {
-					t.Errorf("%s: the read rendered the document %d times, want %d", form.name, counted, document.renders)
-				}
+			before := len(renders())
+			text, err := service.TextWithAsks(context.Background(), artifactID, false)
+			counted := len(renders()) - before
+			if err != nil {
+				t.Fatalf("read the document's text: %v", err)
+			}
+			if text.Markdown != document.markdown || text.Token != live {
+				t.Errorf("the read answered %q with token %q, want the version's markdown %q and the live document's token %q",
+					text.Markdown, text.Token, document.markdown, live)
+			}
+			var asks []string
+			for _, entry := range text.Asks {
+				asks = append(asks, entry.BlockID)
+			}
+			if !slices.Equal(asks, document.asks) {
+				t.Errorf("the read answered asks for the blocks %q, want %q", asks, document.asks)
+			}
+			if counted != document.renders {
+				t.Errorf("the read rendered the document %d times, want %d", counted, document.renders)
 			}
 		})
 	}

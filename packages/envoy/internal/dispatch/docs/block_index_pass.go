@@ -110,6 +110,8 @@ type batchResult struct {
 	// unindexed, or of a large one.
 	owedSince time.Time
 	large     bool
+	// settles says that the last batch left the document a settlement to run.
+	settles bool
 }
 
 func (r batchResult) wrote() bool { return r.outcome == batchWritten || r.outcome == batchLast }
@@ -327,6 +329,9 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	if result.event.ID != 0 {
 		s.events.Publish(result.event)
 	}
+	if result.settles {
+		s.scheduleSettle(artifactID)
+	}
 	if !result.owedSince.IsZero() {
 		s.blockIndexMetered.observeOwed(result.owedSince)
 	}
@@ -446,7 +451,22 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	if errors.Is(err, refs.ErrTextAgesMoved) {
 		return batchResult{outcome: batchOvertaken}, nil
 	}
+	if err != nil {
+		return result, err
+	}
+	result.settles, err = oweCopiedLinks(ctx, tx, artifactID)
 	return result, err
+}
+
+// oweCopiedLinks owes the document a settlement where its index holds a question that may be a copy
+// and no link to a source. A settlement states that link on the block's node, which a large document
+// has only after this pass.
+func oweCopiedLinks(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	unlinked, err := refs.UnlinkedQuestionBlocks(ctx, tx, artifactID)
+	if err != nil || !unlinked {
+		return false, err
+	}
+	return true, markSettlementPending(ctx, tx, []string{artifactID}, nil, false, true, nil, false)
 }
 
 func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
@@ -593,12 +613,8 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 	case !hasState:
 		pass.text = textUnreadable
 	default:
-		saved := savedText{versionRendering: stored, at: pass.versionAt}
-		held, err := saved.holdsText(ctx, q, pass.artifactID, rendered.markdown, stored.sameUnder(schema))
 		switch {
-		case err != nil:
-			return err
-		case held:
+		case stored.holdsTextUnder(schema, rendered.markdown):
 			pass.text = textSame
 		case olderRendering(stored, pass.cursor, rendered.loaded):
 			pass.text = textOlder

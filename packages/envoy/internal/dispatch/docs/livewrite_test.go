@@ -712,7 +712,10 @@ func TestJoinedClosePreparationReturnsChangedAndRetractedAsks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare rewording and retraction: %v", err)
 	}
-	rows := asksByID(projected)
+	rows := make(map[string]asks.Ask, len(projected))
+	for _, ask := range projected {
+		rows[ask.ID] = ask
+	}
 	if row, found := rows[kept.ID]; !found || row.Question != "Ship it tomorrow?" || row.BlockArtifactID == nil || *row.BlockArtifactID != artifactID || !row.Author.SameAs(kept.Author) {
 		t.Fatalf("projected rewording = %+v, want the complete changed original row", rows[kept.ID])
 	}
@@ -902,13 +905,6 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 		t.Fatalf("projected repeated block = %+v, want a freshly identified ask credited to its paster", projected)
 	}
 	closer := model.Actor{Kind: "user", ID: "closer"}
-	shown := []asks.Ask{original, projected[0]}
-	for index := range shown {
-		shown[index].State = "resolved"
-	}
-	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, nil, CopiesAtSettlement); err != nil {
-		t.Fatalf("prepare both block withdrawals: %v", err)
-	}
 	for _, ask := range []asks.Ask{original, projected[0]} {
 		withdrawn := asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Issue closed.", closer, time.Now()))
 		if _, err := settleAsk(ctx, ledger.tx, service.events, artifactID, ask.ID, withdrawn); err != nil {

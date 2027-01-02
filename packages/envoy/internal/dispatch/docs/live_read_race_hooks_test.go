@@ -42,8 +42,8 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, _, _, err := service.TextWithTokenAndBlocks(ctx, artifactID)
 			return err
 		}},
-		{"GET kept text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.KeptText(ctx, artifactID, true)
+		{"GET text with asks", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, err := service.TextWithAsks(ctx, artifactID, true)
 			return err
 		}},
 		{"GET block path", func(ctx context.Context, service *Service, artifactID, headingID string) error {

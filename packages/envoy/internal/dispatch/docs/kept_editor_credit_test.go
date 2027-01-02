@@ -72,9 +72,6 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		if err := service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(f.decision, closer)}, closer, &LateStates{}, CopiesNow); err != nil {
-			return err
-		}
 		for _, id := range withdrawn {
 			if _, err := settleAsk(ctx, tx, service.events, artifactID, id, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, time.Now()))); err != nil {
 				return err
@@ -83,9 +80,6 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 		return nil
 	}); err != nil {
 		t.Fatalf("the ask repair's sweep of the closed issue: %v", err)
-	}
-	if owed, named, err := readOwedSettlement(ctx, service.store.Pool, artifactID); err != nil || !owed || named == nil || !named.SameAs(f.alice) {
-		t.Fatalf("after the sweep the document owes %t naming %+v (%v), want it owed naming alice, the editor the closed issue's settlement kept", owed, named, err)
 	}
 	return f
 }
@@ -104,7 +98,6 @@ func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 
 func (f keptEditorSweep) reopen(t *testing.T) {
 	t.Helper()
-	reopener := model.Actor{Kind: "user", ID: "dave@example.com"}
 	restored := []string{f.decision.ID}
 	if f.approval != "" {
 		restored = append(restored, f.approval)
@@ -117,14 +110,11 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := tx.Exec(ctx, `select by_hand.settle(id, 'open') from asks where id = any($1::uuid[])`, restored); err != nil {
 			return fmt.Errorf("restore the withdrawn asks: %w", err)
 		}
-		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{f.decision}, reopener, nil, CopiesNow); err != nil {
-			return err
-		}
 		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1", nil)
 		if err != nil {
 			return err
 		}
-		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
+		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", []string{f.decision.ID}); err != nil {
 			return err
 		}
 		return f.service.FollowClosedIssueVersions(ctx, "DOC-1", versions)

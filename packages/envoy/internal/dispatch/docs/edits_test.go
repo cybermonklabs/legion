@@ -174,24 +174,6 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestKeepAskBlockInStepWritesWhoAnsweredAndWhenWithoutTheAnswersWords(t *testing.T) {
-	t.Parallel()
-	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, block)
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	words := "Yes."
-	at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
-	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
-	change.Who, change.At = alice, at
-	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, alice, change)
-	waitForDocumentText(t, service, artifactID,
-		strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z"}`, 1))
-}
-
 func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

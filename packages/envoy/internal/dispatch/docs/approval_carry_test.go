@@ -90,7 +90,7 @@ func ownAndOpenRows() map[string]asks.Ask {
 	}
 }
 
-func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
+func TestAnAskAgreesWithItsNodeByItsWordsAlone(t *testing.T) {
 	t.Parallel()
 	rows := ownAndOpenRows()
 	for name, test := range map[string]struct {
@@ -98,12 +98,13 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block with none of the attributes":   {"own", askNodeOf(t, ownBare+ownBody), true},
-		"an open block with none of the attributes":     {"open", askNodeOf(t, openBare+openBody), true},
-		"a decided block showing who answered and when": {"own", askNodeOf(t, ownKept+ownBody), true},
-		"an open row's block reworded":                  {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
+		"a decided block":                                   {"own", askNodeOf(t, ownBare+ownBody), true},
+		"an open block":                                     {"open", askNodeOf(t, openBare+openBody), true},
+		"an open row's block reworded":                      {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
+		"a decided block that an earlier release answered":  {"own", askNodeOf(t, ownDecided+ownBody), true},
+		"a decided block that an earlier release left open": {"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), true},
+		"an open block that an earlier release answered":    {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z"}`+"\n"+openBody), true},
 
-		"a copied node":                     {"own", withAttr(askNodeOf(t, ownKept+ownBody), "copied_from", "ask-1"), false},
 		"a node settlement could not read":  {"open", withAttr(askNodeOf(t, openBare+openBody), "invalid", `ask block "open" has an empty question`), false},
 		"a decided node flagged invalid":    {"own", withAttr(askNodeOf(t, ownBare+ownBody), "invalid", `ask block "own" has an empty question`), false},
 		"a decided node asking other words": {"own", askNodeOf(t, ownBare+"Which region goes last?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"), false},
@@ -111,78 +112,10 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 			"own", askNodeOf(t, ownBare+"Which region goes first?\n\n- East: The quiet one.\n:::\n"), false,
 		},
 		"a decided node settlement cannot read": {"own", askNodeOf(t, ownBare+"Which region goes first?\n\n- : The quiet one.\n:::\n"), false},
-		"a decided node showing open":           {"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
-		"a decided node showing another answered_at": {
-			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z"}`+"\n"+ownBody), false,
-		},
-		"a decided node showing another answerer": {
-			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="bob" answered_at="2026-10-02T10:00:00.123456Z"}`+"\n"+ownBody), false,
-		},
-		"a decided node showing its selection without its words": {"own", askNodeOf(t, ownAnswered+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
-		"a decided node showing its answer's words":              {"own", askNodeOf(t, ownDecided+ownBody), false},
-		"an open node showing answered":                          {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z"}`+"\n"+openBody), false},
-		"an open node showing open":                              {"open", askNodeOf(t, openDirective+openBody), false},
-		"an open node showing a selection":                       {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" selected="[&#x22;Two&#x22;]"}`+"\n"+openBody), false},
-		"an open node showing a forged answerer alone":           {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" answered_by="mallory"}`+"\n"+openBody), false},
 	} {
-		if agrees := askAgreesWithItsNode(test.node, rows[test.id], rows[test.id]); agrees != test.agrees {
+		if agrees := askAgreesWithItsNode(test.node, rows[test.id]); agrees != test.agrees {
 			t.Errorf("%s: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
 		}
-	}
-
-	const source = "dispatch://TEST-1/artifact/source-md"
-	copyOf := ownAnswered + ` copied_from="own-ask" copied_from_document="` + source + `"`
-	const copyWords = ` selected="[&#x22;East&#x22;]" answer="The quiet one first."`
-	for name, test := range map[string]struct {
-		node   *pmdoc.Node
-		agrees bool
-	}{
-		"a copy with none of the attributes":             {askNodeOf(t, ownBare+ownBody), true},
-		"a copy showing who answered and when":           {askNodeOf(t, copyOf+"}\n"+ownBody), true},
-		"a copy showing its answer's words":              {askNodeOf(t, copyOf+copyWords+"}\n"+ownBody), false},
-		"a copy showing another answerer":                {askNodeOf(t, strings.Replace(copyOf, `answered_by="alice"`, `answered_by="bob"`, 1)+"}\n"+ownBody), false},
-		"a copy naming no source":                        {askNodeOf(t, ownKept+ownBody), false},
-		"a copy showing its selection without its words": {askNodeOf(t, copyOf+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
-		"a copy settlement could not read":               {withAttr(askNodeOf(t, copyOf+"}\n"+ownBody), "invalid", `ask block "own" has an empty question`), false},
-	} {
-		if agrees := copyAgreesWithItsSource(test.node, copiedSource{ask: rows["own"], document: source}, rows["own"]); agrees != test.agrees {
-			t.Errorf("%s: agrees with its source = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
-		}
-	}
-
-	behind := rows["own"]
-	behind.State, behind.Answer = asks.StateOpen, nil
-	for name, test := range map[string]struct {
-		node   *pmdoc.Node
-		agrees bool
-	}{
-		"a decided block showing its row's answer":               {askNodeOf(t, ownKept+ownBody), true},
-		"a decided block with none of the attributes":            {askNodeOf(t, ownBare+ownBody), true},
-		"a decided block showing open":                           {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
-		"a decided block showing resolved":                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
-		"a decided block showing the node open with an answerer": {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" answered_by="alice"}`+"\n"+ownBody), false},
-	} {
-		if agrees := askAgreesWithItsNode(test.node, rows["own"], behind); agrees != test.agrees {
-			t.Errorf("%s, its node behind its row: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
-		}
-	}
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
-		copiedSource{ask: rows["own"], document: source}, behind) {
-		t.Error("a copy showing its provenance and no state, its source's node open behind its row: disagrees with its source, want it to agree")
-	}
-	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
-		copiedSource{ask: rows["own"], document: source}, rows["own"]) {
-		t.Error("a copy showing its provenance and no state, its source answered on its node and its row: agrees with its source, want it to disagree")
-	}
-	reopened := rows["own"]
-	reopened.State, reopened.Answer = asks.StateOpen, nil
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
-		copiedSource{ask: reopened, document: source}, rows["own"]) {
-		t.Error("a copy showing its provenance and no state, its source reopened on its row and answered on its node: disagrees with its source, want it to agree")
-	}
-	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
-		copiedSource{ask: reopened, document: source}, rows["own"]) {
-		t.Error("a copy showing resolved, its source reopened on its row and answered on its node: agrees with its source, want it to disagree")
 	}
 }
 
@@ -388,12 +321,12 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 		return versionAsks{
 			nodes:   map[string]*pmdoc.Node{"wave": wave},
 			rows:    map[string]asks.Ask{"wave": {ID: "wave-ask", State: asks.StateAnswered, Answer: &model.AskAnswer{User: by, Selected: []string{}, At: at, Act: act}}},
-			answers: map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}}},
+			answers: map[string]asks.NodeAnswer{"wave-ask": {Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}},
 		}
 	}
 	since, before := approvedAt.Add(time.Minute), approvedAt.Add(-time.Minute)
 	behind := answered("alice", since, nil)
-	behind.answers = map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true}}}
+	behind.answers = map[string]asks.NodeAnswer{"wave-ask": {Named: true}}
 	copied := answered("alice", since, nil)
 	copied.sources = map[string]copiedSource{"wave": {ask: copied.rows["wave"]}}
 	copied.rows = nil
@@ -710,8 +643,8 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&newest); err != nil {
 		t.Fatalf("read the newest version: %v", err)
 	}
-	if markdown := storedVersionMarkdown(t, database, artifactID, newest); newest < 3 || !strings.Contains(markdown, `answered_by="alice"`) {
-		t.Fatalf("the newest version is %d holding %q; want a version after 2 holding alice's answer", newest, markdown)
+	if newest < 3 {
+		t.Fatalf("the newest version is %d, want a version after 2", newest)
 	}
 	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of the file alone and no event", reviews, approvals)
@@ -719,7 +652,7 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval(t *testing.T) {
+func TestAVersionTakenBeforeSettlementDropsTheStateOfAnEarlierReleaseAndCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n" +
 		"\n:::ask{#ask-2 urgency=\"med\" multiple=\"false\"}\nTell the team?\n:::\n"
@@ -781,12 +714,10 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 				t.Fatalf("the latest version is %d after the write, want the one it wrote, %d", written, number+1)
 			}
 			version := latestVersionMarkdown(t, service, artifactID)
-			kept := fmt.Sprintf(`#ask-1 urgency="med" multiple="false" state="answered" answered_by="bob" answered_at=%q}`, asks.AnsweredAtValue(at))
-			if !strings.Contains(version, kept) {
-				t.Fatalf("the version taken before settlement = %q, want the ask's opener %s: its state, answerer and time and none of the other four", version, kept)
-			}
-			if !strings.Contains(version, `#ask-2 urgency="med" multiple="false"}`) {
-				t.Fatalf("the version taken before settlement = %q, want no state on the block of the ask that nobody answered", version)
+			for _, opener := range []string{`#ask-1 urgency="med" multiple="false"}`, `#ask-2 urgency="med" multiple="false"}`} {
+				if !strings.Contains(version, opener) {
+					t.Fatalf("the version taken before settlement = %q, want the opener %s with no state", version, opener)
+				}
 			}
 			if !write.carries {
 				return
@@ -876,10 +807,6 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	if reason, chained := carriedReason(read), want+readingCase.change+fmt.Sprintf(carriedChainReasonEnd, dropped); reason != chained {
 		t.Fatalf("the review carried to version %d, over the carry to version %d, reads %q, want %q: it opens on the version alice approved and names the version it was carried to", read, dropped, reason, chained)
 	}
-}
-
-func attributeRemovalReason(from int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
 
 func approvedReasonAt(t *testing.T, service *Service, artifactID string, number int) string {

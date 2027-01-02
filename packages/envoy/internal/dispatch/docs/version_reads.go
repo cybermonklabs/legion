@@ -112,11 +112,11 @@ var versionTextRead = `
 		            when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4
 		                 or ` + versions.SchemaDigestOf("v") + ` <> $5 or $6::boolean
 		            then ` + versions.TextOf("v") + ` end,
-		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `, v.created_at
+		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored savedText, read bool, err error) {
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored versionRendering, read bool, err error) {
 	var size any
 	anySize := false
 	if rendering != nil {
@@ -124,12 +124,12 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 	}
 	var markdown *string
 	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest(), anySize).
-		Scan(&markdown, &stored.stamp, &stored.declared, &stored.digest, &stored.at)
+		Scan(&markdown, &stored.stamp, &stored.declared, &stored.digest)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && markdown == nil {
-		return savedText{}, false, nil
+		return versionRendering{}, false, nil
 	}
 	if err != nil {
-		return savedText{}, false, fmt.Errorf("read document version %d: %w", number, err)
+		return versionRendering{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	stored.markdown = *markdown
 	return stored, true, nil
@@ -231,8 +231,7 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	if err != nil {
 		return false, err
 	}
-	held, err := latest.holds(ctx, s.store.Pool, artifactID, markdown)
-	return !held, err
+	return !latest.holds(markdown), nil
 }
 
 // NewestVersionHolds reports whether the latest version of a document holds markdown, by the rule on which a
@@ -242,7 +241,7 @@ func (s *Service) NewestVersionHolds(ctx context.Context, artifactID, markdown s
 	if err != nil {
 		return false, err
 	}
-	return latest.holds(ctx, s.store.Pool, artifactID, markdown)
+	return latest.holds(markdown), nil
 }
 
 func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {

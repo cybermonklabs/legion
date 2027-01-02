@@ -80,7 +80,7 @@ func closeInOneTransaction(t *testing.T, service *Service, source string, region
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		if err := service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil, CopiesAtSettlement); err != nil {
+		if err := service.SettleDocumentsOf(ctx, region); err != nil {
 			return err
 		}
 		if len(ledgerFrom(ctx).owedSettlements) == 0 {
@@ -386,37 +386,26 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 	t.Parallel()
 	yes := "Yes"
 	for _, arming := range []struct {
-		name  string
-		state string
-		arm   func(t *testing.T, service *Service, source string, copied []string, region asks.Ask)
+		name string
+		arm  func(t *testing.T, service *Service, source string, copied []string, region asks.Ask)
 	}{
-		{"an answer", `state="answered"`, func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
+		{"an answer", func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
 			answer := model.AskAnswer{User: "alice", Selected: []string{}, Text: &yes, At: time.Now().UTC()}
 			if err := closeSource(context.Background(), service, source, "region", region, &answer, nil); err != nil {
 				t.Fatalf("answer the question: %v", err)
 			}
 		}},
-		{"a close", `state="resolved"`, func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
+		{"a close", func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
 			closeInOneTransaction(t, service, source, region)
 			hearIssueWake(service)
 		}},
-		{"the minute pass", `state="resolved"`, func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
+		{"the minute pass", func(t *testing.T, service *Service, source string, _ []string, region asks.Ask) {
 			service.settle = time.Hour
 			closeInOneTransaction(t, service, source, region)
 			service.stopAllSettleTimers()
 			service.settle = lineSettle
 			if err := service.resumeOwedSettlements(context.Background(), 0); err != nil {
 				t.Fatalf("resume the owed settlements: %v", err)
-			}
-		}},
-		{"a write into every document", `multiple="false" copied_from=`, func(t *testing.T, service *Service, _ string, _ []string, region asks.Ask) {
-			shown := region
-			shown.State = asks.StateAnswered
-			shown.Answer = &model.AskAnswer{User: "alice", Selected: []string{}, Text: &yes, At: time.Now().UTC()}
-			if err := joinedWrite(service, func(ctx context.Context) error {
-				return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{shown}, model.Actor{Kind: "user", ID: "alice"}, nil, CopiesNow)
-			}); err != nil {
-				t.Fatalf("write into every document: %v", err)
 			}
 		}},
 	} {
@@ -435,11 +424,6 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 			}
 			if found := overlaps(); len(found) > 0 {
 				t.Errorf("%d settlements of the issue ran beside another, want none: %s", len(found), found[0])
-			}
-			for _, document := range copied {
-				if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, arming.state) {
-					t.Errorf("document %s reads %q after its settlement, want %s", document, markdown, arming.state)
-				}
 			}
 		})
 	}

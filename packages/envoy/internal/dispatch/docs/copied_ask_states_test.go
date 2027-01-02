@@ -858,6 +858,48 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	requireNoCopiedFrom("after the settlement that follows the edit,")
 }
 
+func TestACopyInALargeDocumentLinksToItsSourceOnceTheDocumentsIndexStands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, original := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
+	settleCurrentGeneration(t, service, original)
+	source := blockAskOn(t, service, original, "ship")
+	service.blockIndexBound = 2
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	seedServiceText(t, service, copied, paragraphs(8, func(index int) string { return fmt.Sprintf("Paragraph %d.", index) })+"\n"+shipBlock)
+	settleCurrentGeneration(t, service, copied)
+	version := latestVersionNumber(t, service, copied)
+	pass := func(owes bool) {
+		t.Helper()
+		if _, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil); err != nil {
+			t.Fatalf("run the block index: %v", err)
+		}
+		if owed, err := service.owesBlockIndex(ctx, service.store.Pool, copied); err != nil || owed {
+			t.Fatalf("the document still owes its index: %t (%v)", owed, err)
+		}
+		if owed, err := settlementPending(ctx, service.store.Pool, copied); err != nil || owed != owes {
+			t.Fatalf("after the pass the document owes a settlement: %t (%v), want %t", owed, err, owes)
+		}
+	}
+	if owed, err := service.owesBlockIndex(ctx, service.store.Pool, copied); err != nil || !owed {
+		t.Fatalf("the settlement left the large document its index: %t (%v), want it left to the pass", owed, err)
+	}
+	pass(true)
+	settleCurrentGeneration(t, service, copied)
+	if blockType, stated := copiedFromStated(t, service, copied, "ship"); blockType != "ask" || stated != source.ID {
+		t.Errorf("the copy's block ship is a %s block whose node states copied_from %q, want an ask block copied from %s", blockType, stated, source.ID)
+	}
+	if latest := latestVersionNumber(t, service, copied); latest != version {
+		t.Errorf("the link left version %d, want version %d and no other", latest, version)
+	}
+
+	editLiveTree(t, service, copied, replaceRun("Paragraph 1.", "Paragraph 1, edited."))
+	settleCurrentGeneration(t, service, copied)
+	pass(false)
+}
+
 func copiedFromStated(t *testing.T, service *Service, document, blockID string) (blockType, source string) {
 	t.Helper()
 	ctx := context.Background()
@@ -981,8 +1023,8 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	if _, err := tx.Exec(ctx, `select 1 from asks where id = $1`, source.ID); err != nil {
 		return fmt.Errorf("read the source ask: %w", err)
 	}
-	if err := service.SettleCopiesOf(closing, source); err != nil {
-		return fmt.Errorf("mark the copies owed: %w", err)
+	if err := service.SettleDocumentsOf(closing, source); err != nil {
+		return fmt.Errorf("mark the documents owed: %w", err)
 	}
 	var gate *pgxpool.Conn
 	openGate := func() error { return nil }
@@ -1015,13 +1057,8 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	if answer != nil {
 		ending = asks.NowAnswered(*answer, alice, nil)
 	}
-	closed, err := settleAsk(closing, tx, service.events, original, source.ID, ending)
-	if err != nil {
+	if _, err := settleAsk(closing, tx, service.events, original, source.ID, ending); err != nil {
 		return fmt.Errorf("close the source: %w", err)
-	}
-	closed.BlockID, closed.BlockArtifactID = &blockID, &original
-	if err := service.KeepAskBlockInStep(closing, closed, alice); err != nil {
-		return fmt.Errorf("keep the source's block in step: %w", err)
 	}
 	if between == nil {
 		if err := ledger.Commit(ctx); err != nil {
@@ -1088,7 +1125,7 @@ func TestSettlingAnAsksCopiesTakesItsDocumentsOwnerLockFirst(t *testing.T) {
 	}
 	settled := make(chan error, 1)
 	go func() {
-		settled <- joinedWrite(service, func(ctx context.Context) error { return service.SettleCopiesOf(ctx, source) })
+		settled <- joinedWrite(service, func(ctx context.Context) error { return service.SettleDocumentsOf(ctx, source) })
 	}()
 	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
 	taken, err := store.TryLockOwners(ctx, holder, store.ArtifactOwner(original))

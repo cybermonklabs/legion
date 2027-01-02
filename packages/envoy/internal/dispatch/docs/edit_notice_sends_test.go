@@ -581,7 +581,7 @@ func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID stri
 			return err
 		}
 		ask.BlockID, ask.BlockArtifactID = &blockID, &artifactID
-		return service.KeepAskBlockInStep(ctx, ask, person)
+		return service.SettleDocumentsOf(ctx, ask)
 	}); err != nil {
 		t.Fatalf("settle the ask of block %s: %v", blockID, err)
 	}

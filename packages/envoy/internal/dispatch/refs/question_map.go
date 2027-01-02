@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -584,6 +585,26 @@ func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[s
 		}
 	}
 	return stated, rows.Err()
+}
+
+// UnlinkedQuestionBlocks says whether the block index of doc holds a question with a node that
+// neither asked a question of its own nor links to the question it was copied from.
+func UnlinkedQuestionBlocks(ctx context.Context, q store.Queryer, doc string) (bool, error) {
+	var unlinked bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select from document_blocks d
+			where d.artifact_id = $1::uuid and d.node_address is not null and d.type = any($2)
+				and not exists (select from (values (1)) one `+copiedFromTupleJoin("d")+` where c.asserted)
+				and not exists (
+					select from `+askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID)+` a
+					where a.block_artifact_id = d.artifact_id and block_id_key(a.block_id) = block_id_key(d.block_id)
+						and a.block_id = d.block_id))
+	`, doc, pmdoc.WaitingTypes()).Scan(&unlinked)
+	if err != nil {
+		return false, fmt.Errorf("read the questions of document %s with no source: %w", doc, err)
+	}
+	return unlinked, nil
 }
 
 func AskRef(ref text.Ref) string {

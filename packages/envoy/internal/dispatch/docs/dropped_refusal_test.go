@@ -52,7 +52,7 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 		if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
 			return err
 		}
-		_, err := service.ApplyOps(withLifecycleWrite(withOwnerVerified(ctx)), artifactID,
+		_, err := service.ApplyOps(withOwnerVerified(ctx), artifactID,
 			[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the restore.\n"}}, restorer, precondition)
 		return err
 	}); err != nil {

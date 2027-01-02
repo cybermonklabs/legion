@@ -76,9 +76,9 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		}},
 		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "", "s1", "red", alice) }},
 		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "", "s1", alice) }},
-		{"KeepAskBlockInStep", func() error {
-			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
+		{"SettleDocumentsOf", func() error {
+			block := "ask-1"
+			return service.SettleDocumentsOf(unjoined, asks.Ask{ID: "ask", BlockID: &block, BlockArtifactID: &artifactID})
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
@@ -853,13 +853,11 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
-
 	settled := liveWritesOf(t, service, artifactID)
-	writeIssueAskStates(t, service, withdrawn, closer, nil)
-	resolved := liveWritesOf(t, service, artifactID)
-	if resolved.updates != settled.updates+1 || resolved.markedAt == "none" {
-		t.Fatalf("the write resolving the block left %+v after %+v, want one more update and an owed settlement", resolved, settled)
+	writeThroughLedger(t, service, artifactID, closer, "One more paragraph.\n", withoutVersion)
+	edited := liveWritesOf(t, service, artifactID)
+	if edited.updates != settled.updates+1 || edited.markedAt == "none" {
+		t.Fatalf("the edit left %+v after %+v, want one more update and an owed settlement", edited, settled)
 	}
 
 	for _, unchanged := range []struct {
@@ -867,9 +865,6 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		write   func(ctx context.Context) error
 		answers error
 	}{
-		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, &LateStates{}, CopiesNow)
-		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })

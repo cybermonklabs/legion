@@ -175,11 +175,8 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if same, err := renderedWithoutAskServerAttributes(before, after); err != nil || !same ||
-		strings.Contains(after, "selected=") || strings.Contains(after, ` answer="`) ||
-		strings.Count(after, ` state="answered" answered_by="alice" answered_at="2026-10-03T00:00:00Z"}`) != 2 ||
-		!strings.Contains(after, `#resolved urgency="med" multiple="false" state="resolved"}`) {
-		t.Fatalf("answering and resolving left the document %d bytes (%v), want the %d it held but for the kept state of each ask, and no answer's words or selection", len(after), err, len(before))
+	if after != before {
+		t.Fatalf("answering and resolving left the document %d bytes, want the %d it held and no other text", len(after), len(before))
 	}
 	text, err := service.TextWithAsks(context.Background(), artifactID, false)
 	if err != nil {

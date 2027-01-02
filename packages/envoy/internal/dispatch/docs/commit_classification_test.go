@@ -1685,9 +1685,12 @@ func liveCommitRows() []liveCommitRow {
 			settleCurrentGeneration(t, room.service, room.artifactID)
 			waitForLandedAppends(t, room.service, room.artifactID)
 			from, _ := room.marks(t)
-			closer := model.Actor{Kind: "user", ID: "carol"}
-			region := blockAskOn(t, room.service, room.artifactID, "region")
-			writeIssueAskStates(t, room.service, []asks.Ask{withdrawnAsk(region, closer)}, closer, nil)
+			if err := joinedWrite(room.service, func(ctx context.Context) error {
+				_, err := room.service.SetAskBlockText(ctx, room.artifactID, "region", AskBlockEdit{Question: new("Which region first?")}, model.Actor{Kind: "user", ID: "carol"}, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("reword the question: %v", err)
+			}
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				for index, entry := range room.stream.entries[from:] {

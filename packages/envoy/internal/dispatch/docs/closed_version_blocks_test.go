@@ -106,63 +106,6 @@ func TestClosedVersionBlocksGivesEqualParagraphsTheirRowsBesideALiveDeletion(t *
 	}
 }
 
-func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *testing.T) {
-	t.Parallel()
-	database, service := blockIndexService(t)
-	ctx := context.Background()
-	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", closedSpec, "")
-	settleCurrentGeneration(t, service, spec)
-	closer := model.Actor{Kind: "user", ID: "carol"}
-	region := blockAskOn(t, service, spec, "region")
-	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
-		t.Fatalf("close CORE-1: %v", err)
-	}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		tx, _ := txFromContext(ctx)
-		if err := store.LockOwner(ctx, tx, store.IssueOwner("CORE-1")); err != nil {
-			return fmt.Errorf("lock the issue: %w", err)
-		}
-		withdrawn := withdrawnAsk(region, closer)
-		change := asks.Resolved(*withdrawn.Resolution)
-		change.Who, change.At = closer, withdrawn.Resolution.At
-		if _, err := askstest.SettleAtOnce(ctx, tx, region.ID, change); err != nil {
-			return err
-		}
-		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawn}, closer, &LateStates{}, CopiesNow)
-	}); err != nil {
-		t.Fatalf("write the closed issue's ask states: %v", err)
-	}
-	closeDocumentRoom(t, service, spec)
-	live, liveBlocks, err := service.TextWithBlocks(ctx, spec)
-	if err != nil {
-		t.Fatalf("read the live document: %v", err)
-	}
-	if !strings.Contains(live, `state="resolved"`) {
-		t.Fatalf("the sweep left live text %q, want the ask block resolved", live)
-	}
-
-	markdown, blocks := heldBlocksOf(t, service, spec)
-	if len(blocks) == 0 || len(blocks) != len(liveBlocks) {
-		t.Fatalf("the version's blocks %#v, want one under each of the live document's %#v", blocks, liveBlocks)
-	}
-	liveIDs := make(map[string]bool, len(liveBlocks))
-	for _, block := range liveBlocks {
-		liveIDs[block.ID] = true
-	}
-	var held string
-	for _, block := range blocks {
-		if !liveIDs[block.ID] {
-			t.Fatalf("the version's block %s is under no live block's id: %#v", block.ID, liveBlocks)
-		}
-		if block.ID == "region" {
-			held = markdown[block.From:block.To]
-		}
-	}
-	if !strings.Contains(held, "Which region?") || strings.Contains(held, `state="resolved"`) {
-		t.Fatalf("the ask block holds %q, want version 1's text of it, with no resolved state", held)
-	}
-}
-
 func TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

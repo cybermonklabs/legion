@@ -12,31 +12,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type savedText struct {
-	versionRendering
-	at time.Time
+func (v latestVersionRow) holds(rendering string) bool {
+	return versionRendering{markdown: v.markdown, stamp: v.rendererVersion, declared: v.schemaVersion}.holdsText(rendering)
 }
 
-func (v latestVersionRow) holds(ctx context.Context, q store.Queryer, artifactID, rendering string) (bool, error) {
-	saved := savedText{versionRendering: versionRendering{markdown: v.markdown, stamp: v.rendererVersion, declared: v.schemaVersion}, at: v.CreatedAt}
-	return saved.holdsText(ctx, q, artifactID, rendering, saved.same)
+func (v versionRendering) holdsText(rendering string) bool {
+	return sameBesideAskState(v.markdown, rendering, v.same)
+}
+
+func (v versionRendering) holdsTextUnder(schema pmdoc.Schema, rendering string) bool {
+	return sameBesideAskState(v.markdown, rendering, func(stored, rendering string) bool {
+		return holdsRenderingUnder(schema, stored, v.stamp, v.declared, v.digest, rendering)
+	})
 }
 
 func (v versionRendering) same(stored, rendering string) bool {
 	return holdsRendering(stored, v.stamp, v.declared, rendering)
 }
 
-func (v versionRendering) sameUnder(schema pmdoc.Schema) func(stored, rendering string) bool {
-	return func(stored, rendering string) bool {
-		return holdsRenderingUnder(schema, stored, v.stamp, v.declared, v.digest, rendering)
-	}
-}
-
-func (v savedText) holdsText(ctx context.Context, q store.Queryer, artifactID, rendering string, same func(stored, rendering string) bool) (bool, error) {
-	return same(v.markdown, rendering) || sameBesideAskState(v.markdown, rendering, same), nil
-}
-
 func sameBesideAskState(stored, rendering string, same func(stored, rendering string) bool) bool {
+	if same(stored, rendering) {
+		return true
+	}
 	bareStored, bareRendering := pmdoc.WithoutAskState(stored), pmdoc.WithoutAskState(rendering)
 	return (bareStored != stored || bareRendering != rendering) && same(bareStored, bareRendering)
 }

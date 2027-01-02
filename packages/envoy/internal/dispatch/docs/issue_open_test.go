@@ -228,48 +228,6 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 	}
 }
 
-func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsServiceWithCloseMargin(t, database, closeCutTestMargin)
-	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
-	settleCurrentGeneration(t, service, artifactID)
-	region := blockAskOn(t, service, artifactID, "region")
-	waitForLandedAppends(t, service, artifactID)
-	onTwoBuilds := page(pmdoc.SchemaVersion(), pmdoctest.MarkdownAnswersSchemaCreatable)
-	alice := requireScopeAndText(t, docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+artifactID+"?"+onTwoBuilds.Encode(),
-		http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New()), "alice", "read-write", storedMarkdown(t, database, artifactID))
-	head := storedHead(t, database, artifactID)
-
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "Context", closeCutTestMargin, func(old, text string) { typeOver(t, alice, old, text) })
-
-	closer := model.Actor{Kind: "user", ID: "carol"}
-	err := joinedWrite(service, func(ctx context.Context) error {
-		tx, _ := txFromContext(ctx)
-		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
-			return fmt.Errorf("lock the issue: %w", err)
-		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil, CopiesAtSettlement)
-	})
-	if !errors.Is(err, ErrIssueClosed) {
-		t.Fatalf("the ask-state write over a run the close cuts = %v, want ErrIssueClosed", err)
-	}
-	if moved := storedHead(t, database, artifactID); moved != head {
-		t.Fatalf("the document moved from update %d to %d, want nothing stored: the failed write stored the run's admitted prefix, its own update, or both", head, moved)
-	}
-	if stored := storedMarkdown(t, database, artifactID); strings.Contains(stored, `state="resolved"`) || strings.Contains(stored, "typed in time") {
-		t.Fatalf("the store reads %q, want the document as the write found it: a write over a run the close cuts stores nothing", stored)
-	}
-	requireStillQueuedAndUnstored(t, service, artifactID, queued)
-	service.hooks.releasePersistenceHold(artifactID)
-
-	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
-	if moved := storedHead(t, database, artifactID); moved != head+1 {
-		t.Fatalf("the document stands at update %d after the room's own call, want %d: the keystroke it took in time", moved, head+1)
-	}
-}
-
 func roomResident(service *Service, artifactID string) bool {
 	return slices.Contains(service.ResidentRooms(), artifactID)
 }

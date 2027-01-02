@@ -18,19 +18,24 @@ import (
 
 const askStateSpec = "Context.\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-func answeredInItsVersion(t *testing.T) (service *Service, artifactID string, version int) {
+func answeredRegion(t *testing.T) (service *Service, artifactID string, version int) {
 	t.Helper()
 	service, artifactID = newTestService(t)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, askStateSpec)
 	settleCurrentGeneration(t, service, artifactID)
-	before := latestVersionNumber(t, service, artifactID)
+	version = latestVersionNumber(t, service, artifactID)
 	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
 	settleCurrentGeneration(t, service, artifactID)
-	version = latestVersionNumber(t, service, artifactID)
-	if version != before+1 || !strings.Contains(latestVersionMarkdown(t, service, artifactID), ` state="answered" answered_by="alice"`) {
-		t.Fatalf("version %d after version %d holds\n%s\nwant a version of its own for the answer, which holds its state",
-			version, before, latestVersionMarkdown(t, service, artifactID))
+	return service, artifactID, version
+}
+
+func answeredByAnEarlierRelease(t *testing.T) (service *Service, artifactID string, version int) {
+	t.Helper()
+	service, artifactID, version = answeredRegion(t)
+	storeEarlierReleasesVersion(t, service, artifactID)
+	if stored := latestVersionMarkdown(t, service, artifactID); !strings.Contains(stored, ` state="answered" answered_by="alice"`) {
+		t.Fatalf("version %d holds\n%s\nwant the state that an earlier release stored", version, stored)
 	}
 	return service, artifactID, version
 }
@@ -74,32 +79,29 @@ func requireSavedAt(t *testing.T, service *Service, artifactID string, version i
 	}
 }
 
+func TestTheEndOfAQuestionAndItsReopeningSaveNoVersion(t *testing.T) {
+	t.Parallel()
+	service, artifactID, version := answeredRegion(t)
+	requireText(t, service, artifactID, askStateSpec)
+	requireSavedAt(t, service, artifactID, version)
+	reopenBlockAsk(t, service, artifactID)
+	requireSavedAt(t, service, artifactID, version)
+	requireText(t, service, artifactID, askStateSpec)
+}
+
 func TestAVersionWithTheStateOfAQuestionHoldsTheTextWithoutIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID, version := answeredInItsVersion(t)
+	service, artifactID, version := answeredByAnEarlierRelease(t)
 	takeAskStateOffTheLiveText(t, service, artifactID)
 	requireSavedAt(t, service, artifactID, version)
 }
 
-func TestAVersionWithoutTheStateOfAQuestionHoldsTheTextThatKeptIt(t *testing.T) {
+func TestASettlementTakesTheStateThatAnEarlierReleaseWroteOffTheLiveText(t *testing.T) {
 	t.Parallel()
-	service, artifactID, version := answeredInItsVersion(t)
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		update artifact_versions set markdown = $2, created_at = now() + 2 * $4::interval where artifact_id = $1 and number = $3`,
-		artifactID, askStateSpec, version, answerCommitSlack); err != nil {
-		t.Fatalf("store the version without the state: %v", err)
-	}
+	service, artifactID, version := answeredRegion(t)
+	writeEarlierReleasesAskAttributes(t, service, artifactID)
 	requireSavedAt(t, service, artifactID, version)
-}
-
-func TestAReopeningAfterAnAnswerSavesAVersionOfItsOwn(t *testing.T) {
-	t.Parallel()
-	service, artifactID, version := answeredInItsVersion(t)
-	reopenBlockAsk(t, service, artifactID)
-	settleCurrentGeneration(t, service, artifactID)
-	if latest := latestVersionNumber(t, service, artifactID); latest != version+1 {
-		t.Errorf("the reopening left version %d, want version %d; it holds\n%s", latest, version+1, latestVersionMarkdown(t, service, artifactID))
-	}
+	requireText(t, service, artifactID, askStateSpec)
 }
 
 func TestTheStateOfAQuestionAloneChangesNoBlockOfTheIndex(t *testing.T) {
@@ -125,30 +127,28 @@ func TestTheStateOfAQuestionAloneChangesNoBlockOfTheIndex(t *testing.T) {
 			t.Errorf("after %s, the blocks changed since version %d are %v, want %v", after, first, changed, want)
 		}
 	}
-	requireStoredSum := func(after string) {
-		t.Helper()
-		markdown := latestVersionMarkdown(t, service, artifactID)
-		opening := strings.Index(markdown, ":::ask{#region ")
-		question := markdown[opening : opening+strings.Index(markdown[opening:], "\n:::\n")+len("\n:::")]
-		var sum string
-		if err := service.store.Pool.QueryRow(context.Background(), `
-			select text_sha256 from document_blocks where artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&sum); err != nil {
-			t.Fatalf("read the row of the question: %v", err)
-		}
-		if want := refs.BlockTextSum(question); sum != want {
-			t.Errorf("after %s, the index holds the sum %s of the question, want %s, the sum of its whole text, with which v91.0.0 compares:\n%s", after, sum, want, question)
-		}
-	}
 	requireChangedSince("the first version")
 
 	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
 	answerBlockAs(t, service, artifactID, "nested", "alice", nil)
 	settleCurrentGeneration(t, service, artifactID)
-	if latest := latestVersionMarkdown(t, service, artifactID); strings.Count(latest, ` state="answered"`) != 2 {
-		t.Fatalf("the latest version holds\n%s\nwant the state of both answers", latest)
-	}
 	requireChangedSince("two answers")
-	requireStoredSum("two answers")
+
+	storeEarlierReleasesVersion(t, service, artifactID)
+	stored := latestVersionMarkdown(t, service, artifactID)
+	opening := strings.Index(stored, ":::ask{#region ")
+	question := stored[opening : opening+strings.Index(stored[opening:], "\n:::\n")+len("\n:::")]
+	if !strings.Contains(question, ` state="answered"`) {
+		t.Fatalf("the question of the stored version reads\n%s\nwant the state that an earlier release stored", question)
+	}
+	for _, statement := range []string{
+		`update document_blocks set text_sha256 = $2 where artifact_id = $1 and block_id = 'region' and $3 <> ''`,
+		`update document_block_texts set text = $3 where artifact_id = $1 and block_id = 'region' and $2 <> ''`,
+	} {
+		if changed, err := service.store.Pool.Exec(context.Background(), statement, artifactID, refs.BlockTextSum(question), question); err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("%s changed %d rows: %v", statement, changed.RowsAffected(), err)
+		}
+	}
 
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children[0].Children[0].Text = "Another context."
@@ -156,7 +156,6 @@ func TestTheStateOfAQuestionAloneChangesNoBlockOfTheIndex(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, artifactID)
 	requireChangedSince("an edit of a paragraph", "paragraph")
-	requireStoredSum("an edit of a paragraph")
 }
 
 func TestTheStoredQuestionDecidesWhetherAnOptionMovesOutOfIt(t *testing.T) {
@@ -209,41 +208,16 @@ func TestTheStoredQuestionDecidesWhetherAnOptionMovesOutOfIt(t *testing.T) {
 	}
 }
 
-func TestACopyOfAnAnsweredQuestionSavesTheStateItsVersionLacks(t *testing.T) {
-	t.Parallel()
-	service, _, _ := answeredInItsVersion(t)
-	copied := createIssueDocument(t, service.store, 1, "# Copy")
-	seedServiceText(t, service, copied, askStateSpec)
-	settleCurrentGeneration(t, service, copied)
-	before, text := latestVersionNumber(t, service, copied), latestVersionMarkdown(t, service, copied)
-	if !strings.Contains(text, ` state="answered" answered_by="alice"`) || !strings.Contains(text, " copied_from=") {
-		t.Fatalf("the copy's version %d reads\n%s\nwant the state of its source on its question", before, text)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(),
-		`update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, copied, before, pmdoc.WithoutAskState(text)); err != nil {
-		t.Fatalf("take the state off version %d: %v", before, err)
-	}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SnapshotVersion(ctx, copied, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-		return err
-	}); err != nil {
-		t.Fatalf("save the copy: %v", err)
-	}
-	if after := latestVersionNumber(t, service, copied); after != before+1 || latestVersionMarkdown(t, service, copied) != text {
-		t.Errorf("the save left version %d of the copy reading\n%s\nwant version %d with the state of its source", after, latestVersionMarkdown(t, service, copied), before+1)
-	}
-}
-
 func TestTheNoticeOfAnEditNamesNoStateOfAQuestion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, _ := answeredInItsVersion(t)
+	service, artifactID, before := answeredByAnEarlierRelease(t)
 	service.editNoticeQuiet = time.Hour
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, replaceRun("Context.", "Context, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	after := latestVersionNumber(t, service, artifactID)
 	notice, scheduled, err := service.readEditNotice(context.Background(), service.store.Pool, artifactID)
-	if err != nil || !scheduled || notice.payload.FromVersion != 2 || notice.payload.ToVersion != after {
-		t.Fatalf("the edit leaves the notice %+v, scheduled %t (%v), want one from version 2, which alice answered, to version %d", notice, scheduled, err, after)
+	if err != nil || !scheduled || notice.payload.FromVersion != before || notice.payload.ToVersion != after {
+		t.Fatalf("the edit leaves the notice %+v, scheduled %t (%v), want one from version %d to version %d", notice, scheduled, err, before, after)
 	}
 	const want = "--- previous\n+++ current\n@@ -1,4 +1,4 @@\n-Context.\n+Context, edited.\n"
 	if !strings.HasPrefix(notice.payload.Diff, want) || strings.Contains(notice.payload.Diff, "answered") {

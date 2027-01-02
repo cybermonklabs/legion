@@ -39,17 +39,7 @@ func versionAgreesWithItsRow(t *testing.T, service *Service, document string, ro
 	if err != nil {
 		t.Fatalf("parse the latest version: %v", err)
 	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin reading the ask's node: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	answers, err := askNodeAnswers(ctx, tx, []string{row.ID})
-	if err != nil {
-		t.Fatalf("read the ask's node: %v", err)
-	}
-	return askAgreesWithItsNode(firstAsk(tree), row, onItsNode(row, answers))
+	return askAgreesWithItsNode(firstAsk(tree), row)
 }
 
 // If this test fails because it is brittle, delete it.

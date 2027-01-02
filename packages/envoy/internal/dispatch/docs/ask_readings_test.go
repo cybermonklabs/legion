@@ -1404,8 +1404,7 @@ func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string
 		if _, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowAnswered(answer, alice, nil)); err != nil {
 			return err
 		}
-		ask.State, ask.Answer = asks.StateAnswered, &answer
-		return service.KeepAskBlockInStep(ctx, ask, alice)
+		return service.SettleDocumentsOf(ctx, ask)
 	})
 }
 

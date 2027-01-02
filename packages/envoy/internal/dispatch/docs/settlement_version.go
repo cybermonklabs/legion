@@ -149,14 +149,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	versioning := contentChanged
-	if contentChanged {
-		held, err := st.latest.holds(ctx, tx, room, markdown)
-		if err != nil {
-			return false, err
-		}
-		versioning = !held
-	}
+	versioning := contentChanged && !st.latest.holds(markdown)
 	if versioning && st.owner.Retired {
 		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
 			"room", room, "latest_version", st.latest.Number)
@@ -289,8 +282,8 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 		if st.latest.Number == 0 {
 			return nil, false, nil
 		}
-		if held, err := st.latest.holds(ctx, st.tx, st.room, markdown); err != nil || !held {
-			return nil, false, err
+		if !st.latest.holds(markdown) {
+			return nil, false, nil
 		}
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
 			return nil, false, err

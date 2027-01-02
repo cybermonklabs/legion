@@ -115,11 +115,7 @@ export async function captureDispatch(
       : query
         ? withQueryMember(route, "as_of", at)
         : route;
-    const response = await dispatchGet(
-      credential,
-      LIVE_TEXT_ROUTE.test(route) ? fetchWithAsks : fetch,
-      `${url}${sent}`
-    );
+    const response = await dispatchGet(credential, fetch, `${url}${sent}`);
     const { status } = response;
     const notServed = plans ? undefined : await notServedAtTheCut(response);
     if (notServed !== undefined) return { path: route, code: notServed };

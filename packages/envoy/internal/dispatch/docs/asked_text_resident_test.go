@@ -59,21 +59,16 @@ func askedTextAnswer() model.AskAnswer {
 }
 
 type askedTextCall struct {
-	name             string
-	kept, withBlocks bool
+	name       string
+	withBlocks bool
 }
 
 var askedTextCalls = []askedTextCall{
 	{name: "text-with-asks"},
 	{name: "text-with-asks-blocks", withBlocks: true},
-	{name: "kept-text", kept: true},
-	{name: "kept-text-blocks", kept: true, withBlocks: true},
 }
 
 func (call askedTextCall) read(ctx context.Context, service *Service, artifactID string) (AskedText, error) {
-	if call.kept {
-		return service.KeptText(ctx, artifactID, call.withBlocks)
-	}
 	return service.TextWithAsks(ctx, artifactID, call.withBlocks)
 }
 

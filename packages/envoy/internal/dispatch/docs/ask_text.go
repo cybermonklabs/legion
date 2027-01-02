@@ -18,9 +18,9 @@ import (
 
 type AskedText struct {
 	Markdown string
-	Token  string
-	Blocks []model.ArtifactBlock
-	Asks   []model.TextAsk
+	Token    string
+	Blocks   []model.ArtifactBlock
+	Asks     []model.TextAsk
 }
 
 func (s *Service) TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error) {
