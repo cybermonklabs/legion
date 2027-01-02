@@ -112,20 +112,20 @@ func (c *checkStatesSettler) dropCIMarks(ctx context.Context) error {
 		return err
 	}
 	var drop []int64
+	issues := 0
 	for issue, at := range versions {
 		if at == c.offCI[issue] {
 			drop = append(drop, owed[issue]...)
+			issues++
 		}
 	}
 	if len(drop) == 0 {
 		return nil
 	}
-	var issues, dropped int
-	if err := c.pool.QueryRow(ctx, `
-		with gone as (delete from check_states_owed where id = any($1) returning issue_key)
-		select count(distinct issue_key), count(*) from gone`, drop).Scan(&issues, &dropped); err != nil {
+	dropped, err := c.pool.Exec(ctx, deleteCheckStateMarks, drop)
+	if err != nil {
 		return fmt.Errorf("delete %d marks of CI facts that no check rests on: %w", len(drop), err)
 	}
-	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", issues, "marks", dropped)
+	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", issues, "marks", dropped.RowsAffected())
 	return nil
 }

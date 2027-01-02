@@ -187,7 +187,7 @@ func TestCgroupFailureAppearsInEveryStepReport(t *testing.T) {
 	}
 	md := renderTables([]stepData{st})
 	const label = "killed (failed: restart, sampler_gap)"
-	for _, name := range []string{"Events, delivery and requests", "Write latency by kind", "Resources", "Commit-order lock", "Delivery from sending, and live socket frames", "Ungranted locks", "Transaction ids"} {
+	for _, name := range []string{"Events, delivery and requests", "Write latency by kind", "Resources", "Advisory locks", "Delivery from sending, and live socket frames", "Ungranted locks", "Transaction ids"} {
 		_, rows := cgroupReportSection(t, md, name)
 		if got, _ := cgroupReportRow(t, rows, "killed"); got != label {
 			t.Errorf("%s row = %q, want %q", name, got, label)

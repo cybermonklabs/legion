@@ -13,8 +13,8 @@ import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { askRefusals } from "./ask-refusals";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { keepItemRefusals } from "./item-refusals";
 import { askThreadQuery } from "./queries";
 import {
   APP_QUERY_DEFAULTS,
@@ -78,19 +78,19 @@ test("the app's client remembers from its first read that a question was refused
       .fetchQuery({ ...askThreadQuery("ask-1"), queryFn, retry: 2 })
       .catch((error: unknown) => error);
   expect(await read(() => Promise.reject(answers.shift()))).toMatchObject({ status: 500 });
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   expect(
     await read(() => Promise.reject(new ApiError(500, { error: "still failing" })))
   ).toMatchObject({ status: 500 });
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   client.setQueryData(askThreadQuery("ask-1").queryKey, { ask: { id: "ask-1" } } as never);
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   await client.fetchQuery({
     ...askThreadQuery("ask-1"),
     queryFn: async () => ({ ask: { id: "ask-1" } }) as never,
     staleTime: 0,
   });
-  expect(askRefusals(client).has("ask-1")).toBe(false);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(false);
   client.clear();
 });
 
