@@ -1878,14 +1878,15 @@ async function sessionOfRole(issue: string, role: string): Promise<string> {
 }
 
 async function commentsTo(issue: string, role: string) {
-  const path = `/api/v2/agents/${await sessionOfRole(issue, role)}/comments?limit=200`;
+  const to = `session:${await sessionOfRole(issue, role)}`;
+  const path = `/api/v2/issues/${issue}/comments?limit=200`;
   const { items } = JSON.parse(await dispatch("api", "--path", path)) as {
-    items: { body: string; deliveries: { state: string }[] }[];
+    items: { body: string; deliveries: { target: string; state: string }[] }[];
   };
-  return items.map(({ body, deliveries }) => ({
-    text: body,
-    state: deliveries.at(-1)?.state ?? null,
-  }));
+  return items.flatMap(({ body, deliveries }) => {
+    const last = deliveries.findLast(({ target }) => target === to);
+    return last ? [{ text: body, state: last.state }] : [];
+  });
 }
 
 async function say(issue: string, text: string, role: string) {
