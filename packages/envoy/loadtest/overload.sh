@@ -556,6 +556,12 @@ cmd_run() {
 
 # held NAME: whether a run holds, with a second try of a void one. Outside the search, which sets
 # nothing back between its steps, the second try starts from the same rows as the first.
+# warm_up BUILD RATE: two thirds of the load on the fresh copy, as the search reaches a load from a smaller one.
+# Straight from a fresh copy the full load can take every connection for good before the run begins.
+warm_up() {
+  RUN_WARMUP=$WARMUP cmd_run "warm-$1" "$(times "$2" 0.6667)" "search=$(minutes 5)@1"
+}
+
 held() {
   local name=$1
   cmd_run "$@"
@@ -565,6 +571,7 @@ held() {
   if jq -e '.void | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
     mv "$RUNS/$name" "$RUNS/$name-void-$(date +%s)"
     [[ $name == search-* ]] || "$here/overload.sh" install "$(state .installed)" || die "$name: the rows could not be set back for its second try"
+    [[ $name != series-* && $name != live-* ]] || warm_up "${name#*-}" "$2"
     cmd_run "$@"
     jq -e '.void | length == 0' "$RUNS/$name/verdict.json" >/dev/null || die "$name was void twice"
   fi
@@ -606,12 +613,18 @@ cmd_search() {
 # A trial of the base gives its LOAD and needs no search.
 cmd_series() {
   local build=$1 rate quiet freeze round=1 works=false
-  if [ "$build" = base ]; then rate=${2:-$(state '.load // .highest')} || die "search first"; else rate=$(state .load) || die "series base first: it settles the load"; fi
+  if [ "$build" = base ]; then
+    rate=${2:-}
+    [ -n "$rate" ] || rate=$(state '.load // .highest') || rate=$(cat "$here/testdata/overload-load.txt" 2>/dev/null) || die "search first, or write the load that a search found into testdata/overload-load.txt"
+  else
+    rate=$(state .load) || die "series base first: it settles the load"
+  fi
   quiet=$((1 + $(whole 5)))
   freeze=$(($(whole 5) + $(whole 3) + quiet))
   while :; do
     cmd_install "$build"
-    held "series-$build" "$rate" "reference=$(minutes 5)@1,overload=$(minutes 3)@2,after=$((quiet + 3 + $(whole 5)))m@1" -live-resume -stall "database=90s@${freeze}m" || true
+    warm_up "$build" "$rate"
+    RUN_WARMUP=1m held "series-$build" "$rate" "reference=$(minutes 5)@1,overload=$(minutes 3)@2,after=$((quiet + 3 + $(whole 5)))m@1" -live-resume -stall "database=90s@${freeze}m" || true
     [ "$build" = base ] || return 0
     ! jq -e 'all(.lines[] | select(.line == "a"); .pass)' "$RUNS/series-base/verdict.json" >/dev/null || break
     rate=$(times "$rate" 0.9524)
@@ -736,7 +749,8 @@ cmd_live() {
   local rate=${2:-}
   [ -n "$rate" ] || rate=$(state .load) || rate=$(mean_rate)
   cmd_install "$1"
-  held "live-$1" "$rate" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
+  warm_up "$1" "$rate"
+  RUN_WARMUP=1m held "live-$1" "$rate" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
 }
 
 # cmd_page BUILD [POOLS]: the server of the live page reaches Postgres through a proxy of its own, which holds
