@@ -348,7 +348,8 @@ def named_path(name, directory):
     """The repository path that name, taken from directory, names. None for directory itself or a directory
     above it, to which a test joins more before it reads a file, and for a path outside the repository. A
     name that holds a pattern character names this path too, for a test that reads it as it is; as a
-    pattern it names what named_pattern gives."""
+    pattern it names what named_pattern gives, also where the pattern's directory is directory or one above
+    it, as for "../*/x.json" (Tester19718's round-4 gap)."""
     if not name or name.startswith("/") or "\0" in name:
         return None
     path = posixpath.normpath(posixpath.join(directory, name))

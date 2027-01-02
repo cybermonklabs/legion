@@ -2108,6 +2108,8 @@ class ReplayClosureTest(unittest.TestCase):
         patterns = ["../../../*.json", "../*.json", "../../../../*.md", "../../../contracts/*.json", "../[v1]/x.json",
                     "../[^v]/x.json", "../../../contracts/?.json", "../../../contracts/*/deep.json", "../../../contracts/\\[ab\\].json",
                     "../../../contracts/star\\*.json", "../../../contracts/[a-c].*", "../../../../docs/*.md*", "*.json", "../../*",
+                    # Tester19718's round-4 gap: a pattern element after .. alone.
+                    "../*/x.json",
                     # Malformed patterns, elements that no entry of a directory has, and a class that holds a slash,
                     # which Glob splits into two elements, the first malformed: Glob matches nothing.
                     "../../../contracts/[", "../[]]/x.json", "../[v-]/x.json", "../../../contracts/*.json\\",
@@ -2124,8 +2126,8 @@ class ReplayClosureTest(unittest.TestCase):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(0, ran.returncode, ran.stderr[-2000:])
         globbed = json.loads(ran.stdout)
-        # Control: Glob matched something for each of the first 14 patterns, and nothing for the others.
-        self.assertEqual([True] * 14 + [False] * 8, [bool(matches) for matches in globbed])
+        # Control: Glob matched something for each of the first 15 patterns, and nothing for the others.
+        self.assertEqual([True] * 15 + [False] * 8, [bool(matches) for matches in globbed])
         record = RECORD.rstrip("/")
         for pattern, matches in zip(patterns, globbed):
             matched = {posixpath.normpath(posixpath.join(record, match)) for match in matches}
