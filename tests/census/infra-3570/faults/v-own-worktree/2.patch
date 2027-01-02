@@ -1,0 +1,12 @@
+Fault: A's reviewer is started in a separate copy (the issue workspace path with a .reviewer suffix) instead of the issue's shared working copy
+Expect: the reviewer's workspaceDir = "[^"]*", <nil>; want the issue's workspace 
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f2182..11c61af7817 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -153,2 +153,5 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
+ 	}
++	if spec.Role == claim.RoleReviewer {
++		return dir + ".reviewer", nil
++	}
+ 	return dir, nil

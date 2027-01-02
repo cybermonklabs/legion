@@ -1,0 +1,10 @@
+Fault: a mixed selection (the released-and-closed part of parent waits) drops its surviving member TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive while the part, its other member and the test's source stay
+Expect: \(//scripts:parent_waits_released_and_closed_test\)'\] : no Bazel target selects these any more while their source remains
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..eee86fa9569 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -5,3 +5,2 @@ case_matrix=(
+   'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive|50s'
+-  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive|50s'
+   'no-child-input|no-child-input|no child input|parent-waits-no-input|TestParentWaitsWithoutAChildInputLive|50s'

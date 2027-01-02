@@ -1,0 +1,21 @@
+Fault: Dispatch opens the repair attempt of the failed input itself while it settles the last check report, so a new attempt exists before the restarted daemon requests the return.
+Expect: work was returned after both reports and before the daemon requests a return: .*attempts 2, want only
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..c8f7d4342003 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -224,2 +224,14 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 	}
++	for _, round := range w.FailureRounds {
++		if slices.ContainsFunc(round.Members, func(id string) bool { return !w.roundMemberSettled(round, w.Attempt(id)) }) {
++			continue
++		}
++		for _, id := range round.Failed {
++			if source := w.Attempt(id); w.returnableAttempt(source) && len(w.roundFindings(round, id)) != 0 {
++				if _, err := w.insertTaskAttempt(ctx, tx, w.Slot(source.TaskKey), PlanTask(source.Definition), source.TeamRun, source.TeamProject, source.Inputs, "", source.Authority); err != nil {
++					return err
++				}
++			}
++		}
++	}
+ 	if err := TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID}); err != nil {

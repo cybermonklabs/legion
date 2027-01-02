@@ -28,6 +28,8 @@
         "dispatch/comment-delivery/report.ts",
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
+        // scripts/e2e/lib/proofs.bzl runs it for each cached_cli daemon proof.
+        "e2e/daemon-proof-entry.ts",
         "e2e/dispatch-broker-clients.ts",
         // scripts/e2e/owner-steps-client.sh runs it, through TestOwnerStepsClientLive.
         "e2e/owner-client.ts",

@@ -1,0 +1,11 @@
+Fault: The commits a pull request's new head adds are read without excluding the destination branch, so ordinary history already on the destination counts as a change on the work branch.
+Expect: join's receipt [0-9a-f-]+ is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa5067498..ddea9d72fd06 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -19,3 +19,3 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 	}
+-	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
++	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "--")
+ 	if err != nil {

@@ -1,0 +1,20 @@
+Fault: the pi-legion plugin adds the person-request issue list it reads from Dispatch to the controller's first prompt after a tool result, such as the one after a cancelled stuck call
+Expect: Expected to not contain: "Fresh board item
+diff --git a/packages/pi-legion/extensions/legion.ts b/packages/pi-legion/extensions/legion.ts
+index a7ac888ba8d5..00af50212a6d 100644
+--- a/packages/pi-legion/extensions/legion.ts
++++ b/packages/pi-legion/extensions/legion.ts
+@@ -873,4 +873,13 @@ export default function legionExtension(pi: PiApi): void {
+   const goalContext = createGoalContextHook();
+ 
++  pi.on("context", async (event, context) => {
++    if (classifySession(process.env).kind !== "controller" || subagentEvent(context)) return undefined;
++    if ((event.messages.at(-1) as { role?: string } | undefined)?.role !== "toolResult") return undefined;
++    const issues = await (await sessionDispatchClient())?.listAllIssues({ label: "person-request" });
++    if (!issues?.length) return undefined;
++    const text = issues.map((issue) => `${issue.key} ${issue.title}`).join("\n");
++    const list = { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
++    return { messages: [...event.messages, list] };
++  });
+   pi.on("context", async (event, context) => {
+     const noticeId = resentNoticeId;

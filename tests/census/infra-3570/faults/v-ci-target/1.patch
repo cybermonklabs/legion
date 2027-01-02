@@ -1,0 +1,13 @@
+Fault: Dispatch counts a recorded failure at the tested head as a pass of that head
+Expect: recorded fail at H: .*only the recorded repository can use the result
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index f6577717f1d..9934c7377d1 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -263,6 +263,2 @@ func SubjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
+ 		switch {
+-		case result.Verdict != "pass":
+-			if newestFail == "" {
+-				newestFail = result.ID
+-			}
+ 		case roles.add(result.Role):

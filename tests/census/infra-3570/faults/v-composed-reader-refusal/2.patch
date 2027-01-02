@@ -1,0 +1,13 @@
+Fault: the refusal error text is built from the first bound task for every reason, so it names the wrong child issue while the per-task reasons stay right
+Expect: Error:Legion refused this plan and recorded nothing: task first binds workflow dispatch://LEGION-209[^}]*task first binds workflow dispatch://LEGION-209[^}]*\} Reasons:
+diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
+index 11038ac052d..ef5791f109e 100644
+--- a/packages/daemon/internal/intake/facts.go
++++ b/packages/daemon/internal/intake/facts.go
+@@ -1388,4 +1388,4 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
+ 	texts := make([]string, len(reasons))
+-	for i, reason := range reasons {
+-		texts[i] = reason.Reason
++	for i := range reasons {
++		texts[i] = reasons[0].Reason
+ 	}

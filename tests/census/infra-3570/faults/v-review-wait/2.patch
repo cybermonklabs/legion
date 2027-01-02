@@ -1,0 +1,11 @@
+Fault: GitHub readiness read at another revision than the pull request head ends the review round
+Expect: successor eligible=true launchable=true, want both false
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+index 3e26d1b7445..9ebe6f78ae9 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+@@ -66,3 +66,3 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
+ 		}
+-		if pull.State != "open" || pull.GitHubReadiness.Head != pull.Head || pull.GitHubReadiness.State != report.GitHubReadinessYes {
++		if pull.State != "open" || pull.GitHubReadiness.State != report.GitHubReadinessYes {
+ 			return false

@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+f3115296a9d522862262748164db2f40515f105afed6cfaa820e618ce6510076	none	dev box, kind, e2e or a person runs it: rig.sh batch-scored owner-walk (stage guidance, check v-guidance-judge; forms D and E are its approved controls)	-	-	treatment	-	-
+f3115296a9d522862262748164db2f40515f105afed6cfaa820e618ce6510076	none	dev box, kind, e2e or a person runs it: SKILL_SCENARIOS_OWNER_CASES_CASE=<case>-<arm>-<family> rig.sh batch-scored owner-cases (arms d, e, r, a; controls read, choices, earlier, role-step, attest, att	-	-	treatment	-	-

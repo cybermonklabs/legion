@@ -1,0 +1,12 @@
+Fault: the package check no longer requires each test attempt to report PASSED, so a job stays green while a required test failed.
+Expect: FAIL: test_package_checks_require_one_passing_attempt_per_shard .*name='failed'
+diff --git a/.github/scripts/ci-package-results.py b/.github/scripts/ci-package-results.py
+index 6b498b40ef30..9fa8e94e1c7d 100644
+--- a/.github/scripts/ci-package-results.py
++++ b/.github/scripts/ci-package-results.py
+@@ -84,5 +84,4 @@ def check(labels, lines, part):
+         if kind == 'testResult':
+             status = event['testResult'].get('status')
+-            require(status == 'PASSED', f'{label}: shard {identity["shard"]} reported {status}')
+         else:
+             summary = event['testSummary']

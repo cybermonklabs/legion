@@ -1,0 +1,16 @@
+Fault: A stopped issue no longer holds its task launches, so a worker starts without a resume
+Expect: runtime spawned 1 processes after this issue's stop committed
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..6df51d3ebe9b 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -171,9 +171,2 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
+ 	}
+-	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
+-	if err != nil {
+-		return taskWorkUnread, err
+-	}
+-	if stoppedBy != "" {
+-		return taskWorkStopped, nil
+-	}
+ 	return taskWorkFree, nil

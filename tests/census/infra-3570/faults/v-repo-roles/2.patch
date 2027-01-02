@@ -1,0 +1,11 @@
+Fault: A deployment roles fallback that defines prober is restored, so the plan's undefined prober resolves at launch and starts
+Expect: the refused role started 1 processes, want none: .*Role:prober
+diff --git a/packages/daemon/internal/daemon/claim_role.go b/packages/daemon/internal/daemon/claim_role.go
+index b3a0a150c86..e8528fb6f99 100644
+--- a/packages/daemon/internal/daemon/claim_role.go
++++ b/packages/daemon/internal/daemon/claim_role.go
+@@ -123,2 +123,4 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
+ 		planned = &defined
++	} else if deployed, ok := map[string]stepplan.PlanRole{"prober": {Name: "prober", Type: stepplan.TypeTesting, Prompt: "Probe the build."}}[string(role)]; ok {
++		planned = &deployed
+ 	}

@@ -1,0 +1,12 @@
+Fault: A person's move of the root to Backlog queues no shutdown for the agents on the root's open descendants.
+Expect: hold no end of the [a-z]+ of LEGION-[0-9]+ that cuts its turn: a move to the backlog ends every agent of the tree
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..f7b40410c61 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -924,2 +924,5 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 		}
++		if status == "backlog" {
++			continue
++		}
+ 		if err := e.superviseIssueClaims(ctx, tx, member, request, true, spared[member.Key]...); err != nil {

@@ -1,0 +1,1 @@
+Faults 5 and 6 both use 5.patch. Copying the published generation before reading the hold leaves the clock unset when the consumer releases the hold during the copy. The missing-clock assertion is the observed failure for both rows.

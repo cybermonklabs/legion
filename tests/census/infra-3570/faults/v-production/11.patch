@@ -1,0 +1,11 @@
+Fault: after Dispatch closes the settled issue, the daemon asks for the final close a second time under a new request, so the close is requested twice.
+Expect: close requests .* want a stable retry at 10 and new IDs at 12 and 13
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..ba070363dcda 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4681,2 +4681,4 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot
+ 	if err == nil {
++		request.RequestID = uuid.NewString()
++		_, _ = w.requestClose(ctx, snapshot.Issue, request)
+ 		return nil

@@ -1,0 +1,11 @@
+Fault: the installed pane-host helper writes an answer line that does not decode as JSON, and a reader that took a decoding error as evidence would pass
+Expect: read the answer .*: invalid character
+diff --git a/packages/daemon/cmd/legion/pane_host.go b/packages/daemon/cmd/legion/pane_host.go
+index 5de018a..2c33b38 100644
+--- a/packages/daemon/cmd/legion/pane_host.go
++++ b/packages/daemon/cmd/legion/pane_host.go
+@@ -159,3 +159,3 @@ func (s *hostSession) say(v any) error {
+ 	}
+-	if _, err := s.out.Write(append(line, '\n')); err != nil {
++	if _, err := s.out.Write(append(line[1:], '\n')); err != nil {
+ 		return fmt.Errorf("write the answer: %w", err)

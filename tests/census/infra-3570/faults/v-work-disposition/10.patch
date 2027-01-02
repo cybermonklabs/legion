@@ -1,0 +1,15 @@
+Fault: the daemon no longer asks Dispatch to re-judge the close when every remaining task is cancelled
+Expect: all tasks cancelled with an agreed pending check: .*want Dispatch to reconsider
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 7448bd61beb9..cbed443111d0 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -97,7 +97,7 @@ func Decide(issue Issue) []Action {
+ 	}
+ 	if issue.Runnable && issue.Selected && !slices.ContainsFunc(actions, func(action Action) bool {
+ 		return action.Kind == Return
+-	}) && selectedWorkSettled(issue.SelectedWork, issue.AllTasksCancelled) {
++	}) && selectedWorkSettled(issue.SelectedWork, false) {
+ 		actions = append(actions, Action{Kind: RequestClose})
+ 	}
+ 	return actions

@@ -1,0 +1,11 @@
+Fault: An old-attempt report propagates its readiness change to the checks that attest its input, cancelling the queued or running current check of the replacement attempt A2.
+Expect: (start the queued check of A2 with the revision it was taken at: status=409|the A0 report changed task check)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..d88214badc88 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -224,3 +224,3 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 	}
+-	if err := TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID}); err != nil {
++	if err := TaskReadinessChanged(ctx, tx, w.Plan, append([]string{w.Slot(a.TaskKey).ID}, a.Definition.Attests...)); err != nil {
+ 		return err

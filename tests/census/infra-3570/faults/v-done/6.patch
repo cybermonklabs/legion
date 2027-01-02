@@ -1,0 +1,14 @@
+Fault: The daemon tells the architect again each time Dispatch refuses the settled close for the same cause.
+Expect: after 3 close requests refused for the same cause the notices are \["Dispatch did not close LEGION-208 .*" "Dispatch did not close LEGION-208 .*\], want the first alone
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..4fc63fdfa77 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4713,5 +4713,5 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
+ 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := w.records.MarkProcessed(ctx, tx, "settled-close-refused-told",
++		_, err := w.records.MarkProcessed(ctx, tx, "settled-close-refused-told",
+ 			fmt.Sprintf("%s %s %x", issue, refusal.Code, sha256.Sum256([]byte(refusal.Message))))
+-		if err != nil || !fresh {
++		if err != nil {
+ 			return err

@@ -1,0 +1,13 @@
+Fault: the news route matches a wait whose id begins with the named id, so news of a prefix ends that wait
+Expect: news from ci for wait "[0-9a-f]{8}" = 200 \{"ended":true\}
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -107,5 +107,6 @@
+ 	for _, wait := range snapshot.TaskWaits() {
+-		if wait.ID != id {
++		if len(id) > len(wait.ID) || wait.ID[:len(id)] != id {
+ 			continue
+ 		}
++		id = wait.ID
+ 		for _, launch := range launches {

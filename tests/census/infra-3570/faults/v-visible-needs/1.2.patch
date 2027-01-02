@@ -1,0 +1,10 @@
+Fault: The plan readers use the earlier unfiltered form: RedactVisiblePlanReferences takes out nothing, so a private issue's references show in v1 steps, v2 step tasks, blocker evidence plan versions, finished plans and plan events
+Expect: exposed the private issue key "[^"]+" to the limited reader: .*"needs":\["dispatch://
+diff --git a/packages/envoy/internal/dispatch/api/core/plans.go b/packages/envoy/internal/dispatch/api/core/plans.go
+--- a/packages/envoy/internal/dispatch/api/core/plans.go
++++ b/packages/envoy/internal/dispatch/api/core/plans.go
+@@ -165,3 +165,3 @@
+ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*workflowstore.PlanTask) (bool, error) {
+-	return workflowstore.FilterHiddenReferences(tasks, nil, seenIssuesFor(ctx, q))
++	return false, nil
+ }

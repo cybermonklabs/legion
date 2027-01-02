@@ -1,0 +1,13 @@
+Fault: an end of the session queued before the message's start still acts, so it ends the session the message started before its first turn
+Expect: after the earlier end ran again, .* want the session the message started still up on start row .* with no stop
+diff --git a/packages/daemon/internal/workflow/role_run.go b/packages/daemon/internal/workflow/role_run.go
+index 1e0cd8e64c0..303ab35d8e0 100644
+--- a/packages/daemon/internal/workflow/role_run.go
++++ b/packages/daemon/internal/workflow/role_run.go
+@@ -12,5 +12,5 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
+ 		return root != nil && root.LingersAt(stop.Linger)
+ 	case "end_session", "step_stop", "issue_close":
+-		return id <= 0 || id >= lastStart
++		return id <= 0 || id >= lastStart || stop.Op == "end_session"
+ 	default:
+ 		return false

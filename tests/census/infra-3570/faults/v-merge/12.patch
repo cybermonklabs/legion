@@ -1,0 +1,21 @@
+Fault: Dispatch adds a merger for produced work that no task names to merge (an unnamed delivery)
+Expect: the prerequisite and assigned review should have no merger
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..cea42c7d371e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -67,4 +67,7 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 	for _, task := range w.Plan.Tasks {
+ 		if !w.sourceSeparatelyMerges(task) {
++			if task.ProducesWork() {
++				generated = append(generated, generatedTask{generation: w.Plan.Generation, serves: task.TaskKey(), role: generatedMerger})
++			}
+ 			continue
+ 		}
+@@ -103,5 +106,5 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
+ 	}
+ 	task := &w.Plan.Tasks[index]
+-	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) {
++	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) && !(duty.role == generatedMerger && task.ProducesWork()) {
+ 		return nil, nil
+ 	}

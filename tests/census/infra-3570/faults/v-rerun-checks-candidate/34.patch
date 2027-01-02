@@ -1,0 +1,13 @@
+Fault: An ordinary result whose reason line names an earlier commit ('carried from <commit>: ...') is stored as a carry from that commit, though no carry recorded the source.
+Expect: ordinary result provenance column: present=true carried_from=0x[0-9a-f]+ error=<nil>, want a stored NULL
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
+index 30fa1246ce3d..e2070c60aaac 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results.go
+@@ -568,2 +568,6 @@ func (s *Server) recordResultUnderOwnerLocks(
+ 	}
++	if input.CarriedFrom == nil && strings.HasPrefix(input.Observed, "carried from ") {
++		from, _, _ := strings.Cut(strings.TrimPrefix(input.Observed, "carried from "), ":")
++		input.CarriedFrom = &from
++	}
+ 	role, err := legionkit.ReadIssueActorRole(ctx, tx, issueKey, actor)

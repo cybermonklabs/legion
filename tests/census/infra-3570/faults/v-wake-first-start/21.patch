@@ -1,0 +1,12 @@
+Fault: The daemon holds the task notice while the agent's turn runs, though the program takes delivery during a turn
+Expect: during the second turn the daemon sent \[\], want one notice
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..c273fef14713 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -123,2 +123,5 @@ func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []sto
+ 	for _, launch := range launches {
++		if w.agentRuns.turnOf(launch.Claim, launch.Session) != "" {
++			return true, nil
++		}
+ 		if slices.Contains(read, launch.Issue) {

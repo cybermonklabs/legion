@@ -1,0 +1,1 @@
+Replace the existing census control_case rows for faults 4, 5 and 6 with the corresponding entries in rows.tsv. Fault 4 now uses the test that supplies a namesake in another package. Fault 5 names its two actual subtests. Fault 6 runs at the top level.

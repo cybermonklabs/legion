@@ -1,0 +1,24 @@
+Fault: Dispatch treats an open first approval request as approval of the cited version
+Expect: first-cited-approval: Dispatch granted implementer work before approval
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -282,7 +282,17 @@ func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact s
+ 		return core.TaskApprovalBasis{}, err
+ 	}
+ 	if pin > 0 {
+-		return core.ReadExactTaskApprovalBasis(ctx, tx, artifact, pin)
++		basis, err := core.ReadExactTaskApprovalBasis(ctx, tx, artifact, pin)
++		if err != nil || basis.Version != 0 {
++			return basis, err
++		}
++		request, err := asks.OpenRequestUnchecked(ctx, tx, artifact)
++		if err == nil && request != nil {
++			if document := request.Approval.Document(artifact); document != nil && document.RequestedVersion == pin {
++				return core.TaskApprovalBasis{Version: pin, Approved: true}, nil
++			}
++		}
++		return basis, err
+ 	}
+ 	basis, err := core.ReadTaskApprovalBasis(ctx, tx, artifact)
+ 	if err != nil || !basis.Approved {

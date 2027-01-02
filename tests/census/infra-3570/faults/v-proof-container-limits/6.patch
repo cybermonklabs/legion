@@ -1,0 +1,10 @@
+Fault: the cleanup moves the run's own credential file out of the scratch directory before removing it, so an owned scratch file is kept after the cleanup
+Expect: FAIL: [^\n]*: removes temporary worktrees and scratch files
+diff --git a/scripts/e2e/daemon-dispatch-skew.sh b/scripts/e2e/daemon-dispatch-skew.sh
+index abc15fdb419..ef84a113664 100755
+--- a/scripts/e2e/daemon-dispatch-skew.sh
++++ b/scripts/e2e/daemon-dispatch-skew.sh
+@@ -55,2 +55,3 @@ cleanup() {
+   fi
++  [ ! -e "$work/postgres.env" ] || mv -f -- "$work/postgres.env" "${work%/*}/" || true
+   if [ -n "$work" ] && ! rm -rf -- "$work"; then

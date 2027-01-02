@@ -1,0 +1,11 @@
+Fault: the missing-attempt check of a report is bypassed: a report for an attempt this issue never launched goes on as if a launch were found, so it is not refused as missing with its attempt named
+Expect: , want 404 RUN_REPORT_NOT_FOUND
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..cafb6c7e3c58 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -482,3 +482,3 @@ func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, writer cor
+ 	if errors.Is(err, pgx.ErrNoRows) {
+-		err = missingReport(ctx, writer, project, core.Errorf(apicode.RunReportMissing, "no launch %d for run %s on this issue", number, target.Run))
++		err = nil
+ 	}

@@ -1,0 +1,11 @@
+Fault: when the agent process ends, a wait for its own job is not ended with agent_ended, so the next launch waits for the deadline
+Expect: with the ends \[\] and 0 messages, want launch 3, 1 starts, the ends \["agent_ended"\]
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae..786c578da05 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -103,4 +103,2 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
+ 		end.EndReason = report.WaitEndInterrupted
+-	case gone && taskWait.OwnJob != nil && *taskWait.OwnJob:
+-		end.EndReason = report.WaitEndAgentEnded
+ 	default:

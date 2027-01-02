@@ -1,0 +1,13 @@
+Fault: Dispatch lets an implementation task start before the spec approval when approval is on
+Expect: with approval on the implementation task waits for the approval: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+index cf1b4992cfd..3de2e1c7aad 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -193,5 +193,5 @@ func (source *taskSourceApproval) require(ctx context.Context, tx pgx.Tx, task s
+ 			return err
+ 		}
+-		if !approved {
++		if !approved && step != model.GatedStepSpec {
+ 			return core.Errorf(apicode.RunReportConflict, "the original source still needs its %s approval", step)
+ 		}

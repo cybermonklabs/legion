@@ -1,0 +1,13 @@
+Fault: the listener ends an expired kept role copy and logs its dead letter, but never sends the dead-letter note to the sender
+Expect: agent subject holds 0 messages, want one dead letter
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+index 0f5349b981b..c58e0c92d35 100644
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -1868,5 +1868,5 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
+ 			return false, false, lane.releaseUnsentLetter(ctx, kept, stored.Sequence, judged.drop, failure)
+ 		}
+-		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
++		publish = func(ctx context.Context) error { return path.refusal }
+ 	}
+ 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{

@@ -1,0 +1,12 @@
+Fault: a task already started on a delivered input is takeable again, so a replay of the protected delivery starts a second worker
+Expect: take [xy]: status=200 body=
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1..a8774d7cd65 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -143,2 +143,5 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
+ 	if a.Report == nil {
++		if slices.ContainsFunc(inputs, func(in AttemptInput) bool { return w.Attempt(in.Attempt) != nil && w.Attempt(in.Attempt).Delivered }) {
++			return true
++		}
+ 		return (latest == nil || latest.Retired || latest.Session == "") &&

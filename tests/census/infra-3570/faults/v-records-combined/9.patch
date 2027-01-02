@@ -1,0 +1,13 @@
+Fault: A rating write that calls a step record a retro is believed, so the rating of a step that is not a retro is kept as a retro's rating.
+Expect: status=200 body=\{.*"kind":"step","role":"implementer".*"rating":3,"rating_reason":"The plan was late\."
+diff --git a/packages/envoy/internal/dispatch/workflowstore/write.go b/packages/envoy/internal/dispatch/workflowstore/write.go
+index 450e5069be01..9491afd8aa72 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/write.go
++++ b/packages/envoy/internal/dispatch/workflowstore/write.go
+@@ -229,5 +229,5 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
+ 				}
+ 			}
+-			if write.Rating != nil {
++			if write.Rating != nil && write.Kind == nil {
+ 				if err := ratingOfKind(id, kind); err != nil {
+ 					return err

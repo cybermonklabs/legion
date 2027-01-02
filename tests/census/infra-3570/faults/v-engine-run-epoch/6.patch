@@ -1,0 +1,20 @@
+Fault: the daemon reopens a task its stop closed without waiting for the stopped launch to end, so the replacement becomes eligible while the original agent may still be alive
+Expect: after the reconciles before the stopped launch's end Dispatch had the closes \[".+" ".+"\] and 0 opens
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..db353a2c30a 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1710,13 +1710,2 @@ func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispa
+ 		}
+-		waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
+-		if err != nil {
+-			return err
+-		}
+-		if waiting != "" {
+-			w.logStoppedTaskKeptClosed(snapshot, slot, waiting)
+-			if w.taskIssues != nil {
+-				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+-			}
+-			continue
+-		}
+ 		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)

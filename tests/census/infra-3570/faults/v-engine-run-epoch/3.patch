@@ -1,0 +1,17 @@
+Fault: the daemon no longer holds task work of a stopped issue, so a launch whose issue stopped while Dispatch confirmed it still starts its process
+Expect: runtime spawned 1 processes after this issue's stop committed
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..e8d6744b036 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -171,3 +171,3 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
+ 	}
+-	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
++	_, err = w.bootStore.IssueStopSource(ctx, issue)
+ 	if err != nil {
+@@ -175,5 +175,2 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
+ 	}
+-	if stoppedBy != "" {
+-		return taskWorkStopped, nil
+-	}
+ 	return taskWorkFree, nil

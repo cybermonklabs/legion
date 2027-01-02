@@ -1,0 +1,13 @@
+Fault: Drop the plugin task read while leaving delivery tracking and supervision enabled
+Expect: want 200 with the text the dropped prompt carried
+diff --git a/packages/daemon/internal/api/claim_task.go b/packages/daemon/internal/api/claim_task.go
+index 5ca26365c4b..27791b829ab 100644
+--- a/packages/daemon/internal/api/claim_task.go
++++ b/packages/daemon/internal/api/claim_task.go
+@@ -122,2 +122,6 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
+ 	}
++	if req.Forget == "" && req.Carried == "" {
++		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, ClaimTaskResponse{})
++		return
++	}
+ 	if req.Forget != "" {

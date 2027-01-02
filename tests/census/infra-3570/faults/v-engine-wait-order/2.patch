@@ -1,0 +1,11 @@
+Fault: the daemon treats an open ask of another issue as the declared person wait and defers the architect
+Expect: other issue deferred the architect = true, want false
+diff --git a/packages/daemon/internal/daemon/person_wait.go b/packages/daemon/internal/daemon/person_wait.go
+index c6ba242ea15..fedec633449 100644
+--- a/packages/daemon/internal/daemon/person_wait.go
++++ b/packages/daemon/internal/daemon/person_wait.go
+@@ -41,3 +41,3 @@ func personWaits(snapshot dispatch.WorkflowSnapshot, now time.Time) []personWait
+ 		if !ok || !w.Current || w.ID == "" || w.AskID == "" || w.AskRevision <= 0 || ask.Revision != w.AskRevision ||
+-			w.Link != "dispatch://"+snapshot.Issue+"/ask/"+w.AskID || ask.Link != w.Link ||
++			w.Link != "dispatch://"+snapshot.Issue+"/ask/"+w.AskID ||
+ 			w.TaskWait != nil || w.TaskKey != nil || w.Attempt != nil || w.AcknowledgedEventID != nil ||

@@ -1,0 +1,18 @@
+Fault: parent-waits.sh declares its earlier held-retry part again, whose selector TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive matches no test, and Bazel runs it as //scripts:parent_waits_held_retry_test
+Expect: TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..ebc3c4501c0 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -142,2 +142,3 @@ PARENT_WAITS_PARTS = [
+     "listing-orders",
++    "held-retry",
+ ]
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..7e0bf2435cd 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -12,2 +12,3 @@ case_matrix=(
+   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
++  'held-retry|held-retry-listing|held retry listing|parent-waits-held-retry|TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive|50s'
+ )

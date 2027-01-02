@@ -1,0 +1,24 @@
+Fault: The parent-status rule is read from the project of the open child, so an unlisted parent's close over an open listed child is refused (write 11).
+Expect: PATCH /api/v2/issues/[A-Z]+-[0-9]+ map\[status:done\]: status=409 .*parent_status_conflict
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+index b0a2d830850..61300343e53 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+@@ -120,3 +120,3 @@ func (step IssueWriteStep) ChangesParent() bool {
+ func (step IssueWriteStep) Reaches(holds func(string) bool) (closes, moves bool) {
+-	closes = step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project)
++	closes = step.ChangesStatus() && *step.StatusAfter == "done"
+ 	moves = step.ChangesParent() && step.ParentAfter != nil
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+index 2fe29d3ae65..98672c2afad 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+@@ -223,3 +223,7 @@ func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWrite
+ 	for _, step := range closes {
+-		conflict.Issues = append(conflict.Issues, OpenBelow(step.Key, children)...)
++		for _, below := range OpenBelow(step.Key, children) {
++			if holds(below.Project) {
++				conflict.Issues = append(conflict.Issues, below)
++			}
++		}
+ 	}

@@ -5,7 +5,9 @@ package checks_test
 import (
 	"fmt"
 	"net/http"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,82 +60,194 @@ func requireBranchCheck(t *testing.T, phase string, check displaymodel.CheckBloc
 
 func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	t.Parallel()
-	text := apitest.CiCheckBlock("part", `branches="`+partRef+`"`) + "\n" + apitest.CiCheckBlock("whole", "")
-	rig := testserver.NewCheckStatesRig(t, text)
-	heads := apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}
-	writeBranchCheckHead(t, heads, 1, partRef, ciJobCommit, nil)
-	writeBranchCheckHead(t, heads, 2, wholeIssueRef, ciJobHead, nil)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "part", "tester", "pass", ciJobCommit)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "whole", "tester", "pass", ciJobHead)
-	events := testserver.SettleOwed(t, rig)
+	t.Run("part_first", func(t *testing.T) { checkBranchMergeOrder(t, []int{1, 2}) })
+	t.Run("whole_first", func(t *testing.T) { checkBranchMergeOrder(t, []int{2, 1}) })
+	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
+}
 
-	partCommits := []string{ciJobCommit}
-	wholeHead := []string{ciJobHead}
-	read := apitest.ReadResults(t, rig.Handler, rig.Issue)
-	requireBranchCheck(t, "both pull requests open", apitest.CheckOf(t, read, "part"), partCommits, partCommits, "yes", "")
-	requireBranchCheck(t, "both pull requests open", apitest.CheckOf(t, read, "whole"), wholeHead, wholeHead, "yes", "")
-	for _, want := range []struct{ check, head, otherHead string }{
-		{"part", ciJobCommit, ciJobHead},
-		{"whole", ciJobHead, ciJobCommit},
-	} {
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, want.head, want.check); !held || row.State != model.PassStandsYes {
-			t.Errorf("both pull requests open: %s at %s has state %q (present %t), want yes", want.check, want.head, row.State, held)
+func checkBranchMergeOrder(t *testing.T, mergeOrder []int) {
+	const repo = apitest.CiJobRepository
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+	base := origin.SHA("main")
+	h1 := origin.Commit(t, work, base, "Change the part", map[string]string{"part.txt": "part\n"})
+	h2 := origin.Commit(t, work, base, "Change the rest", map[string]string{"whole.txt": "first\n"})
+	h3 := origin.Commit(t, work, h2, "Update the rest", map[string]string{"whole.txt": "second\n"})
+	git := func(args ...string) string { return origin.Git(t, work, args...) }
+	for branch, head := range map[string]string{"main": base, partRef: h1, wholeIssueRef: h2} {
+		origin.Git(t, origin.Repository(), "update-ref", "refs/heads/"+branch, head)
+	}
+	git("checkout", "--quiet", "-B", "main", base)
+
+	compare := func(left, right string) (int, string) {
+		cmd := exec.CommandContext(t.Context(), "git", "rev-list", "--left-right", "--count", left+"..."+right)
+		cmd.Dir, cmd.Env = origin.Repository(), origin.Environment()
+		output, err := cmd.CombinedOutput()
+		counts := strings.Fields(string(output))
+		if err != nil || len(counts) != 2 {
+			t.Errorf("read Git ancestry of %s and %s: %v (%s)", left, right, err, output)
+			return http.StatusInternalServerError, ""
 		}
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, want.otherHead, want.check); held {
-			t.Errorf("both pull requests open: %s at %s has state %q/%q, want no state", want.check, want.otherHead, row.State, row.Reason)
+		switch {
+		case counts[0] == "0" && counts[1] == "0":
+			return http.StatusOK, "identical"
+		case counts[0] == "0":
+			return http.StatusOK, "ahead"
+		case counts[1] == "0":
+			return http.StatusOK, "behind"
+		default:
+			return http.StatusOK, "diverged"
 		}
 	}
-	t.Run("state events while both pull requests are open", func(t *testing.T) {
-		states := slices.DeleteFunc(events, func(event apitest.CheckStatesEvent) bool { return event.Check() == "" })
-		wantEventSet(t, "the two passes", states,
-			apitest.StateWant{Check: "part", Head: ciJobCommit, State: "yes", Reason: ""}, apitest.StateWant{Check: "whole", Head: ciJobHead, State: "yes", Reason: ""})
-		for _, event := range states {
-			if event.Issue != rig.Issue || event.Payload.Repo != apitest.CiJobRepository {
-				t.Errorf("state event %s, want issue %s in %s", event.Line(), rig.Issue, apitest.CiJobRepository)
+	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, map[string]bool{h1: true, h2: true, h3: true}, "main", compare)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, apitest.CiJobProject, repo, "Scoped check results").Key
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the settlement lease pool: %v", err)
+	}
+	rig := &testserver.CheckStatesRig{Handler: handler, Database: database, Issue: issue, Callers: callers, Served: served}
+	rig.Settler = rig.NewSettler(t, "check states")
+	verification := rig.Upload(t, issue, apitest.CiCheckBlock("part", `branches="`+partRef+`"`)+"\n"+apitest.CiCheckBlock("whole", ""))
+
+	reader := deps.ResultsGitHubForAPI()
+	owner, name, _ := strings.Cut(repo, "/")
+	token, err := reader.RepositoryToken(t.Context(), owner, name)
+	if err != nil {
+		t.Fatalf("open the GitHub repository reader for %s: %v", repo, err)
+	}
+	requireComparison := func(left, right, want string) {
+		t.Helper()
+		status, err := reader.BranchComparison(t.Context(), token, owner, name, left, right)
+		if err != nil || status != want {
+			t.Fatalf("GitHub comparison %s...%s: got %q (%v), want %q", left, right, status, err, want)
+		}
+	}
+	requireComparison(h1, h2, "diverged")
+	requireComparison(h3, h2, "behind")
+	requireComparison(h1, h3, "diverged")
+
+	pulls := []delivery.PullRequestHead{
+		{Number: 1, HeadRef: partRef, HeadSHA: h1},
+		{Number: 2, HeadRef: wholeIssueRef, HeadSHA: h2},
+	}
+	storeHead := func(pull delivery.PullRequestHead) {
+		t.Helper()
+		pull.Repo, pull.BaseRef, pull.IssueKey = repo, "main", &issue
+		pull.AttributionSource, pull.AttributionComplete = "title", true
+		pull.URL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.Number)
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, pull); err != nil {
+			t.Fatalf("store pull request #%d at %s: %v", pull.Number, pull.HeadSHA, err)
+		}
+	}
+	for i := range pulls {
+		pulls[i].State, pulls[i].BaseSHA = "open", base
+		storeHead(pulls[i])
+	}
+	checks := []struct {
+		id, recordedAt, otherHead, finalHead, answer, reason string
+		pull                                                 int
+	}{
+		{"part", h1, h2, h1, model.PassStandsYes, "", 1},
+		{"whole", h2, h1, h3, model.PassStandsNo, model.PassSubjectReasonNoResult, 2},
+	}
+	for _, check := range checks {
+		got := testserver.RecordResult(t, handler, issue, apitest.ResultBody(check.id, "pass", check.recordedAt, map[string]any{"role": "tester"}))
+		if got.Code != http.StatusCreated {
+			t.Errorf("record %s at %s: status %d: %s", check.id, check.recordedAt, got.Code, got.Body)
+		}
+	}
+	events := testserver.SettleOwed(t, rig)
+	open := apitest.ReadResults(t, handler, issue)
+	for _, want := range checks {
+		check := apitest.CheckOf(t, open, want.id)
+		for _, subject := range check.PassStands.Subjects {
+			if subject.Basis.Commit == want.otherHead {
+				t.Errorf("both open: %s has an out-of-scope subject at %s with %s/%s", want.id, want.otherHead, subject.Answer, subject.Reason)
 			}
 		}
+		if row, held := apitest.PublishedRow(t, database, issue, repo, want.recordedAt, want.id); !held || row.State != model.PassStandsYes || row.Reason != "" {
+			t.Errorf("both open: %s state at its head %s is %q/%q (present %t), want yes", want.id, want.recordedAt, row.State, row.Reason, held)
+		}
+		if row, held := apitest.PublishedRow(t, database, issue, repo, want.otherHead, want.id); held {
+			t.Errorf("both open: %s state at the other head %s is %q/%q, want no state", want.id, want.otherHead, row.State, row.Reason)
+		}
+	}
+	t.Run("state_events", func(t *testing.T) {
+		var states []apitest.CheckStatesEvent
+		for _, event := range events {
+			if event.Check() == "" {
+				continue
+			}
+			states = append(states, event)
+			if event.Issue != issue || event.Payload.Issue != issue || event.Payload.Repo != repo ||
+				event.Payload.CheckArtifactID == nil || *event.Payload.CheckArtifactID != verification {
+				t.Errorf("state event %s, want issue %s in %s for Verification %s", event.Line(), issue, repo, verification)
+			}
+		}
+		wantEventSet(t, "both open", states,
+			apitest.StateWant{Check: "part", Head: h1, State: model.PassStandsYes},
+			apitest.StateWant{Check: "whole", Head: h2, State: model.PassStandsYes})
 	})
-
-	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	writeBranchCheckHead(t, heads, 1, partRef, ciJobCommit, &partMerged)
-	read = apitest.ReadResults(t, rig.Handler, rig.Issue)
-	requireBranchCheck(t, "part merged", apitest.CheckOf(t, read, "part"), partCommits, partCommits, "yes", "")
-	requireBranchCheck(t, "part merged", apitest.CheckOf(t, read, "whole"), wholeHead, wholeHead, "yes", "")
-
-	wholeMerged := partMerged.Add(time.Hour)
-	writeBranchCheckHead(t, heads, 2, wholeIssueRef, finalHead, &wholeMerged)
-	read = apitest.ReadResults(t, rig.Handler, rig.Issue)
-	for _, want := range []struct {
-		check, head, answer, reason string
-		number                      int
-	}{
-		{"part", ciJobCommit, model.PassStandsYes, "", 1},
-		{"whole", finalHead, model.PassStandsNo, model.PassSubjectReasonNoResult, 2},
-	} {
-		check := apitest.CheckOf(t, read, want.check)
-		bases, subjects := check.ComparedWith, check.PassStands.Subjects
-		if len(bases) != 1 || bases[0].Commit != want.head || !bases[0].Merged ||
-			bases[0].PullRequest == nil || *bases[0].PullRequest != want.number ||
-			len(subjects) != 1 || subjects[0].Basis.Commit != want.head || !subjects[0].Basis.Merged ||
-			subjects[0].Basis.PullRequest == nil || *subjects[0].Basis.PullRequest != want.number ||
-			subjects[0].Answer != want.answer || subjects[0].Reason != want.reason {
-			t.Errorf("both merged without a new result: %s compares with %+v and has subjects %+v, want only merged pull request #%d at %s with %q/%q",
-				want.check, bases, subjects, want.number, want.head, want.answer, want.reason)
+	for _, want := range checks {
+		head := []string{want.recordedAt}
+		check := apitest.CheckOf(t, open, want.id)
+		requireBranchCheck(t, "both pull requests open", check, head, head, model.PassStandsYes, "")
+		if subjects := check.PassStands.Subjects; len(subjects) == 1 && (subjects[0].Answer != model.PassStandsYes || subjects[0].Reason != "") {
+			t.Errorf("both open: %s subject at %s reads %q/%q, want yes", want.id, want.recordedAt, subjects[0].Answer, subjects[0].Reason)
 		}
 	}
 
-	t.Run("a fresh pass at the whole pull request's final head", func(t *testing.T) {
-		testserver.RecordStored(t, rig.Handler, rig.Issue, "whole", finalHead)
-		read := apitest.ReadResults(t, rig.Handler, rig.Issue)
-		requireBranchCheck(t, "both pull requests merged", apitest.CheckOf(t, read, "part"), partCommits, partCommits, "yes", "")
-		whole := apitest.CheckOf(t, read, "whole")
-		requireBranchCheck(t, "both pull requests merged", whole, []string{finalHead}, []string{finalHead}, "yes", "")
-		if len(whole.PassStands.Subjects) == 1 && whole.PassStands.Subjects[0].Answer != model.PassStandsYes {
-			t.Errorf("whole's final head answer = %q, want yes", whole.PassStands.Subjects[0].Answer)
+	for index, number := range mergeOrder {
+		pull := &pulls[number-1]
+		if number == 2 {
+			origin.Git(t, origin.Repository(), "update-ref", "refs/heads/"+wholeIssueRef, h3, h2)
+			pull.HeadSHA, pull.Before = h3, h2
 		}
-	})
+		pull.BaseSHA = git("rev-parse", "HEAD")
+		git("merge", "--quiet", "--no-ff", "-m", "Merge "+pull.HeadRef, pull.HeadSHA)
+		pull.MergeCommitSHA = git("rev-parse", "HEAD")
+		origin.Push(t, work, pull.MergeCommitSHA)
+		origin.Git(t, origin.Repository(), "update-ref", "refs/heads/main", pull.MergeCommitSHA, pull.BaseSHA)
+		when := time.Date(2026, 6, 1, 12+index, 0, 0, 0, time.UTC)
+		pull.State, pull.MergedAt = "merged", &when
+		storeHead(*pull)
+		requireComparison(pull.MergeCommitSHA, pull.HeadSHA, "behind")
+		requireComparison(pull.MergeCommitSHA, pull.BaseSHA, "behind")
+		if index == 0 && number == 1 {
+			read := apitest.ReadResults(t, handler, issue)
+			requireBranchCheck(t, "part merged", apitest.CheckOf(t, read, "part"), []string{h1}, []string{h1}, "yes", "")
+			requireBranchCheck(t, "part merged", apitest.CheckOf(t, read, "whole"), []string{h2}, []string{h2}, "yes", "")
+		}
+	}
+	requireComparison("main", h1, "behind")
+	requireComparison("main", h3, "behind")
 
-	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
+	read := apitest.ReadResults(t, handler, issue)
+	for _, want := range checks {
+		check := apitest.CheckOf(t, read, want.id)
+		bases, subjects := check.ComparedWith, check.PassStands.Subjects
+		atFinalHead := func(basis model.CheckBasis) bool {
+			return basis.Commit == want.finalHead && basis.Merged && basis.PullRequest != nil && *basis.PullRequest == want.pull
+		}
+		if len(subjects) != 1 || !atFinalHead(subjects[0].Basis) || subjects[0].Answer != want.answer || subjects[0].Reason != want.reason {
+			t.Errorf("both merged: %s subjects %+v, want only merged pull request #%d at %s with %q/%q",
+				want.id, subjects, want.pull, want.finalHead, want.answer, want.reason)
+		}
+		if len(bases) != 1 || !atFinalHead(bases[0]) {
+			t.Errorf("both merged: %s compares with %+v, want only merged pull request #%d at %s", want.id, bases, want.pull, want.finalHead)
+		}
+		if results := check.Results; len(results) != 1 || results[0].CommitSHA != want.recordedAt || results[0].Verdict != "pass" {
+			t.Errorf("both merged: %s results %+v, want one saved pass at %s", want.id, results, want.recordedAt)
+		}
+	}
+
+	t.Run("fresh_pass_at_the_final_head", func(t *testing.T) {
+		testserver.RecordStored(t, handler, issue, "whole", h3)
+		read := apitest.ReadResults(t, handler, issue)
+		requireBranchCheck(t, "both pull requests merged", apitest.CheckOf(t, read, "part"), []string{h1}, []string{h1}, "yes", "")
+		requireBranchCheck(t, "both pull requests merged", apitest.CheckOf(t, read, "whole"), []string{h3}, []string{h3}, "yes", "")
+	})
 }
 
 func TestResultsKeepAKnownForkOffTheTargetsBranches(t *testing.T) {

@@ -1,0 +1,1 @@
+6. The approved run includes a committed admission whose reply is lost. Both API versions clear the stored response, then verify that the original request key recovers the same grant without changing the issue revision.

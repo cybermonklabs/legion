@@ -1,0 +1,11 @@
+Fault: The update round replaces the pod while an agent of the pod is in a running turn of its task
+Expect: ReplacePod called 1 times while the implementer ran a turn
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d..52bc4c6e5bd 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -390,3 +390,3 @@ type roundHolds struct {
+ func (h roundHolds) hold() bool {
+-	return len(h.tasks) > 0 || len(h.deciding) > 0 || len(h.working) > 0 || len(h.unread) > 0 ||
++	return len(h.tasks) > 0 || len(h.deciding) > 0 || len(h.unread) > 0 ||
+ 		len(h.reports) > 0 || h.background.holds()

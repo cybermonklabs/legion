@@ -1,0 +1,10 @@
+Fault: While the merger is admitted to record the missing manual result at a merge of main, the gate answers no failing check, so the protected write is released before the last pass.
+Expect: want (the acceptance carried and proof failing, as proof holds no result there|proof still failing, as no result or carry exists there)
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69f..3deb3f07e837 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -195,2 +195,3 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 			admit, taskResult.awaiting, taskResult.joinedProof = true, true, nil
++			results.Failing = nil
+ 		}

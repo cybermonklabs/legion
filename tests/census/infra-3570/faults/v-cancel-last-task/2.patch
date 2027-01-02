@@ -1,0 +1,11 @@
+Fault: a positional plan with no cancellation disposition is no longer refused as unable to replace the selected task workflow, so removing the last task without a disposition is not rejected with the expected refusal.
+Expect: removal without a disposition got an unexpected refusal
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..cfd27471214 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -617,3 +617,3 @@ func (s *Server) refusePositionalPlan(r *http.Request, issue, project string, ac
+ 	}
+-	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
++	return nil
+ }

@@ -1,0 +1,11 @@
+Fault: Strip the issue qualifier from a task identity: the result of another issue's task is recorded without its issue
+Expect: saved dependency inputs = \[\{Issue: Attempt:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..7450d51ed25a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -642,3 +642,3 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
+ 	}
+-	result := &TaskDependencyResult{Issue: issue, TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
++	result := &TaskDependencyResult{TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
+ 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {

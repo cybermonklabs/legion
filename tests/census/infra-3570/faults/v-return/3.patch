@@ -1,0 +1,12 @@
+Fault: a standalone tester (no attested input) that fails opens no retry of itself
+Expect: the return of preflight after report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..72d86c8eccc 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -27,2 +27,5 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 	}
++	if len(targets) == 0 && a.Definition.Role == "tester" {
++		return nil, true
++	}
+ 	if len(targets) == 0 {

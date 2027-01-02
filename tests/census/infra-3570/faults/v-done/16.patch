@@ -1,0 +1,21 @@
+Fault: A replayed result event is applied again and its read queues the outstanding list again, because the daemon neither drops the replayed event nor marks the list it sent.
+Expect: mailbox after (first-pass|replay-after-restart) has 2 notices
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5a..b374f74da32a 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -134,3 +134,3 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
+ 	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
+-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
++	mark := fmt.Sprintf("%x %d", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))), now.UnixNano())
+ 	var queued bool
+diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
+index 11038ac052d9..583a5776ef53 100644
+--- a/packages/daemon/internal/intake/facts.go
++++ b/packages/daemon/internal/intake/facts.go
+@@ -1790,2 +1790,5 @@ func factApplies(fact Fact, firstSeen bool) bool {
+ 	}
++	if _, result := fact.(DispatchResultChanged); result {
++		return true
++	}
+ 	return firstSeen

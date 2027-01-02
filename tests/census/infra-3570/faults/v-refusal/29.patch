@@ -1,0 +1,14 @@
+Fault: a returned merge with no failed check (an unresolved conflict) starts its fix only after an attester of the returned work settles the round, so a plan without that attester never recovers on the same pull request
+Expect: the confirmed checks have not settled a failure for this attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345ef..ad1221da745d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -304,3 +304,6 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
+ 		fix = ci[0].Check
+-	} else if len(retry.Findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
++	} else if len(retry.Findings) == 0 || !slices.ContainsFunc(round.Members, func(id string) bool {
++		a := w.Attempt(id)
++		return a != nil && slices.Contains(a.Inputs, AttemptInput{Attempt: source.ID, Attests: true})
++	}) || slices.ContainsFunc(round.Members, func(id string) bool {
+ 		return !w.roundMemberSettled(*round, w.Attempt(id))

@@ -1,0 +1,18 @@
+Fault: parent-waits.sh declares its earlier retry-person part again, whose selector TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive matches no test, and Bazel runs it as //scripts:parent_waits_retry_person_test
+Expect: TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..4cf957cd1d0 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -142,2 +142,3 @@ PARENT_WAITS_PARTS = [
+     "listing-orders",
++    "retry-person",
+ ]
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..9b043e0d6f6 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -12,2 +12,3 @@ case_matrix=(
+   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
++  'retry-person|retry-after-close-person|retry after close person move|parent-waits-retry-close-person|TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive|50s'
+ )

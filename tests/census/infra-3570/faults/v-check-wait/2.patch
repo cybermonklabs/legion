@@ -1,0 +1,11 @@
+Fault: Dispatch accepts the close of a merged issue whose after-merge check has no pass: after-merge checks no longer hold the close
+Expect: status=200 body=\{"key":"CLOSE-1".*"status":"done"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+index a1213f8e4ab..29d085a8a41 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+@@ -375,3 +375,3 @@ func closeChecksRefusal(key string, results checkkit.IssueCheckResults) error {
+ 		stands := check.PassStands
+-		if stands.Answer == model.PassStandsYes {
++		if stands.Answer == model.PassStandsYes || check.When == checkkit.CheckWhenAfterMerge {
+ 			continue

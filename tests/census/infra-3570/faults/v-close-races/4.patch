@@ -1,0 +1,12 @@
+Fault: A person's reopen after a verified close carries a fresh copy of the finished plan into the next change, so the completed sibling tasks run again.
+Expect: the next change of LEGION-898 has a plan before its requested work is planned
+diff --git a/packages/daemon/internal/admit/merged_new_work.go b/packages/daemon/internal/admit/merged_new_work.go
+index 4ad94858c46..40d5cddd45c 100644
+--- a/packages/daemon/internal/admit/merged_new_work.go
++++ b/packages/daemon/internal/admit/merged_new_work.go
+@@ -29,2 +29,5 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
+ 	stored.Ancestry = nil
++	if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, oldGeneration+1, false); err != nil {
++		return fmt.Errorf("carry the plan of %s: %w", stored.Key, err)
++	}
+ 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {

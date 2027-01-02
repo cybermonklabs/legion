@@ -1,0 +1,14 @@
+Fault: Retrying a re-parent seed uses a fresh event identity
+Expect: the comments on LEGION-500 after replay =
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -5639,7 +5639,7 @@
+ }
+ 
+ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload record.ReparentSeed) error {
+-	id := fmt.Sprintf("reparent-seed:%s:%d", row.Issue, row.ID)
++	id := fmt.Sprintf("reparent-seed:%s:%d:%d", row.Issue, row.ID, r.now().UnixNano())
+ 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.ReparentRead{Issue: row.Issue, Parent: payload.Parent, Tree: payload.Tree,
+ 		Ran: payload.Ran}, r.handlers...); err != nil {
+ 		return fmt.Errorf("apply the re-parent seed of %s: %w", row.Issue, err)

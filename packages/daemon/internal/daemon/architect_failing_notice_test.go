@@ -24,6 +24,56 @@ func failingArchitectNotice(t *testing.T, issue string) record.Notice {
 	return architectFailingNotice(c, supervise.Limits{LaunchFailures: 3})
 }
 
+func TestAChildArchitectsRepeatedFailureReachesItsImmediateParent(t *testing.T) {
+	t.Parallel()
+	const root, parent, child = "LEGION-1", "LEGION-2", "LEGION-3"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, root, supervise.StateWorking, "ses-root-architect")
+	architectClaimOn(t, sup, parent, supervise.StateWorking, "ses-parent-architect")
+	architectClaim(t, sup, child, supervise.StateQueued)
+	st := outboxTreeStore(t, pool, root)
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
+	failed, err := st.AdmitClaim(t.Context(), failingArchitect(t, child, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed.Budgets.LaunchFailures = 3
+	if _, err := st.PutClaim(t.Context(), failed); err != nil {
+		t.Fatal(err)
+	}
+
+	publisher := &holderPublisher{}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("deliver the child architect's repeated failure: %v", err)
+	}
+	attempts, delivered := publisher.snapshot()
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != architectTopic(t, parent) {
+		t.Fatalf("the child architect's repeated failure attempted %d sends and delivered %+v, want one actionable notice to its immediate parent %s",
+			attempts, delivered, parent)
+	}
+	notice, ok := delivered[0].payload.(record.Notice)
+	if !ok || notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.Failure == nil ||
+		notice.Failure.Detail != record.ArchitectLaunchesFailing || notice.Failure.LaunchFailures != (record.FailureBudget{Count: 3, Limit: 3}) ||
+		!strings.Contains(notice.Reason, "architect of "+child+" failed") {
+		t.Fatalf("the immediate parent received %+v, want the actionable notice identifying %s and its three failed launches", delivered[0].payload, child)
+	}
+	if _, err := st.PutClaim(t.Context(), failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("settle a repeat of the child's failure record: %v", err)
+	}
+	if sends, _ := publisher.snapshot(); sends != 1 || outboxRows(t, pool) != 0 {
+		t.Fatalf("the repeated claim write left %d sends and %d outbox rows, want one send and no remaining row", sends, outboxRows(t, pool))
+	}
+}
+
 func TestAChildArchitectsRepeatedFailureReachesItsCurrentParentAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -1,0 +1,14 @@
+Fault: each pod update reconcile searches the runtime for the process of every claim of the issue, an extra job or process read
+Expect: searched the runtime for a process [0-9]+ times, want none
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..6ad279d89d49 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -143,2 +143,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
+ 	ownership, pod := walkOwnsPod(group)
++	if finder, ok := s.runtime.(runtime.TaskProcessFinder); ok {
++		for _, c := range group {
++			_, _, _ = finder.FindTaskProcess(ctx, c.Token, c.Generation)
++		}
++	}
+ 	switch ownership {

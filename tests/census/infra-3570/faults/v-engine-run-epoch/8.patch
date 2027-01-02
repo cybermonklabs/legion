@@ -1,0 +1,11 @@
+Fault: a probe that cannot reach the stopped task process counts as the end of that process, so lost contact is recorded as its exit
+Expect: claim after one uncertain probe: streak 0, end .+; want streak 1 and no recorded end
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..cecc954655a 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1637,3 +1637,3 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
+ func confirmsTaskProcessEnd(loc runtime.Locator, observed runtime.Observation) bool {
+-	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) && observesProcess(loc, observed)
++	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess || observed.Kind == runtime.Uncertain) && observesProcess(loc, observed)
+ }

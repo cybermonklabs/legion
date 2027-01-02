@@ -1,0 +1,10 @@
+Fault: each run names its agent in the place of its session, so a run links to the agent name and not to its own session
+Expect: reads the runs' sessions map\[[^]]*:parser-worker
+diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
+index e3348db32d3..9296cd00dd3 100644
+--- a/packages/envoy/internal/dispatch/api/issues/steps.go
++++ b/packages/envoy/internal/dispatch/api/issues/steps.go
+@@ -904,2 +904,3 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
+ 		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
++		record.Session = record.Agent
+ 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)

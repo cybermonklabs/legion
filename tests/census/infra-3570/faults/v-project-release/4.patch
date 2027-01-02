@@ -1,0 +1,11 @@
+Fault: The project release suppresses the Sandbox delete of each eligible pod while it records the pod deleted, so the pod survives the release.
+Expect: the Sandbox .+ of .+ is still there
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index 74cb62b897cc..2b768f7ad4ac 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -163,3 +163,3 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
+ 		authorized = ctx.Err() == nil && !r.mark.finished()
+-		return authorized, nil
++		return false, nil
+ 	}, func(ctx context.Context, read runtime.ActRead) error {

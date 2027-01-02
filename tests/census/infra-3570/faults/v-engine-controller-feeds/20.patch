@@ -1,0 +1,12 @@
+Fault: the launcher queues a second recovery message for one cancelled turn, so the controller is asked twice
+Expect: the program got 3 prompts, want 2: \["Do it\." "A turn of yours was cancelled.*" "A turn of yours was cancelled
+diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
+index 813fbb1d9887..fe78ef558fe8 100644
+--- a/packages/daemon/internal/agentrun/journal/journal.go
++++ b/packages/daemon/internal/agentrun/journal/journal.go
+@@ -1052,4 +1052,5 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
+ 		if end.Overdue != nil {
+ 			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn, Overdue: *end.Overdue, Calls: cut(calls)}, now)
++			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn + "/again", Overdue: *end.Overdue, Calls: cut(calls)}, now)
+ 		}
+ 		switch {

@@ -1,0 +1,11 @@
+Fault: the 403 STEP_WRITER refusal still names the daemon session but no longer says that the credential must prove that session
+Expect: must name legion-daemon:[A-Z0-9]+ and explain the daemon proof
+diff --git a/packages/envoy/internal/dispatch/api/core/steps.go b/packages/envoy/internal/dispatch/api/core/steps.go
+index fc1216293845..72d3251a57c2 100644
+--- a/packages/envoy/internal/dispatch/api/core/steps.go
++++ b/packages/envoy/internal/dispatch/api/core/steps.go
+@@ -10,3 +10,3 @@ func IssueDaemonText(record, key string) string {
+ 	return fmt.Sprintf(
+-		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
++		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s and names P",
+ 		record, key, LegionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)

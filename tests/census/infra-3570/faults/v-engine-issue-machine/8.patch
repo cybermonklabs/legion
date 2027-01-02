@@ -1,0 +1,11 @@
+Fault: a fold (cancellation) of an unfinished child with a blank fold_reason is accepted and closes the child with no reason
+Expect: a fold of [A-Z]+-[0-9]+ with a blank reason answered 200 .*"status":"done"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_fold.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_fold.go
+index 03b960512d3..ac9d6e60eec 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_fold.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_fold.go
+@@ -33,3 +33,3 @@ func parseIssueFold(input core.UpdateIssueInput, issue, status string) (*core.Is
+ 	target, reason := *input.FoldedInto, strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
+-	if target == issue || !text.IsIssueKey(target) || reason == "" {
++	if target == issue || !text.IsIssueKey(target) {
+ 		return nil, core.Errorf(apicode.InvalidIssue, "folded_into must name another issue and fold_reason must not be blank")

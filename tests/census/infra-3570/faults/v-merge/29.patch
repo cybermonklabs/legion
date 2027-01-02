@@ -1,0 +1,14 @@
+Fault: a protected merge of the parent's independent work does not count as its delivery while a child that a parent task delegates to is open
+Expect: the parent's independent work did not deliver while its child is open
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..65aa7234373c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -111,5 +111,6 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 		_, generated := generatedTaskOf(a.TaskKey)
+ 		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
+-			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
++			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report) &&
++			!(w.Plan != nil && slices.ContainsFunc(w.Plan.Tasks, func(t PlanTask) bool { return t.ChildIssue != "" && w.dependencies[t.TaskKey()].delegated == nil }))
+ 	}
+ 	w.holdJoinedDeliveries()

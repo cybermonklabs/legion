@@ -1,0 +1,11 @@
+Fault: when the assigned working copy cannot be opened, the launch falls back to the issue's shared directory and starts the process there instead of reporting the checkout mismatch and starting nothing.
+Expect: unavailable checkout started .*want no process and a mismatch for unavailable
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f2182..6ce4050bd2b 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -486,3 +486,3 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 		if err != nil {
+-			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
++			workDir = issueDir
+ 		}

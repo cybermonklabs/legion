@@ -1,0 +1,19 @@
+Fault: the empty cancellation drops the locked comparison of the selected document's artifact, so a stale cancellation whose artifact was replaced at the write boundary (same version) is accepted instead of refused with 409.
+Expect: want 409 RUN_REPORT_CONFLICT
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..f00cd8b4a49 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -328,4 +328,3 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 			if (initial == nil) != (previous == nil) || initial != nil && (initial.ID != previous.ID ||
+-				initial.Generation != previous.Generation || initial.Source != previous.Source ||
+-				!reflect.DeepEqual(initial.Document, previous.Document)) {
++				initial.Generation != previous.Generation || initial.Source != previous.Source) {
+ 				err := core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written")
+@@ -346,6 +345,2 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 			}
+-			if previous.Document.ArtifactID != document.ArtifactID {
+-				s.WriteHandlerError(w, r, documentConflict())
+-				return
+-			}
+ 			if document.Version <= previous.Document.Version {

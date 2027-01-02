@@ -1,0 +1,13 @@
+Fault: Treat a document with no approval record as approved.
+Expect: early-C: Dispatch granted implementer work before approval [(]P's owner has not approved changed child Spec v2[)]
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+index cf1b4992cfd..cffcfddbd84 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -287,2 +287,6 @@ func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact
+ 	basis, err := core.ReadTaskApprovalBasis(ctx, tx, artifact)
++	if err == nil && basis.Version == 0 {
++		basis.Approved = true
++		return basis, nil
++	}
+ 	if err != nil || !basis.Approved {

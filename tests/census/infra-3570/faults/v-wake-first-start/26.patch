@@ -1,0 +1,11 @@
+Fault: Dispatch stores no worker key binding when it confirms a new launch, so a confirmation with another key replaces the bound process
+Expect: a confirmation cannot replace the fixed key: got 200 +\(\), want 409 RUN_REPORT_CONFLICT
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launches.go b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+index 3bf102eca33c..1e48358e1c22 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launches.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+@@ -219,3 +219,3 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
+ 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision,
+-			pullBase, comparison, launch.DurableReports, launch.DefaultHead, launch.WorkerKey).Scan(&confirmation.ReviewBase)
++			pullBase, comparison, launch.DurableReports, launch.DefaultHead, nil).Scan(&confirmation.ReviewBase)
+ 		confirmation.ReviewComparison = comparison

@@ -1,0 +1,14 @@
+Fault: An explicit cancellation of a checker whose launch still runs is refused
+Expect: select the plan cancelling the reviewer: status=400
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe312..c3c1ac71a767 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -234,2 +234,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
+ 		id := task.ID
++		if a := workflow.Attempt(slot.Attempt); a != nil && a.Current && !task.ProducesWork() {
++			if l := a.LatestLaunch(); l != nil && l.Session != "" && !l.Retired && l.EndedAt == nil {
++				return core.Errorf(apicode.PlanInput, "task %s cannot be cancelled while launch %d of attempt %s runs", id, l.Number, a.ID)
++			}
++		}
+ 		reported := reportedTaskWork(workflow, slot.Key)

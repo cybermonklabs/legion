@@ -479,6 +479,7 @@ def composed_upgrade(name, recipes):
             release = release,
             recipe = recipes[writer.repository],
             srcs = ["//scripts/e2e/lib:reads_composed_upgrade"],
+            visibility = ["//packages/daemon/internal/daemon:__pkg__"],
         )
         built.append(":%s_writer" % stem)
     plugin_pack(name = name + "_plugins")

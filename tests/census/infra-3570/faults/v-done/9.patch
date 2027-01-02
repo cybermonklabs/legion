@@ -1,0 +1,11 @@
+Fault: A late failure of merged work moves the task back a step and counts a pass, changing the plan's position with no act of the architect.
+Expect: task c moved: before \{ID:c Line:\[.*At:2 State:running Pass:0
+diff --git a/packages/daemon/internal/core/workflow/step.go b/packages/daemon/internal/core/workflow/step.go
+index dc3bf71f274..9fc3bd99400 100644
+--- a/packages/daemon/internal/core/workflow/step.go
++++ b/packages/daemon/internal/core/workflow/step.go
+@@ -238,2 +238,4 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
+ 		st.recordDefectsOnMain(t, row, lateFailed)
++		t.At, t.Pass = t.At-1, t.Pass+1
++		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+ 	} else if current && s.Attests {

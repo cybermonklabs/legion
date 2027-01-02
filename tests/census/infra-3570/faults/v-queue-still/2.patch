@@ -1,0 +1,11 @@
+Fault: The daemon ends a declared queue wait as interrupted on a later read of the issue, so E3's wait ends at its comment and label before its deadline
+Expect: after E3's comment and label its wait reads .*EndReason:interrupted Current:false\}\], want it standing
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..67dc7c1ccf1c 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -101,3 +101,3 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
+ 		end.EndReason = report.WaitEndDeadline
+-	case passed:
++	case passed || now.After(taskWait.DeclaredAt):
+ 		end.EndReason = report.WaitEndInterrupted

@@ -1,0 +1,12 @@
+Fault: conversion repeats a completed delivery: the delivered merge imports with no passed result, so the merge is owed again
+Expect: the delivered merge converted to attempt .*want its passed delivery of acme/widgets#44 carried as the result
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe222763167..129fb8efd56 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -501,2 +501,5 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
+ 		attempt.Report, attempt.Decision = legacyResult(issue, attempt, run)
++		if run.Kind == "merge" {
++			attempt.Report, attempt.Decision = nil, ""
++		}
+ 		if historical && (attempt.Report == nil || attempt.Report.Session != run.Record.Session) {

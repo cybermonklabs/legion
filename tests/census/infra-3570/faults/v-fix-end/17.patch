@@ -1,0 +1,13 @@
+Fault: Dispatch refuses to return work whose own report passed (done), so N cannot return when its checker names it.
+Expect: the daemon cannot return the exact selected attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..b31b17f15384 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -528,5 +528,5 @@ func (w *TaskWorkflow) roundFindings(round TaskFailureRound, target string) []st
+ 
+ func (w *TaskWorkflow) returnableAttempt(a *TaskAttempt) bool {
+-	if a == nil || a.Delivered || a.Report == nil || w.RevokedByFold(a) ||
++	if a == nil || a.Delivered || a.Report == nil || a.Decision == report.TaskPass || w.RevokedByFold(a) ||
+ 		!w.Open || !a.Current || !w.InputsCurrent(a) {
+ 		return false

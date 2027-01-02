@@ -1,0 +1,15 @@
+Fault: A task launched into the issue's shared directory waits while another session of the issue is in its turn, so two independent sessions there are serialized
+Expect: C and A, two distinct agents in the issue's shared directory at once: within \S+ the agents of \S+ were given the briefs of \[[ac]?\], want 2 of \[c a\]
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..9c21640a1eb 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -885,2 +885,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	}
++	for _, other := range sup.supervised() {
++		if o := other.View().Claim; o.Token != worker && o.Issue == issue && o.State == supervise.StateWorking &&
++			taskSessionPlacement(snapshot, launch, attempt).Workspace == "issue" {
++			return nil
++		}
++	}
+ 	s := &taskStart{

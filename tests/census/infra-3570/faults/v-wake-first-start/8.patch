@@ -1,0 +1,12 @@
+Fault: the task-ready notice carries the assignment text
+Expect: the task notice includes the assignment text
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c2..b54459e 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -318,2 +318,5 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
+ 		row.Issue, row.Task, row.Attempt, row.Launch)
++	if word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof); err == nil && word.TaskText != nil {
++		text += "\n" + word.TaskText.Text
++	}
+ 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d", row.Issue, row.Attempt, row.Launch)

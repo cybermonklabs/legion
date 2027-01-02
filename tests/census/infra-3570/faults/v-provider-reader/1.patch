@@ -1,0 +1,15 @@
+Fault: The provider schema no longer offers the githubReadRepository input of the Dispatch component
+Expect: Messages:\s+githubReadRepository
+diff --git a/packages/envoy/infra/gcp/dispatch.go b/packages/envoy/infra/gcp/dispatch.go
+index 808e192ecdc..a4e9f184b7a 100644
+--- a/packages/envoy/infra/gcp/dispatch.go
++++ b/packages/envoy/infra/gcp/dispatch.go
+@@ -175,3 +175,3 @@ type DispatchArgs struct {
+ 	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+-	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
++	GitHubReadRepository             string
+ 	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+@@ -319,3 +319,2 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
+ 			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+-	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+ 	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")

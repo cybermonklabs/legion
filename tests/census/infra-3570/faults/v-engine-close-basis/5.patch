@@ -1,0 +1,16 @@
+Fault: a check failure recorded after the verified close of a root makes the daemon move the closed root back to in_progress, reopening it
+Expect: wrote the outbox rows .*want none: a closed root keeps the fail for its next authorized start
+diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
+index bbaa1f14c6a..83b0bac8f92 100644
+--- a/packages/daemon/internal/workflow/closed_check_failed.go
++++ b/packages/daemon/internal/workflow/closed_check_failed.go
+@@ -65,5 +65,8 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
+ 	defect.ID, err = e.store.PutDefect(ctx, tx, defect)
+-	if err != nil || offer == nil {
++	if err != nil {
+ 		return err
+ 	}
++	if offer == nil {
++		return e.queueOrdinaryStatus(ctx, tx, issue.Key, "in_progress", issue.DispatchStatus, "")
++	}
+ 	return offer(defect)

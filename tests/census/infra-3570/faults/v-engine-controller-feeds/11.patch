@@ -1,0 +1,24 @@
+Fault: once a call is overdue the launcher ignores a person's stop of that turn, so the turn still ends interrupted and the recovery turn starts
+Expect: there are [0-9]+ texts, want 1: \["Do it\." "A turn of yours was cancelled, because one call in it did not end
+diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
+index 813fbb1d9887..a2d9997954e6 100644
+--- a/packages/daemon/internal/agentrun/journal/journal.go
++++ b/packages/daemon/internal/agentrun/journal/journal.go
+@@ -1000,5 +1000,5 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
+ 		}
+ 		open := s.Open
+-		if open.Stopped || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
++		if open.Stopped && open.Overdue == nil || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
+ 			ending.Reason = launcherwire.EndReasonStopped
+ 		}
+diff --git a/packages/daemon/internal/agentrun/order.go b/packages/daemon/internal/agentrun/order.go
+index ecb1b50219f2..8ea594675a41 100644
+--- a/packages/daemon/internal/agentrun/order.go
++++ b/packages/daemon/internal/agentrun/order.go
+@@ -273,5 +273,5 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
+ }
+ 
+-func (t *turn) cancelled() bool { return t.overdue != nil && !t.stopped }
++func (t *turn) cancelled() bool { return t.overdue != nil }
+ 
+ func (r *runner) interrupt() {

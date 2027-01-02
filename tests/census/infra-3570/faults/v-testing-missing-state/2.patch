@@ -1,0 +1,14 @@
+Fault: a replay of an accepted report whose report and launch name no commit sends the architect the no-head notice again, under a fresh delivery key
+Expect: a replay of the report left owner notices \[\{.*\} \{.*\}\], want one to .* naming receipt
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..875f567575eb 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -567,4 +567,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportConflict, "this submission already holds different report facts"))
+ 		}
++		if architect, _ := core.CurrentTaskArchitect(ctx, write.tx, write.Issue); architect != "" && launch.Placement != nil && workflowstore.TestedHead(launch.Placement, receipt.Commit) == "" {
++			write.events, _ = legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: "Tester report `" + receipt.ID + "` names no tested revision, and neither does its launch. Dispatch keeps the task in testing."}})
++		}
+ 		answer, err := originalRunReportAnswer(ctx, write.tx, receipt)
+ 		if err != nil {

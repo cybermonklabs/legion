@@ -1,0 +1,13 @@
+Fault: The retired design-gate registration route accepts the call of a released plugin and answers success
+Expect: POST /legion/v1/gates/register = 200, want 410
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+index ceb8338f45b8..222a511c82bb 100644
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -184,5 +184,5 @@ const gateRouteRemoved = "This route is removed: Dispatch reads the approval; th
+ 
+ func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
+-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
++	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, struct{}{})
+ }
+ 

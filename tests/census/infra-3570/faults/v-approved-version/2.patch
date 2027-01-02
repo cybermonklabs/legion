@@ -1,0 +1,11 @@
+Fault: Use the issue document’s standing approval when the task cites a specific version.
+Expect: early-U: Dispatch granted implementer work before approval [(]Spec v3 has no personal approval[)]
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+index cf1b4992cfd..df46699ca41 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -212,3 +212,3 @@ func (source *taskSourceApproval) documentApproved(ctx context.Context, tx pgx.T
+ 		citesGate = citesGate || named == artifact
+-		basis, err := source.documentApproval(ctx, tx, named, ref.Pin)
++		basis, err := source.documentApproval(ctx, tx, named, 0)
+ 		if err != nil || !basis.Approved {

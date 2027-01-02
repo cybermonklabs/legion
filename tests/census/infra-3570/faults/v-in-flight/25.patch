@@ -1,0 +1,11 @@
+Fault: conversion leaves each passed (settled) imported attempt off its task slot, so the settled work and its check are offered to run again
+Expect: not ready.*\{ID:work Key:default/work Role:implementer [^}]*Ready:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..4b4b27729760 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -235,3 +235,3 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
+ 		}
+-		if attempt.Current {
++		if attempt.Current && attempt.Decision != "pass" {
+ 			if _, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid

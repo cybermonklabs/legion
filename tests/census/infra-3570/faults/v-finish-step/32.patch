@@ -1,0 +1,11 @@
+Fault: The supervisor charges the end of a task process whose launch still waits for the answer to its report as a failed start.
+Expect: the pending report charged 1 failed starts to the worker
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..2bb32b32e77 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3854,3 +3854,3 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
+ 		o := m.deathOutcome(cause)
+-		if Charges(o) && slices.Contains(unready, m.claim.State) {
++		if Charges(o) {
+ 			// Its start failed, so it counts, and the next one waits, as after each other failed start.

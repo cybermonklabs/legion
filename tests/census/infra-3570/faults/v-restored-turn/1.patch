@@ -1,0 +1,11 @@
+Fault: the restart gives a working claim the earlier question precondition (askFirst) instead of the restored open turn, so the relaunch has no open turn to wait for
+Expect: the restored claim does not hold the turn a restart left open
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..904134e6e4f 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -846,3 +846,3 @@ func (m *Machine) build(c Claim, event string) {
+ 	case StateWorking:
+-		m.restoredTurn = true
++		m.askFirst = true
+ 	}

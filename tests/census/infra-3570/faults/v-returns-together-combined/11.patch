@@ -1,0 +1,11 @@
+Fault: The daemon decides no task return from the individual check results and only relays a return that Dispatch selected, so with the individual facts alone it sends no return.
+Expect: decisions with both findings = \[\], want \[\{Kind:5 Task:A Attempt:a
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bbb..e00ea625c151 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -86,3 +86,3 @@ func Decide(issue Issue) []Action {
+ 		if own {
+-			if retry := decideReturn(issue, slot.Attempt); retry != nil {
++			if retry := (*Retry)(nil); retry != nil {
+ 				action.Kind, action.Retry = Return, retry

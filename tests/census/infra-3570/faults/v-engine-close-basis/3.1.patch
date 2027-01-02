@@ -1,0 +1,12 @@
+Fault: a merge whose inclusion of the task's reported commit is not yet known counts as included, so verified close does not wait for that per-merge evidence
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go b/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
+index e7f5197a062..6aa39a26454 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
+@@ -135,2 +135,5 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
+ 	w.mergeInclusions = make(map[MergeInclusion]bool)
++	for _, key := range keys {
++		w.mergeInclusions[key] = true
++	}
+ 	for rows.Next() {

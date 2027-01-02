@@ -1,0 +1,13 @@
+Fault: a running retrospective no longer holds the CI failure, so a fix starts while it runs.
+Expect: the CI result started a separate fix while the launched merger held the work: failures=\[\{Source:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a42540..a3d18a499db 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -32,5 +32,5 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
+ 	}
+ 	kept := w.keptResult(slot, source)
+-	retro := w.retroHolds(source, pull)
++	retro := false
+ 	if retro && !kept {
+ 		return nil

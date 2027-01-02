@@ -1,0 +1,11 @@
+Fault: Dispatch keys a pull request's attestation by the pull number alone, so the same number in another repository lands on the same record
+Expect: acme/widgets #12 reads pass at d{40}, want pass at c{40}
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+index ac09e597798..8391eca872f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -113,3 +113,3 @@ func attestationID(issue string, generation int64, task, attester string, place
+ 	if pull != nil {
+-		id += "/" + pull.Repo + "/" + strconv.Itoa(pull.Number)
++		id += "/" + strconv.Itoa(pull.Number)
+ 	}

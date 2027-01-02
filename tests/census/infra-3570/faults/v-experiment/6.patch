@@ -1,0 +1,12 @@
+Fault: A check result the architect records itself is dropped from the standing results, so the direct pass no longer permits the verified close.
+Expect: the close answered 409 .*its checks k1 .*have no standing pass
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index f6577717f1d9..079f7b85dfd7 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -379,2 +379,5 @@ func standingBranchResults(results []displaymodel.CheckResult) []displaymodel.Ch
+ 	for _, result := range results {
++		if result.Role == "architect" {
++			continue
++		}
+ 		switch StandingCommit(result) {

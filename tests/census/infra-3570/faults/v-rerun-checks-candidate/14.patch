@@ -1,0 +1,11 @@
+Fault: After an ordinary commit sends the delivery back, the producer's task is not ready, so the producer gets no next attempt.
+Expect: ready after the return = \[\]; want join alone
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1d..ba0716acf052 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -161,3 +161,3 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
+ 	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+-	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
++	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) {
+ 		return false

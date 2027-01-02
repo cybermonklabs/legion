@@ -1,0 +1,18 @@
+Fault: parent-waits.sh declares its earlier held-boot-listing part again, whose selector TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive matches no test, and Bazel runs it as //scripts:parent_waits_held_boot_listing_test
+Expect: TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..6de0ae37546 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -142,2 +142,3 @@ PARENT_WAITS_PARTS = [
+     "listing-orders",
++    "held-boot-listing",
+ ]
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..23eb0835555 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -12,2 +12,3 @@ case_matrix=(
+   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
++  'held-boot-listing|held-boot-listing|held boot listing|parent-waits-held-boot|TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive|50s'
+ )

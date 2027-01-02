@@ -1,0 +1,13 @@
+Fault: a failed (exhausted) task launch is counted as in a turn, so the daemon's state view reports it running with work
+Expect: the daemon's state view of the failed launch = .*InTurn:0x[0-9a-f]+.*want it exhausted, in no turn
+diff --git a/packages/daemon/internal/api/state.go b/packages/daemon/internal/api/state.go
+index 2d22ed1fd046..1549caba2170 100644
+--- a/packages/daemon/internal/api/state.go
++++ b/packages/daemon/internal/api/state.go
+@@ -851,3 +851,5 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
+ 
+-func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
++func InTurn(state supervise.ClaimState) bool {
++	return state == supervise.StateWorking || state == supervise.StateExhausted
++}
+ 

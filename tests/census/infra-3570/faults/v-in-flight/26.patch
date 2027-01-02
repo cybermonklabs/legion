@@ -1,0 +1,11 @@
+Fault: when the architect marks the unmarked sections of a converted one-task plan, the marked block is taken as a new task instead of the original task, so it is offered as new work
+Expect: marking the sections replaced the running work or readied another launch: slots .*plan-md#default@3 Attempt: Cancelled:false Ready:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..7328850c94a7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -63,3 +63,3 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
+ 	}
+-	continuesUnmarked := *source == PlanSourceOwner && generation != nil && planID == p.ID && *generation == p.Generation
++	continuesUnmarked := false
+ 	for i := range tasks {

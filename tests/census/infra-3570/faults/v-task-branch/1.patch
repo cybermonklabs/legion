@@ -1,0 +1,13 @@
+Fault: the branch is chosen by start order: the first task of the issue to start takes the issue's own branch instead of the branch of its id
+Expect: (the agent of task [ab] worked on [^ ]+, want [^ ]+, the branch of its id|the branches depend on the start order)
+diff --git a/packages/daemon/internal/taskbranch/taskbranch.go b/packages/daemon/internal/taskbranch/taskbranch.go
+index db2e46f4f2a..8c674069e71 100644
+--- a/packages/daemon/internal/taskbranch/taskbranch.go
++++ b/packages/daemon/internal/taskbranch/taskbranch.go
+@@ -120,2 +120,6 @@ func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt
+ 	}
++	if len(taken) == 0 {
++		c.Branch = claim.IssueBranch(issue)
++		return c
++	}
+ 	c.Branch = Of(issue, cmp.Or(attempt.Definition.ID, attempt.Task), generation)

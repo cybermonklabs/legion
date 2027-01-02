@@ -1,0 +1,17 @@
+Fault: cancelling the last task starts it again: the cancellation writes a second launch for the retained attempt
+Expect: cancellation changed the original launch, report or delivery: .*after .*\{Number:2 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..0cf6086bb80 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -703,2 +703,10 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 		}
++		_, err = tx.Exec(ctx, `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
++			select l.issue_key, l.run_id, l.launch + 1, l.task, l.kind, l.place, l.start_no + 1, l.session, gen_random_uuid()
++			from workflow_run_launches l join workflow_task_slots s on s.issue_key = l.issue_key and s.attempt = l.run_id
++			where s.issue_key = $1 and s.task_key = any($2::text[]) and l.launch = (select max(m.launch) from workflow_run_launches m
++				where m.issue_key = l.issue_key and m.run_id = l.run_id)`, issue, removed)
++		if err != nil {
++			return err
++		}
+ 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)

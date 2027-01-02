@@ -1,0 +1,12 @@
+Fault: When the same report comes again after its reply was lost, Dispatch records a second acceptance of it, a second wake for the successor, beside the one current result
+Expect: with 2 acceptances, want the original 409 and one acceptance
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..ec92087a5c3 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -572,2 +572,5 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		}
++		if _, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event(author), author, report.Wake{Run: write.Run, Receipt: receipt.ID})); err != nil {
++			return nil, err
++		}
+ 		return answer, write.recovery.Bind(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &answer})

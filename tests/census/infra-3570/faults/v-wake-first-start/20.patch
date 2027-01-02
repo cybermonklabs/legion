@@ -1,0 +1,12 @@
+Fault: The task read treats a stale launch grant as ready, so a launch whose task ended is read again
+Expect: read after the end: got 200 +\(\), want 409 TASK_LAUNCH_TAKEN
+diff --git a/packages/envoy/internal/dispatch/api/issues/agent_task.go b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+index 74b380a5ba88..64a97816920c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/agent_task.go
++++ b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+@@ -131,2 +131,5 @@ func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaun
+ 	ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, launch.Number, attempt.TaskKey, write.writer, http.Header{})
++	if errors.Is(err, core.ErrReportStale) {
++		ready, err = true, nil
++	}
+ 	if err != nil {

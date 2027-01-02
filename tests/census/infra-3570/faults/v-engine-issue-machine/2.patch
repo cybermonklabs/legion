@@ -1,0 +1,11 @@
+Fault: an agent (a worker's session) may reopen a closed child of a listed project: the reopen authority check never refuses
+Expect: child after v1 patch by the agent: todo, want done
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+index dec25ef5969..4734e4a4456 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+@@ -115,3 +115,3 @@ func RequireChildReopenController(matches bool, err error) error {
+ 	}
+-	if !matches {
++	if false {
+ 		return StatusWriteRefusal("The child stays done: only a person or the project's controller can reopen a closed child.")

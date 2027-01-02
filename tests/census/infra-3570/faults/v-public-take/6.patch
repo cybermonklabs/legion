@@ -1,0 +1,11 @@
+Fault: the daemon delivers a task to the worker process without its task launch, so the process start trace names no issue, attempt or launch
+Expect: UNKNOWN: worker observation: the daemon prompt did not carry the original task launch
+diff --git a/packages/daemon/internal/stream/conn.go b/packages/daemon/internal/stream/conn.go
+index 7f338f64037c..2b0eb428a840 100644
+--- a/packages/daemon/internal/stream/conn.go
++++ b/packages/daemon/internal/stream/conn.go
+@@ -209,3 +209,3 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
+ 	}
+-	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message, TaskLaunch: send.TaskLaunch}, send.ID, send.Delivery)
++	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
+ 	var written *writtenError

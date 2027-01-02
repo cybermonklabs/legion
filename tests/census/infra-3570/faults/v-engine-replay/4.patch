@@ -1,0 +1,11 @@
+Fault: the outbox runs an end_session row that a newer start of the same claim superseded, so the obsolete stop ends the live successor run
+Expect: the superseded stop suspended the run that replaced it
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..ef72824d5ca 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4692,3 +4692,3 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 		}
+-		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
++		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, 0, nil) {
+ 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",

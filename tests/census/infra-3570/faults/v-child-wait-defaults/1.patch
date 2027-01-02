@@ -1,0 +1,11 @@
+Fault: An open child holds the start of every not-yet-started task of its parent's plan, not only the single-task or planless parent (unboundChildrenHold always true)
+Expect: the implementer's starts of task d while the child is open = \[\], want one of implementing: no unbound child holds a plan of two
+diff --git a/packages/daemon/internal/workflow/awaiting_children.go b/packages/daemon/internal/workflow/awaiting_children.go
+index b9904fb070c..708d7a69562 100644
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -160,3 +160,3 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
+ func unboundChildrenHold(stored *record.StoredPlan) bool {
+-	return stored == nil || len(stored.Tasks) <= 1
++	return true
+ }

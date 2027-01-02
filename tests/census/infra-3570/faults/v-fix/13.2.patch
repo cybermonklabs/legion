@@ -1,0 +1,16 @@
+Fault: after a CI fix fails itself, the daemon returns the round's checker (the tester) with the failing report instead of retrying the implementation
+Expect: after the failed fix the decisions = .*, want the tester not scheduled and the implementation returned at the fix
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bbb..bcc5e970b17f 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -218,3 +218,3 @@ func decideReturn(issue Issue, id string) *Retry {
+ 	for _, round := range issue.FailureRounds {
+-		if round.Superseded || !slices.Contains(round.Failed, id) {
++		if round.Superseded || slices.Contains(round.Failed, id) || !slices.Contains(round.Members, id) {
+ 			continue
+@@ -229,3 +229,3 @@ func decideReturn(issue Issue, id string) *Retry {
+ 			}
+-			if result.Decision == "fail" && slices.Contains(result.Failed, id) &&
++			if result.Decision == "fail" &&
+ 				slices.Contains(round.Reports, result.Receipt) && !slices.Contains(retry.Findings, result.Receipt) {

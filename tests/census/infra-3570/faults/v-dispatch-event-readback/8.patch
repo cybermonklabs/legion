@@ -1,0 +1,11 @@
+Fault: a dependency notice reloads its affected issue with the source event ID removed from the hint
+Expect: the shared example offered \[\{Issue:TT-1 Revision:0 Event:0 [^]]*\}\] and asked for 0 reads of the issue list, want \{Issue:TT-1 Revision:0 Event:7001
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c40472394..9cb9ebb9d58 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -1544,3 +1544,3 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data
+ 		}
+-		hint.Revision, hint.Reload = 0, true
++		hint.Revision, hint.Reload, hint.Event = 0, true, 0
+ 		return hint, nil

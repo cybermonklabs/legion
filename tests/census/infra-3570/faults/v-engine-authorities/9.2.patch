@@ -1,0 +1,11 @@
+Fault: After a 403, a failed read of the pod is taken as proof that the pod was replaced
+Expect: ReplacePod after a 403 = <nil>, want kubernetes refused the eviction
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d..94c99117b7a 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -53,3 +53,3 @@ func (r *Runtime) forbiddenEviction(ctx context.Context, name string, uid types.
+ 		return fmt.Errorf("evict pod %s (%s): the API server answered 403 (%w), %s, and the read of the pod failed, which proves no replacement (%w): %w",
+-			name, uid, refusal, permission, err, runtime.ErrEvictionRefused)
++			name, uid, refusal, permission, err, errPodNotTheTarget)
+ 	case pod == nil:

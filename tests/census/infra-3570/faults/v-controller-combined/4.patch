@@ -1,0 +1,14 @@
+Fault: once one task launch of an issue is refused (a role gone), the daemon starts none of the issue's other valid tasks
+Expect: after the boot the runtime started .*want the implementer of before the boot and the tester alone
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..12bd78ddd214 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -64,2 +64,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
+ 	}
++	for _, m := range w.outbox.supervisor.supervised() {
++		if c := m.View().Claim; c.Issue == snapshot.Issue && c.FailureCause == supervise.CauseLaunchRefused {
++			return nil
++		}
++	}
+ 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)

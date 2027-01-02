@@ -1,0 +1,11 @@
+Fault: an exact replay of the pending start is applied again as a new start instead of returning the first answer unchanged
+Expect: want import [0-9a-f-]+, plan [0-9a-f-]+ and 0 newly appended events
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..8f52f83e4156 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -634,3 +634,3 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
+ 		}
+-		return answer, false, nil
++		return answer, true, nil
+ 	}

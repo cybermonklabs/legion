@@ -1,0 +1,14 @@
+Fault: the Steps tab links each readable run to the session of the first readable run with the same agent name, so the second run opens the first run's conversation
+Expect: href=.*/agents/omp%3Aoriginal-actor/live
+diff --git a/packages/dispatch/web/src/features/steps/steps-model.ts b/packages/dispatch/web/src/features/steps/steps-model.ts
+index 82790fa10bec..adf174929f84 100644
+--- a/packages/dispatch/web/src/features/steps/steps-model.ts
++++ b/packages/dispatch/web/src/features/steps/steps-model.ts
+@@ -120,3 +120,6 @@ export function stepTaskRows(task: ReadTask, conversations: ReadonlySet<string>)
+     planned: (task.planned ?? []).map(plannedStep),
+-    rows: (task.steps ?? []).map((record) => stepRow(record, conversations)),
++    rows: (task.steps ?? []).map((record, _, all) => {
++      const first = all.find((run) => run.agent === record.agent && conversations.has(run.session));
++      return stepRow(conversations.has(record.session) && first ? { ...record, session: first.session } : record, conversations);
++    }),
+     task: task.task,

@@ -1,0 +1,11 @@
+Fault: the daemon is built without the wake change: every wake leaves at its own now, so a first start lets all of its wakes out in one minute
+Expect: a minute of the run held \d+ releases, want no more than \d+
+diff --git a/packages/daemon/internal/wakepace/wakepace.go b/packages/daemon/internal/wakepace/wakepace.go
+index 03bfb43cf01..9219c1b9d71 100644
+--- a/packages/daemon/internal/wakepace/wakepace.go
++++ b/packages/daemon/internal/wakepace/wakepace.go
+@@ -35,3 +35,3 @@ func (l *Limiter) Reserve(now time.Time) time.Time {
+ 	now = now.Round(0)
+-	if l.interval == 0 {
++	if l.interval >= 0 {
+ 		return now

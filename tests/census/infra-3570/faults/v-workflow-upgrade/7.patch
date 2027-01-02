@@ -1,0 +1,15 @@
+Fault: the report route files a report's handoff under the task's role, not under the handoff phase that earlier clients read, so the earlier client's review phase misses the current client's review
+Expect: the earlier client lists the handoffs .*phase:reviewer version:1.*want newest first the report's review version 2
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..449b385a9aba 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -667,7 +667,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		return write.keepRefusal(launch.Number, err)
+ 	}
+ 	if input.Body != "" {
+-		handoff, err := insertHandoff(ctx, write.tx, write.Issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
++		handoff, err := insertHandoff(ctx, write.tx, write.Issue, role, input.Body, author, &launch.Session)
+ 		if err != nil {
+ 			return nil, err
+ 		}

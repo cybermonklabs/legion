@@ -1,0 +1,18 @@
+Fault: Remove the child architect’s recorded stop fence before its queued start is retried.
+Expect: below the fence [0-9]+, launched the child.s architect: true; want false
+diff --git a/packages/daemon/internal/daemon/issue_stop_old_start_test.go b/packages/daemon/internal/daemon/issue_stop_old_start_test.go
+--- a/packages/daemon/internal/daemon/issue_stop_old_start_test.go
++++ b/packages/daemon/internal/daemon/issue_stop_old_start_test.go
+@@ -102,10 +102,8 @@
+ 			if err := rig.pool.QueryRow(rig.ctx, `select stopped_start_row from claims where token = $1`, string(token)).Scan(&fence); err != nil || fence <= 0 {
+ 				t.Fatalf("the fence of the child's architect after the stop = %d, %v; want the stop's release row", fence, err)
+ 			}
+-			if !tc.fenced {
+-				if _, err := rig.pool.Exec(rig.ctx, `update claims set stopped_start_row = 0 where token = $1`, string(token)); err != nil {
+-					t.Fatalf("remove the fence: %v", err)
+-				}
++			if _, err := rig.pool.Exec(rig.ctx, `update claims set stopped_start_row = 0 where token = $1`, string(token)); err != nil {
++				t.Fatalf("remove the fence: %v", err)
+ 			}
+ 			current := readIssue(t, rig.pool, doorChild).GenerationOf("start", claim.RoleArchitect)
+ 			below, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,

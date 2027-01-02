@@ -1,0 +1,15 @@
+Fault: a task working copy is opened at another revision (the default branch head of the clone) instead of the revision assigned to its task, so the two isolated tasks no longer run at their own assigned revisions.
+Expect: native worktree heads A=.* B=.*, want A=.* B=.*
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+index f3af268c5b0..3f6dc0c3b7e 100644
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -824,3 +824,7 @@ func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision st
+ 	}
+-	return registerWorkspace(ctx, run, task, revision, nil)
++	head, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", task.DefaultBranch+"@origin", "--no-graph", "-T", "commit_id")
++	if err != nil {
++		return err
++	}
++	return registerWorkspace(ctx, run, task, strings.TrimSpace(head.Stdout), nil)
+ }

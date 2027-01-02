@@ -1,0 +1,11 @@
+Fault: A start stops waiting for the old pod of its Sandbox to go and goes on to make the replacement while the old pod is still there.
+Expect: a start answered .* while the frozen pod was there, want a failure of the pod
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index abd2914f863..ab1a6cbd3e9 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -2159,3 +2159,3 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox, confirmSuspensio
+ 			old[pod.UID] = true
+-			return false, nil
++			return true, nil
+ 		}

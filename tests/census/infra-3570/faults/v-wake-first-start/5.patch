@@ -1,0 +1,11 @@
+Fault: the daemon asks Dispatch to confirm the launch under another ID than the launch's attempt, so the confirmation does not match the launch and its process never starts
+Expect: after the daemon restarted, launches = \[\], want one using Dispatch's exact recorded revision
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f..27a4da1 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -282,3 +282,3 @@ func (r taskLaunchRefusal) Unwrap() error { return r.error }
+ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, launch claim.TaskLaunch, binding report.Binding) (report.Confirmation, error) {
+-	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
++	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, binding.TeamRun, launch.Launch, binding)
+ 	var answer *dispatch.Error

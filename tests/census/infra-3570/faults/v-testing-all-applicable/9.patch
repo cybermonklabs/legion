@@ -1,0 +1,11 @@
+Fault: the failure leaves the last of the applicable checks that did not pass out of its names
+Expect: the failure names checks \[a-proof\], want a-proof and c-proof
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8..e3a38f04851 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -391,3 +391,3 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
+ 		slices.Sort(notPassed)
+-		result.NotPassed, result.Failed, result.Traced = notPassed, failedInputs, !unownedFailure
++		result.NotPassed, result.Failed, result.Traced = notPassed[:len(notPassed)-1], failedInputs, !unownedFailure
+ 		return report.TaskFail, serial, result

@@ -1,0 +1,19 @@
+Fault: a Dispatch-authored defect stands in for the return of unmerged work the checker named.
+Expect: a defect stood in for the return, or the tester's task was cancelled: failures=\[\] defects=\[\{Attempt:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..95d1f4b7129 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -233,10 +233,10 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 
+ func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {
+-	if attempt == nil || !attempt.Delivered {
++	if attempt == nil {
+ 		return false, nil
+ 	}
+ 	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
+ 		w.Issue, attempt.ID, receipt)
+-	return true, err
++	return attempt.Delivered, err
+ }
+ 

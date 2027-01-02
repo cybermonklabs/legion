@@ -1,0 +1,17 @@
+Fault: only a commit of a step that attests (one with a Legion-Role trailer) counts as a change of the task's work, so a person's commit leaves the passes standing
+Expect: join.s receipt .* is "pass" after the head moved to .*; want stale
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa506749..b68a062b633 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -29,4 +29,10 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 			continue
+ 		}
++		if len(commit) == 3 {
++			role, err := g.run(ctx, nil, "log", "-1", "--format=%(trailers:key=Legion-Role,valueonly)", commit[0], "--")
++			if err == nil && strings.TrimSpace(string(role)) == "" {
++				continue
++			}
++		}
+ 		if len(commit) != 4 {
+ 			baseOnly = false

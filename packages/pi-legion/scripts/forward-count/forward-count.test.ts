@@ -297,7 +297,7 @@ describe("collect and resolve with local readers", () => {
     }
   }
 
-  test("task returns, a mixed return's two causes, the last pass and an unread project", async () => {
+  test("v-forward-count: task returns, mixed causes, last pass and unread project", async () => {
     const out = scratch();
     const transcripts = path.join(out, "transcripts");
     mkdirSync(transcripts);
@@ -342,6 +342,24 @@ describe("collect and resolve with local readers", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    const byTask = new Map(resolved.map((row) => [row.task, row]));
+    expect([...byTask.keys()].sort()).toEqual(["mixed", "own", "retro"]);
+    expect([byTask.get("retro"), byTask.get("own")]).toEqual([
+      expect.objectContaining({ kind: "retro", class: "against-R23" }),
+      expect.objectContaining({ kind: "merge", class: "against-R23" }),
+    ]);
+    expect(byTask.get("mixed")).toMatchObject({
+      kind: "merge",
+      class: "mixed",
+      causes: [{ cause: "ci", state: "established", step: null }],
+      final: { reader: "resolver", own: true, confirmed: { ci: true } },
+    });
+
+    const summary = (name: string) =>
+      readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(summary("ACME")).toContain("last steps passed: 1");
+    expect(summary("BLIND")).toContain(`unknown: BLIND ${day}`);
+    expect(summary("BLIND")).toContain("verdict: unknown");
     expect(
       Object.fromEntries(
         resolved.map((row) => [
@@ -369,9 +387,9 @@ describe("collect and resolve with local readers", () => {
         final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
       },
     });
-
-    const summary = (name: string) =>
-      readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(
+      Object.fromEntries(resolved.map((row) => [row.session, row.sources.transcript]))
+    ).toEqual(Object.fromEntries(moves.map(({ record }) => [record.session, "read"])));
     expect(summary("ACME")).toEqual(
       expect.arrayContaining([
         "against R23: 2",

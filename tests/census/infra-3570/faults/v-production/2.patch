@@ -1,0 +1,14 @@
+Fault: a check that no task assigns to an agent reuses the previous tester of the issue instead of starting a fresh tester.
+Expect: the production check of the reviewed merge runs as .* want a fresh tester
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..f80490f55eba 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -773,2 +773,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 	}
++	for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
++		if a := snapshot.Attempts[i]; a.Definition.Role == string(claim.RoleTester) && a.Definition.Agent != "" {
++			return taskAgentIdentity(a.Definition.Agent)
++		}
++	}
+ 	sum := sha256.Sum256([]byte(attempt.TaskKey))

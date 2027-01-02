@@ -1,0 +1,22 @@
+Fault: the daemon cancels its own model totals read as soon as the request frame is written to the worker, so the read ends as cancelled while the worker still holds the reply and before the event's effect commits.
+Expect: : before committing .*: the daemon.s model totals request ended: context canceled
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..f816fa32db88 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -302,3 +302,4 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
+ 			flight.requestedAt = clock.Now()
+-			totals, err := conn.ModelTotals(ctx)
++			sent, cancel := context.WithCancel(ctx)
++			totals, err := conn.ModelTotals(context.WithValue(sent, shimwire.ModelTotals{}, cancel))
+ 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
+diff --git a/packages/daemon/internal/stream/conn.go b/packages/daemon/internal/stream/conn.go
+index 7f338f64037c..50bf5f654e68 100644
+--- a/packages/daemon/internal/stream/conn.go
++++ b/packages/daemon/internal/stream/conn.go
+@@ -538,2 +538,5 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
+ 	}
++	if cancel, ok := ctx.Value(shimwire.ModelTotals{}).(context.CancelFunc); ok {
++		cancel()
++	}
+ 	select {

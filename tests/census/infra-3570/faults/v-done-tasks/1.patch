@@ -1,0 +1,11 @@
+Fault: the next change (the fix of the failed check) becomes ready while the second task still runs, because the next-change hold never stops a slot
+Expect: while q's run is the one unfinished current task the next change's x is ready true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..1143291b50b4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -379,3 +379,3 @@ func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
+ func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
+-	return w.nextChangeHeld && w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
++	return false
+ }

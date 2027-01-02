@@ -1,0 +1,12 @@
+Fault: The daemon queues the warning of a late report again for a key whose warning it already queued, so the architect gets it twice after a lost reply or a restart.
+Expect: the outbox contains [3-9] notices for two distinct reports, want two
+diff --git a/packages/daemon/internal/api/report_completion.go b/packages/daemon/internal/api/report_completion.go
+index 0b3ca250056..60176e04f4f 100644
+--- a/packages/daemon/internal/api/report_completion.go
++++ b/packages/daemon/internal/api/report_completion.go
+@@ -157,4 +157,3 @@ func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Sto
+ 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
+-		if err != nil || !fresh {
++		if _, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key); err != nil {
+ 			return err

@@ -1,0 +1,10 @@
+Fault: an owner's launch no longer gets its repository's roles
+Expect: composed prompt names "zqplantedrole \(zqplantedtype\)" 0 times, want once
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..7d3625e4a7e 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -382,3 +382,2 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 	if OwnsPlan(c) {
+-		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
+ 		addressing += " " + ModelsFragment(s.models)

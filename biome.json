@@ -61,6 +61,7 @@
       "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/oom-kills.json",
       "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/run.json",
       "!!packages/envoy/internal/dispatch/routes/testdata/refusal-bytes.json",
+      "!!scripts/e2e/testdata/evidence-inventory/run",
       "!!packages/envoy/internal/dispatch/api/tests/graph/testdata/under_absent_fingerprint.json",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",

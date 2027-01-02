@@ -1,0 +1,11 @@
+Fault: the pass that stands on the tester's protected delivery is read as a failure
+Expect: before pruning, expected protected delivery and the current tested check set
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..a7af22339f7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -144,3 +144,3 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 			if w.protectedTestPassStands(a) {
+-				a.Decision = report.TaskPass
++				a.Decision = report.TaskFail
+ 			} else {

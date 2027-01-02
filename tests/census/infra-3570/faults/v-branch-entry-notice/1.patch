@@ -1,0 +1,13 @@
+Fault: the daemon queues no verification branch entry notice, so the first approved scope outcome is never told
+Expect: outbox rows of LEGION-216 after both approvals = \[\], want only
+diff --git a/packages/daemon/internal/daemon/verification_branch_entries.go b/packages/daemon/internal/daemon/verification_branch_entries.go
+index 1472b166d70..892824464ad 100644
+--- a/packages/daemon/internal/daemon/verification_branch_entries.go
++++ b/packages/daemon/internal/daemon/verification_branch_entries.go
+@@ -95,4 +95,4 @@ func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, sn
+ 		}
+-		queued = true
+-		return w.records.Enqueue(ctx, tx, row)
++		_ = row
++		return nil
+ 	})

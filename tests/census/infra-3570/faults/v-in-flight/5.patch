@@ -1,0 +1,14 @@
+Fault: the import refuses to convert while any retained claim still has a live session, so conversion waits for the held session to end
+Expect: import the released workflow: task import of .* waits for the held session .* to end
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..c9e39e239710 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -48,2 +48,7 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
+ 	}
++	for _, c := range source.Claims {
++		if c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation && c.State != "failed" && c.State != "retired" {
++			return fmt.Errorf("task import of %s waits for the held session %s to end", issue, c.Session)
++		}
++	}
+ 	if stage.Payload == nil {

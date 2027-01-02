@@ -1,0 +1,11 @@
+Fault: A reused session whose model differs from the model D requests counts as compatible, so D is bound to the incompatible session instead of a fresh one
+Expect: exact Dispatch confirmation bound session "ses-implementer" reporting "old-provider/old-model" for requested model "new-provider/new-model", want session ""
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..0620e73be87 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1272,3 +1272,3 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
+ 	}
+-	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
++	return "", roleType, nil
+ }

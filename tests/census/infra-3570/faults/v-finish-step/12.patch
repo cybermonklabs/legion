@@ -1,0 +1,14 @@
+Fault: The dispatch command sends the report to Dispatch before it saves the request file, so a crash between the send and the save loses the saved report.
+Expect: expect\(received\)\.toBeGreaterThanOrEqual\(expected\)
+diff --git a/packages/envoy-client/src/dispatch-launcher-submit.ts b/packages/envoy-client/src/dispatch-launcher-submit.ts
+index ed2ddf7c304..96db1c1de18 100644
+--- a/packages/envoy-client/src/dispatch-launcher-submit.ts
++++ b/packages/envoy-client/src/dispatch-launcher-submit.ts
+@@ -221,3 +221,2 @@ export async function submit(
+     }
+-    saveRequest(savedDir, fields);
+     function answer(sent: boolean, status?: number) {
+@@ -238,2 +237,3 @@ export async function submit(
+       });
++      saveRequest(savedDir, fields);
+       if (outcome.kind === "final") {

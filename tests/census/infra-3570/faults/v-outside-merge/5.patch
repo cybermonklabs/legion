@@ -1,0 +1,11 @@
+Fault: the next change that fixes a recorded defect stays held after the current plan has no work left, so the architect never starts the next change with that defect.
+Expect: (q's merge took the readiness of the next change's x: .*State:waiting|once F merged and nothing of the current plan remains, the next change's fix is not ready with K's defect .* standing)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..f8874d7ae782 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -379,3 +379,3 @@ func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
+ func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
+-	return w.nextChangeHeld && w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
++	return w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
+ }

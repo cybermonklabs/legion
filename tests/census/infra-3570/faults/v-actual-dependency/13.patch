@@ -1,0 +1,18 @@
+Fault: An unchanged pass counts only through a protected finalization, so unchanged work never settles
+Expect: TOUR2-1 readiness/evidence = \{.*Ready:false .*DependencyInputs:\[\] .*\}, want revisions \[e{40}\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -464,12 +464,2 @@
+ 				return nil, nil
+-			}
+-			if attempt.PassStands && attempt.Report.Commit == "" &&
+-				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+-				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
+-				if err != nil {
+-					return nil, err
+-				}
+-				if stands {
+-					continue
+-				}
+ 			}

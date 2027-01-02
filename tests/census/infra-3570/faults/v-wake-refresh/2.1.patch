@@ -1,0 +1,12 @@
+Fault: the stale-plugin refresh no longer waits for an open turn, so it replaces the process of an agent that is still in its turn or waiting for a reply.
+Expect: (state = launching, want working|is launching while its worker runs a turn, want it left working)
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 3d2cc46e69d..6dc634ad7b9 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -33,5 +33,2 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	}
+-	if m.claim.State == StateWorking {
+-		return m.holdStaleRelaunch(ctx, trigger)
+-	}
+ 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)

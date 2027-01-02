@@ -1,0 +1,13 @@
+Fault: the merger stops holding the tester's work at its report, before Dispatch records the end of its launch, so the tester is returned for the refusal too early.
+Expect: status=200 body=\{"task":"default/deliver","attempt":
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+index 73f67a5524e..760d1124f6c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+@@ -113,5 +113,5 @@ func (w *TaskWorkflow) HeldWork(merger *TaskAttempt) *TaskAttempt {
+ 		return nil
+ 	}
+-	if slot := w.Slot(merger.TaskKey); (launch.EndedAt != nil || launch.ScopeEndedAt != nil) && (merger.Report != nil || slot != nil && slot.Cancelled) {
++	if slot := w.Slot(merger.TaskKey); merger.Report != nil || slot != nil && slot.Cancelled && (launch.EndedAt != nil || launch.ScopeEndedAt != nil) {
+ 		return nil
+ 	}

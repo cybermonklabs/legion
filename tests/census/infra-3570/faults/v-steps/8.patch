@@ -1,0 +1,11 @@
+Fault: The default plan lets its retrospective start before the architect accepts: the retro skips the acceptance prerequisite
+Expect: retro could start while acceptance was pending
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..68754753825 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -383,3 +383,3 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 		slot := w.Slot(check.TaskKey())
+-		if slot == nil || slot.Cancelled {
++		if slot == nil || slot.Cancelled || check.Role == "acceptance" && duty.role == generatedRetro {
+ 			continue

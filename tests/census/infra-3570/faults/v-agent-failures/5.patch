@@ -1,0 +1,16 @@
+Fault: A pod whose node status is unknown (node unavailable) counts as frozen, so the daemon ends and replaces it.
+Expect: frozen = true, want false
+diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
+index 2e20e22c55ab..4c648f381201 100644
+--- a/packages/daemon/internal/runtime/sandbox/frozen.go
++++ b/packages/daemon/internal/runtime/sandbox/frozen.go
+@@ -33,4 +33,9 @@ func unanswered(pod *corev1.Pod) bool {
+ 
+ func frozenFrom(pod *corev1.Pod) (time.Time, bool) {
++	if pod != nil && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
++		return c.Type == corev1.PodReady && c.Status == corev1.ConditionUnknown
++	}) {
++		return time.Time{}, true
++	}
+ 	if !unanswered(pod) {
+ 		return time.Time{}, false

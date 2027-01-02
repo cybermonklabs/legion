@@ -1,0 +1,11 @@
+Fault: the gate drops the architect's valid acceptance at X when the head is a confirmed merge of main into X
+Expect: AcceptancePassed:false.*want the acceptance carried and failing
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 6683512..904c9f7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -761,3 +761,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 			}
+-			accepted = accepted && pass
++			accepted = accepted && pass && checkedCommit(a) == head
+ 			continue

@@ -1,0 +1,11 @@
+Fault: A reasoned cancellation of a child queues no shutdown for the agents on the cancelled child itself.
+Expect: the cancelled LEGION-209 has no request that ends its claim
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..21985160e12 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -139,3 +139,3 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
+ 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
+-	for _, member := range append(cut, issue) {
++	for _, member := range cut {
+ 		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {

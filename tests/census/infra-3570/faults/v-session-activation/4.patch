@@ -1,0 +1,13 @@
+Fault: The report step in .github/workflows/envoy.yaml takes an empty outcome as ok and exits 0.
+Expect: ^FAIL: line 760: run_step \S+/report\.sh CHECK_STEP=success CHECK_OUTCOME= CHECK_REASON= exited 0, not 1$
+diff --git a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+--- a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
++++ b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+@@ -11,5 +11,5 @@
+ PASS: a replacement between the first check and the last runtime read invalidates the green result, and the command writes nothing after it; a setting turned off during the second check fails the readback
+ PASS: the recorder fails without its tool, and the check and its report still run after a successful apply
+ PASS: the job step checks the applied fleet without Dispatch or the recorder tools, publishes ok, refused or failed, and names each parked daemon in the report
+-PASS: the report fails visibly on a refused, failed, missing or unexpected result
+-PASS: an automated legion/prod repair that applies production runs the report, which fails with the reason of a refused check; a repair that applies nothing runs no report
++FAIL: line 760: run_step /tmp/tmp.nQNzTN9Q5y/report.sh CHECK_STEP=success CHECK_OUTCOME= CHECK_REASON= exited 0, not 1
++  

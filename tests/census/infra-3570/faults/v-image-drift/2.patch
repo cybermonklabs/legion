@@ -1,0 +1,14 @@
+Fault: the old hold is back: a due update keeps an eligible pod whose workspace has uncommitted files, and does not evict it
+Expect: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace's contents could hold it
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d..39132fb3d3e 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -590,2 +590,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
++		if work, err := reader.PodWorkspaceWork(ctx, issue, nil); err == nil && work.Changed {
++			return
++		}
++	}
+ 	s.replaceForRound(ctx, replace, at, group, roundCall{

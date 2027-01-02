@@ -1,0 +1,22 @@
+Fault: a child architect's failure obligation stays bound to the parent the child had when it opened, so after a reparent the old parent still receives it
+Expect: delivered \[worker-died to LEGION-2\] with \d+ rows left, want (\[\] with 1 rows left|the failure once to LEGION-1)
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5..8988d868248 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -469,2 +469,5 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
+ 		if _, ok := tree[*issue.Parent]; ok {
++			if notice.Topic != "" {
++				return claim.NewToken(project, notice.Topic, claim.RoleArchitect)
++			}
+ 			return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec558..b7a36bf61eb 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -253,2 +253,5 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx,
+ 	}
++	if issue, err := w.records.Issue(ctx, tx, c.Issue); err == nil && issue != nil && issue.Parent != nil {
++		notice.Topic = *issue.Parent
++	}
+ 	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())

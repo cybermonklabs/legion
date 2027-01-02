@@ -1,0 +1,11 @@
+Fault: A failing check that names no target returns no task, so the sole attested task is never sent back.
+Expect: unnamed failure (did not hold one round of both confirmed checks|of .* did not target the sole attested attempt)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..fd4e9ef88467 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -31,3 +31,3 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 	if len(named) == 0 {
+-		return targets, len(targets) == 1
++		return nil, true
+ 	}

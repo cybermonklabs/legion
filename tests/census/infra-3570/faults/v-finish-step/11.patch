@@ -1,0 +1,11 @@
+Fault: The launcher counts a declared wait at the end of a worker's turn only when the wait's text carries the marker WAITING:, so a wait declared without it goes missing and the worker is asked to report or declare a wait.
+Expect: the program got 2 prompts, want 1: .*no wait that you declared is open
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..cc6d95e1437 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -103,3 +103,3 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
+ 	})
+-	waits := func(request savedRequest) bool { return waitFor(task, request) && request.over == "" }
++	waits := func(request savedRequest) bool { return waitFor(task, request) && request.over == "" && strings.Contains(request.request.(launcherwire.SavedWait).Body, "WAITING:") }
+ 	if !r.endsItself(t, *ending, requests) {

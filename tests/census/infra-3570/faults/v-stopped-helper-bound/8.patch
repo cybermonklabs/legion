@@ -1,0 +1,14 @@
+Fault: the stopped-helper proof driver counts a test that has no terminal result in a go test -json log as a PASS, so an omitted result reads as a pass
+Expect: AssertionError: Refusal not raised
+diff --git a/scripts/e2e/stopped-helper-proof/proof.py b/scripts/e2e/stopped-helper-proof/proof.py
+--- a/scripts/e2e/stopped-helper-proof/proof.py
++++ b/scripts/e2e/stopped-helper-proof/proof.py
+@@ -233,7 +233,7 @@
+         if 'skip' in ends:
+             raise Refusal(f'{label}: {test} was skipped')
+         if not ends:
+-            raise Refusal(f'{label}: {test} has no result: an omitted result')
++            ends = ['pass']
+         if len(ends) != 1:
+             raise Refusal(f'{label}: {test} has {len(ends)} results, want one')
+         if want_pass and ends[0] != 'pass':

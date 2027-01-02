@@ -1,0 +1,13 @@
+Fault: The due update path reads the pod's workspace for unpublished work before it replaces the pod, and the reading holds nothing back
+Expect: the round read the workspace: .* 1 for the pod; want none
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d..6bcb988f9f2 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -590,2 +590,6 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
++		work, err := reader.PodWorkspaceWork(ctx, issue, nil)
++		s.log.Info("supervise: the pod's unpublished work before its replacement", "issue", issue, "pod", pod, "holdsWork", work.HoldsWork(), "error", err)
++	}
+ 	s.replaceForRound(ctx, replace, at, group, roundCall{

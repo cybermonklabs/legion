@@ -1,0 +1,15 @@
+Fault: Open refuses while any other launch of the same team run has not ended, so an unrelated helper task blocks the release and no other team can take the task.
+Expect: a fresh Open after recording the retired launch end: status=409 body=
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_release.go b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+index 08a5712d7fd..9b6bb5f69ff 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_release.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+@@ -169,2 +169,8 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
+ 	}
++	for _, attempt := range w.Attempts {
++		if held != nil && attempt.TaskKey != slot.Key && attempt.TeamRun == held.TeamRun &&
++			slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool { return !launch.Retired }) {
++			return result, false, fmt.Errorf("%w: another launch of the team still runs", ErrTaskStale)
++		}
++	}
+ 	actual, recorded := w.taskLaunchEnds(slot.Key)

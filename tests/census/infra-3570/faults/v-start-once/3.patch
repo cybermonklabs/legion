@@ -1,0 +1,10 @@
+Fault: Dispatch's checked admission ignores the child's unmet blocker, so the daemon's in_progress write with check_admission is taken while the dependency is still open
+Expect: the daemon's checked admission of .* answered 200 \{
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+@@ -37,3 +37,3 @@
+ 	}
+-	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, blockedBy) {
++	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, nil) {
+ 		return core.Errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")

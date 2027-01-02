@@ -1,0 +1,11 @@
+Fault: The stop of P walks only P's direct children in Dispatch, so it does not reach the open grandchild and its original agent survives
+Expect: after the launcher took the rows of the stop: the launcher ended LEGION-562's original agent 0 times and it is alive=true, want it ended
+diff --git a/packages/daemon/internal/workflow/stop_joined_after.go b/packages/daemon/internal/workflow/stop_joined_after.go
+index d151b4ef98e..2bc6689c525 100644
+--- a/packages/daemon/internal/workflow/stop_joined_after.go
++++ b/packages/daemon/internal/workflow/stop_joined_after.go
+@@ -78,3 +78,3 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
+ 	// The walk grows while it is read, so its length is read on each pass.
+-	for i := 0; i < len(walk); i++ {
++	for i := 0; i < min(len(walk), 1); i++ {
+ 		parent := walk[i]

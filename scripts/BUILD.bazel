@@ -239,6 +239,21 @@ harness_test(
 )
 
 harness_test(
+    name = "stopped_helper_proof_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/stopped-helper-proof",
+        "test_proof",
+    ],
+    data = [
+        "e2e/stopped-helper-proof/proof.py",
+        "e2e/stopped-helper-proof/test_proof.py",
+    ],
+)
+
+harness_test(
     name = "merger_role_probe_test",
     size = "small",
     timeout = "short",
@@ -509,6 +524,7 @@ harness_test(
     timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
+        "--junit-xml",
         "scripts",
         "proof_selection_test",
     ],
@@ -521,8 +537,29 @@ harness_test(
         "//packages/daemon/internal/runtime/sandbox:all_files",
         "//packages/daemon/internal/runtime/tmux:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//scripts/e2e/lib:all_files",
     ],
+)
+
+harness_test(
+    name = "evidence_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "evidence_test",
+    ],
+    data = [
+        "e2e/evidence-compare.py",
+        "e2e/evidence-inventory.py",
+        "e2e/evidence-subjects.py",
+        "e2e/evidence_test.py",
+    ] + glob([
+        "e2e/testdata/evidence/**",
+        "e2e/testdata/evidence-inventory/**",
+    ]),
 )
 
 test_suite(
@@ -1075,6 +1112,35 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+tool_harness_test(
+    name = "merger_native_queue_replay_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "queue_replay_test",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/queue_replay_test.py",
+        "e2e/merger-role/tools.mjs",
+        "//packages/daemon/internal/prompts:roles/merger.md",
+    ],
+    deadline = 59,
+    env_inherit = [
+        "ANTHROPIC_BASE_URL",
+        "MERGER_PROBE_MODEL",
+        "MERGER_PROBE_MODEL_TOKEN_COMMAND",
+        "OPENAI_BASE_URL",
+    ],
+    tags = [
+        "local",
+        "manual",
+        "requires-network",
+    ],
+    tools = ["omp"],
 )
 
 filegroup(

@@ -1,0 +1,11 @@
+Fault: a helper the daemon calls (the repository read of the default branch) also reads the repository's pull requests, so repository evidence reaches the daemon
+Expect: the daemon read GET [^ ]*/pulls[^ ]*, a document, comment or pull body
+diff --git a/packages/daemon/internal/ghbranch/ghbranch.go b/packages/daemon/internal/ghbranch/ghbranch.go
+index a9368caaf4c..b8856e96cb0 100644
+--- a/packages/daemon/internal/ghbranch/ghbranch.go
++++ b/packages/daemon/internal/ghbranch/ghbranch.go
+@@ -33,2 +33,4 @@ func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository)
+ 	}
++	var pulls any
++	_ = github.Get(ctx, "/pulls", &pulls)
+ 	if info.DefaultBranch == "" {

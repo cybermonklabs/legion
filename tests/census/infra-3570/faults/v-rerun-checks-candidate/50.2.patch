@@ -1,0 +1,11 @@
+Fault: Dispatch stores a result without the session that actually recorded it.
+Expect: stored role "tester" as "", want tester as ses-tester
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
+index 30fa1246ce3d..0d937d55e156 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results.go
+@@ -587,3 +587,3 @@ func (s *Server) recordResultUnderOwnerLocks(
+ 		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
+-		Session: core.SessionOf(actor), Actor: actor,
++		Session: "", Actor: actor,
+ 		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,

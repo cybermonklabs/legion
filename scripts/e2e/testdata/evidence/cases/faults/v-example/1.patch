@@ -1,0 +1,8 @@
+Fault: the example service accepts a request it should refuse
+Expect: accepted rejected input
+diff --git a/example.go b/example.go
+--- a/example.go
++++ b/example.go
+@@ -1 +1 @@
+-var accepted = false
++var accepted = true
