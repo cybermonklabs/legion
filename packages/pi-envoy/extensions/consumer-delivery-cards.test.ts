@@ -1272,7 +1272,7 @@ describe("consumer delivery", () => {
   });
 
   test(
-    "an untagged host's event cards read its live journal view when they are handed, not a copy of the journal",
+    "an untagged host's event cards and their records read its live journal view when they are handed, not a copy of the journal",
     inRow(async () => {
       const label = "hand-reads-view";
       const session = await bootConsumer(label, { turn: "streaming" });
@@ -1282,8 +1282,13 @@ describe("consumer delivery", () => {
       };
       const journal = manager.getEntries.bind(manager);
       let views = 0;
+      let copies = 0;
       manager.getEntriesView = () => {
         views += 1;
+        return journal();
+      };
+      manager.getEntries = () => {
+        copies += 1;
         return journal();
       };
       try {
@@ -1306,6 +1311,7 @@ describe("consumer delivery", () => {
         );
 
         expect(views).toBeGreaterThanOrEqual(ids.length);
+        expect(copies).toBe(0);
       } finally {
         await session.stop();
       }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { noticeIdentity } from "@legion/envoy-client/host/record-runtime";
 import { type ConfirmedHostRecords, hostRecord } from "@legion/envoy-client/host/records";
@@ -10,7 +10,7 @@ import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { ConfirmedJournal, earlierRow, type JournalRow } from "../test/confirmed-host";
 import { useRecordedRows } from "../test/recorded-rows";
-import { createEntryRecords, type RecordHost } from "./host-records";
+import { createEntryRecords, type RecordHost, type RecordSlicing } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 
 useRecordedRows();
@@ -50,6 +50,288 @@ test("a card that stands for two notices is found by the id of each, and by no o
   expect(await kindOf(notice("gap:b"))).toBe("found");
   expect(await kindOf(notice("gap:c"))).toBe("absent");
   expect(await kindOf({ ...notice("gap:c"), moreEventIds: ["gap:b"] })).toBe("found");
+});
+
+describe("the records' read of a journal that grows", () => {
+  const notice = (journal: ConfirmedJournal, eventId: string) =>
+    noticeIdentity(journal.sessionId, eventId, "Messages may be missing.");
+  const cardFields = (journal: ConfirmedJournal, eventId: string) => ({
+    customType: ENVOY_MESSAGE,
+    content: "envoy:",
+    display: true,
+    details: { envoyIdentity: notice(journal, eventId) },
+  });
+  const card = (journal: ConfirmedJournal, eventId: string): JournalRow =>
+    journal.append("custom_message", cardFields(journal, eventId));
+  const unlisted = (journal: ConfirmedJournal, eventId: string): JournalRow =>
+    earlierRow("custom_message", cardFields(journal, eventId), Date.now());
+  const longJournal = (): ConfirmedJournal => {
+    const journal = new ConfirmedJournal();
+    for (let turn = 0; turn < 1_000; turn += 1) journal.append("message", { turn });
+    return journal;
+  };
+
+  function pausingAt(slice: number, step: number) {
+    const paused = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    let slices = 0;
+    const slicing: RecordSlicing = {
+      slice: () => {
+        const isChosen = ++slices === slice;
+        let steps = 0;
+        return {
+          get spent() {
+            steps += 1;
+            return isChosen && steps === step;
+          },
+          next: () => {
+            paused.resolve();
+            return resumed.promise;
+          },
+        };
+      },
+      yielded: () => undefined,
+      stopped: () => false,
+    };
+    return { slicing, paused, resumed };
+  }
+
+  function readingOver(
+    journal: ConfirmedJournal,
+    {
+      slicing,
+      viewless = false,
+    }: { readonly slicing?: RecordSlicing; readonly viewless?: boolean } = {}
+  ) {
+    let reads = 0;
+    let copies = 0;
+    let listed = journal.rows;
+    let leaf: string | undefined;
+    const views = new WeakMap<JournalRow[], JournalRow[]>();
+    const viewOf = (rows: JournalRow[]): JournalRow[] => {
+      const known = views.get(rows);
+      if (known !== undefined) return known;
+      const view = new Proxy(rows, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      views.set(rows, view);
+      return view;
+    };
+    const host: RecordHost = {
+      appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
+    };
+    const manager = {
+      ensureOnDisk: async () => undefined,
+      flushSyncThenConfirm: () => journal.save(),
+      getEntries: () => {
+        copies += 1;
+        return [...listed];
+      },
+      ...(viewless ? {} : { getEntriesView: () => viewOf(listed) }),
+      getLeafId: () => leaf ?? listed.at(-1)?.id ?? null,
+      getSessionId: () => journal.sessionId,
+    } as unknown as SessionContext["sessionManager"];
+    const records = createEntryRecords(host, manager, slicing);
+    const rowOf = async (eventId: string) =>
+      await records.store.findRow(records.binding, notice(journal, eventId));
+    return {
+      records,
+      rowOf,
+      kindOf: async (eventId: string) => (await rowOf(eventId)).kind,
+      reads: () => reads,
+      copies: () => copies,
+      list: (rows: JournalRow[]) => {
+        listed = rows;
+      },
+      keepLeaf: (id: string) => {
+        leaf = id;
+      },
+    };
+  }
+
+  test("a read after each card reads only the entries added since the read before it, and copies no whole journal", async () => {
+    const journal = longJournal();
+    card(journal, "gap:0");
+    await journal.save();
+    const reading = readingOver(journal);
+    expect(await reading.kindOf("gap:0")).toBe("found");
+    const first = reading.reads();
+    for (let n = 1; n <= 12; n += 1) {
+      card(journal, `gap:${n}`);
+      await journal.save();
+      expect(await reading.kindOf(`gap:${n}`)).toBe("found");
+    }
+
+    expect(first).toBeGreaterThanOrEqual(1_001);
+    expect(reading.reads() - first).toBeLessThan(12 * 10);
+    expect(reading.copies()).toBe(0);
+  });
+
+  test.each([
+    [
+      "was rolled back and grew again",
+      (journal: ConfirmedJournal) => {
+        journal.rows.splice(journal.rows.length - 1);
+        for (let turn = 0; turn < 3; turn += 1) journal.append("message", { turn });
+        card(journal, "gap:new");
+      },
+    ],
+    [
+      "kept its length and changed its last entry",
+      (journal: ConfirmedJournal) => {
+        const swapped = card(journal, "gap:new");
+        journal.rows.pop();
+        journal.rows[journal.rows.length - 1] = swapped;
+      },
+    ],
+  ] as const)(
+    "a read after the journal %s reads it again from the start",
+    async (_what, change) => {
+      const journal = longJournal();
+      card(journal, "gap:kept");
+      card(journal, "gap:gone");
+      await journal.save();
+      const reading = readingOver(journal);
+      expect(await reading.kindOf("gap:gone")).toBe("found");
+      change(journal);
+      await journal.save();
+
+      expect(await reading.kindOf("gap:kept")).toBe("found");
+      expect(await reading.kindOf("gap:gone")).toBe("absent");
+      expect(await reading.kindOf("gap:new")).toBe("found");
+      expect(reading.copies()).toBe(0);
+    }
+  );
+
+  const stagedJournal = async () => {
+    const journal = longJournal();
+    journal.append("custom", { customType: "probe-receipt", data: { value: "staged" } });
+    card(journal, "gap:staged");
+    journal.append("message", { turn: "tail" });
+    await journal.save();
+    const replaced = [...journal.rows];
+    replaced.splice(
+      1_000,
+      2,
+      earlierRow(
+        "custom",
+        { customType: "probe-receipt", data: { value: "replacement" } },
+        Date.now()
+      ),
+      unlisted(journal, "gap:replacement")
+    );
+    return { journal, replaced };
+  };
+
+  test("a read after the host lists a new journal whose length, last entry and leaf stayed while two entries before them changed reads it again from the start", async () => {
+    const { journal, replaced } = await stagedJournal();
+    const reading = readingOver(journal);
+    const staged = await reading.rowOf("gap:staged");
+    if (staged.kind !== "found") throw new Error(staged.kind);
+    reading.list(replaced);
+
+    const replacement = await reading.kindOf("gap:replacement");
+    const confirmed = await reading.records.store.confirmRow(reading.records.binding, staged.value);
+    const saved = await reading.records.savedEntry("probe-receipt", { value: "replacement" });
+    expect({ replacement, staged: confirmed.kind, saved: saved.kind }).toEqual({
+      replacement: "found",
+      staged: "absent",
+      saved: "found",
+    });
+    expect(reading.copies()).toBe(0);
+  });
+
+  test("on a host without the live view, a confirmation after such a change never answers found, and the reads after it read the new journal", async () => {
+    const { journal, replaced } = await stagedJournal();
+    const reading = readingOver(journal, { viewless: true });
+    const staged = await reading.rowOf("gap:staged");
+    if (staged.kind !== "found") throw new Error(staged.kind);
+    reading.list(replaced);
+
+    const { binding, store } = reading.records;
+    const confirmed = await store.confirmRow(binding, staged.value);
+    const again = await store.confirmRow(binding, staged.value);
+    const saved = await reading.records.savedEntry("probe-receipt", { value: "replacement" });
+    const replacement = await reading.kindOf("gap:replacement");
+    expect({ staged: confirmed.kind, again: again.kind, saved: saved.kind, replacement }).toEqual({
+      staged: "unavailable",
+      again: "absent",
+      saved: "found",
+      replacement: "found",
+    });
+  });
+
+  test.each([
+    [
+      "was rolled back in its own list",
+      (journal: ConfirmedJournal) => void journal.rows.pop(),
+      "absent",
+    ],
+    [
+      "was rolled back into a new list",
+      (journal: ConfirmedJournal, list: (rows: JournalRow[]) => void) =>
+        list(journal.rows.slice(0, -1)),
+      "absent",
+    ],
+    [
+      "changed its last entry in its own list",
+      (journal: ConfirmedJournal) => {
+        journal.rows[journal.rows.length - 1] = unlisted(journal, "gap:new");
+      },
+      "found",
+    ],
+    [
+      "changed its last entry in a new list",
+      (journal: ConfirmedJournal, list: (rows: JournalRow[]) => void) =>
+        list([...journal.rows.slice(0, -1), unlisted(journal, "gap:new")]),
+      "found",
+    ],
+  ] as const)(
+    "a read whose active leaf stayed where it was after the journal %s finds the change",
+    async (_what, change, added) => {
+      const journal = longJournal();
+      const leaf = journal.rows.at(-1);
+      if (leaf === undefined) throw new Error("the journal has no entries");
+      card(journal, "gap:gone");
+      await journal.save();
+      const reading = readingOver(journal);
+      reading.keepLeaf(leaf.id);
+      expect(await reading.kindOf("gap:gone")).toBe("found");
+      change(journal, reading.list);
+
+      expect({
+        gone: await reading.kindOf("gap:gone"),
+        added: await reading.kindOf("gap:new"),
+      }).toEqual({
+        gone: "absent",
+        added,
+      });
+      expect(reading.copies()).toBe(0);
+    }
+  );
+
+  test("a read that pauses steps through the entries it took before the pause, and the read after it finds a rollback made meanwhile", async () => {
+    const journal = longJournal();
+    card(journal, "gap:kept");
+    card(journal, "gap:gone");
+    await journal.save();
+    const { slicing, paused, resumed } = pausingAt(1, 500);
+    const reading = readingOver(journal, { slicing });
+    const before = reading.kindOf("gap:gone");
+    await paused.promise;
+    journal.rows.splice(300);
+    card(journal, "gap:new");
+    for (let turn = 0; turn < 300; turn += 1) journal.append("message", { turn });
+    await journal.save();
+    resumed.resolve();
+
+    expect(await before).toBe("found");
+    expect(await reading.kindOf("gap:new")).toBe("found");
+    expect(await reading.kindOf("gap:gone")).toBe("absent");
+  });
 });
 
 recordsConformance({

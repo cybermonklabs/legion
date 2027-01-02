@@ -319,6 +319,9 @@ claude-envoy is the same design for Claude Code.
   Only that last part holds an initialization, so a session whose process ended between parts still needs its takeover at the next start, and a fork still takes its follows from the copied journal.
   The next takeover counts the completions written since the last initialization as its own: it leaves them out when it decides what was handled, and skips a card only where its whole set of names was written, so it ends where one takeover that was not stopped ends.
   A walk of the journal yields between slices, one walk runs at a time, and a move of the branch during a walk makes the next read list the journal again.
+  A walk reads the host's live list of entries (`getEntriesView`, or a copy from `getEntries` on a host without it) and, before it yields, copies only the entries past those it walked before, so a read after a card costs what the journal gained.
+  Oh My Pi 19.9 grows that list in place and puts a new list there for any other change, so a walk keeps what it walked while the list is the same one, no shorter, with the same last walked entry; a new list or a copy must hold each walked entry at its place, or the walk starts again.
+  A read whose leaf has not moved skips the walk only while the live list is that same list with the same length and last entry; a host without the view gives only whole copies, so there it trusts the leaf, and a confirmation or a save finds its entry only in a walk that lists the journal again.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.

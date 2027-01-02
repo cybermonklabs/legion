@@ -65,6 +65,7 @@ export type JournalManager = Pick<
   | "ensureOnDisk"
   | "flushSyncThenConfirm"
   | "getEntries"
+  | "getEntriesView"
   | "getHeader"
   | "getLeafId"
   | "getSessionId"
@@ -269,6 +270,8 @@ interface Fold {
   length: number;
   tip: unknown;
   leaf: string | null | undefined;
+  live: readonly unknown[] | undefined;
+  readonly entries: unknown[];
   readonly projection: RecordProjection;
   readonly applied: Set<string>;
   readonly cards: StoredRow[];
@@ -364,6 +367,8 @@ export function createEntryRecords(
     length: 0,
     tip: undefined,
     leaf: undefined,
+    live: undefined,
+    entries: [],
     projection: createRecordProjection(binding),
     applied: new Set(),
     cards: [],
@@ -478,6 +483,19 @@ export function createEntryRecords(
     };
   };
 
+  const keeps = (
+    into: Fold,
+    view: readonly unknown[],
+    live: readonly unknown[] | undefined
+  ): boolean => {
+    if (into.failure !== undefined || into.length > view.length) return false;
+    if (live !== undefined && live === into.live) {
+      return into.length === 0 || view[into.length - 1] === into.tip;
+    }
+    for (let at = 0; at < into.length; at += 1) if (view[at] !== into.entries[at]) return false;
+    return true;
+  };
+
   let walking: Promise<void> | undefined;
   const walk = async (address: Binding): Promise<HostRead<Fold>> => {
     let held: PromiseWithResolvers<void> | undefined;
@@ -489,16 +507,24 @@ export function createEntryRecords(
       }
       const movedAt = moves;
       const leaf = manager.getLeafId?.();
-      if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) {
+      const live = manager.getEntriesView?.();
+      if (
+        fold !== undefined &&
+        typeof leaf === "string" &&
+        leaf === fold.leaf &&
+        (live === undefined ||
+          (live === fold.live &&
+            live.length === fold.entries.length &&
+            live[fold.length - 1] === fold.tip))
+      ) {
         return fold.failure ?? { kind: "found", value: fold };
       }
-      entries = manager.getEntries();
-      const grown =
-        fold !== undefined &&
-        fold.failure === undefined &&
-        fold.length <= entries.length &&
-        (fold.length === 0 || entries[fold.length - 1] === fold.tip);
-      const next = grown && fold !== undefined ? fold : start();
+      const view = live ?? manager.getEntries();
+      const next = fold !== undefined && keeps(fold, view, live) ? fold : start();
+      next.live = live;
+      next.entries.length = next.length;
+      for (let at = next.length; at < view.length; at += 1) next.entries.push(view[at]);
+      entries = next.entries;
       const pace = slice();
       while (next.length < entries.length && next.failure === undefined) {
         if (pace.spent) {
@@ -822,7 +848,7 @@ export function createEntryRecords(
       return {
         kind: "found",
         value: {
-          entries,
+          entries: [...entries],
           cards: [...cards],
           tagged: [...tagged],
           olderEntries,
