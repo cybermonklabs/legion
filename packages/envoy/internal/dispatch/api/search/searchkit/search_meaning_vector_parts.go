@@ -137,7 +137,7 @@ func meaningVectorReadProjects(parameters SearchParameters) []string {
 	case parameters.Viewer.All:
 		return nil
 	}
-	return readable(parameters.Viewer.Sees)
+	return nil
 }
 
 func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core.FillState {
