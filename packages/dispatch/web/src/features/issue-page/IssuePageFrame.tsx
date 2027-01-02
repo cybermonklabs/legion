@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
 import type { IssueLoadingProps } from "../issue/issue-frame";
-import { useComingDockWidth } from "./dock-width";
+import { useDockWidth } from "./dock-width";
 import { CONTENTS_BESIDE, PAGE_INSET } from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
@@ -46,7 +46,7 @@ export function IssueLoadingStatus(): ReactNode {
 }
 
 function WholeBars({ contents }: { readonly contents: boolean }): ReactNode {
-  const dock = useComingDockWidth();
+  const dock = useDockWidth();
   return (
     <div>
       <HeadBars />

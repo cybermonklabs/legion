@@ -284,7 +284,7 @@ export function IssueHeader({
         )}
       </div>
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 any-pointer-coarse:max-[761px]:not-empty:pt-3 any-pointer-coarse:max-[761px]:not-empty:pb-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
         data-testid="issue-state-actions"
       >
         {stateLine(narrow ? "pull" : "all")}

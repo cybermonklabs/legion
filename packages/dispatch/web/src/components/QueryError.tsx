@@ -2,7 +2,7 @@ import { CONTROL_TARGET } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
-import { dangerText, pressClearanceAround, textSecondaryOnSurface } from "../theme/shell-classes";
+import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -48,7 +48,7 @@ export function QueryError({
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${onRetry === undefined ? "" : pressClearanceAround} ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
