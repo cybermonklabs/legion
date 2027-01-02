@@ -6,8 +6,6 @@ body: |-
   process had just subscribed to, and a newer one could be passed over. This holds on the listener's
   relay and on Envoy's native path, and after a start. A topic that the agent never asked for, since
   only Envoy's list brought it, now ends with such a request in a running session too.
-  Where the agent subscribes to the same name again, the last time counts, also on the relay and after
-  a start.
 time: 2027-01-02T00:30:00Z
 custom:
   Issue: INFRA-9352

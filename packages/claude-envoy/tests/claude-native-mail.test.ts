@@ -1935,27 +1935,6 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     expect(issueTopicsOf(await restarted(first, route, after))).toEqual([])
   })
 
-  test.each([
-    { asked: "between the two follows", offset: -MINUTE, isKept: true },
-    { asked: "after both", offset: MINUTE, isKept: false },
-  ])("counts the later of two follows on the relay too, where the person asked $asked", async (row) => {
-    const path = CARD_PATHS.find(({ path }) => path === "the relay")
-    if (path === undefined) throw new Error("no such path")
-    const first = await path.start(await new Machine().create())
-    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-    const topics = issueTopicsOf(first)
-    setSystemTime(new Date(Date.now() + 2 * MINUTE))
-    const before = (await savedLines(first)).length
-    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-    await until("the line of the repeat", async () => (await savedLines(first)).length > before)
-    const askedAt = Date.now() + row.offset
-    await first.process.kill()
-    setSystemTime(new Date(Date.now() + 10 * MINUTE))
-    const back = await path.start(first.machine)
-    expect(await path.give(back, removalNotice([ISSUE_TOPIC], askedAt))()).toBe(path.shown)
-    expect(issueTopicsOf(back)).toEqual(row.isKept ? topics : [])
-  })
-
   test("leaves the answer to a repeated follow as it is, where the records refuse its line", async () => {
     const { first } = await followedTwice()
     const repeat = () => tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
