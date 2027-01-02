@@ -61,6 +61,7 @@ type directSendReceiptReader interface {
 
 type acceptReceipt struct {
 	saved      bool
+	promise    *string
 	token      string
 	receivedAt time.Time
 	eventID    string
@@ -89,11 +90,32 @@ const acceptCommentByAuthor = `coalesce(
 	lower(requested_by ->> 'id') = (select lower(author ->> 'id') from comments where id = $1),
 	false)`
 
+type CommentTakeInput struct {
+	AcceptDeliveryStateInput
+	WriteReceipt *string `json:"write_receipt,omitempty" enum:"required" nullable:"true"`
+}
+
+type CommentWriteReceiptInput struct {
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor"`
+}
+
 func (s *Server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	s.takeCommentDeliveryOf(w, r, core.V2Body[AcceptDeliveryStateInput](r))
+	switch arm := core.V2BodyArm(r).(type) {
+	case CommentWriteReceiptInput:
+		s.recordCommentWriteReceipt(w, r, arm)
+	case CommentTakeInput:
+		s.takeCommentDeliveryPromising(w, r, arm.AcceptDeliveryStateInput, arm.WriteReceipt)
+	default:
+		s.takeCommentDeliveryOf(w, r, core.V2Body[AcceptDeliveryStateInput](r))
+	}
 }
 
 func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, input AcceptDeliveryStateInput) {
+	s.takeCommentDeliveryPromising(w, r, input, nil)
+}
+
+func (s *Server) takeCommentDeliveryPromising(w http.ResponseWriter, r *http.Request, input AcceptDeliveryStateInput, promise *string) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -135,7 +157,7 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}
 	s.takeCommentDeliveryLocked(w, r, commentTake{
 		actor: actor, comment: comment, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
-	}, acceptReceipt{saved: input.State == "saved", token: input.FirstHandling})
+	}, acceptReceipt{saved: input.State == "saved", promise: promise, token: input.FirstHandling})
 }
 
 func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
@@ -183,7 +205,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	}
 	_, messageRoute := core.MessageRouteOf(r)
 	repeatAnswered := messageRoute && core.RequestAPIVersion(r) == core.ApiV2
-	if repeatAnswered && attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn && AttemptIsFor(session, actor.ID) {
+	if repeatAnswered && attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn && conversationkit.AttemptIsFor(session, actor.ID) {
 		if err := tx.Rollback(ctx); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -194,7 +216,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	ownsAttempt := AttemptIsFor(session, actor.ID) || intentNamesActor
+	ownsAttempt := conversationkit.AttemptIsFor(session, actor.ID) || intentNamesActor
 	switch {
 	case !ownsAttempt:
 		dropDirectRefusal(ctx, comment)
@@ -275,7 +297,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 				stale()
 				return
 			}
-			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end})
+			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end, promise: receipt.promise})
 			return
 		}
 		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID ||
@@ -325,6 +347,25 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	published := []model.Event{appended}
+	if receipt.saved {
+		written, events, err := conversationkit.Of(s.Server).RecordWriteReceipt(ctx, tx, comment, number, actor, model.WriteReceiptWritten)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		accepted, published = written, append(published, events...)
+	} else {
+		try := conversationkit.ReceiptTry{PostID: comment.ID, Target: attempt.Target, Attempt: number}
+		promised, err := conversationkit.PromiseWriteReceipt(ctx, tx, try, actor.ID, receipt.promise)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if promised != nil {
+			accepted = *promised
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -336,6 +377,50 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.PublishAt(ctx, committed, appended)
+	s.PublishAt(ctx, committed, published...)
 	conversationkit.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+}
+
+func (s *Server) recordCommentWriteReceipt(w http.ResponseWriter, r *http.Request, input CommentWriteReceiptInput) {
+	actor, ok := s.RequireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	number, err := strconv.Atoi(r.PathValue("attempt"))
+	if err != nil || number < 1 || !core.FitsIntegerColumn(number) {
+		core.WriteError(w, r, apicode.DeliveryNotFound, fmt.Sprintf("comment %s has no delivery attempt %s", id, r.PathValue("attempt")))
+		return
+	}
+	ctx := r.Context()
+	if _, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id); err != nil {
+		if core.Unaddressed(err) {
+			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
+			return
+		}
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tx, comment, _, err := s.beginStoredCommentWrite(ctx, id, nil)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	stored, appended, err := conversationkit.Of(s.Server).RecordWriteReceipt(ctx, tx, comment, number, actor, input.State)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer, err := conversationkit.TimedCommentAttempt(ctx, tx, stored)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.PublishAt(ctx, s.Deps.Events.CommitReturned(), appended...)
+	conversationkit.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: answer, Body: comment.Body})
 }
