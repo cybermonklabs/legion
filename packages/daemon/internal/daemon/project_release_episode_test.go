@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +31,7 @@ func (c *releaseRosterClient) ListIssues(context.Context, string, []string) ([]d
 }
 
 func (*releaseRosterClient) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
-	return nil, &dispatch.Error{Status: http.StatusNotFound}
+	return nil, nil
 }
 
 // heldTaskStart is a task start of LEGION-209 that Dispatch has granted and that waits for its
