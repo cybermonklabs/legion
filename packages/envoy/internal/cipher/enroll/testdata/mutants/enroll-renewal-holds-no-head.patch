@@ -5,8 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/enroll/enroll.go
 +++ b/packages/envoy/internal/cipher/enroll/enroll.go
-@@ -1373,10 +1373,8 @@
- 	login, credLive, err := s.admitRenewal(ctx, tx, id)
+@@ -1384,9 +1384,7 @@
  	if err != nil {
  		return Renewal{}, err
  	}
