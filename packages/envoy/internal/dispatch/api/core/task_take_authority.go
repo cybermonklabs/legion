@@ -3,11 +3,14 @@ package core
 import (
 	"cmp"
 	"context"
-	"slices"
+	"errors"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -80,31 +83,48 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	return "", errNotPlanArchitect
 }
 
-var treeArchitectsSQL = `with recursive tree as (
+var nearestPlanArchitectSQL = `with recursive tree as (
 		select c.key, c.parent_key, c.project_key, 0 as depth from issues c where c.key = $1
 		union all
 		select p.key, p.parent_key, p.project_key, c.depth + 1
 		from tree c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
 		where c.depth < ` + ParentDepthCapSQL + `
 	)
-	select coalesce(array_agg(holder.session), '{}') from tree c cross join lateral (
+	select holder.session, c.key from tree c cross join lateral (
 		select session, daemon_proven from issue_role_session_holders
 		where issue_key = c.key and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1
-	) holder where holder.daemon_proven`
+	) holder where holder.daemon_proven and (c.depth > 0 or exists (
+		select 1 from issues i where i.key = c.key and i.closed_at is null and i.status = any($2::text[])
+			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion')))
+	order by c.depth limit 1`
+
+func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session, of string, err error) {
+	err = q.QueryRow(ctx, nearestPlanArchitectSQL, issue, model.IssueStatusesInFlight).Scan(&session, &of)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return session, of, err
+}
 
 func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string) (string, error) {
-	var architects []string
-	if err := q.QueryRow(ctx, treeArchitectsSQL, issue).Scan(&architects); err != nil {
+	architect, of, err := nearestPlanArchitect(ctx, q, issue)
+	if err != nil || architect == "" {
 		return "", err
 	}
-	switch {
-	case slices.Contains(architects, relayed):
-		return relayed, nil
-	case len(architects) != 0:
+	if architect != relayed {
 		return "", errNotPlanArchitect
 	}
-	return "", nil
+	if of != issue {
+		var open bool
+		if err := q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&open); err != nil {
+			return "", err
+		}
+		if !open {
+			return "", errNotPlanArchitect
+		}
+	}
+	return relayed, nil
 }
 
 // TaskPlanVersionSelector authorizes the version and returns the verified selector, if one is known.
