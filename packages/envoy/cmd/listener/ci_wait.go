@@ -29,6 +29,9 @@ import (
 const (
 	checkWaitCleanupTimeout = time.Second
 	checkWaitInactive       = time.Minute
+	// Each open wait holds a consumer of the stream that sessions register on, and a full stream
+	// refuses a new session.
+	checkWaitsOpen = 2000
 )
 
 var (
@@ -39,7 +42,8 @@ var (
 
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
-func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
+func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent, limit int) http.HandlerFunc {
+	open := make(chan struct{}, limit)
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
@@ -55,6 +59,14 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		}
 		if !waitUntil.After(now) {
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
+			return
+		}
+		select {
+		case open <- struct{}{}:
+			// Deferred ahead of the wait's cleanup, so the consumer's delete comes before the place is free.
+			defer func() { <-open }()
+		default:
+			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "this listener holds as many check waits as it may; try again later")
 			return
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)

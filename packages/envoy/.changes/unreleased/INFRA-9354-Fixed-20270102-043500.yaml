@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  One listener holds at most 2,000 open waits on `GET /v1/github/checks/wait`, and answers the next one at
+  once with `503` and code `check_wait_unavailable`. Each open wait holds a consumer on the notification
+  stream for up to 24 hours. Nothing limited them, so waits could fill the stream, and a new session was then
+  refused with `consumer_limit`.
+time: 2027-01-02T04:35:00Z
+custom:
+  Issue: INFRA-9354

@@ -1101,6 +1101,62 @@ func TestCIWaitDeletesConsumerAfterCreateReplyIsLost(t *testing.T) {
 	}
 }
 
+func TestCIWaitPastTheListenersLimitIsRefusedAndMakesNoConsumer(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	created, err := client.Connection().SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.CREATED." + bus.Stream + ".*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := checkWaitHandler(&listenerDeps{client: client}, logging.New("ci-wait-limit"), currentCheckWait(client), 1)
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	subject := func(pr int) string { return fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr) }
+	request := func(ctx context.Context, pr int, timeout string) *http.Request {
+		return httptest.NewRequestWithContext(ctx, http.MethodGet,
+			fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=%s", pr, head, timeout), nil)
+	}
+	requireNextConsumer := func(pr int) {
+		t.Helper()
+		advisory, err := created.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("the server told of no consumer for pull request %d: %v", pr, err)
+		}
+		name := advisory.Subject[strings.LastIndexByte(advisory.Subject, '.')+1:]
+		info, err := client.JS().ConsumerInfo(bus.Stream, name)
+		if err != nil || info.Config.FilterSubject != subject(pr) {
+			t.Fatalf("the consumer made next is %s, %+v (%v), want the one of pull request %d", name, info, err, pr)
+		}
+	}
+
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	left := startCIWaitForCredential(t, client, handler, request(ctx, 1, "24h"), subject(1))
+	requireNextConsumer(1)
+
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, request(t.Context(), 2, "1s"))
+	if refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), `"code":"check_wait_unavailable"`) ||
+		!strings.Contains(refused.Body.String(), "holds as many check waits as it may") {
+		t.Fatalf("the wait past the limit: HTTP %d %s, want 503 check_wait_unavailable that names the limit", refused.Code, refused.Body)
+	}
+
+	leave()
+	testwait.Receive(t, "the wait whose caller left", left)
+	settled := startCIWaitForCredential(t, client, handler, request(t.Context(), 3, "24h"), subject(3))
+	requireNextConsumer(3)
+	payload := publishCIWaitFixture(t, client, subject(3), "example/repo", 3, head)
+	if reply := testwait.Receive(t, "the settlement", settled); reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != payload {
+		t.Fatalf("the wait that took the free place: HTTP %d %s, want %s", reply.Code, reply.Body, payload)
+	}
+	for _, ended := range []string{"a settlement", "a deadline"} {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request(t.Context(), 4, "25ms"))
+		if reply.Code != http.StatusRequestTimeout {
+			t.Fatalf("the wait after %s ended the one before: HTTP %d %s, want it taken and timed out with 408", ended, reply.Code, reply.Body)
+		}
+	}
+}
+
 func TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply(t *testing.T) {
 	t.Parallel()
 	const machine = "ci-wait-expiry"
@@ -1475,7 +1531,7 @@ func ciWaitReplayHandler(client *bus.Client) http.Handler {
 	return checkWaitHandler(&listenerDeps{client: client}, logging.New("ci-wait-replay"),
 		func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error) {
 			return true, nil
-		})
+		}, checkWaitsOpen)
 }
 
 func publishCIWaitFixture(t *testing.T, client *bus.Client, subject, repo string, pr int, sha string) string {
