@@ -737,6 +737,8 @@ func TestManualCheckGuardSecondReviewFixtures(t *testing.T) {
 		{"Q1", "pod.md", "The assigned checker, not the implementer, records each manual result.", ""},
 		{"Q2", "pod.md", "Each manual result is recorded by the assigned checker, never by the implementer.", ""},
 		{"Q11", "implementer.md", "The assigned checker, not you, records each manual result for your work.", ""},
+		{"Q12", "pod.md", "The assigned checker, not only the implementer, records each manual result.", authorConflict},
+		{"Q13", "pod.md", "Each manual result is recorded by the assigned checker and by the implementer.", authorConflict},
 		{"L1A", "pod.md", "At the merge head, keep each pass even if the conflict worker has not confirmed the range.", carryConflict},
 		{"L1B", "pod.md", "At the merge head, keep the pass from the source commit before the conflict worker confirms the range.", carryConflict},
 		{"L2A", "reviewer.md", "Although only the tester covers the work, the reviewer also decides each manual check.", checkerConflict},
