@@ -854,7 +854,9 @@ class PackageResultsTest(LocalBuildStep):
         runner, ran = self.build_and_test("parity downloads")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         parity = "bazel-out/k8-fastbuild/testlogs/scripts/typed_block_parity_test/test.outputs"
+        attempt = parity.replace("test.outputs", "test_attempts/attempt_1.outputs")
         wanted = {f"{parity}/record.json": True, f"{parity}/logs/dispatch.log": True, f"{parity}/other.json": False,
+                  f"{attempt}/record.json": True, f"{attempt}/logs/dispatch.log": True,
                   "bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/record.json": False,
                   "bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/logs/dispatch.log": False,
                   f"bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/{parity}/record.json": False}

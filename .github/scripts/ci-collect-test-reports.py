@@ -12,9 +12,46 @@ from urllib.parse import unquote, urlsplit
 
 dest = Path(os.environ['BEP_DIR'])
 outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
+output_roots = {Path(os.environ['TESTLOGS']).parents[1].parts, outputs.parts}
 reports = {'test.log', 'test.xml'}
 go_clock = re.compile(r'test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[0-9]+)[.]jsonl')
 parity_proof_files = {'test.outputs/record.json', 'test.outputs/logs/dispatch.log'}
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def descend(start, parts, create=False):
+    directory = os.dup(start)
+    try:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, dir_fd=directory)
+                except FileExistsError:
+                    pass
+            child = os.open(part, DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+    except BaseException:
+        os.close(directory)
+        raise
+    return directory
+
+
+def open_directory(path, parts):
+    try:
+        start = os.open(path, DIRECTORY)
+    except OSError:
+        return None
+    try:
+        return descend(start, parts)
+    except OSError:
+        return None
+    finally:
+        os.close(start)
+
+
+output_tree = open_directory('/', outputs.parts[1:])
+artifacts = open_directory(dest, ())
 
 
 def report_key(identity):
@@ -49,37 +86,45 @@ with (dest / 'bep.json').open() as events:
 retried = {key[:3] for key in report_keys if key[3] != 1}
 
 
-def copy_parity_proof(uri, report, logs, name):
-    if not isinstance(uri, str):
+def parity_source(uri, logs, name, attempt):
+    parsed = urlsplit(uri)
+    if parsed.scheme != 'file' or parsed.netloc:
+        return None
+    source = Path(unquote(parsed.path))
+    if not source.is_absolute() or '..' in source.parts:
+        return None
+    relative = next((source.parts[len(root):] for root in output_roots if source.parts[:len(root)] == root), ())
+    rest = Path(name).parts[1:]
+    if len(relative) < 2 or relative[1:] not in {(*logs, 'test.outputs', *rest),
+                                                 (*logs, 'test_attempts', f'attempt_{attempt}.outputs', *rest)}:
+        return None
+    return relative
+
+
+def copy_parity_proof(uri, report, logs, name, attempt):
+    if not isinstance(uri, str) or output_tree is None or artifacts is None:
         return False
     try:
-        parsed = urlsplit(uri)
-        if parsed.scheme != 'file' or parsed.netloc:
+        relative = parity_source(uri, logs, name, attempt)
+        if relative is None:
             return False
-        source = Path(unquote(parsed.path))
-        parts = (*logs, *Path(name).parts)
-        relative = source.parts[-(len(parts) + 1):]
-        if (not source.is_absolute() or len(source.parents) <= len(parts)
-            or relative[0] == '..' or relative[1:] != parts
-            or source.parents[len(parts)].resolve() != outputs):
-            return False
+        target = report.relative_to(dest).parts
         with ExitStack() as opened:
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            directory = os.open(outputs, flags)
+            directory = descend(output_tree, relative[:-1])
             opened.callback(os.close, directory)
-            for part in relative[:-1]:
-                directory = os.open(part, flags, dir_fd=directory)
-                opened.callback(os.close, directory)
             descriptor = os.open(relative[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             opened.callback(os.close, descriptor)
             if not S_ISREG(os.fstat(descriptor).st_mode):
                 return False
-            with os.fdopen(descriptor, 'rb', closefd=False) as proof, TemporaryDirectory(dir=dest.parent) as scratch:
-                staged = Path(scratch) / report.name
-                with staged.open('wb') as sink:
-                    shutil.copyfileobj(proof, sink)
-                report.parent.mkdir(parents=True, exist_ok=True)
-                staged.replace(report)
+            scratch = opened.enter_context(TemporaryDirectory(dir=dest.parent))
+            staging = os.open(scratch, DIRECTORY)
+            opened.callback(os.close, staging)
+            staged = os.open(target[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=staging)
+            with os.fdopen(staged, 'wb') as sink, os.fdopen(descriptor, 'rb', closefd=False) as proof:
+                shutil.copyfileobj(proof, sink)
+            published = descend(artifacts, target[:-1], create=True)
+            opened.callback(os.close, published)
+            os.replace(target[-1], target[-1], src_dir_fd=staging, dst_dir_fd=published)
         return True
     except (OSError, RuntimeError, ValueError):
         return False
@@ -116,7 +161,7 @@ def collect(entry):
         uri = output.get('uri', '')
         report = root / relative / suffix / name
         if parity_proof:
-            copied = copy_parity_proof(uri, report, logs, name)
+            copied = copy_parity_proof(uri, report, logs, name, attempt)
         else:
             parsed = urlsplit(uri)
             copied = False
@@ -137,4 +182,7 @@ def collect(entry):
 
 with ThreadPoolExecutor(max_workers=12) as workers:
     xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
+for descriptor in (output_tree, artifacts):
+    if descriptor is not None:
+        os.close(descriptor)
 (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')

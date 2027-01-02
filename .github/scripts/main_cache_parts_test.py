@@ -13,6 +13,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -456,6 +457,12 @@ class LocalReportsTest(unittest.TestCase):
     def warnings(self):
         return [line for line in self.output.getvalue().splitlines() if line.startswith("::warning::")]
 
+    def reset(self):
+        shutil.rmtree(self.records)
+        self.records.mkdir()
+        self.output.seek(0)
+        self.output.truncate()
+
     def parity_tree(self, configuration, target="scripts/typed_block_parity_test"):
         directory = self.testlogs.parents[1] / configuration / "testlogs" / target
         outputs = {}
@@ -504,6 +511,67 @@ class LocalReportsTest(unittest.TestCase):
         self.assertFalse((self.report.parent / "test.outputs").exists())
         self.assertEqual(self.warnings(), [])
 
+    def test_each_attempt_of_the_parity_test_keeps_its_own_record_and_dispatch_log(self):
+        target = self.testlogs / "scripts/typed_block_parity_test"
+        events = []
+        for attempt, status, folder in ((1, "FAILED", "test_attempts/attempt_1"), (2, "PASSED", "test")):
+            sources = {"test.xml": target / f"{folder}.xml"}
+            sources.update((name, target / f"{folder}.outputs" / name.removeprefix("test.outputs/")) for name in self.parity_files)
+            for name, source in sources.items():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(f"{name}, attempt {attempt}".encode())
+            events.append({
+                "id": {"testResult": {"label": self.parity_label, "run": 1, "shard": 1, "attempt": attempt}},
+                "testResult": {"status": status, "testActionOutput": [
+                    {"name": name, "uri": source.as_uri()} for name, source in sources.items()
+                ]},
+            })
+        (self.records / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+        exec(self.collector, {})
+        self.assertEqual(self.warnings(), [])
+        for attempt, kept in ((1, "failed-tests"), (2, "test-reports")):
+            folder = self.records / kept / f"scripts/typed_block_parity_test/run-1-shard-1-attempt-{attempt}"
+            for name in ("test.xml", *self.parity_files):
+                self.assertEqual((folder / name).read_bytes(), f"{name}, attempt {attempt}".encode())
+
+    def test_the_parity_test_keeps_its_files_under_both_forms_of_an_output_base_path_with_a_symlink(self):
+        real = self.root.resolve()
+        link = self.root / "output-base-link"
+        link.symlink_to(real)
+        self.enterContext(patch.dict(os.environ, TESTLOGS=str(link / "bazel-out/k8-fastbuild/testlogs")))
+        directory, _ = self.parity_tree("k8-fastbuild")
+        for base in (link, real):
+            with self.subTest(base=base.name):
+                self.reset()
+                outputs = {name: (base / directory.relative_to(self.root) / name).as_uri()
+                           for name in ("test.xml", *self.parity_files)}
+                self.collect_outputs(self.parity_label, outputs)
+                self.assertEqual(self.warnings(), [])
+                for name in self.parity_files:
+                    self.assertEqual((self.records / "test-reports/scripts/typed_block_parity_test" / name).read_bytes(),
+                                     name.encode())
+
+    def test_the_parity_copy_reads_the_output_tree_the_collector_opened_before_it_read_a_uri(self):
+        record, _ = self.parity_files
+        bazel_out = self.testlogs.parents[1]
+        directory, outputs = self.parity_tree("k8-fastbuild")
+
+        def swap_the_tree_then_split(uri, *args, **kwargs):
+            if uri == outputs[record] and not (self.root / "bazel-out-opened").exists():
+                bazel_out.rename(self.root / "bazel-out-opened")
+                for name in self.parity_files:
+                    planted = directory / name
+                    planted.parent.mkdir(parents=True, exist_ok=True)
+                    planted.write_bytes(b"planted")
+            return urlsplit(uri, *args, **kwargs)
+
+        with patch("urllib.parse.urlsplit", swap_the_tree_then_split):
+            self.collect_outputs(self.parity_label, outputs)
+        self.assertTrue((self.root / "bazel-out-opened").is_dir())
+        for name in self.parity_files:
+            self.assertEqual((self.records / "test-reports/scripts/typed_block_parity_test" / name).read_bytes(),
+                             name.encode())
+
     def test_a_parity_proof_that_is_not_its_own_regular_file_is_refused_with_a_warning(self):
         record, log = self.parity_files
         bazel_out = self.testlogs.parents[1]
@@ -535,6 +603,31 @@ class LocalReportsTest(unittest.TestCase):
             outputs[record] = (bazel_out / "loop/../testlogs/scripts/typed_block_parity_test" / record).as_uri()
             return {record}
 
+        def symlinked_prefix(directory, outputs):
+            (self.root / "alias").symlink_to(bazel_out)
+            outputs[record] = (self.root / "alias" / directory.relative_to(bazel_out) / record).as_uri()
+            return {record}
+
+        def parent_step_back_into_the_output_tree(directory, outputs):
+            configuration = directory.relative_to(bazel_out).parts[0]
+            outputs[record] = (bazel_out / configuration / ".." / directory.relative_to(bazel_out) / record).as_uri()
+            return {record}
+
+        def another_attempts_folder(directory, outputs):
+            other = directory / "test_attempts/attempt_2.outputs" / record.removeprefix("test.outputs/")
+            other.parent.mkdir(parents=True)
+            other.write_bytes(record.encode())
+            outputs[record] = other.as_uri()
+            return {record}
+
+        def symlinked_destination_folder(directory, outputs):
+            published = self.records / "test-reports/scripts/typed_block_parity_test"
+            published.mkdir(parents=True)
+            elsewhere = self.root / "published-elsewhere"
+            elsewhere.mkdir()
+            (published / "test.outputs").symlink_to(elsewhere)
+            return {record, log}
+
         def not_a_file_uri(directory, outputs):
             outputs[record] = "bytestream://cache.example/blobs/0123/7"
             return {record}
@@ -561,13 +654,11 @@ class LocalReportsTest(unittest.TestCase):
             return {record, log}
 
         cases = (symlinked_file, symlinked_directory, outside_the_output_tree, parent_step_out_of_the_output_tree,
-                 not_a_file_uri, not_a_regular_file, failed_write, interrupted_copy)
+                 symlinked_prefix, parent_step_back_into_the_output_tree, another_attempts_folder,
+                 symlinked_destination_folder, not_a_file_uri, not_a_regular_file, failed_write, interrupted_copy)
         for number, plant in enumerate(cases):
             with self.subTest(plant.__name__), contextlib.ExitStack() as during:
-                shutil.rmtree(self.records)
-                self.records.mkdir()
-                self.output.seek(0)
-                self.output.truncate()
+                self.reset()
                 directory, outputs = self.parity_tree(f"k8-case-{number}")
                 refused = plant(directory, outputs)
                 self.collect_outputs(self.parity_label, outputs)
@@ -768,6 +859,60 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 else:
                     self.assertNotEqual(ran.returncode, 0)
                     self.assertFalse(report.exists())
+
+    def test_collect_keeps_the_parity_proof_only_when_the_collector_it_runs_carries_it(self):
+        self.tree = self.work / "parity collectors"
+        self.git(self.work, "init", "-q", self.tree)
+        path = self.tree / ".github/scripts/ci-collect-test-reports.py"
+        path.parent.mkdir(parents=True)
+
+        def revision(message):
+            self.git(self.tree, "add", ".")
+            self.git(self.tree, "commit", "-qm", message, "--allow-empty")
+            return self.git(self.tree, "rev-parse", "HEAD")
+
+        before = revision("base without a collector")
+        current = SCRIPT.with_name(path.name).read_text()
+        label = "'//scripts:typed_block_parity_test'"
+        self.assertEqual(current.count(label), 1)
+        path.write_text(current.replace(label, "'//scripts:no_parity_copy'"))
+        without = revision("collector without the parity copy")
+        path.write_text(current)
+        carrying = revision("collector with the parity copy")
+        parity = ("test.outputs/record.json", "test.outputs/logs/dispatch.log")
+        for name, base, head, kept in (("a base whose collector lacks the copy", without, carrying, False),
+                                       ("a base whose collector carries the copy", carrying, without, True),
+                                       ("no collector at the base, the pinned one at the head", before, carrying, True),
+                                       ("no collector at the base, another one at the head", before, without, None)):
+            with self.subTest(name):
+                self.git(self.tree, "checkout", "-q", "--detach", head)
+                machine = self.machine(name, LEGION_BASE_SHA=base, TESTED_SHA=head, GITHUB_EVENT_NAME="pull_request")
+                temp = Path(machine["RUNNER_TEMP"])
+                reports = temp / "bazel-bep"
+                reports.mkdir()
+                testlogs = temp / "out/k8-fastbuild/testlogs"
+                target = testlogs / "scripts/typed_block_parity_test"
+                sources = {name: target / name for name in ("test.xml", *parity)}
+                for output, source in sources.items():
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_text(output)
+                (temp / "testlogs-path").write_text(f"{testlogs}\n")
+                (reports / "bep.json").write_text(json.dumps({
+                    "id": {"testResult": {"label": "//scripts:typed_block_parity_test"}},
+                    "testResult": {"status": "PASSED", "testActionOutput": [
+                        {"name": output, "uri": source.as_uri()} for output, source in sources.items()
+                    ]},
+                }) + "\n")
+                ran = self.step("main-cache", "Collect test reports", machine)
+                collected = reports / "test-reports/scripts/typed_block_parity_test"
+                if kept is None:
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertFalse(collected.exists())
+                    continue
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual((collected / "test.xml").read_text(), "test.xml")
+                for output in parity:
+                    self.assertEqual((collected / output).is_file(), kept, output)
 
     def test_a_failed_run_starts_the_next_range_and_its_parts_that_did_not_pass_run_again(self):
         origin = self.work / "origin"
