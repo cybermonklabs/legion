@@ -22,9 +22,9 @@ The daemon trades for its own Dispatch token too, with a token of its account bo
 Each session runs the real `dispatch` command with its own bash tool, in its own pod.
 A model stand-in of the driver tells each session which command to run:
 
-- the architect runs `dispatch api --path /api/v1/whoami`, `dispatch issue --project ICPROBE --title 'issue-create probe' --force` and `dispatch issues --project ICPROBE --all`;
+- the architect runs `dispatch api --path /api/v2/me`, `dispatch issue --project ICPROBE --title 'issue-create probe' --force` and `dispatch issues --project ICPROBE --all`;
 
-- once the architect is done, the controller runs `dispatch api --path /api/v1/whoami` and `dispatch issue --project ICPROBE --title 'controller create probe' --force`.
+- once the architect is done, the controller runs `dispatch api --path /api/v2/me` and `dispatch issue --project ICPROBE --title 'controller create probe' --force`.
 
 Each create passes `--force`, which skips only the command's check for a possible duplicate, so Dispatch's answer to the create itself, not a `409 POSSIBLE_DUPLICATE`, is what each session reads.
 The stand-in drives a session's calls on any turn of that session, and the controller's only once the architect is done.

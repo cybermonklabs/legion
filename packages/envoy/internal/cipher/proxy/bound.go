@@ -135,6 +135,7 @@ type boundStatusTransport struct {
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// arch: sends id=broker-github-proxy in="Secrets broker" to="GitHub" via="HTTPS proxy upstream" crosses="GitHub REST, GraphQL, Git over HTTPS, and release asset upload requests admitted by Airlock" direction="two-way" when="an Airlock proxy kind for GitHub in BROKER_PROFILES_FILE"
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
@@ -1063,6 +1064,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			logCarried(true)
 		}
 	}()
+	// arch: sends id=broker-slack-proxy in="Secrets broker" to="Slack" via="HTTPS proxy upstream" crosses="Channel-restricted posts, permitted Slack Web API reads, and permitted Slack file downloads carried over the proxy" direction="two-way" when="an Airlock proxy kind for Slack in BROKER_PROFILES_FILE"
 	proxy.ServeHTTP(served, out)
 	returned = true
 	if refusedByCut {

@@ -259,6 +259,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	// arch: receives id=web-conversations at="Dispatch server"
 	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
 }
 

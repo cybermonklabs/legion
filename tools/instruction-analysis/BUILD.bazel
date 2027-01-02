@@ -49,6 +49,7 @@ _PYTHON_SOURCES = glob(
         size = "small",
         src = "//bazel/sh:python-unittest.sh",
         args = ["tools/instruction-analysis"] + modules,
+        command_case = True,
         data = _PYTHON_SOURCES + [module + ".py" for module in modules] + ["//:bazel_pins"] +
                (["native_replay.ts"] if name == "replay_unittest_test" else []),
     )
@@ -72,6 +73,7 @@ deadline_test(
     size = "medium",
     src = "//bazel/sh:python-unittest.sh",
     args = ["tools/instruction-analysis"] + _LEDGER_TEST_MODULES,
+    command_case = True,
     data = _PYTHON_SOURCES + [module + ".py" for module in _LEDGER_TEST_MODULES] + ["//:bazel_pins"],
 )
 

@@ -10,6 +10,35 @@ import (
 // answer a RoleLeaseRead.
 const RolePassReadSubject = "envoy.roles.v1.pass.read"
 
+// RolePassMailSubject is the subject on which the role service tells every listener of every project that mail
+// waits for a role whose holder claimed it through a listener. Each of them hears it, and the one that delivers
+// to that session reads the mailbox. An edge listener and the listener beside Dispatch do not hear it. The word
+// is a RolePassMail, and nobody answers it.
+const RolePassMailSubject = "envoy.roles.v1.pass.mail"
+
+// RolePassMail says that mail waits for a role, and which session holds it. It names no other project
+// than the role's own, and holds no text.
+type RolePassMail struct {
+	HeldRole
+	Session string
+}
+
+// DecodeRolePassMail reads the word that mail waits. It ignores a key that it does not know.
+func DecodeRolePassMail(raw []byte) (RolePassMail, error) {
+	r := readRolePass("role pass mail", raw)
+	r.keys([]string{"role", "project", "holder_epoch", "session"})
+	mail := RolePassMail{HeldRole: r.heldRole(), Session: r.session("session")}
+	if err := r.failed(); err != nil {
+		return RolePassMail{}, err
+	}
+	return mail, nil
+}
+
+// EncodeRolePassMail writes a word that DecodeRolePassMail takes back.
+func EncodeRolePassMail(mail RolePassMail) ([]byte, error) {
+	return checked(heldRoleCall(mail.HeldRole).text("session", mail.Session).bytes(), DecodeRolePassMail)
+}
+
 // RoleGroupNumberHeader names, on a call that the listener or the role service passes on, the number
 // of the group's record by which it was passed on (RoleGroupState.Number). A receiver that knows a
 // lower number reads the record again at once. It never takes the number for one that it has read,

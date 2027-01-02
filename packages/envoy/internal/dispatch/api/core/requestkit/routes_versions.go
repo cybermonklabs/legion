@@ -114,7 +114,7 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range ServedInternally(routes) {
 		address := route.Method + " " + route.Pattern
-		if len(route.Internal.Programs) == 0 {
+		if len(route.Internal.Programs) == 0 || slices.Contains(route.Internal.Programs, "") {
 			faults = append(faults, address+" names no program that it is for")
 		}
 		if held, want := routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {
