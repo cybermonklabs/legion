@@ -4,6 +4,7 @@
   submit.py stage   --run RUN [--commit REV]       pack the harness and the layer's source, upload it create-only
   submit.py bundle  --run RUN --repo-dir DIR ...   build the private source bundle in the run's private directory
   submit.py launch  --run RUN --repo NAME --arm A  render, server dry run, create; feed a private bundle; follow the log
+  submit.py collect --run RUN [--job NAME]         follow unfinished Jobs of the run again, from the saved state
   submit.py report  --run RUN                      print the CGEQ summary of each launched Job
   submit.py cleanup --run RUN                      delete the run's Jobs and objects, by exact name, and check them gone
 
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -63,19 +65,22 @@ def load(run):
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def save(run, state):
-    """Write state, keeping Job records that another launch of the same run wrote since this one loaded it."""
+def save(run, state, record=None):
+    """Write state under a lock. With record, replace only that Job's record on disk, so that parallel launches of one
+    run never overwrite each other's records; without it, write the other keys and keep the Job records on disk."""
     path = state_dir(run) / 'state.json'
     with open(state_dir(run) / 'state.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         disk = json.loads(path.read_text()) if path.exists() else {}
-        mine = {job['name'] for job in state.get('jobs', [])}
-        state['jobs'] = state.get('jobs', []) + [job for job in disk.get('jobs', []) if job['name'] not in mine]
-        for key, value in disk.items():
-            if key != 'jobs':
-                state.setdefault(key, value)
+        jobs = disk.get('jobs', [])
+        if record is not None:
+            jobs = [job for job in jobs if job['name'] != record['name']] + [record]
+        else:
+            mine = {job['name']: job for job in state.get('jobs', [])}
+            jobs = [mine.pop(job['name'], job) for job in jobs] + list(mine.values())
+        out = {**disk, **{k: v for k, v in state.items() if k != 'jobs'}, 'jobs': jobs}
         part = path.with_suffix('.part')
-        part.write_text(json.dumps(state, indent=1, sort_keys=True))
+        part.write_text(json.dumps(out, indent=1, sort_keys=True))
         part.replace(path)
 
 
@@ -292,13 +297,13 @@ def feed(args, state, job_name, record):
         generation = upload(envelope, name)
         envelope.unlink()
         fed[uid] = {'name': name, 'generation': generation, 'pod': pod['metadata']['name'], 'received': False}
-        save(args.run, state)
+        save(args.run, state, record)
         print(f'fed {name}#{generation}', flush=True)
         return
     if not entry['received'] and f'INPUT_RECEIVED {entry["generation"]}' in text:
         entry['received'] = True
         entry['deleted'] = delete_object(entry['name'], entry['generation'])
-        save(args.run, state)
+        save(args.run, state, record)
         print(f'input read by {entry["pod"]}; ciphertext deleted: {entry["deleted"]}', flush=True)
 
 
@@ -322,7 +327,7 @@ def launch(args):
     record = {'name': job_name, 'uid': job_uid, 'repo': args.repo, 'arm': args.arm, 'manifest': str(path),
               'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     state.setdefault('jobs', []).append(record)
-    save(args.run, state)
+    save(args.run, state, record)
     print(f'created {job_name} uid {job_uid}', flush=True)
     follow(args, state, record)
 
@@ -353,7 +358,7 @@ def follow(args, state, record):
             for entry in record.get('acks', {}).values():
                 if not entry.get('deleted'):
                     entry['deleted'] = delete_object(entry['name'], entry['generation'])
-            save(args.run, state)
+            save(args.run, state, record)
             print(f'{record["name"]}: {done[0]}', flush=True)
             return
         time.sleep(30)
@@ -368,8 +373,26 @@ def acknowledge(args, state, record, uid):
     empty.write_bytes(b'')
     name = f'{setting("CGEQ_PREFIX")}/{args.run}/{uid}/ack'
     acks[uid] = {'name': name, 'generation': upload(empty, name)}
-    save(args.run, state)
+    save(args.run, state, record)
     print(f'acknowledged {uid}', flush=True)
+
+
+def collect(args):
+    """Follow Jobs that this run created, from the state on disk: for a session that lost its launch processes."""
+    state = load(args.run)
+    names = [r['name'] for r in state.get('jobs', []) if not r.get('condition') and (not args.job or r['name'] == args.job)]
+    if not names:
+        print('no unfinished Job in the state')
+        return
+
+    def one(name):
+        fresh = load(args.run)
+        record = next(r for r in fresh['jobs'] if r['name'] == name)
+        follow(argparse.Namespace(**{**vars(args), 'repo': record['repo']}), fresh, record)
+
+    with ThreadPoolExecutor(len(names)) as pool:
+        for future in [pool.submit(one, name) for name in names]:
+            future.result()
 
 
 def report(args):
@@ -475,12 +498,15 @@ def main():
     p.add_argument('--disk-gib', type=int, default=60)
     p.add_argument('--deadline', type=int, default=14400)
     p.add_argument('--dry-run', action='store_true')
+    p = sub.add_parser('collect')
+    p.add_argument('--run', required=True)
+    p.add_argument('--job')
     p = sub.add_parser('report')
     p.add_argument('--run', required=True)
     p.add_argument('--raw', action='store_true')
     sub.add_parser('cleanup').add_argument('--run', required=True)
     args = parser.parse_args()
-    {'stage': stage, 'bundle': bundle, 'launch': launch, 'report': report, 'cleanup': cleanup}[args.command](args)
+    {'stage': stage, 'bundle': bundle, 'launch': launch, 'collect': collect, 'report': report, 'cleanup': cleanup}[args.command](args)
 
 
 if __name__ == '__main__':
