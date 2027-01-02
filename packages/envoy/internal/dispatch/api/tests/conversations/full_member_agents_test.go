@@ -90,7 +90,6 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	apitest.SeedExec(t, rig.Database, "record where "+ofNobody+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, ofNobody, publicProject)
 	apitest.SeedExec(t, rig.Database, "record where "+hidden+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, hidden, privateProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.Database, "make the rows that a migration makes of listed agents", `insert into agent_sessions (id, seen_before) values ($1, true), ($2, true)`, unknown, unrecorded)
 	conversations := map[string]string{}
 	for _, agent := range agents {
@@ -244,7 +243,6 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, publicOnly, &ended).URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}
 	for _, agent := range agents {
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
@@ -427,7 +425,6 @@ func makeAnswersPrivate(t *testing.T, f *testserver.AnswersFixture) {
 		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
 		return err
 	})
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 }
 
 func TestTheAnswersOfAnAgentWithoutARecordShowOnlyWhileEveryProjectIsPublic(t *testing.T) {
@@ -654,7 +651,6 @@ func TestAnAgentThatReadAPrivateProjectOnceStaysHiddenOnceItCameBack(t *testing.
 	var ended atomic.Bool
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, other, &ended).URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}
 	for _, name := range agents {
 		sent := apitest.PostAgentMessage(t, rig.Handler, name, map[string]any{"body": "A question.", "delivery": "btw"}, member)

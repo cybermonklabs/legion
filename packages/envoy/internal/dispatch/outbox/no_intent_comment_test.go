@@ -49,13 +49,6 @@ func TestACommentWithNoIntentGoesOutAsAnyEvent(t *testing.T) {
 				t.Fatalf("scan batch: %v", err)
 			}
 
-			var held int
-			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies`).Scan(&held); err != nil {
-				t.Fatalf("count the fallback copies: %v", err)
-			}
-			if held != 0 {
-				t.Errorf("the batch wrote %d rows of comment_fallback_copies, want none", held)
-			}
 			row := readEventRow(t, database, created.ID)
 			if row.publishedAt == nil || row.attempts != 0 {
 				t.Fatalf("the comment has published_at %v and attempt_count %d after one batch, want it published at once", row.publishedAt, row.attempts)

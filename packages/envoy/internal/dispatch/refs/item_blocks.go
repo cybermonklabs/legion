@@ -1313,10 +1313,9 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 //
 // It is the lock every writer of a comment, an ask or one of their block-state rows
 // takes before it writes that row, inside and outside this package: the window arm here
-// (WriteItemWindows), the serving routes through their own helpers (api's lockedComment and
-// lockCommentOwner, docs' lockArtifactOwner), and the anchor artifact spelling fill, which
-// takes it here, one row at a time (docs.respellAnchorArtifact). A writer that reads what it writes reads
-// it in a statement after this one, never in the same one.
+// (WriteItemWindows) and the serving routes through their own helpers (api's lockedComment and
+// lockCommentOwner, docs' lockArtifactOwner). A writer that reads what it writes reads it in a
+// statement after this one, never in the same one.
 //
 // It takes no row lock of an item an owner holds. main took the item's row `for no key update`
 // where this lock now stands, which gives the transaction a transaction id to hold through

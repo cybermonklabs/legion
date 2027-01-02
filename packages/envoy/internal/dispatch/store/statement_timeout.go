@@ -288,7 +288,7 @@ func sessionLockExecutionOnly(sql string) bool {
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
 // hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
 // the catalog alone decides, from literals, parameters cast to pg_catalog's text, int4, int8 or
-// bool, hashtext, hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with pg_catalog.
+// bool, hashtext, hashtextextended, lower and OPERATOR(pg_catalog.||), with pg_catalog.
 // before each function's and type's name and no from, subquery or row name; a statement of
 // public.owner_lock as this package writes it; and those of sessionLockExecutionOnlyStatements. Any
 // other, and a QueryRewriter argument, is refused before anything is sent, and the session stays

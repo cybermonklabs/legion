@@ -14,7 +14,6 @@ var (
 	privateSwitchRefusal    = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
 	privateListRefusal      = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 	restrictedMemberRefusal = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}
-	approvalInFlightRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 	adminRequiredRefusal    = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}
 	memberInputRefusal      = apicode.Refusal{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput}
 	memberUnknownRefusal    = apicode.Refusal{Condition: apicode.MemberUnknown, Code: apicode.MemberNotFound}

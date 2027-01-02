@@ -552,7 +552,6 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 		}
 		return nil
 	})
-	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, database, "a session that acted in HIDDEN",
 		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
 
@@ -625,7 +624,6 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 		return err
 	})
 	visibility("make VAULT private", model.ProjectPrivate)
-	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, database, "a session that acted in OPEN",
 		`insert into session_projects (session_id, project_key) values ('session-in-open', 'OPEN')`)
 	now := time.Now().UTC()
@@ -776,7 +774,6 @@ func TestASearchOfEveryProjectIsAnAgentsOwnOnlyByItsSession(t *testing.T) {
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full') on conflict (email) do update set member_kind = excluded.member_kind`, dan)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
 	const vaultSession, openSession, serviceSession, otherOfService = "ses_a1a1a1a1a1a1", "ses_b2b2b2b2b2b2", "ses_c3c3c3c3c3c3", "ses_d4d4d4d4d4d4"
-	apitest.SeedExec(t, rig.Database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.Database, "both agents' sessions acted in OPEN",
 		`insert into session_projects (session_id, project_key) values ($1, 'OPEN'), ($2, 'OPEN')`, vaultSession, openSession)
 	service := core.ServiceLoginPrefixForTest + apitest.BrokerTestJob

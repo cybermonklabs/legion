@@ -21,12 +21,11 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654).
 //
 // What a build must know of the builds beside it is a column of server_processes, and the question
-// ends when the rollback floor passes the release that added the column. Two such facts still have a
-// table of their own: server_process_session_recording records whether the process records each use
-// of an agent session (SessionRecording), which the start of the key fill waits for, and
-// server_process_search_upkeep whether it keeps the search upkeep (Process.SearchUpkeep). admit
-// writes each in the statement that writes the process's server_processes row, and deregister and
-// prune delete each in the statement that deletes it.
+// ends when the rollback floor passes the release that added the column. The builds from the
+// rollback floor on still read some of these facts from tables of their own, and take a process
+// without its rows there for a build before the fact. So the database keeps those rows with the
+// process's row (the triggers server_process_facts_kept, migration 20270101033000, and
+// server_process_last_facts_kept, migration 20270102090200), and no code here names the tables.
 package processes
 
 import (
@@ -133,7 +132,6 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
-	SearchUpkeep     bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -150,16 +148,10 @@ func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped
 
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
-		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
-
-// SessionRecording is what this build registers in server_process_session_recording (admit): 1, each
-// use of an agent session is recorded in agent_sessions before the request writes anything. A
-// process with no row there is of an earlier build, which records no use.
-const SessionRecording = 1
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
@@ -173,7 +165,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.SearchUpkeep); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -402,24 +394,14 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		with registered as (
-			insert into server_processes (instance, commit, dashboard_build, signing_keys,
-				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::integer, 0))
-			on conflict (instance) do update set heartbeat_at = now()
-			returning instance
-		), recording as (
-			insert into server_process_session_recording (instance, session_recording)
-			select instance, $11::bigint from registered
-			on conflict (instance) do nothing
-		)
-		insert into server_process_search_upkeep (instance)
-		select instance from registered
-		on conflict (instance) do nothing`,
+		insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			going_run_shape)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::integer, 0))
+		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, instance.GoingRunShape); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -614,18 +596,11 @@ func deregister(ctx context.Context, db execer, id string) error {
 	return err
 }
 
-const deregisterStatement = `
-	with removed as (
-		delete from server_processes where instance = $1
-		returning instance
-	), recording as (
-		delete from server_process_session_recording s using removed where s.instance = removed.instance
-	)
-	delete from server_process_search_upkeep s using removed where s.instance = removed.instance`
+const deregisterStatement = `delete from server_processes where instance = $1`
 
 // RunPrune deletes, every interval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, with their registration rows (pruneStatement): what
-// processes that died without deregistering left behind. A zero interval uses PruneInterval.
+// PruneAge by the database's clock: what processes that died without deregistering left behind.
+// A zero interval uses PruneInterval.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
@@ -646,21 +621,8 @@ func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk c
 	})
 }
 
-const pruneStatement = `
-	with pruned as (
-		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
-		returning instance
-	), recording as (
-		delete from server_process_session_recording s using pruned where s.instance = pruned.instance
-	), upkeep as (
-		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
-	)
-	select count(*) from pruned`
-
-func prune(ctx context.Context, db store.Queryer) (int64, error) {
-	var pruned int64
-	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
-		return 0, err
-	}
-	return pruned, nil
+func prune(ctx context.Context, db execer) (int64, error) {
+	pruned, err := db.Exec(ctx,
+		`delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)`, PruneAge.Seconds())
+	return pruned.RowsAffected(), err
 }
