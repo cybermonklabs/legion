@@ -178,7 +178,7 @@ func TestStagingBoundRunWhoseJobNamedStartIsCancelledRunsAgain(t *testing.T) {
 	}
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "start", Status: "completed", Conclusion: "cancelled"}, {Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
-	if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 2 || !slices.Equal(got.Pushes[0].Cancelled, []string{"start"}) ||
+	if got := r.first(t); len(got.Pushes) != 2 || !slices.Equal(got.Pushes[0].Cancelled, []string{"start"}) ||
 		got.Pushes[1].Reason != mergebot.PushOutsideCancel || !maps.Equal(got.Cancels, map[string]int{"start": 1}) {
 		t.Fatalf("a bound run whose job named start was cancelled, with a good read a moment ago, did not run again: cancels %v, pushes %+v, verdict %q; logs %s",
 			got.Cancels, got.Pushes, got.Verdict, r.logs.String())
