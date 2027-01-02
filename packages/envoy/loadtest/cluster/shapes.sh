@@ -508,15 +508,7 @@ shape_run() {
   [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause_end
   REPLAY_STEP_FILES=() REPLAY_NEIGHBOUR_PROFILE=""
   [ -z "$REPLAY_GRAPHS_WARM" ] || REPLAY_GRAPHS_WARM=stall
-  if [ -z "$REPLAY_VOID$REPLAY_LATE" ]; then
-    ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_gate
-    ((${#HEADROOM_LIST[@]} == 0 && ${#PREWARM_LIST[@]} == 0)) && [ -z "${OPT[connection-memory-split]:-}" ] || shape_untimed
-    ((${#HEADROOM_LIST[@]} == 0)) || shape_headroom
-  fi
-  REPLAY_GRAPHS_WARM=""
-  # With no graph wait, so that a cold graph in this step voids no later one.
-  [ -z "${OPT[connection-memory-split]:-}" ] || [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_connection_memory
-  if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
+  shape_later_steps
   swap_index_step
   shape_upkeep_summary
   shape_record
@@ -1364,10 +1356,31 @@ scaled() {
   awk -v a="$1" -v b="$2" 'BEGIN { s = sprintf("%.4f", a * b); sub(/0+$/, "", s); sub(/\.$/, "", s); print s }'
 }
 
+# A step of another hour comes last, so that a run that somebody ends after its restart loses such steps alone.
+shape_later_steps() {
+  local f same=() other=() graphs=$REPLAY_GRAPHS_WARM
+  for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
+    if [[ $f == *-* ]]; then other+=("$f"); else same+=("$f"); fi
+  done
+  if [ -z "$REPLAY_VOID$REPLAY_LATE" ]; then
+    ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_gate
+    ((${#HEADROOM_LIST[@]} == 0 && ${#PREWARM_LIST[@]} == 0)) && [ -z "${OPT[connection-memory-split]:-}" ] || shape_untimed
+    ((${#same[@]} == 0)) || shape_headroom "${same[@]}"
+  fi
+  REPLAY_GRAPHS_WARM=""
+  # With no graph wait, so that a cold graph in this step voids no later one.
+  [ -z "${OPT[connection-memory-split]:-}" ] || [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_connection_memory
+  if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
+  ((${#other[@]} > 0)) && [ -z "$REPLAY_VOID$REPLAY_LATE${PREWARM_CUT_WHY:-}" ] || return 0
+  REPLAY_GRAPHS_WARM=$graphs
+  shape_headroom "${other[@]}"
+  REPLAY_GRAPHS_WARM=""
+}
+
 shape_headroom() {
   local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-} edits=${OPT[edit-documents]:-}
   OPT[duration]=$SHAPE_HEADROOM_DURATION
-  for f in "${HEADROOM_LIST[@]}"; do
+  for f in "$@"; do
     if [ -n "${HEADROOM_MIX[$f]:-}" ]; then
       headroom_mix_take "$f" "$edits"
     else
