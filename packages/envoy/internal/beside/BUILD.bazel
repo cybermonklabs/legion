@@ -32,6 +32,7 @@ go_test(
     name = "beside_test",
     size = "small",
     srcs = [
+        "admission_floor_test.go",
         "conversation_test.go",
         "giveback_test.go",
         "hub_test.go",
