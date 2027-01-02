@@ -124,6 +124,9 @@ func readTimelineCut(ctx context.Context, r *storeReader, sessions []SessionKey,
 	if err != nil {
 		return state, err
 	}
+	if err := r.check(ctx); err != nil {
+		return state, err
+	}
 	epochs, err := r.views.IntervalEpochs(ctx)
 	if err != nil {
 		return state, err
@@ -176,11 +179,11 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 		if s.floor[key] == nil {
 			s.floor[key] = map[uint64]int32{}
 		}
-		if at, loaded := loadedAt[batch]; loaded && at.Before(cut) && row.Batch > s.floor[key][row.RawFileHash] {
-			s.floor[key][row.RawFileHash] = row.Batch
-		}
 		if row.Scope != nil && *row.Scope == "usage" {
 			continue
+		}
+		if at, loaded := loadedAt[batch]; loaded && at.Before(cut) && row.Batch > s.floor[key][row.RawFileHash] {
+			s.floor[key][row.RawFileHash] = row.Batch
 		}
 		r := resetOf[key]
 		if r == nil {

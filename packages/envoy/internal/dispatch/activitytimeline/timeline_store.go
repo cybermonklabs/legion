@@ -26,6 +26,9 @@ func (r *storeReader) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	scope.Issues = slices.DeleteFunc(slices.Clone(scope.Issues), func(key string) bool {
+		return !slices.Contains(r.scope.Issues, key)
+	})
 	r.scope = scope
 	return nil
 }
@@ -89,6 +92,9 @@ func (r *storeReader) splitPage[T any](ctx context.Context, page activity.Sessio
 	rows, err := read(ctx, page)
 	if err == nil || !r.store.IsReadLimit(err) {
 		return rows, err
+	}
+	if err := r.check(ctx); err != nil {
+		return nil, err
 	}
 	mid, midErr := r.store.SessionMidpoint(ctx, r.scope, r.window, page, "")
 	if midErr != nil {

@@ -340,10 +340,11 @@ func (f *facts) memberTime(m member) memberTime {
 		if hour.TieVersion != m.version || seen[hour.HourUTC] {
 			continue
 		}
-		seen[hour.HourUTC] = true
-		if !hour.PublishedAt.Before(f.cut) {
+		if !hour.PublishedAt.Before(f.cut) || !f.provedThrough(m.key, hour.HourUTC) {
 			t.published = true
+			continue
 		}
+		seen[hour.HourUTC] = true
 		if len(hour.States) == 0 {
 			t.unhoured = true
 			continue
@@ -358,6 +359,11 @@ func (f *facts) memberTime(m member) memberTime {
 		t.unhoured = true
 	}
 	return t
+}
+
+func (f *facts) provedThrough(key SessionKey, hour time.Time) bool {
+	proof, held := f.work.proofs[key]
+	return !held || hour.Before(proof.completeThrough)
 }
 
 func (t *memberTime) add(o memberTime) {
@@ -464,6 +470,9 @@ func (f *facts) workGaps(s sessionMeasure) []string {
 		gaps = append(gaps, "it is waiting for the classifier")
 	case f.window.To.After(proof.completeThrough) && end.After(proof.completeThrough.Add(-OpenSessionMargin)):
 		gaps = append(gaps, "the classifier certified it only through "+proof.completeThrough.UTC().Format(time.RFC3339))
+	}
+	if s.time.published {
+		gaps = append(gaps, "the store measured an hour of its work after the cut or past the classifier's certified time")
 	}
 	if s.time.unhoured {
 		gaps = append(gaps, "the store holds no measured hour of its current tie")
@@ -650,6 +659,11 @@ func (f *facts) figuresOf(sessions []sessionMeasure) figures {
 		}
 	} else {
 		out.coverage = append(out.coverage, activity.Coverage{Source: CoverageHours, Through: &cut, State: activity.Complete})
+	}
+	if parts.Work == 0 && parts.Unknown > 0 {
+		detail := "The classifier named no state the work parts hold for the time the store measured."
+		out.activeMsU = activity.NewUnknown(ReasonNotMeasured, detail)
+		return out
 	}
 	out.activeMs = new(parts.Work)
 	return out

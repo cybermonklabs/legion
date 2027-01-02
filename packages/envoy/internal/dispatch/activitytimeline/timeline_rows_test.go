@@ -507,22 +507,131 @@ func TestAPageTheStoreRefusesForItsSizeIsSplitAndRead(t *testing.T) {
 }
 
 // TestTheRowsAnswerOutOfReachWhenTheViewerLosesTheProject holds the recheck rule: a viewer who
-// stops reading the project during the read gets ErrOutOfReach and no part of the answer.
+// stops reading the project during the read, or whose scope loses an issue the answer was read
+// from, gets ErrOutOfReach and no part of the answer.
 func TestTheRowsAnswerOutOfReachWhenTheViewerLosesTheProject(t *testing.T) {
 	t.Parallel()
 	database, viewer := seedIssues(t, "DEMO-1")
 	w := activity.Window{From: window, To: window.Add(24 * hourSpan)}
-	reads := 0
-	read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
-		By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, &fakeStore{}, w.To)
-	read.Recheck = func(ctx context.Context) (activity.Scope, error) {
-		reads++
-		if reads > 1 {
+	for name, revoke := range map[string]func(activity.Scope) (activity.Scope, error){
+		"the viewer loses the project": func(activity.Scope) (activity.Scope, error) {
 			return activity.Scope{}, activity.ErrOutOfReach
-		}
-		return activity.Resolve(ctx, database.Pool, viewer, "DEMO", activity.Selector{})
+		},
+		"the scope loses the issue": func(scope activity.Scope) (activity.Scope, error) {
+			scope.Issues = nil
+			return scope, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
+				By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, &fakeStore{}, w.To)
+			reads := 0
+			read.Recheck = func(ctx context.Context) (activity.Scope, error) {
+				reads++
+				scope, err := activity.Resolve(ctx, database.Pool, viewer, "DEMO", activity.Selector{})
+				if err != nil || reads == 1 {
+					return scope, err
+				}
+				return revoke(scope)
+			}
+			page, err := Rows(&fakeViews{})(t.Context(), read)
+			if !errors.Is(err, activity.ErrOutOfReach) {
+				t.Fatalf("got %v, want ErrOutOfReach", err)
+			}
+			if len(page.Items) != 0 || page.Total != nil || page.Timeline != nil {
+				t.Errorf("the refused answer still holds a part of the page: %+v", page)
+			}
+		})
 	}
-	if _, err := Rows(&fakeViews{})(t.Context(), read); !errors.Is(err, activity.ErrOutOfReach) {
-		t.Fatalf("a viewer who lost the project: got %v, want ErrOutOfReach", err)
+}
+
+// TestTheRowsAreOrderedByTheirWorkBeforeTheirKeys holds the order to the work, not the keys: an
+// issue with more work comes first although its key sorts after.
+func TestTheRowsAreOrderedByTheirWorkBeforeTheirKeys(t *testing.T) {
+	t.Parallel()
+	database, viewer := seedIssues(t, "DEMO-1", "DEMO-2")
+	w := activity.Window{From: window, To: window.Add(24 * hourSpan)}
+	ended := w.To
+	st := &fakeStore{}
+	views := &fakeViews{}
+	var keys []SessionKey
+	for _, c := range []struct {
+		issue, id string
+		ms        int64
+	}{{"DEMO-1", "small", 60_000}, {"DEMO-2", "large", 120_000}} {
+		st.ties = append(st.ties, activity.SessionTie{IssueKey: c.issue, Host: testHostRef, SessionID: c.id,
+			WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
+			Periods: []activity.Period{{From: w.From, To: w.To}}})
+		views.hours = append(views.hours, SessionHour{IssueKey: c.issue, HostRef: testHostRef, SessionID: c.id,
+			HourUTC: w.From, TieVersion: 1, States: []StateTime{{State: "model", Ms: c.ms}}, PublishedAt: w.From})
+		keys = append(keys, SessionKey{HostRef: testHostRef, SessionID: c.id})
+	}
+	cut := w.To.Add(minute)
+	read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
+		By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, st, cut)
+	page, err := Rows(views.certify(keys, w.To))(t.Context(), read)
+	if err != nil {
+		t.Fatalf("read the rows: %v", err)
+	}
+	var order []string
+	for _, row := range page.Items {
+		order = append(order, row.Key)
+	}
+	if want := []string{"DEMO-2", "DEMO-1"}; !slices.Equal(order, want) {
+		t.Errorf("the order of the rows: got %v, want %v", order, want)
+	}
+}
+
+// TestAnHourTheStorePublishedAfterTheCutCountsNoWork holds the cut rule of the hours: an hour
+// the store published at or after the cut adds nothing and makes the session's work partial, and
+// time the classifier names no work part of is not a known zero.
+func TestAnHourTheStorePublishedAfterTheCutCountsNoWork(t *testing.T) {
+	t.Parallel()
+	database, viewer := seedIssues(t, "DEMO-1")
+	w := activity.Window{From: window, To: window.Add(24 * hourSpan)}
+	ended := w.To
+	cut := w.To.Add(minute)
+	for name, c := range map[string]struct {
+		hours   []SessionHour
+		work    *int64
+		partial int
+	}{
+		"an hour published after the cut": {hours: []SessionHour{
+			{HourUTC: w.From, States: []StateTime{{State: "model", Ms: 60_000}}, PublishedAt: w.From},
+			{HourUTC: w.From.Add(hourSpan), States: []StateTime{{State: "model", Ms: 90_000}}, PublishedAt: cut},
+		}, work: new(int64(60_000)), partial: 1},
+		"time of no work part": {hours: []SessionHour{
+			{HourUTC: w.From, States: []StateTime{{State: "unheard_state", Ms: 60_000}}, PublishedAt: w.From},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &fakeStore{ties: []activity.SessionTie{{IssueKey: "DEMO-1", Host: testHostRef, SessionID: "one",
+				WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
+				Periods: []activity.Period{{From: w.From, To: w.To}}}}}
+			views := &fakeViews{}
+			for _, hour := range c.hours {
+				hour.IssueKey, hour.HostRef, hour.SessionID, hour.TieVersion = "DEMO-1", testHostRef, "one", 1
+				views.hours = append(views.hours, hour)
+			}
+			read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
+				By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, st, cut)
+			page, err := Rows(views.certify([]SessionKey{{HostRef: testHostRef, SessionID: "one"}}, w.To))(t.Context(), read)
+			if err != nil {
+				t.Fatalf("read the rows: %v", err)
+			}
+			row := page.Items[0].Timeline
+			if c.work == nil {
+				if row.ActiveMs != nil || row.ActiveMsUnknown == nil {
+					t.Errorf("the work: got %v beside %v, want null beside a reason", value(row.ActiveMs), row.ActiveMsUnknown)
+				}
+				return
+			}
+			if row.ActiveMs == nil || *row.ActiveMs != *c.work {
+				t.Errorf("the work: got %v, want %d", value(row.ActiveMs), *c.work)
+			}
+			if row.PartialWorkSessions == nil || *row.PartialWorkSessions != c.partial {
+				t.Errorf("the partial sessions: got %v, want %d", value(row.PartialWorkSessions), c.partial)
+			}
+		})
 	}
 }

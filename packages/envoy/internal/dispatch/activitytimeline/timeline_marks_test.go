@@ -169,12 +169,13 @@ func TestAViewerWhoMayNotReadAPostGetsNoWordsOfIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the marks: %v", err)
 	}
+	labels := map[string]string{}
 	for _, mark := range marks["DEMO-1"] {
-		if mark.ID == "dispatch-2" && mark.Label != "comment.created" {
-			t.Errorf("a viewer who may not read the comment got its words: %q", mark.Label)
-		}
-		if mark.ID == "dispatch-4" && mark.Label != "ask.opened" {
-			t.Errorf("a viewer who may not read the ask got its question: %q", mark.Label)
+		labels[mark.ID] = mark.Label
+	}
+	for id, want := range map[string]string{"dispatch-2": "comment.created", "dispatch-4": "ask.opened"} {
+		if got, drawn := labels[id]; !drawn || got != want {
+			t.Errorf("mark %s for a viewer who may not read it: got %q (drawn %v), want %q", id, got, drawn, want)
 		}
 	}
 }
@@ -213,6 +214,34 @@ func TestTheStepsOfAPullRequestAreDrawnOnTheIssueItsCreditNames(t *testing.T) {
 	}
 	if got := pullKinds(moved["DEMO-2"]); !slices.Equal(got, []string{"pull.merged", "pull.opened", "pull.opened"}) {
 		t.Errorf("the issue the credit names: got %v, want the steps of both pull requests", got)
+	}
+}
+
+// TestAPullRequestWithoutACreditIsDrawnOnOneIssue holds the fallback to one credit: where the
+// head and the recorded pull request name two issues and no event credits either, only the
+// head's issue draws the steps, each step once, and a merged pull request draws no close.
+func TestAPullRequestWithoutACreditIsDrawnOnOneIssue(t *testing.T) {
+	t.Parallel()
+	database, viewer := seedIssues(t, "DEMO-1", "DEMO-2")
+	seedMarks(t, database, "Read the window rule")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_pull_requests (repo, number, title, url, author, created_at, issue_key, merged_at) values
+			('acme/widgets', 7, 'First', 'https://github.com/acme/widgets/pull/7', 'olga', $1, 'DEMO-2', $2)`,
+		window.Add(hourSpan+minute), window.Add(2*hourSpan)); err != nil {
+		t.Fatalf("record the pull request for another issue: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set closed_at = merged_at where number = 7`); err != nil {
+		t.Fatalf("close the merged pull request: %v", err)
+	}
+	marks, err := readMarks(t.Context(), marksRead(t, database, viewer), nil, []string{"DEMO-1", "DEMO-2"}, markSelection{})
+	if err != nil {
+		t.Fatalf("read the marks: %v", err)
+	}
+	if got := pullKinds(marks["DEMO-1"]); !slices.Equal(got, []string{"pull.merged", "pull.opened"}) {
+		t.Errorf("the head's issue: got %v, want one opened and one merged step", got)
+	}
+	if got := pullKinds(marks["DEMO-2"]); !slices.Equal(got, []string{"pull.opened"}) {
+		t.Errorf("the recorded pull request's issue: got %v, want only the step of its own pull request", got)
 	}
 }
 

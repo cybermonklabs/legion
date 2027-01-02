@@ -236,12 +236,12 @@ type pullStep struct {
 }
 
 // readPullMarks reads the steps of the pull requests Dispatch credits to the issues: when each
-// was opened, merged and closed. The credit is the one the store's own view gives, which is the
-// issue named by the newest attribution event of each pull request, and the issue that the
-// delivery's head or its recorded pull request names, which is that same credit while no event
-// has moved it. The steps themselves are Dispatch's own bounds of the pull request, not the
-// webhook deliveries the store reads, which a row's coverage states. A repository whose name is
-// spelled two ways keeps one row, as an issue's own page reads it.
+// was opened, merged and closed. Each pull request is credited to one issue: the one the newest
+// attribution event names, as the store's own view has it, else the issue its head names, else
+// the issue its recorded pull request names. Each step keeps its earliest time, and a merged pull
+// request draws no close. The steps are Dispatch's own bounds of the pull request, not the
+// webhook deliveries the store reads. A repository whose name is spelled two ways keeps one row,
+// as an issue's own page reads it.
 func readPullMarks(ctx context.Context, read activity.Read, keys []string) (map[string][]activity.TimelineMark, error) {
 	from, to := microBounds(read.Request.Window)
 	rows, err := read.DB.Query(ctx, `
@@ -251,29 +251,41 @@ func readPullMarks(ctx context.Context, read activity.Read, keys []string) (map[
 			from events e
 			where e.type = $4 and (e.issue_key = any($1) or e.payload ->> 'to' = any($1))
 			group by 1, 2
-		), links as (
-			select issue_key, repo, number from credits where issue_key = any($1)
-			union
-			select h.issue_key, lower(h.repo), h.number from pull_request_heads h
+		), named as (
+			select issue_key, repo, number, 0 as source from credits
+			union all
+			select h.issue_key, lower(h.repo), h.number, 1 from pull_request_heads h
 			where h.issue_key = any($1)
-				and not exists (select 1 from credits c where c.repo = lower(h.repo) and c.number = h.number)
-			union
-			select d.issue_key, lower(d.repo), d.number from delivery_pull_requests d
+			union all
+			select d.issue_key, lower(d.repo), d.number, 2 from delivery_pull_requests d
 			where d.issue_key = any($1)
-				and not exists (select 1 from credits c where c.repo = lower(d.repo) and c.number = d.number)
-		), steps as (
+		), links as (
+			select issue_key, repo, number from (
+				select distinct on (repo, number) issue_key, repo, number
+				from named
+				order by repo, number, source, issue_key collate "C"
+			) credited
+			where issue_key = any($1)
+		), raw_steps as (
 			select lower(h.repo) as repo, h.number, step.name as step, step.at as at, h.url
 			from pull_request_heads h
 			cross join lateral (values ('opened', h.opened_at), ('merged', h.merged_at), ('closed', h.closed_at)) as step(name, at)
 			where `+delivery.HeadWinsItsSpellings+`
-			union
+			union all
 			select lower(d.repo), d.number, step.name, step.at, d.url
 			from delivery_pull_requests d
 			cross join lateral (values ('opened', d.created_at), ('merged', d.merged_at)) as step(name, at)
+		), steps as (
+			select repo, number, step, min(at) as at, max(url) as url
+			from raw_steps
+			where at is not null
+			group by repo, number, step
 		)
 		select l.issue_key, s.repo, s.number, s.step, s.at, s.url
 		from links l join steps s on s.repo = l.repo and s.number = l.number
 		where s.at >= $2 and s.at < $3
+			and not (s.step = 'closed' and exists (select 1 from steps m
+				where m.repo = s.repo and m.number = s.number and m.step = 'merged'))
 		order by s.at, l.issue_key, s.repo, s.number, s.step`,
 		keys, from, to, pullCreditEventType)
 	if err != nil {

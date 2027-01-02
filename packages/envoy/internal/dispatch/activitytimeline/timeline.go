@@ -177,8 +177,8 @@ func timelineTotals(f *facts, refused *figures, issues int) (activity.TimelineTo
 // bucketCount is how many buckets the window holds: the window divided by its bucket, rounded
 // up, so that the last bucket holds the instants before the window's end.
 func bucketCount(window activity.Window) int {
-	span := window.To.Sub(window.From).Milliseconds()
-	bucket := activity.TimelineBucketMs(window)
+	span := window.To.Sub(window.From)
+	bucket := time.Duration(activity.TimelineBucketMs(window)) * time.Millisecond
 	return int((span + bucket - 1) / bucket)
 }
 
@@ -190,7 +190,8 @@ func readIssueFacts(ctx context.Context, read activity.Read) ([]issueFacts, erro
 	}
 	from, to := microBounds(read.Request.Window)
 	rows, err := read.DB.Query(ctx, `
-		select i.key, i.title, i.status, i.parent_key,
+		select i.key, i.title, i.status,
+			case when i.parent_key is not null and `+access.IssueProjectClause("i.parent_key", "$4")+` then i.parent_key end,
 			(select max(e.created_at) from events e
 				where e.issue_key = i.key and e.created_at >= $2 and e.created_at < $3) as last_event_at,
 			coalesce((select max(e.created_at) from events e
@@ -198,7 +199,7 @@ func readIssueFacts(ctx context.Context, read activity.Read) ([]issueFacts, erro
 					or (e.payload -> 'changed' ? 'status' and e.payload ->> 'status' = 'done'))), i.closed_at) as finished_at
 		from issues i
 		where i.key = any($1)
-		order by i.key collate "C"`, read.Scope.Issues, from, to)
+		order by i.key collate "C"`, read.Scope.Issues, from, to, viewerArgument(read.Scope))
 	if err != nil {
 		return nil, err
 	}
@@ -239,10 +240,19 @@ func ceilMicro(at time.Time) time.Time {
 	return at.Truncate(time.Microsecond).Add(time.Microsecond)
 }
 
-// recheckScope renews the viewer's access before the answer.
+// recheckScope renews the viewer's access before the answer, and refuses the answer when an
+// issue it was read from left the viewer's scope.
 func recheckScope(ctx context.Context, read activity.Read) error {
-	_, err := read.Recheck(ctx)
-	return err
+	scope, err := read.Recheck(ctx)
+	if err != nil {
+		return err
+	}
+	for _, key := range read.Scope.Issues {
+		if !slices.Contains(scope.Issues, key) {
+			return activity.ErrOutOfReach
+		}
+	}
+	return nil
 }
 
 // viewerArgument is the visibility of the viewer that a statement binds for the clauses of
