@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
@@ -11,7 +12,6 @@ import { keyedAttempt } from "../__tests__/keyed-attempt";
 import { boxTakes, rowsAsTyped, serverTakes } from "../__tests__/repository-rows";
 import { api } from "../api/client";
 import { repoParams, storedRepoParams } from "../api/paths";
-import type { ProjectV2 } from "../api/types";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSourcesSection";
 import { ProjectsSection } from "../features/settings/ProjectsSection";

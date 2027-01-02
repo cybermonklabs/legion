@@ -9,6 +9,7 @@ import {
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
 import type {
+  ProjectV2,
   SearchOpenedHit,
   SearchOpenedHitInput,
   SearchResult,
@@ -39,7 +40,6 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { ProjectV2 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";

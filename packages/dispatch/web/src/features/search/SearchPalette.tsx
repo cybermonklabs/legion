@@ -5,7 +5,7 @@ import {
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { ProjectV2, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Badge,
@@ -34,7 +34,6 @@ import {
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
-import type { ProjectV2 } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";

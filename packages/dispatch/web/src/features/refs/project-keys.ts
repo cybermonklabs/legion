@@ -1,7 +1,7 @@
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
 import { projectsQuery } from "../../api/queries";
-import type { ProjectV2 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
