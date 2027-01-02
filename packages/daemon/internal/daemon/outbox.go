@@ -88,7 +88,7 @@ type outbox struct {
 	wakeTaskSlot          func(supervise.Claim)
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
-	lanes                 *notify.Lanes
+	laneStream            *notify.Lanes
 	lanesTold             sync.Map
 	reportSender          func(context.Context, notify.Message) error
 	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)

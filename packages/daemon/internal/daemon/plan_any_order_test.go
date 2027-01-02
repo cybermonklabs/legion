@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,8 +32,9 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	}
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
+	onLane := laneReader(t, r.js)
 	testwait.Eventually(t, "the send-back event of the tester's failed handoff", func() bool {
-		for _, publish := range r.notices.acceptedOn("notifications.legion." + r.project + ".worker") {
+		for _, publish := range onLane(notify.WorkerTopic(r.project)) {
 			var message struct {
 				Events []struct {
 					Kind, Issue, Role, From, To, Reason string
