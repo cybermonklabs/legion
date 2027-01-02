@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An old message on an issue, and each new post on an issue that would have been a message, is found
+  by its words only, as every comment is. Until now a search also found a message that shares no
+  word with the query, by its meaning. A search of the present still ranks such a post with the
+  meaning of its own windows. In the first days it ranks an old message by its words alone and does
+  not name the passage, until the server has made that message's windows again in the background.
+  A search of comments by their meaning is to come, with no date yet. A search at a past time, the
+  related-item check and the duplicate check will find these posts by their words only then too. A
+  comment with no issue and no document, such as a direct post, gets no window and no vector.
+time: 2026-12-27T18:00:00Z
+custom:
+  Issue: INFRA-9373

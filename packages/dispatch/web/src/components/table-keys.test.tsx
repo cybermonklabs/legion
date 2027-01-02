@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 
 import { DEPLOY_NAMES } from "../__tests__/deploy-table";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymapScope } from "../features/shell/keymap";
+import { useKeymapScope } from "../hooks/keymap";
+import { KeymapProvider } from "./KeymapProvider";
 import { useRowKeymap } from "./table-keys";
 
 function WindowedRows({

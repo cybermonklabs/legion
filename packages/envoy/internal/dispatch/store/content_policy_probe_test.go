@@ -314,7 +314,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["id"] = QuoteLiteral([]string{seenResult, hiddenResult}[side])
 		row["check_version"] = "1"
 		row["check_artifact_id"] = artifact
-	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_thread_dismissed":
+	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_thread_dismissed", "user_agent_comment_thread_dismissed":
 		row["login"] = QuoteLiteral(person)
 	case "search_text_versions":
 		row["id"], row["issue_key"] = QuoteLiteral(issue), QuoteLiteral(issue)
