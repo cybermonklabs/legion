@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The architect's commands `dispatch plan register`, `dispatch task take` and `dispatch issue close` go to Dispatch with the login of the agent's own session, and they ask the Legion daemon nothing. They need no `LEGION_DAEMON_URL` and no key file. `dispatch issue close` closes the issue at once or prints what holds it open, and Dispatch posts the `--reason` as the architect's comment when it closes the issue. The `dispatch` tool of Codex runs the three commands.
+time: 2027-01-02T09:28:07Z
+custom:
+  Issue: INFRA-8609

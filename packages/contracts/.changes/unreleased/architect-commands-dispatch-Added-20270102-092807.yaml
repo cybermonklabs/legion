@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `VerifiedCloseRequestSchema` takes a `comment`, which Dispatch posts when it closes the issue, and refuses it beside a `reason`. `@legion/contracts/dispatch-api-v2` exports `PlanTaskTransferSchema` and `PlanTaskArchiveSchema`.
+time: 2027-01-02T09:28:07Z
+custom:
+  Issue: INFRA-8609

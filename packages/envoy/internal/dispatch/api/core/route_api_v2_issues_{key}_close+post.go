@@ -9,9 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type AdmittedIssueCloseKey struct{}
@@ -81,6 +85,21 @@ func closeInputProblem(input IssueCloseInput) error {
 		return InputErrorf("reason", apicode.CloseInput, "reason must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
 			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close")
 	}
+	if input.Comment == nil {
+		return nil
+	}
+	if input.Reason != nil {
+		return InputErrorf("comment", apicode.CloseInput, "a close with a reason takes no comment: the reason already says why Dispatch cancels the work")
+	}
+	if !VisibleText(*input.Comment) || strings.ContainsRune(*input.Comment, 0) {
+		return InputErrorf("comment", apicode.CloseInput, "comment must hold at least one visible character, a letter, digit, punctuation mark or symbol, and no NUL character")
+	}
+	if length := text.Units16(*input.Comment); length > contracts.DispatchEventBodyMax {
+		return apiform.CapExceeded("comment", length, contracts.DispatchEventBodyMax)
+	}
+	if err := BlockBoundError(itemblocks.Check("comment", *input.Comment)); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -90,24 +109,28 @@ func newIssueCloseRequest(ctx context.Context, input IssueCloseInput, writer Iss
 	if input.Reason != nil {
 		request.Reason = *input.Reason
 	}
+	if input.Comment != nil {
+		request.Comment = *input.Comment
+	}
 	request.parentOnly = !writer.Credential.IsPerson() && (request.Reason != "" || !writer.ProvesProjectDaemon(project))
 	return request
 }
 
-func issueCloserAdmits(person bool, writer IssueWriter, project string, reason *string) bool {
-	return person || writer.ProvesProjectDaemon(project) || reason != nil && provesManagingCloseSession(writer, project)
+func issueCloserAdmits(person bool, writer IssueWriter, project string) bool {
+	return person || writer.ProvesProjectDaemon(project) || provesManagingCloseSession(writer, project)
 }
 
-// IssueCloserRefuses is whether the issue closer's gate (gateIssueCloser) refuses caller and the
-// close it sends to the issue key.
-func IssueCloserRefuses(caller RuleCaller, key string, input IssueCloseInput) bool {
+// IssueCloserRefuses is whether the issue closer's gate (gateIssueCloser) refuses a close that caller
+// sends to the issue key. The gate admits each proven session of the project, and the close itself
+// refuses the one that is no architect of the issue (Authorize).
+func IssueCloserRefuses(caller RuleCaller, key string) bool {
 	person := caller.Credential.IsPerson()
 	return !person && !CredentialProvesSession(caller.Actor) ||
-		!issueCloserAdmits(person, caller.Writing(caller.Actor.Recorded()), LegionProjectOf(key), input.Reason)
+		!issueCloserAdmits(person, caller.Writing(caller.Actor.Recorded()), LegionProjectOf(key))
 }
 
-func VisibleText(text string) bool {
-	return strings.IndexFunc(text, VisibleCharacter) >= 0
+func VisibleText(words string) bool {
+	return strings.IndexFunc(words, VisibleCharacter) >= 0
 }
 
 var blankVisibleGlyphs = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true, 0x2800: true}
