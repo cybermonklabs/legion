@@ -72,9 +72,10 @@ type mergeBotStagingPushV2 struct {
 // Dispatch stored none (not known), empty where it stored an empty list (names none). Works is each
 // lost work, ordered by work.
 type mergeBotStagingPushCancelV2 struct {
-	Reason *string                           `json:"reason"`
-	Named  []int                             `json:"named"`
-	Works  []mergeBotStagingPushCancelWorkV2 `json:"works" nullable:"false"`
+	Reason    *string                           `json:"reason"`
+	Named     []int                             `json:"named"`
+	CheckWait *string                           `json:"check_wait"`
+	Works     []mergeBotStagingPushCancelWorkV2 `json:"works" nullable:"false"`
 }
 
 // mergeBotStagingPushCancelWorkV2 is one work the bot stored as lost: the run it was lost from and
@@ -341,6 +342,10 @@ func mergeBotStagingPushCancelOf(push mergebot.StagingPush) *mergeBotStagingPush
 	}
 	for i, work := range push.CancelWorks {
 		cancel.Works[i] = mergeBotStagingPushCancelWorkV2{Work: work.Work, Run: work.Run, ObservedAt: work.ObservedAt.UTC()}
+	}
+	if push.CancelCheckWait != nil {
+		wait := push.CancelCheckWait.String()
+		cancel.CheckWait = &wait
 	}
 	return cancel
 }

@@ -10,26 +10,23 @@ import (
 )
 
 // A landing whose proof fails tests its group once: the same heads wait the cooldown of a stalled
-// staging, longer after each such end, and a new head waits for nothing.
+// staging, longer after each such end, and a new head waits for nothing. The proof reads the checks
+// at the staging commit again: a required check that fails there after the staging passed, or the
+// failure of a group that no member caused, fails it.
 func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
-	missing := func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
+	failsLater := func() ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
 		runs, statuses := passedStagingCommit()
-		return slices.DeleteFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == "pr-title" }), statuses
-	}
-	onMain := func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
-		runs, statuses := passedStagingCommit()
-		runs[0].Conclusion, runs[0].Failed = "failure", true
+		runs[0].Conclusion = "failure"
 		return runs, statuses
 	}
 	for _, row := range []struct {
-		name   string
-		red    bool
-		late   bool
-		checks func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus)
+		name string
+		red  bool
+		late bool
 	}{
-		{name: "a_required_check_that_never_comes", checks: missing},
-		{name: "a_failure_no_member_caused", red: true, checks: onMain},
-		{name: "a_rollback_that_a_later_step_ends", late: true, checks: missing},
+		{name: "a_required_check_that_fails_after_the_pass"},
+		{name: "a_failure_no_member_caused", red: true},
+		{name: "a_rollback_that_a_later_step_ends", late: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -37,17 +34,19 @@ func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			r.b.NewStagingTester = mergebot.TesterGitHub
 			if row.red {
+				// The stand-in's own checks are the red jobs' (stagingReads.ChecksAt): ci-ok failed,
+				// at the staging's verdict and at the landing alike.
 				for run := int64(100); run <= 1000; run += 100 {
 					r.g.jobs[run] = redStagingJobs()
 					r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(failedTargets(t, true, zTest))}
 				}
 			}
-			runs, statuses := row.checks()
-			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
-			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 			steps := func(want int) mergebot.Staging {
 				t.Helper()
 				for range 8 {
+					if !row.red {
+						r.checksAfterThePass(t, g, failsLater)
+					}
 					r.step(t)
 				}
 				all := r.all(t)

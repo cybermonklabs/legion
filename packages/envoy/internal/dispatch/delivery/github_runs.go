@@ -75,6 +75,7 @@ type FetchedRun struct {
 	Repository   string
 	DisplayTitle string
 	Actor        string
+	CheckSuiteID int64
 }
 
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
@@ -117,6 +118,7 @@ type workflowRunsPayload struct {
 
 type workflowRunItem struct {
 	ID           int64           `json:"id"`
+	CheckSuiteID int64           `json:"check_suite_id"`
 	RunAttempt   *int            `json:"run_attempt"`
 	HeadSHA      string          `json:"head_sha"`
 	HTMLURL      string          `json:"html_url"`
@@ -167,6 +169,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Status:       item.Status,
 		DisplayTitle: item.DisplayTitle,
 		Repository:   item.Repository.fullName(),
+		CheckSuiteID: item.CheckSuiteID,
 	}
 	if item.Actor != nil {
 		run.Actor = item.Actor.Login

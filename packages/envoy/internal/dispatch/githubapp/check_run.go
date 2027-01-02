@@ -19,13 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
+// CheckRun is one check run of a commit: CompletedAt is zero before it completes, and where
+// GitHub gave no time.
 type CheckRun struct {
-	ID                 int64
-	AppID              int64
-	Name               string
-	HeadSHA            string
-	ExternalID         string
-	Status, Conclusion string
+	ID                     int64
+	AppID                  int64
+	Name                   string
+	HeadSHA                string
+	ExternalID             string
+	Status, Conclusion     string
+	StartedAt, CompletedAt time.Time
+	CheckSuiteID           int64
 }
 
 func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int64) (CheckRun, error) {
@@ -224,15 +228,20 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 		var answer struct {
 			Total int `json:"total_count"`
 			Runs  []struct {
-				ID         int64  `json:"id"`
-				Name       string `json:"name"`
-				HeadSHA    string `json:"head_sha"`
-				ExternalID string `json:"external_id"`
-				Status     string `json:"status"`
-				Conclusion string `json:"conclusion"`
-				App        struct {
+				ID          int64      `json:"id"`
+				Name        string     `json:"name"`
+				HeadSHA     string     `json:"head_sha"`
+				ExternalID  string     `json:"external_id"`
+				Status      string     `json:"status"`
+				Conclusion  string     `json:"conclusion"`
+				StartedAt   *time.Time `json:"started_at"`
+				CompletedAt *time.Time `json:"completed_at"`
+				App         struct {
 					ID int64 `json:"id"`
 				} `json:"app"`
+				CheckSuite struct {
+					ID int64 `json:"id"`
+				} `json:"check_suite"`
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
@@ -242,7 +251,14 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 			if run.ID <= 0 || run.HeadSHA != sha || run.Name != name {
 				return nil, false, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
 			}
-			runs = append(runs, CheckRun{ID: run.ID, AppID: run.App.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
+			check := CheckRun{ID: run.ID, AppID: run.App.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion, CheckSuiteID: run.CheckSuite.ID}
+			if run.StartedAt != nil {
+				check.StartedAt = *run.StartedAt
+			}
+			if run.CompletedAt != nil {
+				check.CompletedAt = *run.CompletedAt
+			}
+			runs = append(runs, check)
 		}
 		total = answer.Total
 		return response, len(runs) >= total || len(answer.Runs) == 0, nil

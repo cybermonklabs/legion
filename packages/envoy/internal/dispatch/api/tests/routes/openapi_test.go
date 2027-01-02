@@ -564,10 +564,11 @@ func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *
 }
 
 // A push gives how it ended: completed_at, the time the bot first saw its run end, or null;
-// timed_out, the jobs of a stored timeout; and cancel, its stored lost work or null. Each is
-// always present, so a client tells "none" from a server that does not give it. A cancel's reason
-// and named are as stored, so each takes null where Dispatch stored none: null named is "not
-// known", an empty list "names none".
+// timed_out, the jobs of a stored timeout; and cancel, its stored lost work or null, with
+// check_wait, the check wait configured when the bot stored it, a duration string, or null for lost
+// work stored before Dispatch kept it. Each is always present, so a client tells "none" from a
+// server that does not give it. A cancel's reason and named are as stored, so each takes null where
+// Dispatch stored none: null named is "not known", an empty list "names none".
 func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
@@ -616,7 +617,10 @@ func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 		t.Errorf("a push's cancel = %v, want MergeBotStagingPushCancelV2 or null", cancel)
 	}
 	lost := apitest.OpenAPIAt(schemas, "MergeBotStagingPushCancelV2")
-	closed("MergeBotStagingPushCancelV2", lost, []string{"named", "reason", "works"})
+	closed("MergeBotStagingPushCancelV2", lost, []string{"check_wait", "named", "reason", "works"})
+	if wait := apitest.OpenAPIAt(lost, "properties", "check_wait"); !reflect.DeepEqual(wait["type"], []any{"null", "string"}) {
+		t.Errorf("a cancel's check_wait = %v, want exactly the types null and string", wait)
+	}
 	if named := apitest.OpenAPIAt(lost, "properties", "named"); !openAPITypeHolds(named["type"], "array") || !openAPITypeHolds(named["type"], "null") || apitest.OpenAPIAt(named, "items")["type"] != "integer" {
 		t.Errorf("a cancel's named = %v, want a list of pull request numbers or null", named)
 	}

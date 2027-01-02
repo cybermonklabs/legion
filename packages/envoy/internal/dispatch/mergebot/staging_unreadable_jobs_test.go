@@ -43,6 +43,10 @@ func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
 			r.g.noRuns = true
 			r.step(t)
 			r.g.noRuns = false
+			// ci-ok failed: the bot reads the run's jobs for a lost or cancelled job that explains it
+			// before the failure decides (spec R3), and here GitHub refuses them.
+			r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"),
+				check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 			r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
 			r.step(t)
 			s := stagingForTimeout(t, r)
@@ -55,12 +59,14 @@ func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
 			if s.Pushes[0].CompletedAt.IsZero() {
 				t.Fatalf("unreadable jobs prevented recording an observed completion: %+v", s)
 			}
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
+			// Both waits after the completion end the wait for the jobs: the run has no result, and
+			// the bot tests the same commit again, rather than stall the staging on its first run.
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '21 minutes' where staging=$1`, s.ID); err != nil {
 				t.Fatal(err)
 			}
 			r.step(t)
-			if got := stagingForTimeout(t, r); got.Verdict != mergebot.StagingStalled {
-				t.Fatalf("completed unreadable run retained repository authority: %+v", got)
+			if got := stagingForTimeout(t, r); got.Verdict != "" || len(got.Pushes) != 2 || got.Cancels["the push run's jobs could not be read"] != 1 {
+				t.Fatalf("a completed run whose jobs stay unreadable did not end with no result: %+v", got)
 			}
 		})
 	}

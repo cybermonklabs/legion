@@ -54,10 +54,13 @@ type FailedJob struct {
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
-// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
+// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep). CheckRuns is
+// the check run of each job of the attempt, whether it failed or not, where the reader knows them:
+// a staging keeps only the entries behind the failed checks of its list (spec R21).
 type RunFailures struct {
 	Jobs      []FailedJob
 	Cancelled bool
+	CheckRuns []int64
 }
 
 // GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it
@@ -118,9 +121,16 @@ const GitHubCaller = "merge_bot"
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes         Modes
-	GroupSizes    GroupSizes
-	Stacks        Stacks
+	Modes      Modes
+	GroupSizes GroupSizes
+	Stacks     Stacks
+	// StagingChecks is the deployment's own list of the checks that must pass at a GitHub-tested
+	// staging commit, by repository; a repository it names no list for takes the checks its rules
+	// require (stagingChecks, spec R21).
+	StagingChecks StagingCheckLists
+	// CheckWait is the deployment's wait for a listed check to end (DISPATCH_MERGE_BOT_CHECK_WAIT),
+	// CheckWait where zero; the bot waits it twice (checkWaits).
+	CheckWait     time.Duration
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore

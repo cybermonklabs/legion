@@ -289,7 +289,10 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	}
 }
 
-func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
+// A completed run whose list of checks cannot be derived, since the bot holds no judgment of the
+// window, has no result after both waits for a check from its completion: the bot tests the same
+// commit again rather than stall the group on its first run.
+func TestStagingConclusionWithoutAJudgedWindowHasNoResult(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
@@ -301,7 +304,7 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
 	r.g.jobs[100] = greenStagingJobs()
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 {
-		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
+	if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 2 || got.Cancels["the listed checks could not be read"] != 1 {
+		t.Fatalf("an unavailable boot judgement did not end the run with no result after both waits: %+v", got)
 	}
 }

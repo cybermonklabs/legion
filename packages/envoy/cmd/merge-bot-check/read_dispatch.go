@@ -94,9 +94,10 @@ type dispatchStagingPush struct {
 // known), and an empty Named list where the bot stored no names (names none).
 type dispatchStagingPushCancel struct {
 	closedObject
-	Reason *string                         `json:"reason"`
-	Named  *[]int                          `json:"named"`
-	Works  []dispatchStagingPushCancelWork `json:"works"`
+	Reason    *string                         `json:"reason"`
+	Named     *[]int                          `json:"named"`
+	CheckWait *string                         `json:"check_wait"`
+	Works     []dispatchStagingPushCancelWork `json:"works"`
 }
 
 type dispatchStagingPushCancelWork struct {

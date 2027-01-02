@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -67,11 +68,11 @@ func (s *stoppingStagingStore) MarkPushSent(ctx context.Context, repo string, id
 	}
 	return ok, err
 }
-func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
 	if err := s.stop.check("before_observe_cancels"); err != nil {
 		return nil, false, err
 	}
-	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, checkWait)
 	if err == nil && ok {
 		err = s.stop.check("after_observe_cancels")
 	}

@@ -185,8 +185,8 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	if red {
 		conclusion = "failure"
 	}
-	h.assert("staged-job-conclusion", runtimeGroupCheckProof, nil, h.sawStagedJob(s, job, conclusion),
-		fmt.Sprintf("run %d attempt 1 at %s: want completed %s=%s", s.Pushes[0].Run, s.SHA, job, conclusion))
+	h.assert("staged-job-conclusion", runtimeGroupCheckProof, nil, h.sawStagedEnd(s, job, conclusion),
+		fmt.Sprintf("run %d attempt 1 at %s: want completed %s=%s in its jobs or the check runs", s.Pushes[0].Run, s.SHA, job, conclusion))
 
 	at := pull.Head
 	if !red {

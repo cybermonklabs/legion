@@ -31,14 +31,14 @@ func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
 func TestReadyRequiresTheRulesetsChecksAlone(t *testing.T) {
 	pull := readyPull(1, 1)
 	o := pull.GitHubReadiness
-	o.Rules.Required = []string{"pr-title", "legion-verdict", checknames.MergeBotCheck}
+	o.Rules.Required = []string{"pr-title", "review-status", checknames.MergeBotCheck}
 	o.Rules.Checks.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp}
-	control := *observedCheck(&pull, "legion-verdict")
-	removeObservedCheck(&pull, "legion-verdict")
+	control := *observedCheck(&pull, "review-status")
+	removeObservedCheck(&pull, "review-status")
 	in := botInput([]mergewindow.PullRequest{pull}, 4)
 	got := mergebot.Build(in)
-	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "legion-verdict" {
-		t.Fatalf("missing legion-verdict: %+v", got)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "review-status" {
+		t.Fatalf("missing review-status: %+v", got)
 	}
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, control)
 	got = mergebot.Build(in)

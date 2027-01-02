@@ -199,6 +199,9 @@ func TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) 
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	// The listed checks of the push that runs again have not ended, as on a push just sent: they
+	// decide that push without its run, which the failing listing hides.
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
 	s := r.first(t)
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {

@@ -3,6 +3,7 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -32,7 +33,8 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
- 'CancelNamed',p.cancel_named_pull_requests`
+ 'CancelNamed',p.cancel_named_pull_requests,
+ 'CancelCheckWait',(extract(epoch from p.cancel_check_wait)*1000000000)::bigint`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -349,25 +351,58 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // it, and answers how often each work of the staging was lost. The first lost work stored for a
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
-// The reason and names are the push's own, stored once with that first lost work. Lost work that
-// an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
-// not known.
+// The reason and names are the push's own, stored once with that first lost work, as is checkWait,
+// the check wait configured then (mergebot.Bot.CheckWait), whatever the reason the work was lost: a
+// call that resumes the recovery keeps the first wait, whatever wait it passes. The wait is stored
+// rounded up to a whole microsecond, PostgreSQL's interval precision, so the stored wait is never
+// shorter than the bot's. Lost work that a build before 30 December stored has none of the three:
+// its reason reads as an outside cancel's and its names as not known. Lost work that a later build
+// before this one stored has its reason and names but no wait. Either reads its wait as none, a nil
+// StagingPush.CancelCheckWait. A call that names no work, or whose wait is not above zero or rounds
+// up past the largest duration, is refused and changes nothing (observeCancels).
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
-func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var ok bool
 		var err error
-		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason)
+		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason, checkWait)
 		return ok, err
 	})
 	return counts, ok, err
 }
 
-func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+// storedCheckWait is checkWait as the store keeps it with a push's first lost work: rounded up to a
+// whole microsecond, PostgreSQL's interval precision, so it is never shorter than the bot's wait. It
+// refuses a wait that is not above zero, which would read as a push given up at once, and one that
+// rounds up past the largest duration.
+func storedCheckWait(checkWait time.Duration) (time.Duration, error) {
+	if checkWait <= 0 {
+		return 0, errors.New("lost work needs the check wait it was given up under")
+	}
+	if r := checkWait % time.Microsecond; r != 0 {
+		if checkWait > math.MaxInt64-(time.Microsecond-r) {
+			return 0, errors.New("the check wait rounds up past the largest duration")
+		}
+		checkWait += time.Microsecond - r
+	}
+	return checkWait, nil
+}
+
+// observeCancels is the store of lost work that ObserveCancels and ObserveUnendedTest share, in tx.
+// It refuses, with an error that rolls tx back, lost work that names no work and a check wait that
+// storedCheckWait refuses, so each caller keeps the same rules.
+func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
+	checkWait, err := storedCheckWait(checkWait)
+	if err != nil {
+		return nil, false, err
+	}
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
+	if len(works) == 0 {
+		return nil, false, errors.New("lost work names no work")
+	}
 	var stored []string
 	var same, timedOut bool
 	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
@@ -386,7 +421,7 @@ func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n
 		return nil, false, err
 	}
 	if len(stored) == 0 {
-		if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[],cancel_check_wait=$6 where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named, checkWait); err != nil {
 			return nil, false, err
 		}
 	}

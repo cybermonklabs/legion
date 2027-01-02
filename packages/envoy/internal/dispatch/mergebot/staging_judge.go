@@ -22,8 +22,9 @@ const (
 	packagePartJob     = "package-part"
 )
 
-// StagingCIIndex returns the index of the native ci job, alone or with both
-// skipped package jobs, or -1 for any other layout. The caller judges ci itself.
+// StagingCIIndex returns the index of the native ci job, alone or with both skipped package jobs,
+// or -1 for any other layout. It reads where a Legion run keeps its failed-test file, never a
+// verdict: the GitHub tester judges a staging by the checks of its list (judgeStagingChecks).
 func StagingCIIndex(jobs []RunJob) int {
 	if len(jobs) == 1 && jobs[0].Name == CICheck {
 		return 0
@@ -58,44 +59,6 @@ func StagingCIIndex(jobs []RunJob) int {
 	return ci
 }
 
-func judgeRun(jobs []RunJob, head string) RunState {
-	verdict := VerdictJobName(
-		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
-		StagingCIIndex(jobs) >= 0,
-	)
-	if verdict == "" {
-		return RunIncomplete
-	}
-	ci, red := false, false
-	for _, job := range jobs {
-		if job.Status != "completed" {
-			return RunIncomplete
-		}
-		if verdict == CIOKCheck && (job.Name == CICheck || job.Name == preparePackagesJob || job.Name == packagePartJob) {
-			return RunIncomplete
-		}
-		class := cievidence.Conclusion(job.Conclusion).Class()
-		switch class {
-		case cievidence.ClassPass, cievidence.ClassNoResult:
-		default:
-			red = true
-		}
-		if job.Name == verdict {
-			if class == cievidence.ClassNoResult || job.Conclusion == "" || ci || head == "" || job.HeadSHA != head {
-				return RunIncomplete
-			}
-			ci = true
-		}
-	}
-	if !ci {
-		return RunIncomplete
-	}
-	if red {
-		return RunRed
-	}
-	return RunGreen
-}
-
 type causeCache struct {
 	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
@@ -104,18 +67,54 @@ type causeCache struct {
 }
 
 func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
-	failures, err := readRunFailures(ctx, reads, repo, run, cache)
-	if err != nil {
-		return Cause{}, err
+	return stagingCauseOfRuns(ctx, reads, repo, []GroupRun{run}, nil, members, cache)
+}
+
+// stagingCauseOfRuns finds the cause of a red staging from the failed-test files of runs, the
+// Actions run and attempt behind each failed check of its list, read as one run's failures: of
+// each, the failed jobs behind listed, the check runs of those failed checks (behindChecks). With
+// no run there is no file, so the cause is unknown.
+func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs []GroupRun, listed []int64, members []QueueEntry, cache *causeCache) (Cause, error) {
+	var failures RunFailures
+	for _, run := range runs {
+		read, err := readRunFailures(ctx, reads, repo, run, cache)
+		if err != nil {
+			return Cause{}, err
+		}
+		read = read.behindChecks(listed)
+		failures.Jobs = append(slices.Clip(failures.Jobs), read.Jobs...)
+		failures.Cancelled = failures.Cancelled || read.Cancelled
 	}
 	var changes []MemberChange
 	if failures.usesMemberChanges() {
+		var err error
 		changes, err = causeMemberChanges(ctx, reads, repo, members, cache)
 		if err != nil {
 			return Cause{}, err
 		}
 	}
 	return failures.StagingCause(changes, nil), nil
+}
+
+// behindChecks keeps, of the failed jobs of one attempt, those whose check runs are among listed,
+// the failed checks of a staging's list (spec R21): another failed job of the attempt, which no
+// listed check is, does not explain its failure. Where a listed check of the attempt is no failed
+// job of its own, it sums up the attempt's other jobs, as ci-ok does (the reader keeps no entry of
+// it), and each failed job counts. Where the attempt holds none of listed, or the reader did not
+// say which check runs it holds, each failed job counts too.
+func (f RunFailures) behindChecks(listed []int64) RunFailures {
+	here := slices.DeleteFunc(slices.Clone(listed), func(id int64) bool { return !slices.Contains(f.CheckRuns, id) })
+	if len(here) == 0 {
+		return f
+	}
+	for _, id := range here {
+		if !slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.CheckRunID == id }) {
+			return f
+		}
+	}
+	// The cached listing stays whole: keep the jobs behind listed in a copy.
+	f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return !slices.Contains(here, job.CheckRunID) })
+	return f
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {

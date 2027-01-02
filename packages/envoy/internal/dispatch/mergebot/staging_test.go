@@ -65,6 +65,140 @@ type stagingReads struct {
 	pullErr         error
 	pullErrs        map[int]error
 	attemptFailures map[int]map[int64]mergebot.RunFailures
+	// checks and statuses are what GitHub holds at a commit where the test sets them (ChecksAt);
+	// where it sets none, the checks at a commit are the jobs of the newest push run as GitHub
+	// Actions' check runs, with pr-title passed and review-status's status success
+	// (jobsAsChecks). checksAsked lists the names each ChecksAt asked for, and checkRunsAsked the
+	// check runs each ActionsRunsOfChecks asked about.
+	checks         map[string][]mergebot.StagingCheck
+	statuses       map[string][]mergewindow.CommitStatus
+	checksAsked    [][]string
+	checkRunsAsked [][]int64
+	// actionsRuns answers ActionsRunsOfChecks where the test sets it.
+	actionsRuns func(ids []int64) []mergebot.GroupRun
+}
+
+// jobCheckRun is the check run id of the index-th job of run: its own where the job names one,
+// else one the stand-in gives it.
+func jobCheckRun(run int64, index int, job mergebot.RunJob) int64 {
+	if job.CheckRunID > 0 {
+		return job.CheckRunID
+	}
+	return run*1000 + int64(index) + 1
+}
+
+// jobsAsChecks is the checks at the commit sha that the newest push run's jobs make there, each job
+// at sha a check run of GitHub Actions by its name, beside the other checks the rig's rules require:
+// pr-title from GitHub Actions and review-status's status, both passed. A job at another commit
+// makes no check at sha.
+func (g *stagingReads) jobsAsChecks(ctx context.Context, sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
+	var newest int64
+	for _, run := range runs {
+		newest = max(newest, run.ID)
+	}
+	var jobs []mergebot.RunJob
+	if newest > 0 {
+		g.mu.Lock()
+		jobs = g.jobsOf(newest)
+		g.mu.Unlock()
+	}
+	return checksOfJobs(newest, sha, jobs)
+}
+
+// checksOfJobs is the checks at the commit sha that the jobs of run make there (jobsAsChecks).
+func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+	checks := []mergebot.StagingCheck{{ID: 7, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"}}
+	for i, job := range jobs {
+		if job.HeadSHA == sha {
+			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(run, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
+		}
+	}
+	return checks, []mergewindow.CommitStatus{{Context: "review-status", State: "success"}}
+}
+
+// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), every check run of
+// each name from each App at sha, and the statuses there, of names alone.
+func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	g.mu.Lock()
+	g.checksAsked = append(g.checksAsked, slices.Clone(names))
+	checks, statuses, set := slices.Clone(g.checks[sha]), slices.Clone(g.statuses[sha]), g.checks != nil
+	g.mu.Unlock()
+	if !set {
+		checks, statuses = g.jobsAsChecks(ctx, sha)
+	}
+	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
+	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
+	for i := range checks {
+		if checks[i].App == actionsApp && checks[i].Suite == 0 {
+			checks[i].Suite = g.suiteOf(ctx, sha, checks[i].ID)
+		}
+	}
+	return checks, statuses, nil
+}
+
+// suiteOf is the check suite of GitHub Actions' check run id at sha where the test names none: the
+// rig's suite of a run is the run's id, a check run id of a job of run is run*1000 and more
+// (jobCheckRun), and a check run of no run is the newest push run's.
+func (g *stagingReads) suiteOf(ctx context.Context, sha string, id int64) int64 {
+	if id >= 100000 {
+		return id / 1000
+	}
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
+	var newest int64
+	for _, run := range runs {
+		newest = max(newest, run.ID)
+	}
+	return newest
+}
+
+// ActionsSuiteBranches answers the branch of each push run at sha by its check suite, the run's id
+// (suiteOf).
+func (g *stagingReads) ActionsSuiteBranches(ctx context.Context, _, sha string) (map[int64]string, error) {
+	runs, err := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
+	branches := map[int64]string{}
+	for _, run := range runs {
+		branches[run.ID] = run.Branch
+	}
+	return branches, err
+}
+
+// ActionsRunsOfChecks answers the runs the test set (actionsRuns), else each push run whose job
+// made the check run of one of checks (jobCheckRun), at its first attempt.
+func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
+	ids := make([]int64, len(checks))
+	for i, check := range checks {
+		ids[i] = check.ID
+	}
+	g.mu.Lock()
+	g.checkRunsAsked = append(g.checkRunsAsked, slices.Clone(ids))
+	set := g.actionsRuns
+	g.mu.Unlock()
+	if set != nil {
+		return set(ids), nil
+	}
+	runs, err := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, run := range runs {
+		for i, job := range g.jobsOf(run.ID) {
+			if slices.Contains(ids, jobCheckRun(run.ID, i, job)) {
+				out = append(out, mergebot.GroupRun{ID: run.ID, Attempt: 1})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) asked() ([][]string, [][]int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.checksAsked), slices.Clone(g.checkRunsAsked)
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
@@ -146,7 +280,7 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event, _ string) ([]me
 		run := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(i+1) * 100, Attempt: 1}, Branch: call.ref}
 		switch conclusion, ok := push.ended[run.ID]; {
 		case ok:
-			run.Completed, run.Conclusion = true, conclusion
+			run.Completed, run.Conclusion, run.CompletedAt = true, conclusion, push.endedAt[run.ID]
 		case push.completed || push.conclusion != "":
 			run.Completed, run.Conclusion = push.completed, push.conclusion
 		default:
@@ -428,7 +562,7 @@ func (r *stagingRig) freezeReadinessClock() {
 func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 	mergewindowtest.SetGitHubInputs(pr, base)
 	o := pr.GitHubReadiness
-	for i, name := range []string{"pr-title", "legion-verdict"} {
+	for i, name := range []string{"pr-title", "review-status"} {
 		o.Rules.Required = append(o.Rules.Required, name)
 		o.Rules.Checks.CheckApps[name] = []int64{actionsApp}
 		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
@@ -687,21 +821,55 @@ func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 		t.Fatalf("wrong run %+v", got)
 	}
 }
+
+// The run-level end of a later attempt does not decide a staging: the checks of its list at the
+// staging commit do, the newest of each name, of whichever attempt made it (spec R21). Each case
+// holds a check run of ci-ok from each attempt of the push run, whose attempt 2 GitHub ended
+// with success, and requires a verdict.
 func TestMergeBotStagingIgnoresAReRunAttempt(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.noRuns = true
-	r.step(t)
-	s := r.first(t)
-	r.g.noRuns = false
-	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 2, Completed: true, Conclusion: "success"}, Branch: s.Pushes[0].Ref}}
-	r.g.jobs[100] = redStagingJobs()
-	r.step(t)
-	if got := r.first(t); got.Verdict == mergebot.StagingPassed {
-		t.Fatal("rerun changed verdict")
-	}
-	if r.first(t).Pushes[0].Run != 100 {
-		t.Fatal("original run identity lost")
+	for _, row := range []struct {
+		name          string
+		second        string
+		passed        bool
+		readFailureOf int64
+	}{
+		{name: "a_failed_later_attempt_is_red", second: "failure", readFailureOf: 12},
+		{name: "a_passed_later_attempt_passes", second: "success", passed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.noRuns = true
+			r.step(t)
+			s := r.first(t)
+			r.g.noRuns = false
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 2, Completed: true, Conclusion: "success"}, Branch: s.Pushes[0].Ref}}
+			r.g.jobs[100] = redStagingJobs()
+			r.g.attemptFailures = map[int]map[int64]mergebot.RunFailures{2: {100: {}}}
+			r.atStagingCommit([]mergebot.StagingCheck{check(11, mergebot.CIOKCheck, actionsApp, "failure"), check(12, mergebot.CIOKCheck, actionsApp, row.second),
+				check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+			r.g.actionsRuns = func(ids []int64) []mergebot.GroupRun {
+				if slices.Equal(ids, []int64{12}) {
+					return []mergebot.GroupRun{{ID: 100, Attempt: 2}}
+				}
+				return nil
+			}
+			got := r.steps(t, 4)
+			if got.Pushes[0].Run != 100 {
+				t.Fatalf("original run identity lost: %+v", got)
+			}
+			switch {
+			case row.passed:
+				requirePassed(t, got)
+			default:
+				requireRed(t, got)
+				// The split's halves are tested at the rig's same commit, and ask again.
+				if _, asked := r.g.asked(); len(asked) == 0 || slices.ContainsFunc(asked, func(ids []int64) bool { return !slices.Equal(ids, []int64{row.readFailureOf}) }) {
+					t.Fatalf("the bot asked for the runs of the check runs %v; want each ask the newest ci-ok's alone, [%d]", asked, row.readFailureOf)
+				}
+			}
+		})
 	}
 }
 func TestMergeBotStagingAGreenRunEndsPassed(t *testing.T) {
@@ -914,6 +1082,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				r.recordGroup(t)
 			}
 			if row.oneJob {
+				// The native one-job layout: its one job ci is the check that must pass.
+				r.b.StagingChecks = mergebot.StagingCheckLists{stagingRepo: {mergebot.CICheck}}
 				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
 				stream := bep
 				if row.stream != "" {

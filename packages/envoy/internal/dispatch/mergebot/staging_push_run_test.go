@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -21,7 +22,8 @@ type stagingPushRuns struct {
 	calls      []stagingPush
 	conclusion string
 	completed  bool
-	ended      map[int64]string // a run's own conclusion, which ends it whatever completed says
+	ended      map[int64]string    // a run's own conclusion, which ends it whatever completed says
+	endedAt    map[int64]time.Time // when GitHub says a run that ended ended, zero where unset
 	foreign    bool
 }
 
@@ -188,25 +190,6 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
-func TestStagingPushRunFailureOverridesSuccessfulCIOK(t *testing.T) {
-	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.ended = map[int64]string{100: "failure"}
-	r.g.jobs[100] = pushJobs("success")
-	r.step(t)
-	s := r.first(t)
-	if s.Verdict == mergebot.StagingPassed || s.Verdict == "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-		t.Fatalf("a failed run with successful ci-ok was not red: %+v; %s", s, r.logs.String())
-	}
-	r2, d2 := pushStagingRig(t)
-	d2.ended = map[int64]string{100: "success"}
-	r2.g.jobs[100] = pushJobs("success")
-	r2.step(t)
-	if s := r2.first(t); s.Verdict != mergebot.StagingPassed {
-		t.Fatalf("control: a green push run did not pass: %+v", s)
-	}
-}
-
 func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -246,11 +229,13 @@ func TestStagingPushRunCancellationRecoversSameMembers(t *testing.T) {
 	}
 }
 
+// A workflow cancelled before any job ran is a run with no result: the third such run ends the
+// staging and names no pull request.
 func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
-	r.g.everyRun(pushJobs("success"))
+	r.g.everyRun([]mergebot.RunJob{})
 	for range 3 {
 		r.step(t)
 	}
@@ -267,14 +252,15 @@ func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
 
-// A run whose only cancelled job is the run's private-names is a run with no result like any other:
-// the third such run ends the staging cancelled_three_times, so no such staging holds the repository.
+// A run whose only cancelled jobs are the run's private-names and the ci-ok that needs it is a run
+// with no result like any other: the third such run ends the staging cancelled_three_times, so no
+// such staging holds the repository.
 func TestStagingPushRunThreeCancelledPrivateNamesRunsEndTheStaging(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
 	r.g.everyRun([]mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
 		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
 	})
 	for range 3 {

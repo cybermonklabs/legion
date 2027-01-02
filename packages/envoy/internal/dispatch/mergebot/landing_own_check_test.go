@@ -2,7 +2,6 @@ package mergebot_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -10,25 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The proof asks a staging commit for no check that Dispatch posts itself, and takes every other
-// check from each App that the rules name for it, the bot's own App included.
+// The staging's verdict and the landing's proof ask a staging commit for no check that Dispatch
+// posts itself, and take every other check from each App that the rules name for it, the bot's own
+// App included: a check missing from such an App makes the staging wait.
 func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 	const otherApp int64 = 99
 	for _, row := range []struct {
 		name, check string
 		pins        []int64
-		runs        []mergewindow.CheckRun
-		failed      string
+		runs        []mergebot.StagingCheck
+		waits       bool
 	}{
 		{name: "dispatch_verification_is_not_asked_for", check: checknames.DispatchVerificationCheck},
 		{name: "the_merge_window_check_is_not_asked_for", check: checknames.MergeWindowCheck},
 		{name: "the_merge_order_check_is_not_asked_for", check: checknames.MergeOrderCheck},
 		{name: "a_pin_to_the_bots_app_alone_is_kept", check: "extra", pins: []int64{mergewindow.MergeBotApp},
-			runs: []mergewindow.CheckRun{{Name: "extra", App: otherApp, Conclusion: "success"}}, failed: "extra"},
+			runs: []mergebot.StagingCheck{{ID: 10, Name: "extra", App: otherApp, Status: "completed", Conclusion: "success"}}, waits: true},
 		{name: "a_pin_to_the_bots_app_beside_another_is_kept", check: "extra", pins: []int64{otherApp, mergewindow.MergeBotApp},
-			runs: []mergewindow.CheckRun{{Name: "extra", App: otherApp, Conclusion: "success"}}, failed: "extra"},
+			runs: []mergebot.StagingCheck{{ID: 10, Name: "extra", App: otherApp, Status: "completed", Conclusion: "success"}}, waits: true},
 		{name: "the_bots_app_passed_it", check: "extra", pins: []int64{mergewindow.MergeBotApp},
-			runs: []mergewindow.CheckRun{{Name: "extra", App: mergewindow.MergeBotApp, Conclusion: "success"}}},
+			runs: []mergebot.StagingCheck{{ID: 10, Name: "extra", App: mergewindow.MergeBotApp, Status: "completed", Conclusion: "success"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -50,13 +50,13 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 				}
 			}
 			runs, statuses := passedStagingCommit()
-			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": append(runs, row.runs...)}
+			g.stagingChecks = map[string][]mergebot.StagingCheck{"sha": append(runs, row.runs...)}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 			r.landSteps(t, g, 6)
 			failure := landingFailure(t, r)
-			if row.failed != "" {
-				if len(g.merges()) != 0 || !strings.Contains(failure, "the required check "+row.failed+" did not pass") {
-					t.Fatalf("merges = %v, landing failure %q; want no merge without %s", g.merges(), failure, row.failed)
+			if row.waits {
+				if staging := r.first(t); len(g.merges()) != 0 || staging.Verdict != "" || failure != "" {
+					t.Fatalf("merges = %v, staging %+v, landing failure %q; want the staging to wait for %s from the bot's App", g.merges(), staging, failure, row.check)
 				}
 				return
 			}

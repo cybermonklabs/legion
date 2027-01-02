@@ -24,7 +24,7 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", checknames.MergeBotCheck}
+var botRequired = []string{mergebot.CIOKCheck, "pr-title", "review-status", checknames.MergeBotCheck}
 
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
@@ -194,7 +194,7 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 		name   string
 		change func(*mergebot.Input)
 	}{
-		{"check", func(in *mergebot.Input) { removeObservedCheck(&in.Snapshot.PullRequests[0], "legion-verdict") }},
+		{"check", func(in *mergebot.Input) { removeObservedCheck(&in.Snapshot.PullRequests[0], "review-status") }},
 		{"excluded", func(in *mergebot.Input) { in.Excluded = map[int][]string{7: {botHead(7)}} }},
 		{"waiting", func(in *mergebot.Input) { in.Evaluation.Admissions[0].Kind = mergewindow.WaitsForLayer }},
 		{"fact", func(in *mergebot.Input) { in.Snapshot.DefaultBranch = "" }},

@@ -185,7 +185,9 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
-// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
+// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry. CheckRuns
+// is the check run of each job of the attempt, so that a staging can keep the failed jobs behind
+// the failed checks of its list.
 // The bot retries a required artifact it cannot read within its recovery reach.
 // A missing diagnostic leaves the two failed steps unexplained.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
@@ -239,6 +241,11 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return mergebot.DecodeFailedTargets(data), nil
 	})
+	for _, job := range jobs {
+		if job.CheckRunID != 0 {
+			failures.CheckRuns = append(failures.CheckRuns, job.CheckRunID)
+		}
+	}
 	if err != nil || extraFailure == "" || len(failures.Jobs) != 1 {
 		return failures, err
 	}

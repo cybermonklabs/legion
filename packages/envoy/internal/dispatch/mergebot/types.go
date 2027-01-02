@@ -440,6 +440,8 @@ type StagingPush struct {
 	// build stored the lost work with no reason; CancelReason reads such lost work as an outside
 	// cancel's. Only the reads of a day's stagings fill it.
 	StoredCancelReason *string
+
+	CancelCheckWait *time.Duration
 	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
 	// from and when the bot stored it. Only the reads of a day's stagings fill it.
 	CancelWorks []StagingCancelWork

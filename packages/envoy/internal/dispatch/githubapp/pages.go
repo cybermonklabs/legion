@@ -348,6 +348,15 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 	return err
 }
 
+// ListRunsAtHead lists every Actions run of the repository at headSHA, of any workflow and any
+// event (`GET /repos/{owner}/{repo}/actions/runs?head_sha=`), and requires a whole listing.
+func (c *Client) ListRunsAtHead(ctx context.Context, owner, repo, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
+	path := RepoPath(owner, repo) + "/actions/runs?head_sha=" + url.QueryEscape(headSHA)
+	what := fmt.Sprintf("runs of %s/%s at %s", owner, repo, headSHA)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, retry, decode)
+	return err
+}
+
 // ListWorkflowRunJobs lists the latest attempt's jobs. A short listing is valid.
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)

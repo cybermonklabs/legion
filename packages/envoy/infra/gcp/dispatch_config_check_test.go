@@ -125,10 +125,13 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4}
 			a.MergeBotStacks = []string{"owner-a/repo-a"}
 			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": "OWNER_A_BOT"}
+			a.MergeBotStagingChecks = map[string][]string{"owner-a/repo-a": {"ci-ok"}}
+			a.MergeBotCheckWait = "5m"
 			a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"}
 		}), []string{
 			"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", "DISPATCH_MERGE_BOT_MODES",
-			"DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS", "DISPATCH_MERGE_BOT_PROFILES", "DISPATCH_MERGE_WINDOW_CI_GATE",
+			"DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS", "DISPATCH_MERGE_BOT_PROFILES", "DISPATCH_MERGE_BOT_STAGING_CHECKS",
+			"DISPATCH_MERGE_BOT_CHECK_WAIT", "DISPATCH_MERGE_WINDOW_CI_GATE",
 		}},
 		{"merge bot broker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap

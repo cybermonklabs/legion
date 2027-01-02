@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"encoding/json"
 	"maps"
 	"math"
 	"slices"
@@ -179,6 +180,50 @@ func refuseDispatchRepositoryList(input string, names, repos []string) error {
 		named[lower] = true
 	}
 	return nil
+}
+
+// checkLists is a list of check names by repository (mergeBotStagingChecks).
+type checkLists = map[string][]string
+
+// refuseDispatchMergeBotStagingChecks refuses a list of checks for a repository mergeWindowRepos does
+// not name, a repository named twice, and an empty list or a blank name: Dispatch's own
+// check refuses the rest (DISPATCH_MERGE_BOT_STAGING_CHECKS).
+func refuseDispatchMergeBotStagingChecks(lists map[string][]string, repos []string) error {
+	const input = "mergeBotStagingChecks"
+	names := slices.Sorted(maps.Keys(lists))
+	if err := refuseDispatchRepositoryList(input, names, repos); err != nil {
+		return err
+	}
+	for _, repo := range names {
+		if len(lists[repo]) == 0 || slices.ContainsFunc(lists[repo], func(name string) bool { return strings.TrimSpace(name) == "" }) {
+			return core.InputErrorf(input, "%s[%q] names no check, or a blank one", input, repo)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchMergeBotCheckWait refuses a wait that is no duration above zero and under 15
+// minutes, as Dispatch does (DISPATCH_MERGE_BOT_CHECK_WAIT).
+func refuseDispatchMergeBotCheckWait(wait string) error {
+	if wait == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(wait)
+	if err != nil || d <= 0 || d >= 15*time.Minute {
+		return core.InputErrorf("mergeBotCheckWait", "mergeBotCheckWait %q: want a duration above zero and under 15m", wait)
+	}
+	return nil
+}
+
+// dispatchMergeBotStagingChecks renders the lists as Dispatch reads them: a JSON object from each
+// repository, lowercased, to its list of check names.
+func dispatchMergeBotStagingChecks(lists map[string][]string) string {
+	lowered := make(map[string][]string, len(lists))
+	for repo, names := range lists {
+		lowered[strings.ToLower(repo)] = names
+	}
+	b, _ := json.Marshal(lowered)
+	return string(b)
 }
 
 func dispatchRepositoryList(names []string) string {

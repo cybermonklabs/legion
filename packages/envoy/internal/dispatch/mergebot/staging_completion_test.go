@@ -8,6 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+// The completion the bot keeps is its selected run's, the lowest of the push's ref: another run's
+// completion, or a listing that misses the run, starts no wait. The listed checks decide on their
+// own (spec R21), so ci-ok runs at the commit until the selected run completes.
 func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {
 	t.Parallel()
 	for _, red := range []bool{false, true} {
@@ -18,28 +21,34 @@ func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {
 			s := r.first(t)
 			r.g.noRuns = false
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: false}, Branch: s.Pushes[0].Ref}, {GroupRun: mergebot.GroupRun{ID: 101, Attempt: 1, Completed: true}, Branch: s.Pushes[0].Ref}}
+			running := passingChecks()
+			running[0] = check(1, mergebot.CIOKCheck, actionsApp, "")
+			r.atStagingCommit(running, verdictStatus)
 			if red {
-				r.g.jobs[100] = redStagingJobs()
+				r.g.jobs[100], r.g.jobs[101] = redStagingJobs(), redStagingJobs()
 			}
 			r.step(t)
 			s = r.first(t)
-			if s.Verdict != "" {
-				t.Fatalf("selected run was judged before its completion: %+v", s)
+			if s.Verdict != "" || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("staging = %+v; want run 100 bound, with no completion from run 101 and no verdict", s)
 			}
 			r.g.noRuns = true
 			r.step(t)
-			if r.first(t).Verdict != "" {
-				t.Fatal("a missing run observation became completion")
+			if s := r.first(t); s.Verdict != "" || !s.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("staging = %+v; a missing run observation became completion", s)
 			}
 			r.g.noRuns = false
 			r.g.runs[0].Completed = true
-			r.step(t)
+			ended := passingChecks()
 			want := mergebot.StagingPassed
 			if red {
-				want = mergebot.StagingSplits
+				// ci-ok failed in run 100, whose failed tests the bot reads (jobCheckRun).
+				ended[0], want = check(100001, mergebot.CIOKCheck, actionsApp, "failure"), mergebot.StagingSplits
 			}
-			if got := r.first(t).Verdict; got != want {
-				t.Fatalf("completed selected run = %s; want %s; %s", got, want, r.logs.String())
+			r.atStagingCommit(ended, verdictStatus)
+			r.step(t)
+			if got := r.first(t); got.Verdict != want || got.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("completed selected run = %+v; want %s after its completion; %s", got, want, r.logs.String())
 			}
 		})
 	}

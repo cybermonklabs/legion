@@ -334,8 +334,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		base := strings.Repeat("c", 40)
 		mergewindowtest.SetGitHubInputs(&pr, base)
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, EventCIEvidence: true,
-			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+		snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, EventCIEvidence: true,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}
+		if stage {
+			// The rules require ci-ok from GitHub Actions, so it is the staging's list (spec R21).
+			snapshot.RequiredChecks = []string{mergebot.CIOKCheck}
+			snapshot.Rules = mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {stagingActionsApp}}}
+		}
+		stepped.OnEvaluation(t.Context(), repo, snapshot, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
 		stepped.Step(t.Context())
@@ -682,7 +688,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			var ended bool
 			if err := database.Pool.QueryRow(t.Context(), `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`,
 				stagingRepo, stagingID).Scan(&ended); err != nil || !ended {
-				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
+				t.Fatalf("the step did not end the staging at its failed check: ended %t, %v", ended, err)
 			}
 		}},
 		{"merge_bot_results", func(t *testing.T) {
@@ -772,10 +778,28 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 	}, nil
 }
 
+// ChecksAt answers the staging's list at its commit: ci-ok from GitHub Actions failed there.
+func (censusStagingReads) ChecksAt(_ context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	if repo != stagingRepo || sha != stagingSHA || !slices.Equal(names, []string{mergebot.CIOKCheck}) {
+		return nil, nil, fmt.Errorf("unexpected staging checks read: %s %s %v", repo, sha, names)
+	}
+	return []mergebot.StagingCheck{{ID: stagingCheckRun, Name: mergebot.CIOKCheck, App: stagingActionsApp, Status: "completed", Conclusion: "failure"}}, nil, nil
+}
+
+// ActionsRunsOfChecks names the push's run, at its first attempt, behind the failed ci-ok.
+func (censusStagingReads) ActionsRunsOfChecks(_ context.Context, repo, sha string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
+	if repo != stagingRepo || sha != stagingSHA || len(checks) != 1 || checks[0].ID != stagingCheckRun {
+		return nil, fmt.Errorf("unexpected staging check runs read: %s %s %+v", repo, sha, checks)
+	}
+	return []mergebot.GroupRun{{ID: stagingRun, Attempt: 1, Completed: true, Conclusion: "failure"}}, nil
+}
+
 const (
-	stagingRepo = "acme/bot-staging"
-	stagingID   = "019404f0-0000-7000-8000-000000000098"
-	stagingRef  = "automation/merge-bot/" + stagingID + "/1"
-	stagingSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	stagingRun  = 99
+	stagingRepo       = "acme/bot-staging"
+	stagingID         = "019404f0-0000-7000-8000-000000000098"
+	stagingRef        = "automation/merge-bot/" + stagingID + "/1"
+	stagingSHA        = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	stagingRun        = 99
+	stagingCheckRun   = 9901
+	stagingActionsApp = 15368
 )
