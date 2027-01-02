@@ -28,15 +28,21 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
 		apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
-			fmt.Sprintf(`{"cap":2,"p0Holders":2,"active":[%q,%q]}`, hidden, visible), time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+			fmt.Sprintf(`{"cap":2,"p0Holders":2,"active":[%[1]q,%[2]q],"trees":[%[1]q,%[2]q],"waiting":[%[1]q,%[2]q],
+				"blocked":[{"issue":%[1]q,"blockedBy":[%[2]q]},{"issue":%[2]q,"blockedBy":[%[1]q,%[2]q]}],
+				"rank":{"order":[%[1]q,%[2]q],"readAt":"2026-12-20T09:00:00Z","setting":"board_rank_alone","unread":{"reason":"a refused read","since":"2026-12-20T09:01:00Z"}}}`,
+				hidden, visible), time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
 	}
 	rig.MakePrivate(t)
 	const listed, unlisted = "listed@other.example", "unlisted@other.example"
 	testserver.SeedMember(t, rig.Database, rig.Deps, listed, string(model.MemberRestricted), apitest.BrokerTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, unlisted, string(model.MemberRestricted), "")
-	const readOnly, daemon = "a-read-only-token", "the-daemon-of-the-project"
+	const readOnly, daemon, daemonOfListed = "a-read-only-token", "the-daemon-of-the-project", "the-daemon-with-a-listed-person"
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	rig.Broker.Says(daemon, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
+	ofListed := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject)
+	ofListed.Person = listed
+	rig.Broker.Says(daemonOfListed, ofListed)
 
 	by := func(token string) func(string) *httptest.ResponseRecorder {
 		return func(path string) *httptest.ResponseRecorder { return rig.Send(t, token, http.MethodGet, path, nil) }
@@ -54,7 +60,8 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 	for name, ask := range map[string]func(string) *httptest.ResponseRecorder{
 		"the owner": as(apitest.BrokerTestPerson), "a full member": as("mallory@example.com"), "nobody": as(""),
 		"a restricted member on the list of a project": as(listed), "a restricted member on no list": as(unlisted),
-		"a read-only token": by(readOnly), "the project's daemon": by(daemon), "a token of one project": by(apitest.ScopedToken),
+		"a read-only token": by(readOnly), "the project's daemon": by(daemon), "that daemon with a listed person": by(daemonOfListed),
+		"a token of one project": by(apitest.ScopedToken),
 	} {
 		list := ask("/api/v2/legion/admission-blocks")
 		if strings.HasPrefix(name, "a restricted member") {
@@ -152,32 +159,58 @@ func TestTheAdmissionBlockIsItsEntryInTheListWhileEveryProjectIsPublic(t *testin
 	}
 }
 
+// TestTheAdmissionBlockIsReadFromOneSnapshot changes the project and its block after each read of who the
+// caller is: a change before the snapshot decides the answer whole, and one after it is not in the answer.
 func TestTheAdmissionBlockIsReadFromOneSnapshot(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.AfterTheViewerRead{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 	const project = apitest.PrivateTestProject
-	apitest.SeedSnapshotReader(t, rig.Database)
-	apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
-	store := func(slots, minute int) {
-		apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
-			fmt.Sprintf(`{"cap":%d}`, slots), time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC))
+	readWithChange := func(t *testing.T, after int64) (*httptest.ResponseRecorder, int64) {
+		t.Helper()
+		hook := &apitest.AfterTheViewerRead{}
+		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+		apitest.SeedSnapshotReader(t, rig.Database)
+		apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
+		store := func(slots, minute int) {
+			apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
+				fmt.Sprintf(`{"cap":%d}`, slots), time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC))
+		}
+		store(2, 0)
+		before := hook.Reads.Load()
+		hook.Act = func() {
+			if hook.Reads.Load()-before < after {
+				hook.Armed.Store(true)
+				return
+			}
+			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, project)
+			store(777, 1)
+		}
+		hook.Armed.Store(after > 0)
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, blockAt(project), nil, apitest.SnapshotReader)
+		if after > 0 && hook.Armed.Load() {
+			t.Fatalf("nothing changed after read %d of the caller", after)
+		}
+		return answer, hook.Reads.Load() - before
 	}
-	read := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, blockAt(project), nil, apitest.SnapshotReader)
+	undisturbed, reads := readWithChange(t, 0)
+	requireBlock := func(t *testing.T, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"cap":2`) {
+			t.Errorf("the block: %d %s, want the one of before the change", answer.Code, answer.Body)
+		}
 	}
-	store(2, 0)
-	if before := read(); before.Code != http.StatusOK || !strings.Contains(before.Body.String(), `"cap":2`) {
-		t.Fatalf("the block before: %d %s", before.Code, before.Body)
+	requireBlock(t, undisturbed)
+	if reads < 2 {
+		t.Fatalf("the request read its caller %d times, want once before the snapshot and once in it", reads)
 	}
-	hook.Act = func() {
-		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, project)
-		store(777, 1)
+	for after := int64(1); after <= reads; after++ {
+		t.Run(fmt.Sprintf("a change after read %d of %d", after, reads), func(t *testing.T) {
+			t.Parallel()
+			answer, _ := readWithChange(t, after)
+			if after == reads {
+				requireBlock(t, answer)
+				return
+			}
+			apitest.RequireRefused(t, answer, http.StatusNotFound, apicode.ProjectNotFound.Name())
+		})
 	}
-	hook.Armed.Store(true)
-	between := read()
-	if !hook.Ran.Load() {
-		t.Fatal("nothing changed during the read")
-	}
-	apitest.RequireRefused(t, between, http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
