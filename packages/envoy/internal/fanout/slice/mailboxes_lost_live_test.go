@@ -193,13 +193,13 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 				Kind: native.SessionMailCopyKindMessage, LogTime: old.UnixNano(), Change: 1,
 			})
 		}, 0},
-		{"copies of old messages", func() { r.namedAs(r.name(0), 50, old); r.namedAs(r.name(1), 40, old) }, 50},
-		{"such copies below one of another slice", func() { r.namedAs(r.foreign(), 95, now) }, 50},
+		{"copies of old messages", func() { r.namedAs(r.name(0), 50, old); r.namedAs(r.name(1), 40, old) }, 49},
+		{"such copies below one of another slice", func() { r.namedAs(r.foreign(), 95, now) }, 49},
 		{"an old message too large to copy, under the log's earlier identity", func() {
 			r.storedAs(r.name(0), native.CopyHeader{
 				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindTooLarge, LogTime: old.UnixNano(), Change: 1,
 			})
-		}, 60},
+		}, 59},
 		{"a copy of a new message, and then one of a session that alone was behind", func() {
 			r.namedAs(r.name(0), 80, now)
 			r.namedAs(r.name(1), 45, old)

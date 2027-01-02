@@ -36,7 +36,8 @@ const (
 	recoveryAt      = "envoy_recovery.at"
 
 	// A slice's newest wholeCopies copies say how far it had come, and wholeReads entries hold them where eight slices
-	// have mail alike. A slice with less mail has a few of them or none there.
+	// have mail alike. A slice with less mail has a few of them or none there. Of all slices together, as many are
+	// compared with the log before a new loss value.
 	wholeCopies = 100
 	wholeReads  = 4000
 )
@@ -76,7 +77,6 @@ type losses struct {
 	cfg            Config
 	d              Takeover
 	log, mailboxes *lossOf
-	newest         look.Known
 	copies, unread bool
 	renewed        bool
 }
@@ -203,9 +203,6 @@ func (l *losses) readCopies(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		if l.newest.Seq == 0 && ofMessage(header.Kind) {
-			l.newest = look.Known{LogID: header.LogID, Seq: header.LogSeq, StoredAt: header.LogTime}
-		}
 		mailbox, _ := look.ParseIdentity(header.MailboxID)
 		log, _ := look.ParseIdentity(header.LogID)
 		switch {
@@ -305,8 +302,8 @@ func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error)
 }
 
 // logWhole compares the log with what still names a message of it, before a new loss value hides a loss: the number
-// that the loss value has proved, and the highest one that the places and the newest standing copy name. The places can
-// all stand below the other two: after an earlier recovery, and where an owner ended between its copy and its place.
+// that the loss value has proved, and those that the places and the newest copies of every slice name. Each number
+// counts for itself: where another message took the number of a lost one, a higher number shows nothing.
 func (l *losses) logWhole(ctx context.Context, s *lossOf) error {
 	log := s.under(s.key)
 	noted, err := l.earliestSign(ctx, log.ID())
@@ -316,35 +313,43 @@ func (l *losses) logWhole(ctx context.Context, s *lossOf) error {
 	case noted != 0:
 		return &logLoss{}
 	}
+	looks := l.d.Look(Stores{Log: log})
 	if log.LossThrough != 0 {
-		switch _, sign, err := log.atLimit(ctx, l.d.Look(Stores{Log: log})); {
+		switch _, sign, err := log.atLimit(ctx, looks); {
 		case err != nil:
 			return err
 		case sign != nil:
 			return &logLoss{sign: sign}
 		}
 	}
-	highest, verdict, err := l.proven(ctx, log.Now, l.newest)
-	if err == nil && verdict == look.Sign {
-		return &logLoss{sign: signAt(highest, "")}
+	named, err := l.placed(ctx, log.ID())
+	if err != nil {
+		return err
+	}
+	if err := l.newestEntries(ctx, l.mailboxes.info.Last, func(raw *nats.RawStreamMsg) bool {
+		r, err := resultOf(raw)
+		if err == nil {
+			named = append(named, knownOf(namedBy(r, raw.Data, log.ID()))...)
+		}
+		return err == nil && ofMessage(r.Header.Kind)
+	}); err != nil {
+		return err
+	}
+	found, err := looks.Compare(ctx, func(look.Lead) []look.Known { return named })
+	if err == nil && found.Verdict == look.Sign {
+		return &logLoss{sign: signAt(found.Known, "")}
 	}
 	return err
 }
 
-// proven compares the highest number that the places, or one of others, name under the log's identity id.
-func (l *losses) proven(ctx context.Context, id look.Identity, others ...look.Known) (highest look.Known, verdict look.Verdict, err error) {
-	take := func(known look.Known) {
-		if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
+// proven compares the highest number that the places name under the log's identity id.
+func (l *losses) proven(ctx context.Context, id look.Identity) (highest look.Known, verdict look.Verdict, err error) {
+	named, err := l.placed(ctx, id.String())
+	for _, known := range named {
+		if known.Seq > highest.Seq {
 			highest = known
 		}
 	}
-	for _, known := range others {
-		take(known)
-	}
-	err = l.places(ctx, func(place native.FanoutPlace) {
-		take(look.Known{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt})
-		take(look.Known{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt})
-	})
 	if err != nil || highest.Seq == 0 {
 		return highest, look.Uncounted, err
 	}
@@ -434,6 +439,21 @@ func (l *losses) places(ctx context.Context, each func(native.FanoutPlace)) erro
 	return nil
 }
 
+func (l *losses) placed(ctx context.Context, logID string) ([]look.Known, error) {
+	var named []look.Known
+	err := l.places(ctx, func(place native.FanoutPlace) {
+		for _, known := range []look.Known{
+			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
+			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
+		} {
+			if known.LogID == logID && known.Seq > 0 && known.StoredAt > 0 {
+				named = append(named, known)
+			}
+		}
+	})
+	return named, err
+}
+
 func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost func(id string) bool) (time.Time, error) {
 	var newest, earliest int64
 	err := l.places(ctx, func(place native.FanoutPlace) {
@@ -476,29 +496,22 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 	return min(resume, behind), err
 }
 
-// behindAt is the log number that the slice had come to at the end of the mailboxes' whole part, where it was behind by
-// more than the margin then, and else the highest number. The copies that it lost were of messages from that number on,
-// and the time of the loss does not tell it. Its highest copy counts, since a lower one can be of a session that was
-// behind alone, and the one stored last of two that count alike. A copy under a log that the present one does not name
-// counts as of the log's first message.
+// behindAt is the last log number that the slice had passed at the end of the mailboxes' whole part, where it was behind
+// by more than the margin then, and else the highest number. The copies that it lost were of later messages, and the
+// time of the loss does not tell it. The message of its highest copy is not passed, since another session can have lost
+// a copy of it. A lower copy can be of a session that was behind alone, and of two that count alike the one stored last
+// counts. A copy under a log that the present one does not name counts as of the log's first message.
 func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
-	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
-	if err != nil {
-		return 0, err
-	}
 	var own []*nats.RawStreamMsg
-	last := min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last)
-	floor := max(l.mailboxes.info.First, last-min(last, wholeReads)+1)
-	for len(own) < wholeCopies && last >= floor {
-		first := max(floor, last-min(last, wholeCopies)+1)
-		if _, err := mail.once(ctx, numbers(first, last), func(raw *nats.RawStreamMsg) {
-			if name, ok := mailboxSession(raw.Subject); ok && topology.FanoutSliceOf(name) == l.cfg.Slice {
-				own = append(own, raw)
-			}
-		}); err != nil {
-			return 0, err
+	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *nats.RawStreamMsg) bool {
+		name, ok := mailboxSession(raw.Subject)
+		ok = ok && topology.FanoutSliceOf(name) == l.cfg.Slice
+		if ok {
+			own = append(own, raw)
 		}
-		last = first - 1
+		return ok
+	}); err != nil {
+		return 0, err
 	}
 	slices.SortFunc(own, func(a, b *nats.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
 	var highest uint64
@@ -518,7 +531,30 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	if late <= l.cfg.LossMargin {
 		return math.MaxUint64, nil
 	}
-	return highest, nil
+	return max(highest, 1) - 1, nil
+}
+
+// newestEntries gives take the entries of the mailboxes up to last, the newest first by the hundred, until it has
+// counted wholeCopies of them.
+func (l *losses) newestEntries(ctx context.Context, last uint64, take func(*nats.RawStreamMsg) bool) error {
+	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
+	if err != nil {
+		return err
+	}
+	counted := 0
+	floor := max(l.mailboxes.info.First, last-min(last, wholeReads)+1)
+	for counted < wholeCopies && last >= floor {
+		first := max(floor, last-min(last, wholeCopies)+1)
+		if _, err := mail.once(ctx, numbers(first, last), func(raw *nats.RawStreamMsg) {
+			if take(raw) {
+				counted++
+			}
+		}); err != nil {
+			return err
+		}
+		last = first - 1
+	}
+	return nil
 }
 
 func (s *lossOf) under(key native.FanoutLoss) Store {
