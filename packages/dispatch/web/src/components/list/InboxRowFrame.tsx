@@ -7,7 +7,7 @@ import {
   useContext,
 } from "react";
 import type { PriorityView } from "../../features/issue/issue-priority";
-import { closestMatching } from "../../features/shell/roving";
+import { closestMatching } from "../../lib/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";

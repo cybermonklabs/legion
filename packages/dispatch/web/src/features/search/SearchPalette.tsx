@@ -41,7 +41,10 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import type { KeymapAction } from "../../hooks/keymap";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { issueStatuses, statusText } from "../../lib/issue-status";
+import { placeInView } from "../../lib/readers-place";
 import {
   searchHitBg,
   searchHitText,
@@ -56,7 +59,6 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -69,8 +71,6 @@ import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { AppDialog } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import type { KeymapAction } from "../shell/keymap";
-import { useCloseOnNavigation } from "../shell/useDialog";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";

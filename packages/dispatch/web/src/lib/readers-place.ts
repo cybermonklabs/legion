@@ -1,6 +1,6 @@
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
-import { AnchoringHold } from "../../lib/native-anchoring";
+import { AnchoringHold } from "./native-anchoring";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
