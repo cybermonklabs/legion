@@ -1807,6 +1807,18 @@ func TestPlanDependencyOnlyUnchangedWorkWaitsForTheVerifiedClose(t *testing.T) {
 
 //nolint:paralleltest // The fixture enables the qualified plan writer for the process.
 func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
+	for _, commit := range []struct{ name, revision string }{
+		{"no commit", ""},
+		{"recorded base", strings.Repeat("b", 40)},
+	} {
+		t.Run(commit.name, func(t *testing.T) {
+			requireCloseOnUnchangedWork(t, commit.revision)
+		})
+	}
+}
+
+func requireCloseOnUnchangedWork(t *testing.T, revision string) {
+	t.Helper()
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
 	writer := apitest.GraphTask("first")
@@ -1816,12 +1828,30 @@ func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T)
 	apitest.WantStatus(t, "select a task waiting on the writer's result", tour.Serve(named.Selection(t, uuid.NewString(), 2,
 		apitest.GraphTask("work", w.producer.Need("first")))), http.StatusOK)
 	w.Check(t, named)
-	w.passWithoutCommit(t, "first")
+	if revision == "" {
+		w.passWithoutCommit(t, "first")
+	} else {
+		key := testserver.SelectedDependencyTaskPath(t, w.producer, "first")
+		taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the writer", w.producer.Call(t,
+			http.MethodPost, "/tasks/"+key+"/take", w.producer.Daemon,
+			apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, "first"))), http.StatusOK))
+		binding := uuid.NewString()
+		confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the writer at the protected base",
+			w.producer.Call(t, http.MethodPut, "/runs/"+taken.Attempt+"/launches/1"+apitest.DurableReportBind, w.producer.Daemon,
+				report.Binding{TeamRun: w.team, Session: w.worker.Token, AgentKey: w.worker.Token, BindingID: binding,
+					Repository: w.repo, Revision: revision, ReadinessRevision: w.producer.LaunchRevision(t, taken.Attempt)}), http.StatusOK))
+		if confirmation.ReviewBase != revision {
+			t.Fatalf("launch base = %q, want %s", confirmation.ReviewBase, revision)
+		}
+		apitest.WantStatus(t, "report the protected base", w.producer.Submit(t, taken.Attempt, binding, w.worker,
+			report.Facts{Summary: "The notes needed no change", Commit: revision}), http.StatusOK)
+	}
 	w.requireWaiting(t)
 	namedSlot := testserver.ReadDependencyWorkflow(t, named.TaskWorkflowRig).Tasks[0]
 	source := testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).Tasks[0]
 	if !namedSlot.Ready || len(namedSlot.DependencyInputs) != 1 || namedSlot.DependencyInputs[0].Issue != w.producer.Issue.Key ||
-		namedSlot.DependencyInputs[0].Attempt == "" || namedSlot.DependencyInputs[0].Attempt != source.Attempt {
+		namedSlot.DependencyInputs[0].Attempt == "" || namedSlot.DependencyInputs[0].Attempt != source.Attempt ||
+		namedSlot.DependencyInputs[0].Revision != revision {
 		t.Errorf("named waiter = %+v before close, want the writer's result %s", namedSlot, source.Attempt)
 	}
 

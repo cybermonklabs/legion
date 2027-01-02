@@ -65,10 +65,14 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	return ""
 }
 
-// UnchangedTaskResult reports whether a standing pass has no pull request and no commit beyond the base recorded at launch.
+// UnchangedTaskResult reports whether a standing pass has no pull request and either
+// reports no commit or reports the base recorded at launch.
 func UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) bool {
-	if attempt == nil || !attempt.PassStands || attempt.Report == nil ||
-		task.PullRequest != 0 || attempt.Definition.PullRequest != 0 || ResultPullRequest(attempt) != nil {
+	return attempt != nil && attempt.PassStands && unchangedTaskReport(task, attempt)
+}
+
+func unchangedTaskReport(task PlanTask, attempt *TaskAttempt) bool {
+	if attempt.Report == nil || task.PullRequest != 0 || attempt.Definition.PullRequest != 0 || ResultPullRequest(attempt) != nil {
 		return false
 	}
 	commit := attempt.Report.Commit
@@ -77,6 +81,26 @@ func UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) bool {
 	}
 	launch := reportingTaskLaunch(attempt)
 	return launch != nil && commit == launch.ReviewBase && commitid.Valid(commit) && !commitid.Zero(commit)
+}
+
+// MergeDeliveryContributors keeps the source and the inputs whose work still needs
+// to be carried. Follow all contributor edges before removing unchanged passes,
+// since an unchanged joiner can still have a changed input.
+func (w *TaskWorkflow) MergeDeliveryContributors(source *TaskAttempt) map[string]*TaskAttempt {
+	contributors := w.MergeContributors(source)
+	for key, input := range contributors {
+		if input != source && UnchangedTaskResult(w.mergeContributorTask(input), input) {
+			delete(contributors, key)
+		}
+	}
+	return contributors
+}
+
+func (w *TaskWorkflow) mergeContributorTask(input *TaskAttempt) PlanTask {
+	if task := w.Plan.TaskByKey(input.TaskKey); task != nil {
+		return *task
+	}
+	return w.TaskForAttempt(input)
 }
 
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
@@ -198,15 +222,16 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 		}
 		pull := w.DeliveryPull(attempt)
 		var missing []string
-		for key, input := range w.MergeContributors(attempt) {
-			if input == attempt || w.pullHoldsJoinedInput(pull, input.Report) {
+		for _, input := range w.MergeContributors(attempt) {
+			if input == attempt {
 				continue
 			}
-			name := input.Task
-			if task := w.Plan.TaskByKey(key); task != nil {
-				name = task.ID
+			task := w.mergeContributorTask(input)
+			// This fold runs before PassStands is set on the snapshot.
+			if unchangedTaskReport(task, input) && w.attemptPassStands(input) || w.pullHoldsJoinedInput(pull, input.Report) {
+				continue
 			}
-			missing = append(missing, name)
+			missing = append(missing, task.ID)
 		}
 		if len(missing) > 0 {
 			slices.Sort(missing)
@@ -258,7 +283,7 @@ func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) [
 		return nil
 	}
 	var proofs []JoinedInputProof
-	for _, input := range w.MergeContributors(source) {
+	for _, input := range w.MergeDeliveryContributors(source) {
 		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}

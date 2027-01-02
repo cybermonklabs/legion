@@ -45,7 +45,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
-			"delivers or has a standing pass that names no pull request and no commit beyond its recorded base. " +
+			"delivers or has a standing pass that names no pull request and either omits the commit or names exactly the recorded base. " +
+			"An unchanged merge task still owes delivery for its changed, undelivered inputs. " +
 			"The refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
