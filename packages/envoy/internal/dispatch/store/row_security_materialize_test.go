@@ -5,8 +5,11 @@ package store
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -112,9 +115,29 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	}
 }
 
-// TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. A new row and a changed older one get the project of their issue.
-func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
+const stampFileParts = 4
+
+// TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1 to Part4: its servers write while the files are applied, and they
+// name no key. A new row and a changed older one get the project of their issue. The parts divide the files, since each landing
+// adds some and a test has 60 s.
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 0)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart2(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 1)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart3(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 2)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart4(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 3)
+}
+
+func writeAfterEachFileOfTheStamps(t *testing.T, part int) {
+	t.Helper()
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
@@ -133,10 +156,13 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		return held
 	}
 	write("older")
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
-			continue
-		}
+	files := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(file pgmigrate.Migration) bool { return file.Version < first })
+	from, to := part*len(files)/stampFileParts, (part+1)*len(files)/stampFileParts
+	if from > 0 {
+		migrateAbove(t, database, last, files[from-1].Version)
+		last = files[from-1].Version
+	}
+	for _, migration := range files[from:to] {
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version
 		write(migration.Name)
