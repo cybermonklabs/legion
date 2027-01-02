@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -48,8 +48,10 @@ impl Project {
         }
         fs::write(dir.join("toolchain/Init.olean"), "as it came").unwrap();
         let this = Self(dir.canonicalize().unwrap());
+        // Bazel gives the path from where the test starts, and a link leads from where it lies.
+        let stand_in = std::path::absolute(env!("CARGO_BIN_EXE_stand-in")).unwrap();
         for program in ["lakeside", "lean", "cc", "counted"] {
-            symlink(env!("CARGO_BIN_EXE_stand-in"), this.0.join("toolchain").join(program)).unwrap();
+            symlink(&stand_in, this.0.join("toolchain").join(program)).unwrap();
         }
         let more: Vec<String> = (1..native).map(|at| format!("Fast.A{at}")).collect();
         // Only what the root of a native library imports is part of it, so the root imports them all.
@@ -190,6 +192,8 @@ impl Project {
         fs::File::options().write(true).open(self.0.join("two/it.h")).unwrap().set_modified(time).unwrap();
         let other = self.0.join("other");
         fs::copy(env!("CARGO_BIN_EXE_stand-in"), &other).unwrap();
+        // The copy has the rights of Bazel's file of the program, which nobody may write.
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(&other, [&fs::read(&other).unwrap()[..], b"another one"].concat()).unwrap();
     }
 

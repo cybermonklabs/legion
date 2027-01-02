@@ -1,42 +1,47 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/rust:defs.bzl", "program_test")
+load(":tests.bzl", "CRATES", "test_file")
 
 package(default_visibility = ["//visibility:public"])
 
 # The package's filegroups, which //:gazelle_test and //:tree read for every package.
 all_files()
 
-DEPS = [
-    "//tools/incremental/engine:incremental",
-    "@rust_crates//:sha2",
-]
-
-LIBRARY = glob(["src/**/*.rs"])
+LIBRARY = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/main.rs"],
+)
 
 rust_library(
-    name = "leanplug",
+    name = "leanplug_lib",
     srcs = LIBRARY,
     crate_name = "leanplug",
     crate_root = "src/lib.rs",
     edition = "2024",
-    deps = DEPS,
+    deps = CRATES + ["//tools/incremental/engine"],
 )
 
-# The tests. As in //tools/incremental/engine, each test program is a rust_binary that rustc builds with --test, and a
-# program_test runs it (bazel/rust/defs.bzl). They run where the tests of the other two packages run, on the runner
-# (no-remote).
+rust_binary(
+    name = "leanplug",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = CRATES + [
+        ":leanplug_lib",
+        "//tools/incremental/engine",
+    ],
+)
 
-# The library's unit tests.
+# The library's unit tests, as tests.bzl builds a test program. Some take a module of the recorder's tests (src/lib.rs).
 rust_binary(
     name = "unit_tests",
     testonly = True,
-    srcs = LIBRARY,
+    srcs = LIBRARY + ["//tools/incremental/observer:tests/common/refused_threads.rs"],
     crate_name = "leanplug",
     crate_root = "src/lib.rs",
     edition = "2024",
     rustc_flags = ["--test"],
-    deps = DEPS,
+    deps = CRATES + ["//tools/incremental/engine"],
 )
 
 program_test(
@@ -46,19 +51,63 @@ program_test(
     tags = ["no-remote"],
 )
 
-rust_binary(
-    name = "rule_tests",
-    testonly = True,
-    srcs = ["tests/rule.rs"] + glob(["tests/records/**/*.rs"]),
-    crate_root = "tests/rule.rs",
-    edition = "2024",
-    rustc_flags = ["--test"],
-    deps = DEPS + [":leanplug"],
+# The records that Lean writes, as tests/rule.rs and the stand-in write them.
+RECORDS = glob(["tests/records/**/*.rs"])
+
+test_file(
+    name = "rule",
+    modules = RECORDS,
 )
 
-program_test(
-    name = "rule_test",
-    size = "small",
-    program = ":rule_tests",
-    tags = ["no-remote"],
+# The program that the tests start in place of lean, lakeside, Lake and the C compiler.
+rust_binary(
+    name = "stand-in",
+    testonly = True,
+    srcs = ["tests/programs/stand_in.rs"] + RECORDS,
+    crate_root = "tests/programs/stand_in.rs",
+    edition = "2024",
+    deps = CRATES + [
+        ":leanplug_lib",
+        "//tools/incremental/engine",
+    ],
+)
+
+# The tests on a project whose compiler, Lake and C compiler are the stand-in (tests/project/mod.rs).
+PROJECT = {
+    "leanplug": ":leanplug",
+    "stand-in": ":stand-in",
+}
+
+test_file(
+    name = "appended_after_read",
+    modules = ["tests/project/mod.rs"],
+    programs = PROJECT,
+)
+
+test_file(
+    name = "cost",
+    modules = ["tests/project/mod.rs"],
+    programs = PROJECT,
+)
+
+test_file(
+    name = "meanwhile",
+    modules = ["tests/project/mod.rs"],
+    programs = PROJECT,
+)
+
+test_file(
+    name = "surroundings",
+    modules = ["tests/project/mod.rs"],
+    programs = PROJECT,
+)
+
+test_file(
+    name = "memory",
+    programs = {"leanplug": ":leanplug"},
+)
+
+test_file(
+    name = "profile",
+    programs = {"leanplug": ":leanplug"},
 )

@@ -1069,6 +1069,8 @@ fn a_run_reads_the_c_compiler_once() {
         let tools = project.0.join("tools");
         fs::create_dir(&tools).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_stand-in"), tools.join("as")).unwrap();
+        // The copy has the rights of Bazel's file of the program, which nobody may write.
+        fs::set_permissions(tools.join("as"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
         project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
         settle();

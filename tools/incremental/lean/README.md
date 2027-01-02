@@ -322,3 +322,5 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/damage.py` damages files of the store, of the build directory and of what both keep for the next build, stops a build with SIGKILL or with a full disk at a chosen write or rename (`test/reads/halt.c`), and brings files back with old times or from another place.
   The next build has to end well or to name what failed, and then to leave every file and every message of a `lake build` from nothing; the one after it compiles nothing, and without the build directory all comes from the store.
   A damage that no build came to is UNKNOWN. In the case `control`, the comparison has to find another byte in each kind of file.
+- `tests/*.rs` run with `cargo test`, and with Bazel, one target for each file: `bazel test //tools/incremental/lean:rule_test`, for example.
+  There `tests/programs/stand_in.rs` stands in for `lean`, `lakeside`, Lake and the C compiler.
