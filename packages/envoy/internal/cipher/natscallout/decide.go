@@ -76,6 +76,10 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Stored is sessionpath.Store.Stored, set where these servers are the only ones. Then a login whose token
+	// was told a path that is not in LetsIn goes on to Paths if its session's stored path is in LetsIn, and a
+	// login that leaves Paths with another path is refused.
+	Stored func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error)
 	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
 	// that it answers. Without Program no decision gets a line.
 	Program, Hub string

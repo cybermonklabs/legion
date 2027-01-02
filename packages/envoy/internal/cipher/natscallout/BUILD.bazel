@@ -18,6 +18,7 @@ POSTGRES = [
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
     "TestSignInsThatWaitForACommitHoldUpNobodyElse",
+    "TestTheOnlySetAsksForTheStoredPath",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
 
