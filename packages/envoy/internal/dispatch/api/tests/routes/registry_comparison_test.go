@@ -29,9 +29,8 @@ import (
 // TestTheRegistryKeepsTodaysSchemas builds the schema of every type that an /api/v2 row or a listed
 // module's operation reads or answers, and compares it with the one that the table's emitter writes.
 // A type that a set of humadoc.Sets reaches is held to every difference that a client reads, but for
-// a place that humadoc lists and for a text that the registry alone states: the emitter reads no doc
-// tag. The emitter writes every other type in the published document, so there only the pass's rules
-// for null are held, over the members they touch.
+// a place that humadoc lists. The emitter writes every other type in the published document, so
+// there only the pass's rules for null are held, over the members they touch.
 //
 // It leaves out an operation at an address that nothing served before, whose types no row ever stated, and
 // what a listed module's type states in a Schema or TransformSchema method: the whole
@@ -154,8 +153,8 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 		case !held:
 		case isMoved:
 			for _, difference := range routing.ClientShapeDiff(committed, built[name]) {
-				pointer, forms, _ := strings.Cut(difference, ":")
-				if pointer != "/properties/write_recipients" && !slices.Contains(places, name+pointer) && !addsText(pointer, forms) &&
+				pointer, _, _ := strings.Cut(difference, ":")
+				if pointer != "/properties/write_recipients" && !slices.Contains(places, name+pointer) &&
 					!statedByMethod(registry.TypeFromRef(routing.SchemaPrefix+name), pointer) {
 					differences = append(differences, name+difference)
 				}
@@ -173,11 +172,6 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 		}
 	}
 	return differences
-}
-
-func addsText(pointer, forms string) bool {
-	text := strings.HasSuffix(pointer, "/description") && !strings.HasSuffix(pointer, "/properties/description")
-	return text && strings.HasPrefix(forms, " absent against ")
 }
 
 func registryOf(values []any, sets routing.SchemaSets) huma.Registry {
@@ -256,15 +250,13 @@ func ruledMembers(of reflect.Type, properties map[string]map[string]any) []strin
 type lentPaint struct {
 	scratchops.Paint
 	Lender *scratchops.Finish `json:"lender"`
-	Reason string             `json:"reason" doc:"Why it is lent."`
 }
 
 type lentPaintOutput struct{ Body lentPaint }
 
 // TestAMovedTypeIsHeldToEveryDifference gives the scratch module's types a document that differs
 // from the registry in one place: while no listed set reaches the type, a number's format passes and
-// a null does not, and once one does, neither passes. A text that the registry adds passes, and one that
-// it loses does not.
+// a null does not, and once one does, neither passes.
 func TestAMovedTypeIsHeldToEveryDifference(t *testing.T) {
 	t.Parallel()
 	lent := routing.NewSet("lent", routing.Policy{})
@@ -287,11 +279,6 @@ func TestAMovedTypeIsHeldToEveryDifference(t *testing.T) {
 		emitted["LentPaint"] = json.RawMessage(strings.Replace(string(emitted["LentPaint"]), old, changed, 1))
 		return emitted
 	}
-	textless := maps.Clone(same)
-	textless["LentPaint"] = json.RawMessage(strings.NewReplacer(`"description":"Why it is lent.",`, "", `,"description":"Why it is lent."`, "").Replace(string(same["LentPaint"])))
-	if string(textless["LentPaint"]) == string(same["LentPaint"]) {
-		t.Fatalf("the schema %s does not hold the text of the reason", same["LentPaint"])
-	}
 	const nullable = `"lender":{"anyOf":[{"$ref":"#/components/schemas/Finish"},{"type":"null"}]}`
 	for _, test := range []struct {
 		why             string
@@ -301,9 +288,6 @@ func TestAMovedTypeIsHeldToEveryDifference(t *testing.T) {
 		{"no difference", same, nil, nil},
 		{"a number's format", differing(`"version":{"type":"integer"}`, `"version":{"type":"integer","format":"int64"}`), nil,
 			[]string{`LentPaint/properties/version/format: "int64" against absent`}},
-		{"a text that the registry adds", textless, nil, nil},
-		{"a text that the registry loses", differing(`"version":{"type":"integer"}`, `"version":{"type":"integer","description":"How often it was written."}`), nil,
-			[]string{`LentPaint/properties/version/description: "How often it was written." against absent`}},
 		{"a null", differing(nullable, `"lender":{"$ref":"#/components/schemas/Finish"}`),
 			[]string{"LentPaint/properties/lender: null is allowed by the emitter: false, and by the registry: true"},
 			[]string{
