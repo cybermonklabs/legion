@@ -14,11 +14,10 @@ const CHILD = "ACME-2";
 const WHEN = new Date("2026-12-01T00:00:00Z");
 const moves = (minutes: number) => new Date(WHEN.getTime() - minutes * 60_000).toISOString();
 const goal = { openedAt: moves(10080), nextCheckAt: moves(-60) };
-const atIssue = `/api/v1/issues/${ROOT}`;
-const atOutcome = `${atIssue}/artifacts/goal-check-md/text`;
-const atReviews = "/api/v1/artifacts/spec/reviews";
-const atVersion = (doc: string, number: number) =>
-  `/api/v1/artifacts/${doc}/versions/${number}?blocks=true`;
+const atIssue = `/api/v2/issues/${ROOT}`;
+const atOutcome = `${atIssue}/artifacts?slug=goal-check-md`;
+const atReviews = "/api/v2/artifacts/spec/reviews";
+const atVersion = (doc: string, number: number) => `/api/v2/artifacts/${doc}?version=${number}`;
 const encoder = new TextEncoder();
 const units = (text: string) => [...text].length;
 const headline = (n: number) =>
@@ -34,12 +33,13 @@ function spec(version: number, count = 60) {
     markdown += `:::requirement{#${id}}\n${title} The body must not enter context.\n:::\n\n`;
     return { type: "requirement", id, from, to: encoder.encode(markdown).length };
   });
-  return { number: version, markdown, blocks };
+  return { slug: "spec", selected_version: { number: version }, markdown, blocks };
 }
 
-function plan(version: number, serves: readonly number[]) {
+function plan(slug: string, version: number, serves: readonly number[]) {
   return {
-    number: version,
+    slug,
+    selected_version: { number: version },
     markdown: "Plan body must not enter context.",
     blocks: serves.map((n, i) => ({
       type: "plan_task",
@@ -50,6 +50,48 @@ function plan(version: number, serves: readonly number[]) {
         { name: "serves", value: `dispatch://${ROOT}/spec#b-${n === 35 ? "r%33%35@v3" : `r${n}`}` },
       ],
     })),
+  };
+}
+
+const person = { kind: "person", actor: { kind: "user", id: "owner" } };
+
+function goalCheck(version: number, markdown: string) {
+  return {
+    id: "goal-check",
+    slug: "goal-check-md",
+    latest_version: version,
+    version,
+    markdown,
+    unsettled: false,
+  };
+}
+
+// Dispatch's reads at /api/v2: a list comes in pages, and a document carries its text and its
+// blocks only where include names them. An answer without them is no error.
+function answered(docs: ReadonlyMap<string, unknown>, path: string): unknown {
+  const { pathname, searchParams } = new URL(path, "http://dispatch.test");
+  const include = searchParams.get("include")?.split(",") ?? [];
+  const kept = ["slug", "version"].filter((name) => searchParams.has(name));
+  const query = kept.map((name) => `?${name}=${searchParams.get(name)}`).join("");
+  const held = docs.get(pathname + query);
+  if (held === undefined) throw new Error(`Unexpected Dispatch route: ${path}`);
+  const shown = (row: object) => {
+    if (!("markdown" in row)) return row;
+    const { markdown, version, unsettled, blocks, ...own } = row as Record<string, unknown>;
+    return {
+      ...own,
+      ...(include.includes("text") ? { markdown, version, unsettled } : { unsettled: null }),
+      ...(include.includes("blocks") ? { blocks } : {}),
+    };
+  };
+  if (!Array.isArray(held)) return shown(held as object);
+  const offset = Number(searchParams.get("offset") ?? 0);
+  const limit = Math.min(Number(searchParams.get("limit") ?? 50), 200);
+  return {
+    items: held.slice(offset, offset + limit).map(shown),
+    total: held.length,
+    limit,
+    offset,
   };
 }
 
@@ -95,20 +137,24 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
   };
   const docs = new Map<string, unknown>([
     [atIssue, { primary_artifact_id: "spec" }],
-    ["/api/v1/artifacts/spec", { slug: "spec" }],
-    ["/api/v1/artifacts/root-plan", { slug: "selected-plan" }],
-    ["/api/v1/artifacts/child-plan", { slug: "child-selected-plan" }],
     [
       atReviews,
       [
         {
+          id: "third",
           version: 4,
           state: "approved",
           kind: "plan_review",
           actor: { kind: "user", id: "reviewer" },
         },
-        { version: 4, state: "approved", actor: { kind: "session", id: "worker" } },
-        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
+        {
+          id: "second",
+          version: 4,
+          state: "approved",
+          kind: "person",
+          actor: { kind: "session", id: "worker" },
+        },
+        { id: "first", version: 3, state: "approved", ...person },
       ],
     ],
     [atVersion("spec", 3), spec(3, requirementCount)],
@@ -117,18 +163,21 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
     [
       atVersion("root-plan", 7),
       plan(
+        "selected-plan",
         7,
         Array.from({ length: 33 }, (_, i) => i + 1)
       ),
     ],
-    [atVersion("root-plan", 8), plan(8, [60])],
-    [atVersion("child-plan", 1), plan(1, [34, 35])],
+    [atVersion("root-plan", 8), plan("selected-plan", 8, [60])],
+    [atVersion("child-plan", 1), plan("child-selected-plan", 1, [34, 35])],
     [
       atOutcome,
-      {
-        version: 2,
-        markdown: `# Goal check\n\n## Outcome\n\n${"y".repeat(2_000)}\n\n## Loop breaker\n\nNot the outcome.`,
-      },
+      [
+        goalCheck(
+          2,
+          `# Goal check\n\n## Outcome\n\n${"y".repeat(2_000)}\n\n## Loop breaker\n\nNot the outcome.`
+        ),
+      ],
     ],
   ]);
   const calls: string[] = [];
@@ -139,8 +188,7 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
     dispatch: {
       readRoute: async (path) => {
         calls.push(path);
-        if (!docs.has(path)) throw new Error(`Unexpected Dispatch route: ${path}`);
-        return { status: 200, payload: docs.get(path) };
+        return { status: 200, payload: answered(docs, path) };
       },
     },
   };
@@ -179,23 +227,62 @@ test("the approved spec and selected plans are read at their immutable versions,
   expect(before).toContain("60 requirements; 25 unlinked; 301 open tasks");
   expect(before).not.toContain("Plan body");
   expect(before).not.toContain("Not the outcome");
-  expect(calls).toContain(atVersion("root-plan", 7));
-  expect(calls).not.toContain(atVersion("root-plan", 8));
-  expect(calls).not.toContain(atVersion("spec", 4));
+  expect(calls.filter((path) => path.includes("version=")).sort()).toEqual(
+    [atVersion("child-plan", 1), atVersion("root-plan", 7), atVersion("spec", 3)].map(
+      (path) => `${path}&include=text,blocks`
+    )
+  );
 
   docs.set(atReviews, [
-    { version: 5, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
-    {
-      version: 4,
-      state: "changes_requested",
-      kind: "person",
-      actor: { kind: "user", id: "owner" },
-    },
-    { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
+    { id: "third", version: 5, state: "approved", ...person },
+    { id: "second", version: 4, state: "changes_requested", ...person },
+    { id: "first", version: 3, state: "approved", ...person },
   ]);
   const after = await textOf(input);
   expect(after).toContain("Approved spec version: 5");
   expect(after).toContain("Spec 5");
+});
+
+test("the newest review of a version decides, also where the reviews fill more than one page", async () => {
+  const { input, docs, calls } = fixture({ taskCount: 1, requirementCount: 1 });
+  const planReviews = Array.from({ length: 448 }, (_, i) => ({
+    id: `plan-review-${i}`,
+    version: 5,
+    state: "approved",
+    kind: "plan_review",
+    actor: { kind: "user", id: "reviewer" },
+  }));
+  const withdrawn = { id: "newest", version: 5, state: "changes_requested", ...person };
+  const approved = { id: "older", version: 5, state: "approved", ...person };
+  const standing = { id: "oldest", version: 3, state: "approved", ...person };
+  docs.set(atReviews, [withdrawn, ...planReviews, approved, standing]);
+
+  expect(await textOf(input)).toContain("Approved spec version: 3");
+  expect(calls.filter((path) => path.startsWith(atReviews))).toEqual(
+    [0, 199, 398].map((offset) => `${atReviews}?limit=200&offset=${offset}`)
+  );
+
+  docs.set(atReviews, [approved, ...planReviews, withdrawn, standing]);
+  expect(await textOf(input)).toContain("Approved spec version: 5");
+});
+
+test("a spec, a plan or a goal check that comes without its text or its blocks fails the goal context", async () => {
+  for (const [at, member] of [
+    [atVersion("spec", 3), "markdown"],
+    [atVersion("spec", 3), "blocks"],
+    [atVersion("root-plan", 7), "blocks"],
+    [atOutcome, "markdown"],
+  ] as const) {
+    const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
+    const held = docs.get(at);
+    const bare = (row: unknown) => ({ ...(row as object), [member]: undefined });
+    docs.set(at, Array.isArray(held) ? held.map(bare) : bare(held));
+    const read = await readGoalContext(input);
+    expect(read, `${at} without ${member}`).toMatchObject({
+      kind: "failed",
+      reason: expect.stringContaining("unexpected shape"),
+    });
+  }
 });
 
 test("open plan tasks show their state, worker activity and last movement", async () => {
@@ -290,9 +377,9 @@ test("a failed Dispatch read fails the goal context, and a child does not read D
 
 test("the outcome is read from the last saved version, not unsettled text", async () => {
   const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
-  docs.set(atOutcome, { version: 2, unsettled: true, markdown: "## Outcome\nUnsettled note" });
-  docs.set(`${atIssue}/artifacts/goal-check-md/versions/2`, {
-    number: 2,
+  docs.set(atOutcome, [{ ...goalCheck(2, "## Outcome\nUnsettled note"), unsettled: true }]);
+  docs.set(atVersion("goal-check", 2), {
+    selected_version: { number: 2 },
     markdown:
       "```md\n## Outcome\nNot a heading\n```\n\n## Outcome\nThe saved decision.\n\n## Loop breaker\nNot part of the outcome.",
   });
@@ -305,27 +392,39 @@ test("the outcome is read from the last saved version, not unsettled text", asyn
 
 test("a saved goal-check document without an outcome does not hide the goal or open tasks", async () => {
   const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
-  docs.set(atOutcome, { version: 2, markdown: "## Loop breaker\n\nNo outcome was recorded." });
+  docs.set(atOutcome, [goalCheck(2, "## Loop breaker\n\nNo outcome was recorded.")]);
   const text = await textOf(input);
   expect(text).toContain("Approved spec version: 3");
   expect(text).toContain("ACME-1/selected-000");
   expect(text).toContain("goal-check.md version 2 has no Outcome section.");
 });
 
-test("only Dispatch's not-found answer is read as no goal check yet", async () => {
-  const { input } = fixture({ taskCount: 1, requirementCount: 1 });
+test("only an issue that holds no saved goal check is read as no goal check yet", async () => {
+  const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
+  const unsaved = { ...goalCheck(1, ""), latest_version: null, version: undefined };
+  const sameName = { ...goalCheck(1, "## Outcome\nAnother document."), slug: "goal-check-md-2" };
+  for (const rows of [[], [{ ...unsaved, unsettled: true }], [sameName]]) {
+    docs.set(atOutcome, rows);
+    expect(await textOf(input)).toContain("No goal check yet.");
+  }
+  docs.set(atOutcome, [sameName, goalCheck(2, "## Outcome\nThe goal check.")]);
+  expect(await textOf(input)).toContain("The goal check.");
+
   const withoutOutcome = (code: string, status: number): GoalContextInput => ({
     ...input,
     dispatch: {
       readRoute: (path) => {
-        if (path === atOutcome)
+        if (path.startsWith(atOutcome))
           throw new DispatchServiceError(code, status, "Outcome read refused");
         return input.dispatch.readRoute(path);
       },
     },
   });
-  expect(await textOf(withoutOutcome("ARTIFACT_NOT_FOUND", 404))).toContain("No goal check yet.");
-  expect(await readGoalContext(withoutOutcome("INTERNAL", 500))).toMatchObject({ kind: "failed" });
+  for (const [code, status] of [
+    ["ISSUE_NOT_FOUND", 404],
+    ["INTERNAL", 500],
+  ] as const)
+    expect(await readGoalContext(withoutOutcome(code, status))).toMatchObject({ kind: "failed" });
 });
 
 const READER = { claimToken: "legion-acme-acme-1-architect", secret: fixtureSecret("claim") };
