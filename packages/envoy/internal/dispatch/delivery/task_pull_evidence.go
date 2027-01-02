@@ -204,14 +204,9 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 const legacyTaskPullRepositoryObservation = `
-	((lower(h.verified_head_repository) = lower(h.repo)
+	(lower(h.verified_head_repository) = lower(h.repo)
 	  and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-	  and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)
-	 or exists (
-		select from merge_bot_pull_request_claims old
-		where old.repo = h.repo and old.number = h.number and old.head_sha = h.head_sha
-		  and old.updated_at = h.event_at and old.head_in_repo
-		  and old.verified_pull_repository_id is null and old.verified_pull_request_id is null))`
+	  and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)`
 
 const currentImportedTaskPullPlacements = `
 	select a.task_key, l.placement
@@ -236,7 +231,7 @@ const taskPullBindingMatchesImport = `(b.repo = lower(l.placement->>'repository'
 // Both recovery paths use the same binding decision for the candidate head. A
 // disputed binding cannot supply identifiers to a second current placement.
 const legacyTaskPullsNeedingRepositoryProof = `
-	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	from pull_request_heads h
 	where (h.state = 'open' or (h.state = 'merged' and h.base_ref <> '' and h.merge_commit_sha <> ''))
 	  and h.read_via is null and h.checked_at is not null and h.event_at is not null
 	  and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0

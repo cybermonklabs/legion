@@ -284,7 +284,7 @@ func preparedPullBranch(issue, task, branch string) bool {
 
 func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservation) bool {
 	for _, head := range basis.heads {
-		if !head.Open || head.PullRepo != "" || !head.InRepo || !strings.EqualFold(head.Repo, pull.Repository) || head.HeadRef != pull.Branch {
+		if !head.Open || head.PullRepo != "" || head.FromFork || !strings.EqualFold(head.Repo, pull.Repository) || head.HeadRef != pull.Branch {
 			continue
 		}
 		if head.Number != pull.Number || head.HeadSHA != pull.Head || head.BaseRef != pull.BaseRef {

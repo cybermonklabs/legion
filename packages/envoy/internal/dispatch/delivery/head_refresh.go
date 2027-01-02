@@ -399,7 +399,6 @@ func (a *Attributor) readPullRequestHead(
 		if payload.Head.Repo != nil {
 			head.windowClaimKey = dispatchClaimKey(payload.Body)
 		}
-		head.windowClaimInRepo = headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull))
 	}
 	return headRead{
 		head:                 head,

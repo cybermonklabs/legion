@@ -159,8 +159,9 @@ GitHub reports it on the head; it does not test the combined group.
 The bot takes only a pull request whose head branch is in the repository. A pull request from a
 fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
 stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
-`stack_not_proven`. The fact is GitHub's `isCrossRepository`, from the window's reconcile read or
-a `pull_request` event's head repository. A staging in flight that holds such a pull request ends
+`stack_not_proven`. The fact is the head repository that GitHub named for the pull request's present
+commit and event. Where Dispatch does not know it for them, the pull request stays out as
+`fact_not_read` with the fact `head_repository`, and the window's next read asks GitHub for it. A staging in flight that holds such a pull request ends
 as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
 `from_fork` departure for each head of such a pull request, naming the group that left it out,
 and tells its issue, where it has one.
@@ -344,8 +345,8 @@ keeps reason codes alone.
 The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
 An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it. The ordinary results routes do not use the bot's issue assignment.
 A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
-For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
-If neither supplies a fact, the stored branch stays eligible.
+For branch applicability, the results route, the check-state settler and the gate use the head repository that Dispatch holds for the pull request's present commit and event.
+If it holds none for them, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
 In legacy serving the results routes, `?at=` included, read check runs from GitHub, and a check reads `read_failed` there where its selection needs the facts of a GitHub Actions suite that the listener's record lacks.
 In event serving the results routes, `?at=` included, read the same record as the gate and answer a name it cannot decide `read_failed`.

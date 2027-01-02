@@ -214,16 +214,17 @@ const (
 
 // LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
 const (
-	LeftOutFactState         = mergewindow.UnreadState
-	LeftOutFactReviews       = mergewindow.UnreadReviews
-	LeftOutFactChecks        = mergewindow.UnreadChecks
-	LeftOutFactStack         = mergewindow.UnreadStack
-	LeftOutFactQueue         = mergewindow.UnreadQueue
-	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
-	LeftOutFactMergeable     = mergewindow.UnreadMergeability
-	LeftOutFactDefaultBranch = "default_branch"
-	LeftOutFactRank          = "rank"
-	LeftOutFactIssueResults  = "issue_results"
+	LeftOutFactState          = mergewindow.UnreadState
+	LeftOutFactReviews        = mergewindow.UnreadReviews
+	LeftOutFactChecks         = mergewindow.UnreadChecks
+	LeftOutFactStack          = mergewindow.UnreadStack
+	LeftOutFactQueue          = mergewindow.UnreadQueue
+	LeftOutFactApprovalCheck  = mergewindow.UnreadApprovalCheck
+	LeftOutFactMergeable      = mergewindow.UnreadMergeability
+	LeftOutFactDefaultBranch  = "default_branch"
+	LeftOutFactHeadRepository = "head_repository"
+	LeftOutFactRank           = "rank"
+	LeftOutFactIssueResults   = "issue_results"
 )
 
 // Outcome is how one pull-request head ended, recorded once when it ends: when it merged or left

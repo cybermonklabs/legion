@@ -57,7 +57,6 @@ type PullRequestHead struct {
 	attributionCheck         *headAttributionCheck
 	windowClaimKey           string
 	windowClaimRead          bool
-	windowClaimInRepo        bool
 	eventOnly                bool
 	windowAttributionPending bool
 	commitKeys               *headCommitKeys

@@ -228,33 +228,22 @@ const PullRequestRepositoryProof = `case
 		  and deleted.verified_repository_head_sha = deleted.head_sha
 		  and deleted.verified_repository_event_at = deleted.event_at)
 		then false
-	when exists (
-		select from pull_request_window_facts negative
-		where negative.verified_cross_repository is true and negative.number = h.number
-		  and negative.verified_pull_repository_id = h.pull_repository_id and h.pull_repository_id > 0
-		  and negative.verified_pull_request_id = h.pull_request_id and h.pull_request_id > 0
-		  and negative.verified_repository_head_sha = h.head_sha
-		  and negative.verified_repository_event_at = h.event_at) then false
 	when h.verified_head_repository is not null
 	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
 	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0
 	     and h.verified_repository_pull_repository_id = h.pull_repository_id
 	     and h.verified_repository_pull_request_id = h.pull_request_id
 		then lower(h.verified_head_repository) = lower(h.repo)
-	when h.checked_at is not null then coalesce(c.head_in_repo, not f.cross_repository)
 	end`
 
-const PullRequestRepositoryProofJoins = `
-	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
-		and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at
-		and c.verified_pull_repository_id > 0 and c.verified_pull_request_id > 0
-		and c.verified_pull_repository_id = h.pull_repository_id and c.verified_pull_request_id = h.pull_request_id
-	left join lateral (
-		select w.verified_cross_repository as cross_repository from pull_request_window_facts w
-		where lower(w.repo) = lower(h.repo) and w.number = h.number
-			and w.head_sha = h.head_sha and w.event_at is not distinct from h.event_at
-			and w.verified_repository_head_sha = h.head_sha
-			and w.verified_repository_event_at is not distinct from h.event_at
-			and w.verified_pull_repository_id = h.pull_repository_id and w.verified_pull_request_id = h.pull_request_id
-		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
-	) f on true`
+// HeadCrossRepository is, for the row h of pull_request_heads, whether its branch is in another
+// repository. Null means that Dispatch does not know it for the present commit and event.
+const HeadCrossRepository = `case when h.verified_repository_head_sha = h.head_sha
+	and h.verified_repository_event_at is not distinct from h.event_at
+	then lower(h.verified_head_repository) <> lower(h.repo) end`
+
+// HeadFromFork is whether the branch of h is known to be in neither its repository nor the one
+// that Dispatch reads it through.
+const HeadFromFork = `coalesce(h.verified_repository_head_sha = h.head_sha
+	and h.verified_repository_event_at is not distinct from h.event_at
+	and lower(h.verified_head_repository) not in (lower(h.repo), lower(coalesce(h.read_via, h.repo))), false)`

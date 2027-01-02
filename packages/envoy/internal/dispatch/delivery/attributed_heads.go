@@ -44,7 +44,7 @@ type AttributedHead struct {
 	HeadRef         string
 	BaseRef         string
 	MergeCommitSHA  string
-	InRepo          bool
+	FromFork        bool
 	Open            bool
 	CheckedAt       *time.Time
 	EventAt         *time.Time
@@ -59,7 +59,7 @@ type AttributedHead struct {
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
 func (head AttributedHead) ApplicabilityBranch() string {
-	if !head.InRepo {
+	if head.FromFork {
 		return ""
 	}
 	return head.HeadRef
@@ -107,7 +107,8 @@ const CIRecordRepo = `coalesce(h.read_via, h.repo)`
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks from (
+		coalesce((select ` + store.HeadFromFork + ` from public.pull_request_heads h
+			where h.repo = coalesce(nullif(heads.pull_repo, ''), heads.repo) and h.number = heads.number), false) as from_fork, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
 		from (
@@ -222,7 +223,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks); err != nil {
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.FromFork, &head.CIReadWholeSHA, &head.CIReadWholeAsks); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

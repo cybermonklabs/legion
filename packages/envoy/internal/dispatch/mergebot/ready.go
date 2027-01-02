@@ -65,7 +65,8 @@ type Readiness struct {
 
 // Ready decides whether the bot takes pr at its current head and admission pass, at base, the
 // head of its target branch. The first fact that does not hold is the answer's code: the default
-// branch was read (LeftOutFactDefaultBranch); the head branch is not in a fork (LeftOutFromFork);
+// branch was read (LeftOutFactDefaultBranch); the head branch is not in a fork (LeftOutFromFork),
+// and its repository was read (LeftOutFactHeadRepository);
 // it is not a draft (LeftOutDraft; a draft flag whose state is not read now, because the last read
 // failed or a read it owes is past GitHubReadBound (mergewindow.StateUnread), is that fact not
 // read, LeftOutFactState); its Dispatch claim names a known issue; the window frees it at
@@ -92,6 +93,9 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	refusal := mergewindow.BotRefuses(pr)
 	if refusal == mergewindow.BotRefusesFork {
 		return Readiness{Reason: LeftOutReason(refusal)}
+	}
+	if pr.HeadRepositoryUnread {
+		return notRead(LeftOutFactHeadRepository)
 	}
 	if pr.Draft {
 		if mergewindow.StateUnread(pr) {
@@ -171,7 +175,7 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {
-	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || pr.HeadRepositoryUnread || !pr.Rank.Known {
 		return nil, false
 	}
 	producer := CheckProducer()

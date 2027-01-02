@@ -215,9 +215,12 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
-// holdWindowFacts locks the facts of a pull request, and makes their row where there is none. It
-// answers whether it made the row or, with touch, dated it.
+// holdWindowFacts locks the head row of a pull request and then its facts, and makes the facts' row
+// where there is none. It answers whether it made the row or, with touch, dated it.
 func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
+	if err := lockWindowHead(ctx, tx, repo, number); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
 		values ($1, $2, $3, $4, clock_timestamp())
@@ -247,7 +250,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 	if err != nil {
 		return false, err
 	}
-	var draft, cross *bool
+	var draft *bool
 	if value, err := strconv.ParseBool(e.p["draft"]); err == nil {
 		draft = &value
 	}
@@ -261,9 +264,6 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 	move, push := action == "enqueued" || action == "dequeued", action == "synchronize"
 	base := e.p["base_ref"]
 	eventAt := envelopeTime(e.p["updated_at"])
-	if headRepo := e.p["head_repo"]; headRepo != "" {
-		cross = new(!headInOwnRepository(e.p["repo"], headRepo))
-	}
 	stackRead := e.p["stack_read"] == "true"
 	canObserveBase := base != "" && (stackRead || action == "edited")
 	var stack *int
@@ -300,13 +300,13 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 			}
 		}
 		countAssignments := ""
-		args := []any{e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
+		args := []any{e.repo, number, head, draft, stackRead, base, stack, trunk, eventAt, clear,
 			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack)}
 		if changedFiles != nil || additions != nil || deletions != nil {
 			countAssignments = `
-				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
-				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
-				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				changed_files = case when $12::bigint is not null then $12 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
+				additions = case when $13::bigint is not null then $13 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
+				deletions = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
 				file_counts_read_at = stamp.written_at,`
 			args = append(args, changedFiles, additions, deletions)
 		} else if head != "" {
@@ -320,67 +320,35 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				return false, err
 			}
 		}
+		if e.p["state"] == "open" && eventAt != nil {
+			if _, err := tx.Exec(ctx, `
+				update pull_request_heads h set closed_seen_head_sha = null
+				from pull_request_window_facts f
+				where f.repo = $1 and f.number = $2 and (f.event_at is null or $3 > f.event_at)
+					and lower(h.repo) = lower($1) and h.number = $2 and h.closed_seen_head_sha is not null`,
+				e.repo, number, eventAt); err != nil {
+				return false, err
+			}
+		}
 		tag, err := tx.Exec(ctx, `
 			with stamp as materialized (select clock_timestamp() as written_at)
 			update pull_request_window_facts f
 			set head_sha = case when $3 <> '' then $3 else f.head_sha end,
 				draft = coalesce($4, f.draft),
-				cross_repository = coalesce($5, f.cross_repository),
-				stack_head = case when $6 then $3 else f.stack_head end,
-				stack_base = case when $6 then $7 else f.stack_base end,
-				stack_number = case when $6 then $8 else f.stack_number end,
-				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
-				event_at = greatest(f.event_at, $10), `+countAssignments+`
-				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
-					then null else f.closed_head end,
+				stack_head = case when $5 then $3 else f.stack_head end,
+				stack_base = case when $5 then $6 else f.stack_base end,
+				stack_number = case when $5 then $7 else f.stack_number end,
+				stack_base_ref = case when $5 then $8 else f.stack_base_ref end,
+				event_at = greatest(f.event_at, $9), `+countAssignments+`
 				updated_at = stamp.written_at,
-				`+unreadSetDropping("f.", "'{}'", "$11", "(case when $3 <> '' and $3 <> f.head_sha then $13::text[] else '{}'::text[] end)", "null")+`
+				`+unreadSetDropping("f.", "'{}'", "$10", "(case when $3 <> '' and $3 <> f.head_sha then $11::text[] else '{}'::text[] end)", "null")+`
 			from stamp
-			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`, args...)
+			where f.repo = $1 and f.number = $2 and ($9::timestamptz is null or f.event_at is null or $9 >= f.event_at)`, args...)
 		if err != nil {
 			return false, err
 		}
-		repositoryCross := cross
-		if repositoryCross == nil && e.p["head_repo_deleted"] == "true" {
-			repositoryCross = new(true)
-		}
-		if tag.RowsAffected() > 0 && repositoryCross != nil {
-			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
-				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
-				return false, err
-			}
-		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
-}
-
-func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
-	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
-		return nil
-	}
-	var stamp *time.Time
-	if !observed.IsZero() {
-		stamp = &observed
-	}
-	_, err := tx.Exec(ctx, `
-		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
-		update pull_request_window_facts f
-		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
-		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
-		    verified_cross_repository = $8
-		from observation where f.repo = $1 and f.number = $2
-		    and case when f.verified_cross_repository is not null
-		             and f.verified_cross_repository <> $8
-		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
-		                  f.verified_pull_request_id, f.verified_repository_event_at)
-		                 is not distinct from ($3, $4, $5, $6)
-		        then $8
-		        else f.verified_repository_received_at is null
-		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
-		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
-		    end`,
-		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
-	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -809,8 +777,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
-		claim = `merge_bot_claimed_issue(h), exists (select from merge_bot_pull_request_claims k
-				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
+		claim = `merge_bot_claimed_issue(h), coalesce(h.named_issue_key <> '', false)`
 	}
 	return `
 		with recursive subjects as (
@@ -831,8 +798,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				and (h.base_ref = w.default_branch or
 					(f.stack_head = h.head_sha and f.stack_base = h.base_ref
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
-			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
-			coalesce(f.closed_head = f.head_sha, false),
+			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, ` + store.HeadCrossRepository + `,
+			coalesce(h.closed_seen_head_sha = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,

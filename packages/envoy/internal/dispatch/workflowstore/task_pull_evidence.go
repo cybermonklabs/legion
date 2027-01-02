@@ -336,7 +336,7 @@ var taskPullEvidenceQuery = `
 	       ` + taskPullUnownedJoin + `,
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
-	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
+	       case when not ` + store.HeadFromFork + ` then coalesce(h.head_ref, '') else '' end,
 	       coalesce(h.read_via, h.repo),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
@@ -418,7 +418,7 @@ var taskPullEvidenceQuery = `
 			    or (s.pull_id is not null and p.pull_request_id is distinct from s.pull_id))
 			  and p.attribution_complete and (p.issue_key = $1 or p.issue_key is null)
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
-	) h` + store.PullRequestRepositoryProofJoins + `
+	) h
 	cross join lateral (select
 		(s.repository_id is not null and h.pull_repository_id is distinct from s.repository_id) or
 		(s.pull_id is not null and h.pull_request_id is distinct from s.pull_id) as named_only
@@ -461,7 +461,7 @@ var taskPullOtherObservationsQuery = `
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
 	       case when h.state = 'merged' then h.merged_at end
-	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	from pull_request_heads h
 	cross join lateral (
 		select (` + store.PullRequestRepositoryProof + `) is true and not exists (
 			select from held s where s.repository_id = h.pull_repository_id and s.pull_id = h.pull_request_id

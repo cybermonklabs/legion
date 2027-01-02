@@ -123,9 +123,11 @@ type StackPlace struct {
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
 // The evaluator keeps the published run at Head and posts no new one.
 //
-// CrossRepository is whether its head branch is in another repository than its base, a fork, as
-// GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false
-// also where neither has said; the merge bot takes no pull request from a fork (mergebot.Ready).
+// CrossRepository is whether its head branch is in another repository than its base, a fork, as its
+// head row holds it for its present commit and event. HeadRepositoryUnread says that the head row
+// does not hold it for them, and CrossRepository is then false. The merge bot takes no pull request
+// from a fork and none whose head repository is unread (mergebot.Ready). Unread does not name the
+// fact, because an entry there stops the whole window.
 //
 // ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
 // the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
@@ -161,6 +163,7 @@ type PullRequest struct {
 	ReadinessBeforePush               bool             `json:",omitempty"`
 	Labels                            []string
 	CrossRepository                   bool       `json:",omitempty"`
+	HeadRepositoryUnread              bool       `json:",omitempty"`
 	ReadOwedSince                     *time.Time `json:",omitempty"`
 	RequiredCheckStart                time.Time  `json:",omitzero"`
 	RunningHolderEnded                bool       `json:",omitempty"`

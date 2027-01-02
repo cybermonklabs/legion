@@ -119,6 +119,55 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101153000_graph_tuples_left_out_rows": {
 			"graph_tuples": {"AccessExclusiveLock"},
 		},
+		"20270101230811_older_search_work_refused": {},
+		"20270101230812_events_delivery_columns_gone": {
+			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102050000_pull_request_heads_window_facts": {
+			"pull_request_heads": {"AccessExclusiveLock"},
+		},
+		"20270102050001_pull_request_facts_functions": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050002_pull_request_facts_copy_1": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050003_pull_request_facts_copy_2": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050004_pull_request_facts_copy_3": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050005_pull_request_facts_copy_4": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050006_pull_request_facts_copy_5": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050007_pull_request_facts_copy_6": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050008_pull_request_facts_copy_7": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050009_pull_request_facts_copy_8": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050010_pull_request_facts_copy_9": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050011_pull_request_facts_copy_10": {
+			"pull_request_heads": {"RowExclusiveLock", "RowShareLock"},
+		},
+		"20270102050012_pull_request_facts_shared": {
+			"merge_bot_pull_request_claims": {"ExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
+			"pull_request_heads":            {"ExclusiveLock", "RowExclusiveLock", "RowShareLock", "ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+			"pull_request_window_facts":     {"ExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20270102050013_pull_request_heads_named_issue": {
+			"pull_request_heads": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
