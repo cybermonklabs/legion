@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -268,7 +269,9 @@ const productionDeploysOfAPart = 25
 // RecordProductionDeploys stores each deploy of settings' repository that the runs show and no row holds
 // as they do, the oldest first and in parts, each in a transaction of its own, and answers how many it
 // stored. A pass that ends early keeps the parts that it stored. Where the current commit moved, one
-// fan-out is owed after each part, for the deploy that is current then.
+// fan-out is owed after each part, for the deploy that is current then. The first pass, which finds no
+// deploy from a run, owes none: it stores them all in one part, since a later pass cannot tell that the
+// rest was old when Dispatch first saw it.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	ctx = store.WithBackgroundPass(ctx)
 	pass, recorded := productionDeployPass{settings: settings}, 0
@@ -306,12 +309,19 @@ func (pass *productionDeployPass) storePart(ctx context.Context, pool *store.Poo
 			if err := lockDeployProgram(ctx, tx, repo, TimelineProgram); err != nil {
 				return err
 			}
-			if part.deploys, err = productionDeployCandidates(ctx, tx, pass.settings, productionDeploysOfAPart+1); err != nil || len(part.deploys) == 0 {
+			if !after.started {
+				if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, repo).Scan(&after.boot); err != nil {
+					return err
+				}
+			}
+			size := productionDeploysOfAPart
+			if after.boot {
+				size = math.MaxInt32
+			}
+			if part.deploys, err = productionDeployCandidates(ctx, tx, pass.settings, size); err != nil || len(part.deploys) == 0 {
 				return err
 			}
-			if part.more = len(part.deploys) > productionDeploysOfAPart; part.more {
-				part.deploys = part.deploys[:productionDeploysOfAPart]
-			}
+			part.more = len(part.deploys) == size
 			part.projects, err = broker.LockRepositoryProjects(ctx, tx, repo)
 			return err
 		},
@@ -337,9 +347,6 @@ func (pass *productionDeployPass) storePart(ctx context.Context, pool *store.Poo
 
 func (pass *productionDeployPass) start(ctx context.Context, tx pgx.Tx) (starts bool, err error) {
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
-		return false, err
-	}
-	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, pass.settings.DeployRepo).Scan(&pass.boot); err != nil {
 		return false, err
 	}
 	current, err := CurrentDeployByLatest(ctx, tx, pass.settings.DeployRepo, TimelineProgram)

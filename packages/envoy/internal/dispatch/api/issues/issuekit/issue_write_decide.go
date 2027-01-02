@@ -234,7 +234,7 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	}
 	if read.Closes || reopens || call.Comment != nil {
 		w.owners.feed, w.owners.boards = feed, boards
-		return nil
+		return feed.AwaitProjects(ctx, tx)
 	}
 	if err := feed.LockProjects(ctx, tx); err != nil {
 		return err

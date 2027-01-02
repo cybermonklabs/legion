@@ -322,9 +322,11 @@ func TestACloseByPutWaitsOnceForItsIssue(t *testing.T) {
 	rig.Database.Pool.RegisterTurnMetrics(registry)
 	checked, _ := rig.passedIssue(t, 30, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence), "", "")
 	project, _, _ := strings.Cut(checked, "-")
+	unchecked := apitest.CreatedIssue(t, "an issue with no check", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "Close without a check"}, "alice")).Key
 	for _, test := range []struct{ name, issue string }{
 		{"an issue with two checks that passed", checked},
-		{"an issue with no check", testserver.CreateTestIssue(t, rig.Handler, project, "Close without a check")},
+		{"an issue with no check", unchecked},
 	} {
 		testserver.AwaitBackgroundWrites(t, rig.Served)
 		before := turnsOfRequests(t, registry)

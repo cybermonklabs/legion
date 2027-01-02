@@ -74,6 +74,7 @@ go_test(
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",

@@ -371,11 +371,11 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 			var documentSettles func()
 			options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
 				github.Serve(w, r)
-				switch {
-				case !writing.Load():
-				case r.PathValue("sha") == childHead:
-					documentSettles()
-				case row.turnsRed:
+				if r.PathValue("sha") != parentHead || !writing.CompareAndSwap(true, false) {
+					return
+				}
+				documentSettles()
+				if row.turnsRed {
 					github.Set(parentHead, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
 				}
 			})
@@ -431,8 +431,8 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 					apitest.CloseCheckStatus(t, database, issue, "done", true)
 				}
 			}
-			if parentReads, childReads = github.Reads(parentHead)-parentReads, github.Reads(childHead)-childReads; parentReads != 2 || childReads != 1 {
-				t.Errorf("the write listed the runs of the parent's head %d times and of the child's head %d times, want 2 and 1", parentReads, childReads)
+			if parentReads, childReads = github.Reads(parentHead)-parentReads, github.Reads(childHead)-childReads; parentReads != 2 || childReads != 2 {
+				t.Errorf("the write listed the runs of the parent's head %d times and of the child's head %d times, want each again once the document had settled", parentReads, childReads)
 			}
 		})
 	}

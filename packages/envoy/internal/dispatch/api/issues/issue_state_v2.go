@@ -325,7 +325,7 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 	if locks, err = readIssueStateLocks(ctx, tx, opening.read.Steps(change)); err != nil {
 		return opening, err
 	}
-	opening.chains = locks.chains
+	opening.chains, opening.feed = locks.chains, locks.feed
 	for _, key := range locks.owners {
 		if _, found := slices.BinarySearch(opening.owners, key); !found {
 			return opening, issuekit.ErrIssueStatePlanMoved
@@ -335,11 +335,7 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		if err := docs.ClaimIssueDocuments(ctx, tx, locks.changesAsks...); err != nil {
 			return opening, err
 		}
-	}
-	if !change.DryRun && !preparation.reading {
-		if len(locks.changesAsks) > 0 || run.reason != nil || change.IncludeChildren || change.UnlinkChildren {
-			opening.feed = locks.feed
-		} else if err := locks.feed.LockProjects(ctx, tx); err != nil {
+		if err := opening.feed.AwaitProjects(ctx, tx); err != nil {
 			return opening, err
 		}
 	}

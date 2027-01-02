@@ -2873,12 +2873,22 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 			}
 
 			reached, release := rig.check.arm(t)
+			before := storedApartFromFences(t, rig.fenceRig)
 			if held == "before its commit" {
 				release()
-				rig.watched.Store(&notes)
 				reached, release = rig.atVersion, rig.resume
+				var typed sync.Once
+				rig.Served.Hooks.AfterCloseSettlement = func(context.Context, string) {
+					typed.Do(func() {
+						settled := rig.history(t, notes, issue)
+						typeParagraph(t, peer, "Typed once the close had settled the document.", true)
+						rig.awaitStored(t, notes, issue, settled, "the browser's later paragraph")
+						testserver.AwaitBackgroundWrites(t, rig.Served)
+						text, before = rig.liveText(t, notes), storedApartFromFences(t, rig.fenceRig)
+						rig.watched.Store(&notes)
+					})
+				}
 			}
-			before := storedApartFromFences(t, rig.fenceRig)
 			closed := rig.sent(closeAt(2))
 			testwait.Receive(t, "the close to be held "+held, reached)
 			requireFenceAnswer(t, "the raise to 3 while the close is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
