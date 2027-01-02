@@ -524,8 +524,11 @@ func (s *Server) removePresence(t testing.TB, sessionID string) {
 		if err != nil {
 			t.Fatalf("read the presence record %s: %v", key, err)
 		}
-		var record native.Presence
-		if json.Unmarshal(stored.Value(), &record) != nil || record.SessionID != sessionID {
+		record, err := native.DecodePresence(stored.Value())
+		if err != nil {
+			t.Fatalf("decode the presence record %s: %v", key, err)
+		}
+		if record.SessionID != sessionID {
 			continue
 		}
 		if err := records.Delete(key); err != nil {
