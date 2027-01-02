@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the model answers an agent that the launcher runs with an error that no new try clears, such as HTTP 400 or a conversation that is too long, the agent's claim now fails with that error, and the architect of the issue is told.
+  Before, the claim stayed as it was: the launcher made no new try, and nobody heard of the error. This was so for Claude Code and Codex, and for Oh My Pi without Legion's old plugin.
+  A new start of the agent brings the message with it. This needs a launcher of this release.
+time: 2027-01-02T11:12:39Z
+custom:
+    Issue: INFRA-8609
