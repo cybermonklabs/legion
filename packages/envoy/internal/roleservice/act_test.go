@@ -82,20 +82,24 @@ func TestOnlyTheSideThatServesDecides(t *testing.T) {
 func TestAWrongClockStopsTheReplica(t *testing.T) {
 	const receiptsAlone = "unavailable lease unavailable unavailable done unavailable; 1 copies left, 0 senders told, 0 pushes, 0 sends charged"
 	for behind, right := range map[time.Duration]bool{9 * time.Second: true, -9 * time.Second: true, 11 * time.Second: false, -11 * time.Second: false} {
-		t.Run(fmt.Sprintf("the store is %v behind", behind), func(t *testing.T) {
-			s := workScene(t)
-			over := rolelease.Link{Session: sessionB, Replaced: sessionA, Principal: "person-1", At: s.world.Now().Add(-30 * day)}
-			linkAt(t, s.world, over)
-			s.world.StoreBehind(behind)
-			want := receiptsAlone
-			if right {
-				want = allDone
-			}
-			got, err := s.everyAct()
-			if stands := record(t, &s.world.Links, over.Key()).Found; got != want || (err == nil) != right || stands == right {
-				t.Errorf("the acts = %s (%v), and a link of 30 days stands: %t; want %s", got, err, stands, want)
-			}
-		})
+		for store, is := range map[string]func(w *storetest.World, behind time.Duration){
+			"groups": (*storetest.World).StoreBehind, "leases": (*storetest.World).LeasesBehind,
+		} {
+			t.Run(fmt.Sprintf("the store of the %s is %v behind", store, behind), func(t *testing.T) {
+				s := workScene(t)
+				over := rolelease.Link{Session: sessionB, Replaced: sessionA, Principal: "person-1", At: s.world.Now().Add(-30 * day)}
+				linkAt(t, s.world, over)
+				is(s.world, behind)
+				want := receiptsAlone
+				if right {
+					want = allDone
+				}
+				got, err := s.everyAct()
+				if stands := record(t, &s.world.Links, over.Key()).Found; got != want || (err == nil) != right || stands == right {
+					t.Errorf("the acts = %s (%v), and a link of 30 days stands: %t; want %s", got, err, stands, want)
+				}
+			})
+		}
 	}
 }
 
@@ -106,6 +110,7 @@ func TestAWrongClockStopsNothingThatAListenerServes(t *testing.T) {
 		s := workScene(t)
 		s.world.Serve(roleservice.Groups{Small: listener, Rest: listener})
 		s.world.StoreBehind(behind)
+		s.world.LeasesBehind(-behind)
 		if got, err := s.everyAct(); got != listeners || err == nil {
 			t.Errorf("with the store %v behind, the acts = %s (%v), want %s and a pass that fails", behind, got, err, listeners)
 		}

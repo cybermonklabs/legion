@@ -197,6 +197,7 @@ Who makes a store by hand gives it these settings, and as many copies (`num_repl
 
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
+While the servers of `NATS_URLS` are away, a call on those of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
