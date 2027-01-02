@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { Version } from "@legion/contracts";
+import type { ArtifactText, Version } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -401,12 +401,17 @@ function renderNamingSpec() {
 test("a version that the address names is shown, and named in the menu's button, with no read of the list", async () => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", artifact.id, "text"], {
-    markdown: "The live document",
-    unsettled: true,
-    version: null,
-  });
-  answerRequests(...documentSurfaceHandlers());
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/text", () =>
+      Response.json({
+        markdown: "The live document",
+        token: "sha256:live",
+        unsettled: true,
+        version: null,
+      } satisfies ArtifactText)
+    ),
+    ...documentSurfaceHandlers()
+  );
   const read = spyOn(api, "listArtifactVersions");
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     ...namedVersion,
