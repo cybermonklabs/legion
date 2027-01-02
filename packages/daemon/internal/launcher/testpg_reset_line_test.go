@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,11 +57,17 @@ func (r *pgDiskRig) makeDatabasesOfSizes(t *testing.T, count int) []pgDiskDataba
 	for i := range count - 2 {
 		names = append(names, fmt.Sprintf("tpg_%02d", i))
 	}
+	phase := time.Now()
 	r.makeDatabases(t, names[1:]...)
+	createTime := time.Since(phase)
+	phase = time.Now()
 	for i, steps := range rand.New(rand.NewPCG(1, 1)).Perm(len(names)) {
 		r.fill(t, names[i], steps+1)
 	}
+	fillTime := time.Since(phase)
+	phase = time.Now()
 	held := r.heldBySize(t)
+	t.Logf("fixture ranking phases: create=%s fill=%s inventory=%s", createTime, fillTime, time.Since(phase))
 	if len(held) != count {
 		t.Fatalf("before the reset the cluster holds %d databases but template0 and template1, want %d: %v", len(held), count, held)
 	}
@@ -136,11 +143,19 @@ func TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest(t *tes
 
 func TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
 	r := newPGDiskRig(t)
+	startTime := time.Since(phase)
 	held := r.makeDatabasesOfSizes(t, pgDiskNamed+4)
+	phase = time.Now()
 	rest := r.restSize(t, held)
+	restTime := time.Since(phase)
+	phase = time.Now()
 	r.check(pgDiskUnder)
+	resetTime := time.Since(phase)
+	phase = time.Now()
 	assertNamesTheLargest(t, r.assertReset(t), held, rest)
+	t.Logf("fixture reset phases: start=%s rest=%s reset=%s verify=%s", startTime, restTime, resetTime, time.Since(phase))
 }
 
 func TestPGDiskTheResetLineReplacesANewlineInADatabaseName(t *testing.T) {

@@ -875,10 +875,12 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 	bound := testwait.Bounded(t, 2*time.Minute, 10*time.Second)
 	deadline := began.Add(bound)
 	sweeps := 0
+	var seedTime, setupTime, removeTime, cleanupTime time.Duration
 	for ; sweeps < tries && time.Now().Before(deadline); sweeps++ {
 		var pending []int
 		var raced []string
 		var subs []racedSub
+		phase := time.Now()
 		for each := range targets {
 			if landed[each] > 0 {
 				continue
@@ -892,6 +894,8 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 		if len(pending) == 0 {
 			break
 		}
+		seedTime += time.Since(phase)
+		phase = time.Now()
 		fd, watched := watchRacedSubs(t, subs)
 		gate, done := &swapGate{}, make(chan raceOutcome, 1)
 		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), gate, done)
@@ -903,11 +907,15 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 			gate.close()
 			got = <-done
 		})
+		setupTime += time.Since(phase)
+		phase = time.Now()
 		sweep(raced, gate, endSwaps)
 		endSwaps()
+		removeTime += time.Since(phase)
 		if got.err != nil {
 			t.Fatalf("the race's watch failed at sweep %d, which raced the swaps to %s; this says nothing of the window: %v", sweeps+1, strings.Join(raced, ", "), got.err)
 		}
+		phase = time.Now()
 		for _, each := range pending {
 			sub := filepath.Join(victims[each], "sub")
 			if got.swapped[sub] && swapLanded(sub) {
@@ -919,11 +927,13 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 				}
 			}
 		}
+		cleanupTime += time.Since(phase)
 		if t.Failed() {
 			t.Fatalf("the case ends at sweep %d, which raced the swaps to %s: a bait it deleted is gone for every sweep after it", sweeps+1, strings.Join(raced, ", "))
 		}
 	}
 
+	t.Logf("fixture race phases: seed=%s watch=%s removal=%s cleanup=%s", seedTime, setupTime, removeTime, cleanupTime)
 	if sweeps == 0 {
 		t.Fatalf("the swaps were tried in no sweep: their bound, the earlier of 2m and the test binary's deadline less 10s, was %s when the race began, so the case's time ran out before its first sweep", bound)
 	}
