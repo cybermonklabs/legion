@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,11 +44,11 @@ func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
 		file    string
 		backend runtime.Backend
 	}{
-		"Claude Code under Kubernetes": {kubernetesFile, runtime.BackendClaude},
+		"Claude Code under Kubernetes": {kubernetesFile + exchangeAudienceBlock, runtime.BackendClaude},
 		"Claude Code under tmux":       {minimalFile, runtime.BackendClaude},
-		"Oh My Pi under Kubernetes":    {kubernetesFile, runtime.BackendOmp},
+		"Oh My Pi under Kubernetes":    {kubernetesFile + exchangeAudienceBlock, runtime.BackendOmp},
 	} {
-		for _, role := range claim.RolesByCommand {
+		for _, role := range claim.Roles {
 			t.Run(name+", "+string(role), func(t *testing.T) {
 				cfg, err := LoadForValidation(writeConfigFile(t, fmt.Sprintf("%sworker_backends: {%s: %s}\nacp_roles: [%s]\n",
 					deployment.file, role, deployment.backend, role)), noEnv)
@@ -67,9 +68,33 @@ func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
 	}
 }
 
+func TestACPRolesTakesTheControllerOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
+	for name, deployment := range map[string]struct {
+		file    string
+		backend runtime.Backend
+	}{
+		"Claude Code under Kubernetes": {kubernetesFile, runtime.BackendClaude},
+		"Claude Code under tmux":       {minimalFile, runtime.BackendClaude},
+		"Oh My Pi under Kubernetes":    {kubernetesFile, runtime.BackendOmp},
+	} {
+		setting := fmt.Sprintf("worker_backends: {controller: %s}\nacp_roles: [controller]\n", deployment.backend)
+		cfg, err := LoadForValidation(writeConfigFile(t, deployment.file+"controller: daemon\n"+setting), noEnv)
+		if err != nil {
+			t.Errorf("%s, with a controller that the daemon launches: %v", name, err)
+		} else if !cfg.ACPRole(claim.RoleController) || slices.ContainsFunc(claim.Roles, cfg.ACPRole) {
+			t.Errorf("%s: acp_roles: [controller] gives the roles %v", name, cfg.ACPRoles)
+		}
+		_, err = LoadForValidation(writeConfigFile(t, deployment.file+setting), noEnv)
+		if err == nil || !strings.Contains(err.Error(), "acp_roles names controller, which needs controller: daemon") {
+			t.Errorf("%s, with a controller that a person starts: %v, want a refusal that names controller: daemon", name, err)
+		}
+	}
+}
+
 // A project whose every role runs on Oh My Pi, the default, names them all at once.
 func TestACPRolesTakesEveryRoleOfAnOhMyPiDeploymentTogether(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"acp_roles: ["+runtime.JoinRoles(claim.RolesByCommand)+"]\n"), noEnv)
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+exchangeAudienceBlock+"controller: daemon\nacp_roles: ["+
+		runtime.JoinRoles(claim.RolesByCommand)+"]\n"), noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +102,6 @@ func TestACPRolesTakesEveryRoleOfAnOhMyPiDeploymentTogether(t *testing.T) {
 		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendOmp {
 			t.Errorf("the %s runs %s, acp %t, want Oh My Pi over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
 		}
-	}
-	if cfg.ACPRole(claim.RoleArchitect) {
-		t.Error("ACPRole(architect) = true, want false: the setting does not name it")
 	}
 }
 
@@ -95,10 +117,10 @@ func TestACPRolesTakesTheOtherRolesBesideIssuesThatRunCodex(t *testing.T) {
 	}
 }
 
-func TestACPRolesRunsEachWorkerOnCodexWithoutAMicroVM(t *testing.T) {
+func TestACPRolesRunsEachRoleOnCodexWithoutAMicroVM(t *testing.T) {
 	const pod = "    pod:\n      env: {NATS_AUTH: broker, LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: 'openai/gpt-example:xhigh'}\n"
-	const roles = "acp_roles: [planner, implementer, tester, reviewer, merger]\n"
-	const backends = "worker_backends: {planner: codex, implementer: codex, tester: codex, reviewer: codex, merger: codex}\n"
+	const roles = "controller: daemon\nacp_roles: [architect, planner, implementer, tester, reviewer, merger, controller]\n"
+	const backends = "worker_backends: {architect: codex, planner: codex, implementer: codex, tester: codex, reviewer: codex, merger: codex, controller: codex}\n"
 	const command = "model_key_command: print-the-key\n"
 	project := brokeredCodexKubernetes + pod
 	cfg, err := LoadForValidation(writeConfigFile(t, project+roles+backends+command), noEnv)
@@ -119,7 +141,7 @@ func TestACPRolesRunsEachWorkerOnCodexWithoutAMicroVM(t *testing.T) {
 		"no key":                       {project + roles + backends, "model_key_command"},
 		"no login at Envoy of its own": {strings.Replace(project, "NATS_AUTH: broker, ", "", 1) + roles + backends + command, "NATS_AUTH: broker"},
 		"a planner that acp_roles does not name": {project + "acp_roles: [implementer]\n" +
-			"worker_backends: {planner: codex, implementer: codex}\n" + command, "Name planner in acp_roles"},
+			"worker_backends: {planner: codex, implementer: codex}\n" + command, "worker_backends.planner is codex (Codex), which runs only implementer"},
 		"no model":                  {strings.Replace(project, "openai/gpt-example:xhigh", "anthropic/example", 1) + roles + backends + command, "LEGION_CODEX_MODEL"},
 		"issues on the bridge also": {brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues + "acp_roles: [planner]\nworker_backends: {planner: codex}\n" + command, "codex_issues"},
 	} {
@@ -186,7 +208,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",
 			"codex_issues",
 		},
-		"a role whose text is not ready":    {kubernetesFile + claudeImplementer, "architect", "only these roles"},
 		"a reviewer on Oh My Pi under tmux": {minimalFile, "reviewer", "runtime.kubernetes"},
 		"a name that is no issue role":      {kubernetesFile + claudeImplementer, "cook", "cook"},
 		"a role named twice":                {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
@@ -200,5 +221,14 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 				t.Errorf("LoadForValidation = %v, want a refusal that names %s and %q", err, acpRolesKey, tc.want)
 			}
 		})
+	}
+}
+
+func TestACPRolesRefusesAnArchitectWhoseProcessHasNoKey(t *testing.T) {
+	for _, backend := range []runtime.Backend{runtime.BackendClaude, runtime.BackendOmp} {
+		_, err := LoadForValidation(writeConfigFile(t, fmt.Sprintf("%sworker_backends: {architect: %s}\nacp_roles: [architect]\n", kubernetesFile, backend)), noEnv)
+		if err == nil || !strings.Contains(err.Error(), "acp_roles names architect, which needs runtime.kubernetes.agent_secrets") {
+			t.Errorf("on %s: error = %v, want the missing key named at the read", backend, err)
+		}
 	}
 }

@@ -18,11 +18,10 @@ const (
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
-// acp_roles names the role. ProgramRoles are the roles that run on the backend only there, beside Roles.
+// acp_roles names the role.
 type BackendInfo struct {
 	Name         string
 	Roles        []claim.Role
-	ProgramRoles []claim.Role
 	Why          string
 	Runtimes     []string
 	PromptPart   string
@@ -35,7 +34,8 @@ var Backends = map[Backend]BackendInfo{
 		Name:  "Claude Code",
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code",
+			"Legion's live proofs cover the phase workers' loops on Claude Code. " +
+			"The architect and the controller run on it where acp_roles names them",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 
@@ -44,8 +44,7 @@ var Backends = map[Backend]BackendInfo{
 	BackendCodex: {
 		Name:         "Codex",
 		Roles:        []claim.Role{claim.RoleImplementer},
-		ProgramRoles: []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
-		Why:          "the launcher runs Codex for the roles that acp_roles names, and without it only the implementer runs on Codex",
+		Why:          "the daemon's own bridge to Codex serves the implementer alone. Every other role runs on it where acp_roles names them",
 		Runtimes:     []string{"tmux", "kubernetes"},
 		PromptPart:   "codex-mechanics.md",
 		AgentProgram: shimwire.AgentProgramCodex,
@@ -86,13 +85,13 @@ func (b BackendInfo) Runs(role claim.Role) bool {
 	return b.Roles == nil || slices.Contains(b.Roles, role)
 }
 
-// RunsByProgram says whether the launcher can run the backend's program for role.
-func (b BackendInfo) RunsByProgram(role claim.Role) bool {
-	return b.AgentProgram != "" && (b.Runs(role) || slices.Contains(b.ProgramRoles, role))
+// RunsOrdered says that b runs role where the pod's launcher starts its program.
+func (b BackendInfo) RunsOrdered(role claim.Role) bool {
+	return b.Runs(role) || b.AgentProgram != "" && claim.ByCommand(role)
 }
 
 func (b BackendInfo) RunsWhat() string {
-	return JoinRoles(slices.Concat(b.Roles, b.ProgramRoles))
+	return JoinRoles(b.Roles)
 }
 
 func (b BackendInfo) LaunchedBy(runtime string) bool {

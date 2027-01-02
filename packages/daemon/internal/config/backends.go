@@ -61,16 +61,11 @@ func (c Config) CheckCodex() error {
 		}
 		return c.checkCodexRole(codexIssuesKey, true, false)
 	}
-	codex := runtime.Backends[runtime.BackendCodex]
-	for _, role := range claim.Roles {
+	for _, role := range claim.RolesByCommand {
 		if c.BackendFor(role) != runtime.BackendCodex {
 			continue
 		}
 		field := "worker_backends." + string(role)
-		if !c.ACPRole(role) && !codex.Runs(role) {
-			return fmt.Errorf("%s is %s: %s. Name %s in %s, or take it off %s",
-				field, runtime.BackendCodex, codex.Why, role, acpRolesKey, runtime.BackendCodex)
-		}
 		if err := c.checkCodexRole(field, false, c.ACPRole(role)); err != nil {
 			return err
 		}
@@ -124,7 +119,7 @@ func (c Config) checkScopedCodex() error {
 	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
 	}
-	for _, role := range claim.Roles {
+	for _, role := range claim.RolesByCommand {
 		if c.BackendFor(role) == runtime.BackendCodex {
 			return fmt.Errorf("%s runs Codex in a way of its own, and worker_backends.%s is %s: take one of the two settings out", codexIssuesKey, role, runtime.BackendCodex)
 		}
@@ -204,20 +199,24 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 	return nil
 }
 
+func roleNotRun(key string, role claim.Role, backend runtime.Backend, info runtime.BackendInfo) error {
+	return fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+}
+
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
 	}
 	names := strings.Join(runtime.BackendNames(), ", ")
 	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping of an issue role to its backend (%s), e.g. {implementer: claude}", key, names)
+		return nil, fmt.Errorf("%s must be a mapping of a Legion role to its backend (%s), e.g. {implementer: claude}", key, names)
 	}
 	backends := map[claim.Role]runtime.Backend{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.RolesByCommand))
 		}
 		if _, seen := backends[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -233,8 +232,8 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case claim.IsRole(role) && !info.Runs(role) && !info.RunsByProgram(role):
-			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+		case (claim.IsRole(role) || claim.ByCommand(role)) && !info.RunsOrdered(role):
+			return nil, roleNotRun(key, role, backend, info)
 		}
 		backends[role] = backend
 	}
