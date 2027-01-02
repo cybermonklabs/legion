@@ -229,6 +229,7 @@ Where that pool is too small for the watch of a graph build, the build has none.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.
 The only other session that a run cancels is that of the background job for owed index builds, where that session's lock on a table or index is in the migration's way.
+`envoy-dispatch migrate` ends sessions too, but only those of the logins that you list ([Ending the sessions of a shared reading login](#ending-the-sessions-of-a-shared-reading-login)).
 
 A long index build or drop can also pass the limits of a `gcp:Dispatch` deployment:
 
@@ -244,3 +245,28 @@ A long index build or drop can also pass the limits of a `gcp:Dispatch` deployme
 
 Postgres runs a statement on after its client is gone, unless the instance sets `client_connection_check_interval`.
 That statement keeps its advisory lock, and the next run waits for the lock until the statement ends.
+
+### Ending the sessions of a shared reading login
+
+One long read of a table stops each migration that needs the whole table: the migration tries for 3 minutes and then fails the release.
+Where several readers share one login that only reads, list that login in `DISPATCH_MIGRATE_END_LOGINS`, and `envoy-dispatch migrate` ends such a read instead.
+The value is one login, or several separated by commas, such as `example_reader,example_reports`.
+Unset, `migrate` ends no session.
+
+`migrate` ends a session only if its login is on the list and its lock keeps the migration from the table that the migration is asking for.
+A listed login's session that reads another table stays.
+For each session that it ends, `migrate` logs a warning that starts `pgmigrate: ended the session of a listed login`, with the login, the process, the table and the age of the session's transaction.
+The reader gets SQLSTATE `57P01` and can connect again at once.
+
+- Never list a person's own login.
+
+- `migrate` exits 1 before its first migration if the list holds its own login, or a login that owns a table, view, materialized view or sequence.
+
+- `migrate` logs a warning and goes on if a listed login does not exist.
+
+- `migrate`'s own login needs the rights of `pg_signal_backend`, to end another login's session, and of `pg_read_all_stats`, to see what it ends.
+  If it lacks one, it logs a warning that names the login and the missing right, and ends no session of that login.
+
+- A server that applies the migrations at its own start, with `DISPATCH_MIGRATE_STEP` off, ends no session.
+
+- A concurrent index build or drop waits for older transactions to end, whatever they read, and `migrate` ends none of those.

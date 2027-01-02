@@ -71,7 +71,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
+	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithEndLogins(boot.MigrateEndLogins))...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

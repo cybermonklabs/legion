@@ -60,6 +60,7 @@ type storeSettings struct {
 	searchIndexStepTimeout     time.Duration
 	searchIndexStepLockTimeout time.Duration
 	locking                    pgmigrate.Locking
+	endLogins                  []string
 	budget                     time.Duration
 	owedIndexBuildTimeout      time.Duration
 	owedIndexDropTimeout       time.Duration
@@ -113,6 +114,8 @@ const (
 
 const DSNSetting = "DATABASE_URL"
 
+const EndLoginsSetting = "DISPATCH_MIGRATE_END_LOGINS"
+
 const (
 	connLifetime       = 8 * time.Hour
 	connLifetimeJitter = 2 * time.Hour
@@ -126,6 +129,7 @@ type openOptions struct {
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
 	locking             pgmigrate.Locking
+	endLogins           []string
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
 	acquireWaits        *metrics.Histogram
@@ -152,6 +156,12 @@ func WithLeaseCallers(callers *LeaseCallers) OpenOption {
 // does in a store opened without this option.
 func WithLocking(locking pgmigrate.Locking) OpenOption {
 	return func(options *openOptions) { options.locking = locking }
+}
+
+// WithEndLogins lets the store's migration runs end the sessions of logins (pgmigrate.EndableLogins).
+// The store's background index builds and retirements end none: a release does not wait for them.
+func WithEndLogins(logins []string) OpenOption {
+	return func(options *openOptions) { options.endLogins = logins }
 }
 
 // WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
@@ -285,6 +295,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	}
 	s := &Store{Pool: wrapped}
 	s.locking = options.locking
+	s.endLogins = options.endLogins
 	s.budget = options.indexBuildBudget
 	s.storeHooks = options.hooks.forStore()
 	return s, nil
@@ -485,6 +496,10 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
 	run := s.migrationRun()
+	var err error
+	if run.EndLogins, err = pgmigrate.CheckEndableLogins(ctx, s.Pool, s.endLogins); err != nil {
+		return nil, fmt.Errorf("migrations refused, none applied: %s: %w", EndLoginsSetting, err)
+	}
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return nil, err

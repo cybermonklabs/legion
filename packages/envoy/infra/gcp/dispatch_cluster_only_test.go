@@ -120,6 +120,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
 		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
 		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
+		{"migrateEndLogins", func(a *gcp.DispatchArgs) { a.MigrateEndLogins = []string{"example_reader"} }},
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},

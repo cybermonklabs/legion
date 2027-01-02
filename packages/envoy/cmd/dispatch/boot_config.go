@@ -26,6 +26,7 @@ type bootConfig struct {
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
+	MigrateEndLogins         []string
 	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSCredential           natscred.Credential

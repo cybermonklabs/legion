@@ -1376,6 +1376,12 @@ A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi repl
 on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
 pod template.
 
+`migrateEndLogins`, empty by default, lists the database logins whose sessions `envoy-dispatch migrate` may end when such a session keeps a migration from a table.
+A list renders `DISPATCH_MIGRATE_END_LOGINS`, the logins joined by commas, on the migrate Job and on the `envoy-dispatch` containers, whose environment the Job shares; the Job alone acts on it.
+List only a login that reads and that several readers share, never the app's own `databaseUser` or a person's login: [Ending the sessions of a shared reading login](../../../../docs/site/src/content/docs/dispatch/server/database-limits.md#ending-the-sessions-of-a-shared-reading-login) says what the Job ends, which logins it refuses and which rights it needs.
+The component refuses the input without `migrateStep`, and an entry that is empty, holds a comma or has a space at either end.
+Changing the list makes a new Job and replaces the app's pods.
+
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an
 optional pair: `url`, the base URL of ClickHouse's HTTP interface, such as
@@ -1924,6 +1930,7 @@ a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
+a `migrateEndLogins` without `migrateStep` or with an entry that its paragraph's rule refuses,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
 `signInClientId`, `signInClientSecret`, `signInClientSecretName`, `signInClientSecretKey` or

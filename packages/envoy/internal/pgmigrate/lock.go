@@ -144,6 +144,9 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // in flight runs to its answer within deadlineCancelTimeout, so that the error can name its reason.
 // With a HoldLimit, the watch logs for each migration whose statements ran how long they took and
 // the longest such wait it saw.
+//
+// EndLogins are the logins whose sessions the run ends where one holds a lock on the very table that
+// a statement waits for, as the watch reads it, or was refused under NOWAIT.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -157,6 +160,7 @@ type Locking struct {
 	GiveWayTo         string
 	GiveWayKeys       []int64
 	HoldLimit         time.Duration
+	EndLogins         *EndableLogins
 	lockingHooks
 	run *runBudget
 }
@@ -794,7 +798,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 	if held := l.heldSavesOf(migration); held != nil {
 		opts = append(slices.Clip(opts), withHeldSaves(held))
 	}
-	return l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
+	err := l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
 		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
 		if migration.NonTransactional {
@@ -824,6 +828,8 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		}
 		return err
 	}, opts...)
+	l.endTheRefusing(ctx, conn, migration, signIn, err)
+	return err
 }
 
 func (l Locking) watchDial(conn *pgx.Conn, signIn func(context.Context, *pgx.ConnConfig) error) func(context.Context) (*pgx.Conn, func(), error) {
@@ -854,6 +860,9 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	}
 	if l.OnWait != nil {
 		opts = append(opts, func(w *watch) { w.onWait = l.OnWait })
+	}
+	if l.EndLogins != nil {
+		opts = append(opts, func(w *watch) { w.reads = append(w.reads, l.EndLogins.endBlockers(bound.Migration)) })
 	}
 	l.runBeforeStartWatch(&opts)
 	interval := watchInterval(bound.Timeout)
@@ -1259,11 +1268,14 @@ type watch struct {
 	cuttingBound func() time.Duration
 	giveWay      *giveWay
 	held         *heldSaves
+	reads        []watchRead
 	onWait       func(LockWait)
 	watchHooks
 }
 
 type watchOption func(*watch)
+
+type watchRead func(ctx context.Context, conn *pgx.Conn, pid uint32) error
 
 var defaultDeadline clock.Deadline
 
@@ -1446,9 +1458,12 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 				read(ctx, false)
 			}
 		}
-		if w.held != nil && conn != nil && !w.signalled.Load() && ctx.Err() == nil {
+		for _, readAlso := range w.reads {
+			if conn == nil || w.signalled.Load() || ctx.Err() != nil {
+				break
+			}
 			readCtx, endBound := deadline.WithTimeout(clock.Real(), context.WithoutCancel(ctx), deadlineCancelTimeout)
-			if w.held.read(readCtx, conn, pid) != nil {
+			if readAlso(readCtx, conn, pid) != nil {
 				closeConn()
 			}
 			endBound()

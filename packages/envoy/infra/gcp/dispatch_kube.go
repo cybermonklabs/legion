@@ -796,6 +796,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.migrateStep {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_STEP", "on"))
 	}
+	if len(s.migrateEndLogins) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_END_LOGINS", strings.Join(s.migrateEndLogins, ",")))
+	}
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}

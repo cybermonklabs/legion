@@ -270,6 +270,41 @@ func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
 	requireAppAwaitCoversItsStart(t, m)
 }
 
+func TestTheMigrateEndLoginsInputRendersTheSetting(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MIGRATE_END_LOGINS"
+	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.MigrateEndLogins = []string{} })
+	require.NotContains(t, renderedDispatchVariables(m), variable)
+
+	m = runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.MigrateEndLogins = []string{"example_reader", "Example-Reports"} })
+	job := renderedPodTemplate(m.Named(t, dispatchMigrateJobType, dispatchMigrateJobName))
+	require.Equal(t, "example_reader,Example-Reports", containerEnv(t, podContainer(t, job, "envoy-dispatch"))[variable])
+}
+
+func TestDispatchRefusesMigrateEndLoginsThatTheMigrateJobCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		step   bool
+		logins []string
+		want   string
+	}{
+		{"without migrateStep", false, []string{"example_reader"}, "migrateEndLogins is set without migrateStep"},
+		{"an empty entry", true, []string{"example_reader", ""}, `migrateEndLogins[1] ""`},
+		{"two logins in one entry", true, []string{"example_reader,example_reports"}, `migrateEndLogins[0] "example_reader,example_reports"`},
+		{"a space before the login", true, []string{" example_reader"}, `migrateEndLogins[0] " example_reader"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := dispatchArgs()
+			args.MigrateStep, args.MigrateEndLogins = row.step, row.logins
+			_, err := gcp.ResolveDispatch(args)
+			require.ErrorContains(t, err, row.want)
+			requireInputError(t, err, "migrateEndLogins")
+		})
+	}
+}
+
 func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {
 	t.Parallel()
 	base := runDispatchWithMigrateStep(t, nil)

@@ -91,7 +91,7 @@ func (l Locking) heldSavesOf(migration Migration) *heldSaves {
 }
 
 func withHeldSaves(held *heldSaves) watchOption {
-	return func(w *watch) { w.held = held }
+	return func(w *watch) { w.held, w.reads = held, append(w.reads, held.read) }
 }
 
 func (h *heldSaves) read(ctx context.Context, conn *pgx.Conn, pid uint32) error {

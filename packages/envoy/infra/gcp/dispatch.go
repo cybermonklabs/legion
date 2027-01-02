@@ -235,6 +235,7 @@ type DispatchArgs struct {
 	PreStopSeconds                *int               `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
+	MigrateEndLogins              []string           `pulumi:"migrateEndLogins,optional"`
 
 	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
 
@@ -601,6 +602,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
 		}
 	}
+	for i, login := range args.MigrateEndLogins {
+		if bus.HoldsSeed(login) {
+			return fmt.Sprintf("migrateEndLogins[%d]", i), true
+		}
+	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -809,6 +815,7 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	migrateStep                                 bool
 	migrateDeadlineSeconds                      int
+	migrateEndLogins                            []string
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
@@ -1272,6 +1279,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
+		{"migrateEndLogins", len(args.MigrateEndLogins) > 0},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
@@ -1603,6 +1611,18 @@ func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
 	for i, key := range args.ParentStatusRuleProjects {
 		if !dispatchProjectKey.MatchString(key) {
 			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchMigrateEndLogins(args *DispatchArgs) error {
+	if len(args.MigrateEndLogins) > 0 && !args.MigrateStep {
+		return core.InputErrorf("migrateEndLogins", "migrateEndLogins is set without migrateStep: only the migrate Job ends the sessions of these logins, and only migrateStep renders it, so it would change nothing; set migrateStep, or leave migrateEndLogins unset")
+	}
+	for i, login := range args.MigrateEndLogins {
+		if login == "" || strings.TrimSpace(login) != login || strings.Contains(login, ",") {
+			return core.InputErrorf("migrateEndLogins", "migrateEndLogins[%d] %q is no login that the list can carry: Dispatch reads the logins joined by commas and trims the space around each; name one login in each entry", i, login)
 		}
 	}
 	return nil
@@ -2098,6 +2118,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMigrateEndLogins(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2326,6 +2349,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	s.migrateEndLogins = args.MigrateEndLogins
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	var err error
+	boot.MigrateEndLogins, err = loginList(env, store.EndLoginsSetting)
+	problems.invalid(store.EndLoginsSetting, err)
 	boot.RecipientsByLookup, err = recipientsByLookup(env)
 	problems.invalid(recipientsAtCommitSetting, err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
@@ -365,4 +368,22 @@ func devSignInCancelAppFence(boot bootConfig) error {
 		return nil
 	}
 	return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+}
+
+func loginList(env settingValues, name string) ([]string, error) {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil, nil
+	}
+	var logins []string
+	for item := range strings.SplitSeq(raw, ",") {
+		login := strings.TrimSpace(item)
+		if login == "" {
+			return nil, fmt.Errorf("invalid %s %q (expected database logins separated by commas): an entry is empty", name, raw)
+		}
+		if !slices.Contains(logins, login) {
+			logins = append(logins, login)
+		}
+	}
+	return logins, nil
 }

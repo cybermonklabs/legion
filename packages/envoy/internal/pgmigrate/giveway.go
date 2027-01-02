@@ -99,13 +99,25 @@ type LockMode string
 
 const ShareUpdateExclusiveLock LockMode = "ShareUpdateExclusiveLock"
 
+var lockConflicts = map[LockMode][]LockMode{
+	"AccessShareLock":          {"AccessExclusiveLock"},
+	"RowShareLock":             {"ExclusiveLock", "AccessExclusiveLock"},
+	"RowExclusiveLock":         {"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareUpdateExclusiveLock": {"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareLock":                {"RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareRowExclusiveLock":    {"RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ExclusiveLock":            {"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"AccessExclusiveLock":      {"AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+}
+
 // GiveWayOn gives way, under GiveWayTo, to the sessions of that application that hold a key of
 // GiveWayKeys and hold or wait for a lock on table in the current database. It cancels each through
 // q and logs it once at WARN as the lock watch logs a session it cancels, with mode the lock the migration
 // asked for. Where a lock the lock watch does not read finds table taken (SQLSTATE 55P03), a
 // lock_timeout that refuses a statement's own lock, the caller gives way here and tries again within its budget. With no GiveWayTo it cancels
-// nobody.
+// nobody. Under EndLogins it also ends each session of theirs whose lock on table conflicts with mode.
 func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table string, mode LockMode) error {
+	l.EndLogins.endHolders(ctx, q, migration, table, mode)
 	if l.GiveWayTo == "" {
 		return nil
 	}

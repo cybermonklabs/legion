@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
 				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
 			}
+		}
+	},
+	"DISPATCH_MIGRATE_END_LOGINS": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want []string
+		}{
+			{nil, nil},
+			{map[string]string{"DISPATCH_MIGRATE_END_LOGINS": " "}, nil},
+			{map[string]string{"DISPATCH_MIGRATE_END_LOGINS": " example_reader , Example-Reports,example_reader "}, []string{"example_reader", "Example-Reports"}},
+		} {
+			if got := resolveWith(t, row.env).MigrateEndLogins; !slices.Equal(got, row.want) {
+				t.Errorf("%v: MigrateEndLogins = %q, want %q", row.env, got, row.want)
+			}
+		}
+		for _, value := range []string{",", "example_reader,", "example_reader, ,example_reports"} {
+			refusedWith(t, map[string]string{"DISPATCH_MIGRATE_END_LOGINS": value}, "DISPATCH_MIGRATE_END_LOGINS")
 		}
 	},
 	"DISPATCH_RECIPIENTS_AT_COMMIT": func(t *testing.T) {

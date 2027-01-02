@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-dispatch migrate` can end a long read that keeps a migration from its table. List the database logins whose sessions it may end in `DISPATCH_MIGRATE_END_LOGINS`, separated by commas: a login that only reads and that several readers share, never a person's own. It ends a session only if that session's lock is in the way of the table that the migration asks for, and logs the login, the process, the table and the age of its transaction. It refuses to start if the list holds its own login or one that owns a table, view or sequence. Its own login needs the rights of `pg_signal_backend` and `pg_read_all_stats`; without them it logs a warning and ends nothing. `envoy-infra`'s `gcp:Dispatch` sets the list with `migrateEndLogins`, which needs `migrateStep`. The list is empty by default, and then nothing changes.
+time: 2027-01-02T13:55:00Z
+custom:
+  Issue: INFRA-7170
