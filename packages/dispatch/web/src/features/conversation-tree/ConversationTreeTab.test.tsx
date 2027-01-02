@@ -2723,6 +2723,43 @@ test("a sent answer stays in its row when a tree read from before it was stored 
   }
 });
 
+test("a changed answer whose reply was lost stays in its row when a tree read with the earlier answer arrives after it, until a read brings the change", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
+  }) as never);
+  try {
+    await withTree(given, async ({ client, row, user }) => {
+      const chosen = () => row(ANSWER_ROW).querySelector("[data-tree-answer-line]")?.textContent;
+      await waitFor(() => expect(chosen()).toContain("Under the answer"));
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const form = within(row(ANSWER_ROW));
+      await user.click(await form.findByRole("radio", { name: "In a list of its own" }));
+      await user.click(form.getByRole("button", { name: "Save answer" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(form.queryByRole("button", { name: "Save answer" })).toBeNull());
+      await waitFor(() => expect(chosen()).toContain("In a list of its own"));
+
+      await readOthersWords(given, client, row);
+      expect(chosen(), "after a read with the earlier answer").toContain("In a list of its own");
+
+      changeNode(given, IDS.q1, (node) =>
+        answered(node, {
+          at: "2027-01-02T10:00:00Z",
+          selected: ["In a list of its own"],
+          text: "As stored.",
+        })
+      );
+      await readTree(client);
+      await waitFor(() => expect(chosen()).toContain("As stored."));
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
 test("the reader's own answer opens the Inbox's change form in its row with a second press, e or Edit in its menu; Escape leaves the answer as it was, and Save sends the change", async () => {
   const back = atWidth(1440);
   const given = server();

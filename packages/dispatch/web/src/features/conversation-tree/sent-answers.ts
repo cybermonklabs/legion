@@ -1,15 +1,14 @@
 import { useMemo } from "react";
 
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { type AnswerSent, useAnswersSent } from "../inbox/outstanding-answers";
 import type { ConversationNode } from "./conversation-wire";
 
-function holdsAnswer({ answer }: ConversationNode, { storedAt }: AnswerSent): boolean {
+function holdsAnswer({ answer }: ConversationNode, { replaces }: AnswerSent): boolean {
   if (answer === undefined) return false;
-  return (
-    storedAt === undefined ||
-    answer.at === undefined ||
-    Date.parse(answer.at) >= Date.parse(storedAt)
-  );
+  const { at } = answer;
+  if (at === undefined || replaces === undefined) return true;
+  return !isTimestamp(at) || !isTimestamp(replaces) || compareTimestamps(at, replaces) > 0;
 }
 
 export function useNodesWithSentAnswers(
@@ -25,7 +24,7 @@ export function useNodesWithSentAnswers(
     return nodes.map((node) => {
       const answer = node.kind === "ask" ? landed.get(node.id) : undefined;
       if (answer === undefined || holdsAnswer(node, answer)) return node;
-      const at = new Date(answer.at).toISOString();
+      const at = answer.storedAt ?? new Date(answer.at).toISOString();
       const kept = node.answer ?? {
         at,
         by: { id: reader, kind: "user" as const },
