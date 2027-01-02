@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -78,7 +79,7 @@ func TestLineStores(t *testing.T) {
 	var mu sync.Mutex
 	var all sync.WaitGroup
 	room := make(chan struct{}, lineStoresAtOnce)
-	for _, name := range lineStoreNames() {
+	for _, name := range askedLineStores(t) {
 		all.Go(func() {
 			room <- struct{}{}
 			defer func() { <-room }()
@@ -127,7 +128,23 @@ func TestLineStores(t *testing.T) {
 func lineStoreNames() []string {
 	return []string{"mergeowner", "mergedefault", "verifyowner", "verifydefault", "atstep", "returned", "stopped", "norecord", "contradicts",
 		"testerpush", "testerpushmerged", "pushbetween", "pushbetweenmerged", "retaken", "accepting",
-		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "mergerwaits", "twotasks", "retroopen"}
+		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "signedwaits", "mergerwaits", "twotasks", "retroopen"}
+}
+
+var lineStoresAsked = flag.String("line.stores", "", "the stores to write, by name with commas between; all of them when empty")
+
+func askedLineStores(t *testing.T) []string {
+	t.Helper()
+	if *lineStoresAsked == "" {
+		return lineStoreNames()
+	}
+	asked := strings.Split(*lineStoresAsked, ",")
+	for _, name := range asked {
+		if !slices.Contains(lineStoreNames(), name) {
+			t.Fatalf("no store is named %q", name)
+		}
+	}
+	return asked
 }
 
 func stopTask(t *testing.T, r *ownerStepsRig, architect *stepClaimant, task string) {

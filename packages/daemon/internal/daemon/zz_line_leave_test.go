@@ -64,6 +64,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "stoppedbeside", stands: "stoppedbeside"},
 		{name: "returnwaits", stands: "returnwaits"},
 		{name: "passedwaits", stands: "passedwaits"},
+		{name: "signedwaits", stands: "signedwaits", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
@@ -124,9 +125,6 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "returnwaits" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer:k reviewer:ar", "b": "implementer:k reviewer:br", "c": "tester"}}
-		}
-		if stands == "passedwaits" {
-			plan.steps["a"] = "implementer reviewer acceptance:owner"
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -204,21 +202,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			return place == 1 && waits == "agent"
 		})
 	case "passedwaits":
+		onTask := func(task string) func(taskStep) bool { return func(step taskStep) bool { return step.task == task } }
 		starts := two.takeStarts("a")
 		work, _ := taskStepOf(starts["a"].prompt)
 		two.workStep(starts["a"].agent, work)
-		reviewer, step := two.stepWhere("the review of the first task", func(step taskStep) bool { return step.task == "a" })
-		two.workStep(reviewer, step)
-		first := func() (place int, state, waits string) {
-			if err := r.st.Pool().QueryRow(ctx, `select position, state, step_wait from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&place, &state, &waits); err != nil {
-				t.Fatal(err)
-			}
-			return place, state, waits
-		}
-		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the first task to stand at its acceptance", func() bool {
-			place, _, _ := first()
-			return place == 3
-		})
+		two.workStep(two.stepWhere("the review of the first task", onTask("a")))
+		two.workStep(two.stepWhere("the work on the second task", onTask("b")))
+		reviewer, review := two.stepWhere("the review of the second task", onTask("b"))
 		two.inPod(work.dir, "commit", "--quiet", "--allow-empty", "-m", "a later commit, which no check has read")
 		two.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
 		pull, moved := two.openPullOf(work.branch), two.repo.Head(t, work.branch)
@@ -229,17 +219,31 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			err := r.st.Pool().QueryRow(ctx, `select head_sha from pull_requests where issue = $1 and number = $2`, r.key, pull).Scan(&head)
 			return err == nil && head == moved
 		})
-		last = two.worker(claim.RoleArchitect)
+		two.workStep(reviewer, review)
+		last = reviewer
+		waits := testwait.Holds(45*time.Second, 100*time.Millisecond, func() bool { return two.taskRows()["b"].wait == record.StepWaitAttestation })
+		fmt.Printf("OLD %s the tasks stand at %+v\n", name, two.taskRows())
+		if !waits {
+			t.Fatalf("the second task passed its last check and does not wait for a check of the first task's later commit: %+v", two.taskRows())
+		}
+	case "signedwaits":
+		for i, step := range steps[:len(steps)-1] {
+			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
+		}
+		pushHead(r, lineSecondHead)
+		heads = append(heads, lineSecondHead)
+		last = r.worker(claim.RoleArchitect)
 		last.ownTurn()
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{GrantID: last.grant(), Issue: r.key, Task: "a"}, false); status != http.StatusOK {
-			t.Fatalf("the sign-off of the first task = %d %s", status, body)
+			t.Fatalf("the sign-off at the later commit = %d %s", status, body)
 		}
-		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the passed acceptance to wait for a check of the later commit", func() bool {
-			_, _, waits := first()
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the signed acceptance to wait for a check of the later commit", func() bool {
+			var waits string
+			if err := r.st.Pool().QueryRow(ctx, `select step_wait from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
 			return waits == string(record.StepWaitAttestation)
 		})
-		place, state, waits := first()
-		fmt.Printf("OLD %s the first task stands at place %d, %s, waiting for %q, and the second is %s\n", name, place, state, waits, two.taskStates()["b"])
 	case "step", "stopped":
 		r.runStep("implementer", answerPass, phase.Testing)
 		last = idle(claim.RoleTester)
@@ -254,17 +258,18 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		r.spawnHold.Store(&refuse)
 		r.runStep("implementer", answerPass, phase.Testing)
 		last = r.worker(claim.RoleArchitect)
-		held := testwait.Holds(4*time.Minute, 200*time.Millisecond, func() bool { return r.d.state().Issues[r.key].Phase == phase.Held })
-		fmt.Printf("OLD %s the lost tester holds the issue %t\n", name, held)
-		if !held {
-			t.Fatalf("%s stands in %s four minutes after its tester's launches began to fail, want held", r.key, r.d.state().Issues[r.key].Phase)
+		stopped := testwait.Holds(time.Minute, 200*time.Millisecond, func() bool {
+			var told bool
+			if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and role = 'tester' and state = 'failed')`, r.key).Scan(&told); err != nil {
+				t.Fatal(err)
+			}
+			return told
+		})
+		time.Sleep(5 * time.Second)
+		fmt.Printf("OLD %s the tester's claim is %s, and the issue stands in %s\n", name, r.d.claim(r.token(claim.RoleTester)).State, r.d.state().Issues[r.key].Phase)
+		if !stopped {
+			t.Fatalf("the tester's claim did not fail in a minute of refused launches")
 		}
-		status, body := r.d.request(http.MethodPost, "/legion/v1/phase/retry", api.PhaseRetryRequest{GrantID: last.grant(), Issue: r.key,
-			Decision: intake.EscalateDecision, Reason: "the runtime starts no process"}, false)
-		if status != http.StatusOK {
-			t.Fatalf("the architect's escalation = %d %s", status, body)
-		}
-		time.Sleep(3 * time.Second)
 	case "icebox":
 		r.runStep("implementer", answerPass, phase.Testing)
 		idle(claim.RoleTester)
