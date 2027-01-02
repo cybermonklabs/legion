@@ -534,6 +534,10 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                 detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
             elif reason == "CONTROL_NO_OWN_FAILURE":
                 detail += f": {redact_output(no_own_failure_detail(observation, names, row.go))}"
+            elif reason == "ABSENT" and row.go and row.test in observation.cases:
+                missing = [name for name in names if name != row.test and case_end(observation, name) == "absent"]
+                if missing:
+                    detail = f"{row.target} ({phase}): {', '.join(missing)}: no such subtest; is there a comma in its name?"
             issues.append((reason, detail))
         return reason
 

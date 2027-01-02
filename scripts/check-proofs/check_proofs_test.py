@@ -241,7 +241,8 @@ class DriverTest(ProofFixture):
     def test_absent_ignores_prefix_matches_and_a_pass_without_run(self):
         self.proof()
         self.output("base", "PASSED", PASS.replace("TestProof", "TestProofOther") + "--- PASS: TestProof (0.00s)\n")
-        self.verify("ABSENT", "absent")
+        receipt = self.verify("ABSENT", "absent")
+        self.assertNotIn("no such subtest", receipt["detail"])
 
     def test_skipped(self):
         self.proof()
@@ -346,7 +347,8 @@ class DriverTest(ProofFixture):
         self.map(self.row(), self.row("control_case", subtests="fault/child"), complete=True)
         self.output("base", "PASSED", PASS + "=== RUN   TestProof/fault/childOther\n"
                     "    --- PASS: TestProof/fault/childOther (0.00s)\n")
-        self.verify("ABSENT", "absent")
+        receipt = self.verify("ABSENT", "absent")
+        self.assertIn("TestProof/fault/child: no such subtest; is there a comma in its name?", receipt["detail"])
 
     def test_go_subtest_comma_before_underscore_stays_in_the_name(self):
         self.map(self.row(), self.row("control_case", subtests="limit,_busy,retry"), complete=True)
@@ -502,8 +504,9 @@ class ParserTest(ProofFixture):
         receipt = self.verify()
         self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6:")
         self.assertEqual(receipt["faults"][0]["expect_line"], "Messages:\t expected assertion on the second line")
-        self.output("fault", "FAILED", log + "panic: unexpected crash\n", 3)
-        self.verify("CONTROL_CRASH")
+        observed = self.observe(log + "panic: unexpected crash\n")
+        expect = re.compile("expected assertion on the second line")
+        self.assertEqual(expected_cases(observed, ["TestProof/selected"], control=True, expect=expect), "CONTROL_CRASH")
 
     def test_go_control_empty_diagnostic_requires_a_nonblank_continuation_in_its_frame(self):
         empty = "\x0f    proof_test.go:6: "
@@ -600,8 +603,8 @@ class ParserTest(ProofFixture):
         self.assertEqual(self.verify()["faults"][0]["first_failing_line"], label)
         ordinary_error = f'<failure type="Error" message="{label}">Error: {label}</failure>'
         for unproved in (report.format(ordinary_error), report.format(failure).replace('assertions="1"', 'assertions="0"')):
-            self.output("fault", "FAILED", "", 3, xml=unproved)
-            self.verify("CONTROL_NO_OWN_FAILURE")
+            observed = self.observe(xml=unproved, go=False)
+            self.assertEqual(expected_cases(observed, ["completes"], control=True), "CONTROL_NO_OWN_FAILURE")
 
     def test_bun_control_matches_body_only_expectations(self):
         self.proof(test="review > completes")
