@@ -21,10 +21,17 @@
 -- document to the caller.
 set local lock_timeout = '500ms';
 
-alter table public.document_search add column words_no integer, add column words_version integer;
+-- words_no and no are integers: they count documents, and 8 bytes each would make the index a fifth larger.
+-- words_version is the type of document_search.number.
+alter table public.document_search
+  -- squawk-ignore prefer-bigint-over-int
+  add column words_no integer,
+  -- squawk-ignore prefer-bigint-over-int
+  add column words_version integer;
 
 create table public.document_words (
   word text collate "C" not null,
+  -- squawk-ignore prefer-bigint-over-int
   no integer not null,
   places text not null
 ) with (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
