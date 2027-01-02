@@ -157,9 +157,10 @@ The store may continue an aborted query until its execution limit if the deploye
 
 The endpoint can direct separate HTTP statements to different ClickHouse replicas.
 The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
-Before reading the cut, the refresh samples `system.replicas` for the transcript, interval and grade tables.
+The refresh checks `system.replicas` before and after reading the cut.
+It checks the transcript, interval and grade tables and the event tables that back Dispatch, GitHub continuous integration, the issue timeline, tool days and session changes.
 It reads the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
-The refresh reads `events.activity_replica_status_v1` for Dispatch, GitHub continuous integration, the issue timeline, Experiment tool days and session changes.
+Tool days (`events.tool_call_days`) back the tool-call view that the time split reads (`events.tool_call_days_scoped`).
 The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
 A required table needs one status row per statement from a writable replica with a live Keeper session.
 The reader requires the same backend identity on the status checks and successful store responses, including empty responses.
@@ -167,7 +168,7 @@ Refusal preserves the saved generation, its age and its change window.
 Without a saved generation, the data is unavailable and the receipt gives the reason.
 
 The Activity points read reaches `transcripts.tool_calls` through `transcripts.calls`, and the session reads use `transcripts.sessions`.
-Experiment and Pulls history check their own backends before and after each part.
+Pulls history checks its own backend before and after each part.
 Timeline Skills checks the prompt table when the read includes offered skills.
 When a source's replica status is unknown or unavailable, the receipt names the affected sources and gives the incomplete-results notice.
 An ordinary read checkpoint can advance while status is unknown, with no verified replica stamp.
@@ -177,8 +178,6 @@ The counters expose queued work and parts ClickHouse knows to check or has recor
 Each statement takes its own snapshot, and the counters give no inventory of the parts or rows expected for a particular committed batch.
 A log pointer and maximum index of zero cannot distinguish an empty log from a first entry the replica has yet to pull.
 The refresh treats that state as unknown when it sees no other evidence of lag.
-Experiment reads tool days at the saved observation cut through the retained tool-day view.
-If the retained tool-day status is unavailable, the history fill keeps the last good data and checkpoint.
 The session-row states above account for rows that the store has since merged away.
 
 ### Cut guard

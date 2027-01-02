@@ -308,9 +308,6 @@ button:disabled {
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
-.timeline-workspace.has-inspector {
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
-}
 .timeline-grid {
   min-width: 0;
   /* The effort column fits "3,585 h", "35,850 h unknown" and "1.4K/2.9K incomplete" in full,
@@ -623,10 +620,7 @@ button:disabled {
 }
 
 .inspector {
-  position: sticky;
-  top: 8px;
   min-width: 0;
-  border-left: 1px solid var(--color-border);
   background: var(--color-surface);
   overflow-wrap: anywhere;
 }
@@ -635,25 +629,10 @@ button:disabled {
 }
 .ins-top {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-}
-.ins-top h2 {
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.ins-top button {
-  width: 30px;
-  height: 30px;
-  border-radius: 5px;
-  font-size: 20px;
-  line-height: 1;
-}
-.ins-top button:hover {
-  background: var(--color-surface-hover);
+  gap: 8px;
 }
 .ins-context {
   display: inline-block;
@@ -673,10 +652,20 @@ button:disabled {
 .ins-body {
   padding: 12px 13px;
 }
-.inspector footer {
-  padding: 8px 13px;
-  border-top: 1px solid var(--color-border);
+.ins-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
   font-size: 12px;
+}
+.event-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .ins-facts {
   display: grid;
@@ -769,15 +758,6 @@ button:disabled {
   font:
     12px / 1.45 ui-monospace,
     monospace;
-}
-
-.activity-inspector-dialog {
-  max-height: 75dvh;
-  padding: 0;
-}
-.activity-inspector-dialog .inspector {
-  position: static;
-  border: 0;
 }
 
 /* The popup clips its overflow, so a floating panel can land outside it; in the drawer the panel flows with the receipt. */

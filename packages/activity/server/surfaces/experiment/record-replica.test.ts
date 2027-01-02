@@ -6,11 +6,7 @@ import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../sh
 import { type RefreshStep, surfacePreparation } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
 import { createReader } from "../../sources/store";
-import {
-  readyReplicaProjection,
-  replicaStatusRows,
-  storeAnswer,
-} from "../../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations } from "./index";
@@ -25,11 +21,6 @@ const hour = 3_600_000;
 /** The cut of the `n`th refresh, counted from 0: each is read 1 ms after the one before. */
 const cut = (n: number) => ({ from: 0, to: 3 * hour, observedAt: 4 * hour + n });
 
-/**
- * A writer whose surfaces are the record and any `others`, over a store that reports
- * `github_ci` as `state.ci` and every other source as ready. The record's reader factory throws
- * while `state.mlflowFails`.
- */
 function recordWriter(others: readonly RefreshStep[] = []) {
   const state: { ci: "unknown" | "ready"; mlflowFails: boolean } = {
     ci: "unknown",
@@ -41,15 +32,13 @@ function recordWriter(others: readonly RefreshStep[] = []) {
     port: 0,
     async fetch(request) {
       const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
-      const rows = sql.includes("FROM events.activity_replica_status_v1")
-        ? [{ ...readyReplicaProjection, github_ci: state.ci }]
-        : sql.includes("FROM system.replicas")
-          ? replicaStatusRows(
-              sql,
-              undefined,
-              eventReplicaStatusSources.filter((table) => table !== "events.session_invalidations")
-            )
-          : [];
+      const rows = sql.includes("FROM system.replicas")
+        ? replicaStatusRows(
+            sql,
+            (table) => (state.ci === "unknown" && table === "events.ci_runs" ? null : {}),
+            eventReplicaStatusSources
+          )
+        : [];
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
     },
   });
@@ -113,8 +102,7 @@ test("the record needs no store replica, so its failure keeps no recovered store
   try {
     const first = await writer.refresh();
     expect(surfacePreparation(writer.db, recordSurface)?.generation).toBe(first.id);
-    // The unknown source reached the writer, so the clean receipts below are not clean by default.
-    expect(writer.unverified()).not.toEqual([]);
+    expect(writer.unverified()).toEqual(["events.ci_runs"]);
     expect(writer.proof()).toBeNull();
 
     writer.state.ci = "ready";
@@ -154,8 +142,7 @@ test("a record whose first refresh fails during a replica check still lets the r
       generation: null,
       failedAt: cut(0).observedAt,
     });
-    // The unknown source reached the writer, so this publication checked the replica.
-    expect(writer.unverified()).not.toEqual([]);
+    expect(writer.unverified()).toEqual(["events.ci_runs"]);
 
     writer.state.ci = "ready";
     writer.state.mlflowFails = false;

@@ -242,7 +242,7 @@ function renderInspector(target: Target, pulls: Record<string, string>, data: Pu
         selection={selection}
         receipt={receipt}
         initialTab="summary"
-        phone={false}
+        backLabel="Back to Timeline"
         close={() => undefined}
         headingRef={null}
         reload={() => undefined}

@@ -8,15 +8,10 @@ import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../share
 import { withSelection } from "../selection";
 import { cutHostsSql } from "../sources/cut-guard";
 import { createReader, type Params, type StoreReader, StoreResponseError } from "../sources/store";
-import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../sources/store.fixture";
 import type { Sources } from "../sources/types";
 import { loadSurfaceModules } from "../surface-modules";
 import { registerSurfaces } from "../surface-registry";
-import {
-  migrations as experimentMigrations,
-  hostLoadsSql,
-  refresh as refreshExperiment,
-} from "../surfaces/experiment/storage";
 import { migrations as pullsMigrations } from "../surfaces/pulls/schema";
 import { queries as pullsQueries } from "../surfaces/pulls/source";
 import { pullsStep } from "../surfaces/pulls/storage";
@@ -202,9 +197,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
   const pull = { repo: "example/widgets", number: 7 };
   const store: StoreReader = Object.assign(
     async function* <Row>(sql: string, _params: Params, decode: (row: unknown) => Row) {
-      if (sql.includes("FROM events.activity_replica_status_v1"))
-        yield decode(readyReplicaProjection);
-      else if (sql === cutHostsSql)
+      if (sql === cutHostsSql)
         yield decode({
           host: member.host,
           state: "committed",
@@ -214,8 +207,6 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
           block: 1,
           hash: "1",
         });
-      else if (sql === hostLoadsSql)
-        yield decode({ host: member.host, starts: "1", latest: "1", open: 0 });
       else if (sql === pullsQueries.credits)
         yield decode({
           ...pull,
@@ -225,11 +216,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
           terminalAt: null,
         });
       else if (sql === pullsQueries.newest) yield decode({ ...pull, newest: null });
-      else if (
-        !sql.startsWith("/* experiment:tools */") &&
-        !sql.startsWith("/* experiment:cost */") &&
-        !Object.values(pullsQueries.listed).includes(sql)
-      )
+      else if (!Object.values(pullsQueries.listed).includes(sql))
         throw new Error(`Unexpected Store read in the migration fixture: ${sql}`);
     },
     { async proveReplica() {} }
@@ -350,7 +337,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
 });
 
 test.each(["preflight", "postflight", "missing identity"] as const)(
-  "Pulls history refuses a missing projection without the serving backend's identity (%s)",
+  "Pulls history holds the part when a replica check cannot identify the serving backend (%s)",
   async (fault) => {
     const pull = { repo: "example/widgets", number: 7 };
     const earlier = hour;
@@ -364,25 +351,22 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
       async fetch(request) {
         const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
         let rows: readonly object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
+        if (sql.includes("FROM system.replicas")) {
           if (filling) {
             const afterRead = historyRequests.includes("listed");
-            historyRequests.push("projection");
-            if (afterRead === (fault === "postflight"))
-              return new Response("Code: 60. UNKNOWN_TABLE", {
-                status: 404,
-                headers: {
-                  "X-ClickHouse-Exception-Code": "60",
-                  ...(fault !== "missing identity" && {
-                    "X-ClickHouse-Server-Display-Name": "other-backend",
-                  }),
-                },
+            const statement = sql.includes("log_pointer") ? "log" : "queue";
+            historyRequests.push(statement);
+            const failedStatement = fault === "missing identity" ? "log" : "queue";
+            if (statement === failedStatement && afterRead === (fault === "postflight"))
+              return storeAnswer("", {
+                headers:
+                  fault === "missing identity"
+                    ? {}
+                    : { "X-ClickHouse-Server-Display-Name": "other-backend" },
               });
           }
-          rows = [readyReplicaProjection];
-        } else if (sql.includes("FROM system.replicas"))
           rows = replicaStatusRows(sql, undefined, eventReplicaStatusSources);
-        else if (sql === pullsQueries.credits)
+        } else if (sql === pullsQueries.credits)
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
           ];
@@ -424,7 +408,11 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
       filling = true;
       await model.fillHistory(Date.now() + 30_000, signal);
       expect(historyRequests).toEqual(
-        fault === "postflight" ? ["projection", "listed", "projection"] : ["projection"]
+        fault === "postflight"
+          ? ["log", "queue", "listed", "log", "queue"]
+          : fault === "missing identity"
+            ? ["log"]
+            : ["log", "queue"]
       );
       expect(surfacePreparation(model.db, "pulls")).toMatchObject({
         generation: initial.id,
@@ -446,20 +434,20 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
 
 test.each([
   "unknown",
-  "absent",
-  "raw recovery",
-  "raw recovery loses proof",
-  "projection-only warning",
+  "owning recovery",
+  "owning recovery loses proof",
+  "source outside the Pulls check",
   "inherited history",
   "unchecked history",
 ] as const)(
   "Pulls history with %s uses the checked policy to recover its source rows",
   async (fault) => {
-    const rawRecovery = fault === "raw recovery" || fault === "raw recovery loses proof";
-    const projectionOnlyWarning = fault === "projection-only warning";
+    const outsidePullsCheck = fault === "source outside the Pulls check";
+    const ownerRecovery =
+      fault === "owning recovery" || fault === "owning recovery loses proof" || outsidePullsCheck;
     const inherited = fault === "inherited history";
     const unchecked = fault === "unchecked history";
-    let rawUnknown = false;
+    let deliveryStatusMissing = ownerRecovery;
     let losePostflight = false;
     let fullNewestReads = 0;
     let ownerStatusReads = 0;
@@ -481,33 +469,30 @@ test.each([
       mergedAt: null,
       receivedAt: openedAt,
     };
-    let projection: "ready" | "unknown" | "absent" = rawRecovery ? "absent" : "ready";
-    let reviewVisible = fault === "absent" || inherited || unchecked;
+    let reviewVisible = inherited || unchecked;
     const headers = { "X-ClickHouse-Server-Display-Name": "pulls-history-fixture" };
-    const path = join(await directories(), "pulls-projection.sqlite");
+    const path = join(await directories(), "pulls-recovery.sqlite");
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
         const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
         let rows: readonly object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
-          if (projection === "absent")
-            return new Response("Code: 60. UNKNOWN_TABLE", {
-              status: 404,
-              headers: { ...headers, "X-ClickHouse-Exception-Code": "60" },
-            });
-          rows = [{ ...readyReplicaProjection, github_ci: projection }];
-        } else if (sql.includes("FROM system.replicas")) {
-          if (sql.includes("'github_deliveries'")) ownerStatusReads++;
+        if (sql.includes("FROM system.replicas")) {
+          const core = sql.includes("('transcripts', 'loads')");
+          if (!core) ownerStatusReads++;
+          const deliveryUnavailable = core
+            ? ownerRecovery
+            : deliveryStatusMissing || (losePostflight && retryFromNewest);
           rows = replicaStatusRows(
             sql,
-            (table): Readonly<Record<string, number>> =>
-              table === "events.github_deliveries" &&
-              (rawUnknown || (losePostflight && retryFromNewest))
-                ? { log_pointer: 0, log_max_index: 0 }
-                : {},
-            eventReplicaStatusSources.filter((table) => table !== "events.session_invalidations")
+            (table): Readonly<Record<string, number>> | null => {
+              if (table === "events.ci_markers" && outsidePullsCheck) return null;
+              if (table === "events.github_deliveries" && deliveryUnavailable)
+                return { log_pointer: 0, log_max_index: 0 };
+              return {};
+            },
+            eventReplicaStatusSources
           );
         } else if (sql === pullsQueries.credits)
           rows = [
@@ -562,7 +547,7 @@ test.each([
       const initial = await model.refresh(input, range, signal);
       expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBe(reviewedAt + 1);
       expect(proof.get()).toEqual({
-        stamp: rawRecovery ? null : expect.stringContaining(initial.id),
+        stamp: ownerRecovery ? null : expect.stringContaining(initial.id),
       });
       expect(snapshot()).toEqual([]);
       expect(loaded.values()).toEqual([]);
@@ -571,11 +556,9 @@ test.each([
         model.db.run(
           "UPDATE surface_preparations SET complete_from = complete_from WHERE surface = 'pulls'"
         );
-      if (rawRecovery || fault === "absent") projection = "absent";
-      else if (fault === "unknown" || projectionOnlyWarning) projection = "unknown";
-      rawUnknown = rawRecovery;
+      deliveryStatusMissing = ownerRecovery || fault === "unknown";
       await model.fillHistory(Date.now() + 30_000, signal);
-      if (fault === "absent" || inherited || unchecked) {
+      if (inherited || unchecked) {
         expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBeNull();
         expect(snapshot()).toEqual([["pull-opened"]]);
         expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
@@ -583,12 +566,6 @@ test.each([
         expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBe(reviewedAt + 1);
         expect(snapshot()).toEqual([]);
         expect(loaded.values()).toEqual([]);
-      }
-      if (fault === "absent") {
-        expect(reviews()).toEqual([["review:6021"]]);
-        expect(warnings()).toEqual([]);
-        expect(proof.get()).toEqual({ stamp: expect.stringContaining(initial.id) });
-        return;
       }
       if (inherited || unchecked) {
         expect(reviews()).toEqual([["review:6021"]]);
@@ -612,13 +589,16 @@ test.each([
         detail: replicaStatusUnavailable,
       });
 
-      projection = rawRecovery || projectionOnlyWarning ? "absent" : "ready";
       reviewVisible = true;
-      if (rawRecovery) {
+      if (ownerRecovery) {
         const checkpoint = surfacePreparation(model.db, "pulls");
         expect(historyNotices()).toEqual([["events.github_deliveries"]]);
-        if (fault === "raw recovery loses proof") {
-          rawUnknown = false;
+        if (outsidePullsCheck)
+          model.db.run(
+            "INSERT INTO replica_coverage_notices VALUES ('pulls', 'events.ci_markers')"
+          );
+        if (fault === "owning recovery loses proof") {
+          deliveryStatusMissing = false;
           losePostflight = true;
           preparingRecovery = true;
           await model.refresh(input, { ...range, observedAt: range.observedAt + 1 }, signal);
@@ -630,9 +610,9 @@ test.each([
           expect(reviews()).toEqual([]);
           expect(historyNotices()).toEqual([["events.github_deliveries"]]);
         }
-        rawUnknown = false;
         losePostflight = false;
       }
+      deliveryStatusMissing = false;
       const next = await model.refresh(
         input,
         { ...range, observedAt: range.observedAt + 2 },
@@ -646,8 +626,8 @@ test.each([
       });
       expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
       expect(reviews()).toEqual([["review:6021"]]);
-      if (rawRecovery || projectionOnlyWarning) {
-        expect(historyNotices()).toEqual(projectionOnlyWarning ? [["events.ci_markers"]] : []);
+      if (ownerRecovery) {
+        expect(historyNotices()).toEqual(outsidePullsCheck ? [["events.ci_markers"]] : []);
         expect(proof.get()).toEqual({ stamp: null });
         expect(
           model.db
@@ -657,7 +637,7 @@ test.each([
         const settledStatusReads = ownerStatusReads;
         const settledFullReads = fullNewestReads;
         await model.refresh(input, { ...range, observedAt: range.observedAt + 3 }, signal);
-        expect(ownerStatusReads).toBe(settledStatusReads + (projectionOnlyWarning ? 2 : 0));
+        expect(ownerStatusReads).toBe(settledStatusReads + (outsidePullsCheck ? 2 : 0));
         expect(fullNewestReads).toBe(settledFullReads);
       } else {
         expect(warnings()).toEqual([]);
@@ -670,270 +650,207 @@ test.each([
   }
 );
 
-test.each(["experiment", "pulls"] as const)(
-  "%s history keeps a refused part pending and publishes a verified retry atomically",
-  async (surface) => {
-    const day = 24 * hour;
-    const window = { from: day, to: 3 * day + hour, observedAt: 3 * day + hour };
-    const earlierHour = day + 12 * hour;
-    const replacementHour = 2 * day + 12 * hour;
-    const member = { host: "fixture-host", sessionId: "fixture-session" };
-    const pull = { repo: "example/widgets", number: 7 };
-    const notice = replicaStatusUnavailable;
-    const unavailable = new Set(
-      surface === "experiment"
-        ? ["transcripts.resets"]
-        : ["events.ci_jobs", "events.github_deliveries"]
-    );
-    const statusTables = eventReplicaStatusSources.filter(
-      (table) => table !== "events.session_invalidations"
-    );
-    const path = join(await directories(), "replica-history.sqlite");
-    let filling = false;
-    let replacing = false;
-    const healthyCheckpoints: (number | null)[] = [];
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const form = await request.formData();
-        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-        let rows: readonly object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1")) rows = [readyReplicaProjection];
-        else if (sql.includes("FROM system.replicas"))
-          rows = replicaStatusRows(
-            sql,
-            (table): Readonly<Record<string, string | number>> | null =>
-              !filling || !unavailable.has(table)
-                ? {}
-                : table === "transcripts.resets"
-                  ? { log_pointer: 0, log_max_index: 0 }
-                  : null,
-            statusTables
-          );
-        else if (sql === cutHostsSql)
-          rows = [
-            {
-              host: member.host,
-              state: "committed",
-              loads: 1,
-              batch: 1,
-              at: 1,
-              block: 1,
-              hash: "1",
-            },
-          ];
-        else if (sql.startsWith("/* experiment:tool-cut */")) rows = [{ rows: 0 }];
-        else if (
-          sql.startsWith("/* experiment:tools */") ||
-          sql.startsWith("/* experiment:cost */")
-        ) {
-          const from = Number(form.get("param_from"));
-          const to = Number(form.get("param_to"));
-          const hour = replacing ? replacementHour : earlierHour;
-          const ms = replacing ? 4500 : 2500;
-          const usd = replacing ? 4.5 : 2.5;
-          if (from <= hour && hour < to)
-            rows = sql.startsWith("/* experiment:tools */")
-              ? [{ ...member, hour, class: "git", ms, calls: 1, slices: [[0, ms, 1]] }]
-              : [{ ...member, hour, usd, unpriced: 0, points: [[0, usd]] }];
-          if (replacing && from <= earlierHour && earlierHour < to)
-            rows = [
-              ...rows,
-              sql.startsWith("/* experiment:tools */")
-                ? {
-                    ...member,
-                    hour: earlierHour,
-                    class: "git",
-                    ms: 1500,
-                    calls: 1,
-                    slices: [[0, 1500, 1]],
-                  }
-                : { ...member, hour: earlierHour, usd: 1.5, unpriced: 0, points: [[0, 1.5]] },
-            ];
-        } else if (sql === pullsQueries.credits)
-          rows = [
-            { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
-          ];
-        else if (sql === pullsQueries.newest) rows = [{ ...pull, newest: earlierHour }];
-        else if (sql === pullsQueries.listed.github)
-          rows = [
-            {
-              ...pull,
-              kind: "pr",
-              id: "pull-opened",
-              action: "opened",
-              label: "Fixture pull request",
-              outcome: "open",
-              revision: "fixture-head",
-              reason: "",
-              at: earlierHour,
-              mergedAt: null,
-              receivedAt: earlierHour,
-            },
-          ];
-        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
-          headers: { "X-ClickHouse-Server-Display-Name": "history-fixture" },
-        });
-      },
-    });
-    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
-    const [step] = surface === "experiment" ? refreshExperiment(store) : [pullsStep(store)];
-    if (!step?.prepareHistory) throw new Error("The fixture surface has no history step.");
-    const prepareHistory = step.prepareHistory.bind(step);
-    const model = registerSurfaces(
-      [
-        {
-          migrations: surface === "experiment" ? experimentMigrations : pullsMigrations,
-          refresh: () => [
-            {
-              ...step,
-              async prepareHistory(cut, historySignal, context) {
-                const part = await prepareHistory(cut, historySignal, context);
-                if (part === null) return null;
-                const write = typeof part === "function" ? part : part.write;
-                const surfaceWrite: typeof write = (db, generation) => {
-                  db.run("UPDATE history_callback SET active = 1");
-                  try {
-                    return write(db, generation);
-                  } finally {
-                    db.run("UPDATE history_callback SET active = 0");
-                  }
-                };
-                return typeof part === "function" ? surfaceWrite : { ...part, write: surfaceWrite };
-              },
-            },
-            {
-              surface: "healthy",
-              async prepare(_cut, _signal, { last }) {
-                healthyCheckpoints.push(last?.observedAt ?? null);
-                return () => undefined;
-              },
-            },
-          ],
-          routes: () => [],
-        },
-      ],
-      store
-    ).openWriter(path);
-    const input: Sources = {
-      ...sources,
-      proveReplica: store.proveReplica,
-      async *experiments() {
-        yield {
-          ...member,
-          experimentId: "fixture-exp",
-          startedAt: day,
-          endedAt: earlierHour,
-          title: null,
-          role: null,
-          evidence: "experiment_path",
-        };
-      },
-    };
-    const stamps = model.db.query<{ proof: string | null; readCheckpoint: string | null }, []>(
-      `SELECT replica_proof_generation_id AS proof, replica_read_generation_id AS readCheckpoint
-       FROM generation`
-    );
-    const notices = model.db.query(
-      "SELECT source, state, detail FROM coverage WHERE detail = ? ORDER BY source"
-    );
-    const dataTable = surface === "experiment" ? "experiment_tool_hours" : "pulls_snapshot";
-    const data = model.db.query(
-      surface === "experiment"
-        ? `SELECT hour, ms FROM ${dataTable}`
-        : `SELECT number, title FROM ${dataTable}`
-    );
-    const expectedNotices = [...unavailable].map((source) => [source, "unknown", notice]);
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const initial = await model.refresh(input, window, signal);
-      const before = surfacePreparation(model.db, surface);
-      expect(before?.completeFrom).toBeGreaterThan(window.from);
-      expect(stamps.get()).toEqual({
-        proof: expect.stringContaining(initial.id),
-        readCheckpoint: initial.id,
+test("pulls history keeps a refused part pending and publishes a verified retry atomically", async () => {
+  const surface = "pulls";
+  const day = 24 * hour;
+  const window = { from: day, to: 3 * day + hour, observedAt: 3 * day + hour };
+  const earlierHour = day + 12 * hour;
+  const member = { host: "fixture-host", sessionId: "fixture-session" };
+  const pull = { repo: "example/widgets", number: 7 };
+  const notice = replicaStatusUnavailable;
+  const unavailable = new Set(["events.ci_jobs", "events.github_deliveries"]);
+  const path = join(await directories(), "replica-history.sqlite");
+  let filling = false;
+  const healthyCheckpoints: (number | null)[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      let rows: readonly object[] = [];
+      if (sql.includes("FROM system.replicas"))
+        rows = replicaStatusRows(
+          sql,
+          (table): Readonly<Record<string, string | number>> | null =>
+            !filling || !unavailable.has(table) ? {} : null,
+          eventReplicaStatusSources
+        );
+      else if (sql === cutHostsSql)
+        rows = [
+          {
+            host: member.host,
+            state: "committed",
+            loads: 1,
+            batch: 1,
+            at: 1,
+            block: 1,
+            hash: "1",
+          },
+        ];
+      else if (sql === pullsQueries.credits)
+        rows = [{ ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null }];
+      else if (sql === pullsQueries.newest) rows = [{ ...pull, newest: earlierHour }];
+      else if (sql === pullsQueries.listed.github)
+        rows = [
+          {
+            ...pull,
+            kind: "pr",
+            id: "pull-opened",
+            action: "opened",
+            label: "Fixture pull request",
+            outcome: "open",
+            revision: "fixture-head",
+            reason: "",
+            at: earlierHour,
+            mergedAt: null,
+            receivedAt: earlierHour,
+          },
+        ];
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+        headers: { "X-ClickHouse-Server-Display-Name": "history-fixture" },
       });
-      expect(notices.values(notice)).toEqual([]);
-      expect(data.values()).toEqual([]);
+    },
+  });
+  const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+  const step = pullsStep(store);
+  if (!step?.prepareHistory) throw new Error("The fixture surface has no history step.");
+  const prepareHistory = step.prepareHistory.bind(step);
+  const model = registerSurfaces(
+    [
+      {
+        migrations: pullsMigrations,
+        refresh: () => [
+          {
+            ...step,
+            async prepareHistory(cut, historySignal, context) {
+              const part = await prepareHistory(cut, historySignal, context);
+              if (part === null) return null;
+              const write = typeof part === "function" ? part : part.write;
+              const surfaceWrite: typeof write = (db, generation) => {
+                db.run("UPDATE history_callback SET active = 1");
+                try {
+                  return write(db, generation);
+                } finally {
+                  db.run("UPDATE history_callback SET active = 0");
+                }
+              };
+              return typeof part === "function" ? surfaceWrite : { ...part, write: surfaceWrite };
+            },
+          },
+          {
+            surface: "healthy",
+            async prepare(_cut, _signal, { last }) {
+              healthyCheckpoints.push(last?.observedAt ?? null);
+              return () => undefined;
+            },
+          },
+        ],
+        routes: () => [],
+      },
+    ],
+    store
+  ).openWriter(path);
+  const input: Sources = {
+    ...sources,
+    proveReplica: store.proveReplica,
+    async *experiments() {
+      yield {
+        ...member,
+        experimentId: "fixture-exp",
+        startedAt: day,
+        endedAt: earlierHour,
+        title: null,
+        role: null,
+        evidence: "experiment_path",
+      };
+    },
+  };
+  const stamps = model.db.query<{ proof: string | null; readCheckpoint: string | null }, []>(
+    `SELECT replica_proof_generation_id AS proof, replica_read_generation_id AS readCheckpoint
+       FROM generation`
+  );
+  const notices = model.db.query(
+    "SELECT source, state, detail FROM coverage WHERE detail = ? ORDER BY source"
+  );
+  const dataTable = "pulls_snapshot";
+  const data = model.db.query(`SELECT number, title FROM ${dataTable}`);
+  const expectedNotices = [...unavailable].map((source) => [source, "unknown", notice]);
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const initial = await model.refresh(input, window, signal);
+    const before = surfacePreparation(model.db, surface);
+    expect(before?.completeFrom).toBeGreaterThan(window.from);
+    expect(stamps.get()).toEqual({
+      proof: expect.stringContaining(initial.id),
+      readCheckpoint: initial.id,
+    });
+    expect(notices.values(notice)).toEqual([]);
+    expect(data.values()).toEqual([]);
 
-      filling = true;
-      model.db.run("CREATE TEMP TABLE history_callback (active INTEGER NOT NULL)");
-      model.db.run("INSERT INTO history_callback VALUES (0)");
-      for (const table of ["coverage", "generation"]) {
-        for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
-          model.db.run(`CREATE TEMP TRIGGER guard_${table}_${operation}
+    filling = true;
+    model.db.run("CREATE TEMP TABLE history_callback (active INTEGER NOT NULL)");
+    model.db.run("INSERT INTO history_callback VALUES (0)");
+    for (const table of ["coverage", "generation"]) {
+      for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+        model.db.run(`CREATE TEMP TRIGGER guard_${table}_${operation}
             BEFORE ${operation} ON main.${table}
             WHEN (SELECT active FROM history_callback) = 1
             BEGIN SELECT RAISE(ABORT, 'surface callback wrote ${table}'); END`);
-        }
       }
-      await model.fillHistory(Date.now() + 30_000, signal);
-      expect(surfacePreparation(model.db, surface)).toMatchObject({
-        generation: initial.id,
-        observedAt: window.observedAt,
-        completeFrom: before?.completeFrom,
-      });
-      expect(data.values()).toEqual([]);
-      expect(notices.values(notice)).toEqual(expectedNotices);
-      expect(stamps.get()).toEqual({ proof: null, readCheckpoint: initial.id });
+    }
+    await model.fillHistory(Date.now() + 30_000, signal);
+    expect(surfacePreparation(model.db, surface)).toMatchObject({
+      generation: initial.id,
+      observedAt: window.observedAt,
+      completeFrom: before?.completeFrom,
+    });
+    expect(data.values()).toEqual([]);
+    expect(notices.values(notice)).toEqual(expectedNotices);
+    expect(stamps.get()).toEqual({ proof: null, readCheckpoint: initial.id });
 
-      filling = false;
-      errors.mockClear();
-      const next = { ...window, to: window.to + 60_000, observedAt: window.observedAt + 60_000 };
-      model.db.run(`CREATE TEMP TRIGGER refuse_replacement
+    filling = false;
+    errors.mockClear();
+    const next = { ...window, to: window.to + 60_000, observedAt: window.observedAt + 60_000 };
+    model.db.run(`CREATE TEMP TRIGGER refuse_replacement
         BEFORE UPDATE ON main.surface_preparations
         WHEN NEW.surface = '${surface}' AND NEW.generation_id <> OLD.generation_id
         BEGIN SELECT RAISE(ABORT, 'history replacement write refused'); END`);
-      replacing = true;
-      const refreshed = await model.refresh(input, next, signal);
-      expect(data.values()).toEqual([]);
-      expect(notices.values(notice)).toEqual(expectedNotices);
-      expect(stamps.get()).toEqual({ proof: null, readCheckpoint: refreshed.id });
-      if (surface === "experiment") {
-        expect(model.db.query("SELECT hour, usd FROM experiment_cost_hours").values()).toEqual([]);
-        expect(model.db.query("SELECT hour, slices FROM experiment_tool_slices").values()).toEqual(
-          []
-        );
-        expect(model.db.query("SELECT hour, points FROM experiment_cost_points").values()).toEqual(
-          []
-        );
-      }
-      expect(surfacePreparation(model.db, surface)).toMatchObject({
-        generation: initial.id,
-        observedAt: window.observedAt,
-        completeFrom: before?.completeFrom,
-        failedAt: next.observedAt,
-      });
-      expect(healthyCheckpoints).toEqual([null, window.observedAt]);
-      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
-        expect.objectContaining({ message: "history replacement write refused" }),
-      ]);
+    const refreshed = await model.refresh(input, next, signal);
+    expect(data.values()).toEqual([]);
+    expect(notices.values(notice)).toEqual(expectedNotices);
+    expect(stamps.get()).toEqual({ proof: null, readCheckpoint: refreshed.id });
+    expect(surfacePreparation(model.db, surface)).toMatchObject({
+      generation: initial.id,
+      observedAt: window.observedAt,
+      completeFrom: before?.completeFrom,
+      failedAt: next.observedAt,
+    });
+    expect(healthyCheckpoints).toEqual([null, window.observedAt]);
+    expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
+      expect.objectContaining({ message: "history replacement write refused" }),
+    ]);
 
-      model.db.run("DROP TRIGGER refuse_replacement");
-      const rebuilt = await model.refresh(input, next, signal);
-      expect(healthyCheckpoints).toEqual([null, window.observedAt, next.observedAt]);
-      const rebuiltCheckpoint = {
-        generation: rebuilt.id,
-        observedAt: next.observedAt,
-        completeFrom: surface === "experiment" ? 2 * day : earlierHour + 1,
-        failedAt: null,
-      };
-      expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
-      expect(notices.values(notice)).toEqual([]);
+    model.db.run("DROP TRIGGER refuse_replacement");
+    const rebuilt = await model.refresh(input, next, signal);
+    expect(healthyCheckpoints).toEqual([null, window.observedAt, next.observedAt]);
+    const rebuiltCheckpoint = {
+      generation: rebuilt.id,
+      observedAt: next.observedAt,
+      completeFrom: earlierHour + 1,
+      failedAt: null,
+    };
+    expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
+    expect(notices.values(notice)).toEqual([]);
 
-      const beforeHistoryRows = data.values();
-      const beforeHistoryStamps = stamps.get();
-      const historyStatus = model.db.query<
-        { failed_waits: number; reason: string | null },
-        [string]
-      >("SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?");
-      const failedWaits = historyStatus.get(surface)?.failed_waits ?? 0;
-      const earlierRow =
-        surface === "experiment"
-          ? `hour = ${earlierHour} AND ms = 1500`
-          : `number = ${pull.number} AND title = 'Fixture pull request'`;
-      model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
+    const beforeHistoryRows = data.values();
+    const beforeHistoryStamps = stamps.get();
+    const historyStatus = model.db.query<{ failed_waits: number; reason: string | null }, [string]>(
+      "SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?"
+    );
+    const failedWaits = historyStatus.get(surface)?.failed_waits ?? 0;
+    const earlierRow = `number = ${pull.number} AND title = 'Fixture pull request'`;
+    model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
         AFTER UPDATE OF complete_from ON main.surface_preparations
         WHEN NEW.surface = '${surface}' AND NEW.complete_from IS NULL
         BEGIN
@@ -943,69 +860,37 @@ test.each(["experiment", "pulls"] as const)(
             ELSE RAISE(ABORT, 'history fixture refused the completed checkpoint')
           END;
         END`);
-      errors.mockClear();
-      await model.fillHistory(Date.now() + 30_000, signal);
-      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
-        expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
-      ]);
-      expect(historyStatus.get(surface)).toMatchObject({
-        failed_waits: failedWaits + 1,
-        reason: expect.any(String),
-      });
-      expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
-      expect(data.values()).toEqual(beforeHistoryRows);
-      expect(notices.values(notice)).toEqual([]);
-      expect(stamps.get()).toEqual(beforeHistoryStamps);
+    errors.mockClear();
+    await model.fillHistory(Date.now() + 30_000, signal);
+    expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
+      expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
+    ]);
+    expect(historyStatus.get(surface)).toMatchObject({
+      failed_waits: failedWaits + 1,
+      reason: expect.any(String),
+    });
+    expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
+    expect(data.values()).toEqual(beforeHistoryRows);
+    expect(notices.values(notice)).toEqual([]);
+    expect(stamps.get()).toEqual(beforeHistoryStamps);
 
-      model.db.run("DROP TRIGGER refuse_history_checkpoint");
-      errors.mockClear();
-      if (surface === "experiment") {
-        const costs = model.db.query("SELECT hour, usd FROM experiment_cost_hours ORDER BY hour");
-        const slices = model.db.query(
-          "SELECT hour, slices FROM experiment_tool_slices ORDER BY hour"
-        );
-        const points = model.db.query(
-          "SELECT hour, points FROM experiment_cost_points ORDER BY hour"
-        );
-        expect(data.values()).toEqual([[replacementHour, 4500]]);
-        expect(costs.values()).toEqual([[replacementHour, 4.5]]);
-        expect(slices.values()).toEqual([[replacementHour, "[[0,4500,1]]"]]);
-        expect(points.values()).toEqual([[replacementHour, "[[0,4.5]]"]]);
-        await model.fillHistory(Date.now() + 30_000, signal);
-        expect(data.values()).toEqual([
-          [earlierHour, 1500],
-          [replacementHour, 4500],
-        ]);
-        expect(costs.values()).toEqual([
-          [earlierHour, 1.5],
-          [replacementHour, 4.5],
-        ]);
-        expect(slices.values()).toEqual([
-          [earlierHour, "[[0,1500,1]]"],
-          [replacementHour, "[[0,4500,1]]"],
-        ]);
-        expect(points.values()).toEqual([
-          [earlierHour, "[[0,1.5]]"],
-          [replacementHour, "[[0,4.5]]"],
-        ]);
-      } else {
-        expect(data.values()).toEqual([]);
-        await model.fillHistory(Date.now() + 30_000, signal);
-        expect(data.values()).toEqual([[7, "Fixture pull request"]]);
-      }
-      expect(errors.mock.calls).toEqual([]);
-      expect(surfacePreparation(model.db, surface)?.completeFrom).toBeNull();
-      expect(stamps.get()).toEqual({
-        proof: expect.stringContaining(rebuilt.id),
-        readCheckpoint: rebuilt.id,
-      });
-    } finally {
-      errors.mockRestore();
-      model.close();
-      await upstream.stop(true);
-    }
+    model.db.run("DROP TRIGGER refuse_history_checkpoint");
+    errors.mockClear();
+    expect(data.values()).toEqual([]);
+    await model.fillHistory(Date.now() + 30_000, signal);
+    expect(data.values()).toEqual([[7, "Fixture pull request"]]);
+    expect(errors.mock.calls).toEqual([]);
+    expect(surfacePreparation(model.db, surface)?.completeFrom).toBeNull();
+    expect(stamps.get()).toEqual({
+      proof: expect.stringContaining(rebuilt.id),
+      readCheckpoint: rebuilt.id,
+    });
+  } finally {
+    errors.mockRestore();
+    model.close();
+    await upstream.stop(true);
   }
-);
+});
 
 test.each([
   ["an earlier frontier", hour],

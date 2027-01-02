@@ -156,7 +156,7 @@ function renderInspector(
         selection={selection}
         receipt={receipt}
         initialTab="summary"
-        phone={false}
+        backLabel="Back to Timeline"
         close={() => undefined}
         headingRef={null}
         reload={() => undefined}

@@ -27,7 +27,6 @@ import { experimentSchema, type GradeFailure } from "./contract";
 import { gradesSurface, gradesSurfaceOf } from "./grades";
 import { migrations, refresh, routes } from "./index";
 import { withSettings } from "./settings.fixture";
-import { experimentSurface } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
 const hour = 3_600_000;
@@ -61,7 +60,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         end,
       ]);
     }
-    model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
     return Object.assign(model, { [Symbol.dispose]: () => model.close() });
   }
 
@@ -1525,11 +1523,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
 
   test("grades age from the newest applicable listing through rereads and a failed observation", async () => {
     using model = routeModel();
-    prepared(model.db, experimentSurface, "g");
-    model.db.run("UPDATE surface_preparations SET observed_at = ? WHERE surface = ?", [
-      day.to - hour,
-      experimentSurface,
-    ]);
     const publication = "2026-12-26T22:00:00.000Z";
     const sameListing = standIn((params) =>
       Number(params.since) < day.from
@@ -1576,12 +1569,12 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       for (const [label, source, ageMinutes] of [
         ["Grades", sources.grades, 390],
         ["Sessions", sources.sessions, 270],
-        ["Calls", sources.calls, 330],
       ] as const) {
         const ageSource = { ...source, reason: null };
         expect(sourceAge(ageSource, (ageMinutes - 1) * 60, now, label)).not.toBeNull();
         expect(sourceAge(ageSource, ageMinutes * 60, now, label)).toBeNull();
       }
+      expect(sources.calls).toEqual({ observedAt: null, reason: null });
       expect(sources.merges).toEqual(first.sources.merges);
     }
     expect(held.source?.failure).toEqual({ kind: "refused", httpStatus: 403 });
@@ -1719,7 +1712,6 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
     "INSERT INTO experiment_memberships VALUES ('linux-exp-one', 'box-1', 's1', NULL, 'prover', ?, NULL, '[\"experiment_path\"]')",
     [from]
   );
-  db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
   const steps = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "FIXTURE" }, () => refresh(store));
   const cut = { from, to, observedAt: to, previous: null };
   const signal = new AbortController().signal;
