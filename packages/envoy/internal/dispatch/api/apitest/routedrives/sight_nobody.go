@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package routedrives
 
 import (
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 const (
@@ -81,6 +82,6 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 	for _, link := range f.HiddenLinks {
 		pairs = append(pairs, link, sightNobodysLink, url.QueryEscape(link), url.QueryEscape(sightNobodysLink))
 	}
-	pairs = append(pairs, SightHiddenAgentSession, f.nobodysAgent(), apitest.SightHidden, "ZNOPE")
+	pairs = append(pairs, testserver.SightHiddenAgentSession, f.nobodysAgent(), apitest.SightHidden, "ZNOPE")
 	return strings.NewReplacer(pairs...)
 }
