@@ -376,7 +376,7 @@ function describe(
     case "comment.accepted":
       return "took a post as its own turn";
     case "comment.withdrawn":
-      return "withdrew a queued post";
+      return "withdrew a post";
     case "message.answered":
       return "answered a message";
     case "message.edited":
