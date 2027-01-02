@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -80,7 +79,7 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 	}
 	for index, step := range steps {
 		// kept for one release: steps-write-admits
-		if step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
+		if step != core.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
 			core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
 				"%q is not a design-gate step: %s names %s", step, member, strings.Join(model.GatedStepsKnown, ", ")))
 			return nil, false

@@ -79,7 +79,7 @@ func TestADesignGatesPublishTakesTheDecisionsStepAndStoresTheSetWithoutIt(t *tes
 	handler := rig.Handler
 	apitest.CreateAdviceProject(t, handler, "DROW")
 	spec := "# Design\n\nThe design, as approved.\n"
-	issue := testserver.CreateAdviceIssue(t, handler, "DROW", "Gated before the release", &spec)
+	issue := testserver.CreateAdviceIssue(t, handler, "DROW", "Gated by its spec", &spec)
 	specOnly := []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
 	published := publishDesignGates(t, rig, issue.Key, append([]core.IssueDesignGateForTest{{Step: "decisions", ArtifactID: issue.PrimaryArtifactID}}, specOnly...))
 	if recorded := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(published.Gates, specOnly) || !slices.Equal(recorded, specOnly) {

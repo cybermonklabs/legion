@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The description of Dispatch's API no longer lists the design step `decisions` in two answers: the
+  `design_gates` of an issue, and the `design_gates` of the advice that an edit superseded an
+  approval. The database holds no row of that step, so neither answer can carry it. The writes of a
+  project's gated steps and of an issue's design gates still take the step and drop it.
+time: 2027-01-02T09:25:00Z
+custom:
+  Issue: INFRA-10507

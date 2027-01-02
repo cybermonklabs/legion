@@ -322,6 +322,9 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 		return "", fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
+	if record.Document != nil {
+		return projectKey, nil
+	}
 	var document Document
 	err := q.QueryRow(ctx, `select a.name, `+versionAt+` from artifacts a where a.issue_key = $1 and a.is_primary`, key, at).
 		Scan(&document.Name, &document.Markdown)
@@ -329,7 +332,7 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return "", fmt.Errorf("reviewer: read the primary document of issue %s: %w", key, err)
-	case record.Document == nil:
+	default:
 		record.Document = &document
 	}
 	return projectKey, nil
