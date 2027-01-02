@@ -96,6 +96,9 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 	if !ok {
 		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
 	}
+	if toKind == "issue" {
+		statement = `select to_id, (n + 1)::int from (` + statement + `) broken(to_id, n)`
+	}
 	runBeforeCountStatement(ctx, &statement, toKind, excludeKinds, one)
 	var addresses any = ids
 	if one {
