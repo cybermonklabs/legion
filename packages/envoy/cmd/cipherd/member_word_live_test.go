@@ -7,9 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -213,14 +211,7 @@ func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
 			if in, err := maySend(p.program(t, client), sends); !in {
 				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
 			}
-			cmd := exec.CommandContext(t.Context(), s.binary, logPersonIDCommand)
-			cmd.Env = append(os.Environ(), "BROKER_DATABASE_URL="+s.databaseURL)
-			cmd.Stdin = strings.NewReader(strings.ToUpper(row.person) + "\n")
-			output, err := cmd.CombinedOutput()
-			personID := strings.TrimSpace(string(output))
-			if err != nil || !regexp.MustCompile(`^p_[0-9a-f]{16}$`).MatchString(personID) {
-				t.Fatalf("broker log-person-id = %q, %v; want one opaque ID", output, err)
-			}
+			personID := brokerLogPersonID(t, s.binary, s.databaseURL, strings.ToUpper(row.person))
 			line := testwait.Until(t, "the broker to log the admitted session", func() (map[string]any, bool) {
 				for _, record := range recordsWith(s.brokers[0].Log(), "natscallout: decided a sign-in", nil) {
 					if signIn, ok := record["sign_in"].(map[string]any); ok && signIn["name"] == "session/"+p.name && signIn["answer"] == "yes" {
