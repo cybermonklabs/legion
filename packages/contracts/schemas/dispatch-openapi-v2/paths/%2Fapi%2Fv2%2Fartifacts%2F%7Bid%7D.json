@@ -367,6 +367,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -426,6 +429,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -586,6 +590,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -674,6 +681,7 @@
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_ARTIFACT": 400,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

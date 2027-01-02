@@ -593,7 +593,7 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 		return byAddress("GET /api/v2"+pattern, problemText(t, apicode.InvalidInput, sessionText, "input", "session"), problemText(t, apicode.InvalidQuery, sessionText))
 	}
 	for _, row := range []struct{ target, want string }{
-		{"/api/v2/comments/%00", problemText(t, apicode.CommentNotFound, pathText)},
+		{"/api/v2/broadcasts/%00", problemText(t, apicode.BroadcastNotFound, pathText)},
 		{"/api/v2/comments/%00/followers", byAddress("GET /api/v2/comments/{id}/followers", problemText(t, apicode.CommentNotFound, pathText), problemText(t, apicode.NULCharacter, pathText))},
 		{"/api/v2/issues/NONE-1?session=a&session=b", twoSessions("/issues/{key}")},
 		{"/api/v2/asks?session=a&session=b", twoSessions("/asks")},
@@ -664,9 +664,9 @@ func TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer(t *testing.T) {
 		_, before := operation.RefusalCodes[apicode.NULCharacter.Name()]
 		_, now := operation.RefusalCodes[apicode.InvalidInput.Name()]
 		declared := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == apicode.InvalidInput.Name() })
-		if before != old || now != (!old || declared) {
-			t.Errorf("%s: its document names %s: %t, and %s: %t; it is an old route: %t, and its row declares %[4]s: %[7]t",
-				name, apicode.NULCharacter, before, apicode.InvalidInput, now, old, declared)
+		if before != old || now != (!old || declared || route.ReadsStrictly()) {
+			t.Errorf("%s: its document names %s: %t, and %s: %t; it is an old route: %t, its row declares %[4]s: %[7]t, and it reads a body strictly where it is asked: %[8]t",
+				name, apicode.NULCharacter, before, apicode.InvalidInput, now, old, declared, route.ReadsStrictly())
 		}
 		if !old && strings.Contains(operation.Description, contracts.DispatchInvalidAsOf) {
 			t.Errorf("%s: its description names %s, which it does not answer", name, contracts.DispatchInvalidAsOf)

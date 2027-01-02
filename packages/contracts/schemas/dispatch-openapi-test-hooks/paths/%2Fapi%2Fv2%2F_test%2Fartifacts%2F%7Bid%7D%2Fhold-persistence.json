@@ -91,6 +91,32 @@
             }
           }
         }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",

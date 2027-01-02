@@ -125,7 +125,7 @@ func TestACaseIsRefusedInTheCodesOfTheAddressCalled(t *testing.T) {
 			names[code.Name()] = true
 		}
 		at := row.Pattern == follows
-		if names["INVALID_INPUT"] != at || names["INVALID_QUERY"] == at || names["NUL_CHARACTER"] == at || names["INVALID_KIND"] == at {
+		if names["INVALID_INPUT"] != (at || route.ReadsStrictly()) || names["INVALID_QUERY"] == at || names["NUL_CHARACTER"] == at || names["INVALID_KIND"] == at {
 			t.Errorf("the document names for %s %s: INVALID_INPUT %t, INVALID_QUERY %t, NUL_CHARACTER %t, INVALID_KIND %t; the address follows the cases: %t", row.Method, row.Pattern,
 				names["INVALID_INPUT"], names["INVALID_QUERY"], names["NUL_CHARACTER"], names["INVALID_KIND"], at)
 		}
