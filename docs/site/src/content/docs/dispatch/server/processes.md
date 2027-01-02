@@ -34,9 +34,9 @@ An older build, or any build that does not list the project, can still accept wr
 The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
 A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
 
-A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
+A model or thinking switch is a person's one-line direct post `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
-Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+Dispatch sends that shape with `connected_only` (`isSessionSwitchComment` in `api/conversations/relay_comment_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
@@ -62,13 +62,15 @@ What several processes share, and what each keeps of its own:
   An owner's topic send must precede its later session sends, other than the controller feed's, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
+  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a direct post's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
   A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
   For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
   One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
   A message meant only for a running session still ends after its first day.
-  A send of a later build can wait untried beside this build or after a rollback to it, so these bounds must agree.
+  A send can wait untried while a process of the release before holds the outbox, or after a rollback to that release, so these bounds must agree.
   No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
+  A Retry opens a new attempt also while an earlier one still waits: the earlier one stays pending behind it, and is not sent once the newer one was delivered.
+  An intent whose post a later attempt delivered holds back no later delivery, though it stays pending until its own back-off ends (`overtakenIntentOf`).
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
   The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
@@ -347,13 +349,71 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   An acknowledged-only request above is an exception: an answer without the acknowledgement is its explicit refusal.
   Remove a response member only once no serving page or command needs it.
 
-- **Comments with no issue and no document.**
-  This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
-  This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
-  The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
-  A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
-  Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
+- **Posts beside the build before this one.**
+  Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
+  Nothing that either build stores is lost, since the comments keep every post.
+  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
+  Each delete, and each attempt at an old message's own recipient, goes back to the message, so the earlier build shows no deleted text and does not run a taken command again.
+  A rollback starts the earlier build and runs no down script.
+  While the two serve, or after a rollback, each sees the other's posts with these costs:
+
+  - A page of the earlier build lists an issue post twice, once from its message list and once from its comment list, until it reloads: each moved post, each post to a recipient that came through a message route, and each person's comment on an issue that names one recipient alone, with a delivery.
+    It lists every other comment once, since this build's message list leaves those out (`messageListedSQL`).
+    The earlier build's agents' answers view can list a moved post twice while a carried attempt is sent or queued.
+
+  - On a page of the earlier build, Retry on the comment card of a carried issue post opens a new attempt, which waits until a process of this build holds the relay.
+    Where the post was written to nobody, that Retry answers `404` and writes nothing.
+    The Retry on its message card works, and so does a Retry from a page of this build.
+
+  - A message, a broadcast copy or a comment mention that the earlier build writes while a process of this build holds the relay is sent by this build at once, under the key the earlier build gave it.
+    It goes out as a comment, also where the earlier build tried it first as a message.
+    A listener that took that first send drops the repeat, and the receipt says that the session holds a message (`delivered_as_message`).
+
+  - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
+    So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
+    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
+    The earlier build holds back no session's copy of a comment for a delivery that it leaves to this build, because that delivery can still fail, so the session can be shown the comment twice.
+    The release before leaves these deliveries out of `envoy_dispatch_outbox_oldest_unsent_seconds`, so while a process of it holds the outbox, the gauge does not show how long one of them has waited; this build's gauge counts every pending delivery.
+    The prune of the release before keeps the row of a direct or carried post in `kept_delivery_expiries` past its retention, because this build reads the row to settle the attempts that the kept copy carried.
+
+  - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
+    Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
+    A reference count that the earlier build answers can include a direct post of this build, and it gives neither the post's text nor its id.
+    The earlier build's event log and live socket hold a direct post of this build to the rule of every direct message.
+
+  - Where both builds open an attempt at one old message at the same moment, the database refuses the later one, nothing of it is stored, and its caller sends it again.
+
+  - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
+    That refusal of a write names no key and is not stored, so the client does not take it as final, and the same key still runs the write on this build.
+
+  - A repeat of a message or broadcast that this build wrote answers `503 RECOVERY_UNREADABLE` on the release before and closes its connection, so that the next try can reach another process: send it again under the same key until a process of this build answers, because a new key would send the post a second time.
+
+  - While the copy runs, a write of the earlier build to a message whose comment a batch of the copy is making waits for that batch to commit; each batch is sized to take about half a second, and a batch after a slower one is half its size ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
+
+  - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
+
+  - Where a session was sent a direct post as a comment, its take that reaches only processes of the earlier build within the take's minute gets no route, so the session shows the post as a card.
+
+  - Where a session was sent a direct post, a broadcast copy or a side question as a comment, its answer that reaches only processes of the earlier build through the client's no-route waits (1, 2 and 4 seconds) is not stored, and the plugin's write fails as any write that meets an older build fails.
+    A plugin of the earlier release answers such a post at the comment reply route, which the earlier build refuses.
+
+  - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
+
+  - A post that the earlier build writes, and a carried post that no pass has stated yet, resolves on this build by its owner row's read rule alone, with no author, state, project or parties on its node, until the next tick of the graph census's comment pass states its node.
+
+  - A page of this build that reads the agents' threads with no person (`person=none`) from a process of the earlier build gets `400 INVALID_QUERY` and writes nothing; the Agents list shows its failure line, whose Retry, or the next refresh, reads again once a request reaches a process of this build.
+
+  - A message and its comment have embedding windows of their own: the earlier build alone writes the message's, the block-index tick of either build writes the comment's, and either build's embedding queue embeds any window that waits, so the earlier build's search keeps finding its messages by meaning during the roll and after a rollback, by the text the message holds.
+    The message-side windows and their copies in `meaning_vectors` stand until the release that drops the message tables, so both builds' coverage reports count them.
+    A delete on either side removes the windows of both in its own transaction.
+
+  - The earlier build reads the text of a moved post's block, by the comment's address, from what this build recorded in `comment_block_texts` alone, and refuses a quoted reply whose quote that text does not hold.
+    The copy's release pass records the text of each block the copy carried before it marks the copy done, so before any process of this build serves (`docs.DrainCopiedBlockTexts`).
+
+  - This build finds a moved post by its words alone, as it finds every comment, where the earlier build still finds it by meaning as a message, so what one search answers depends on which build serves it.
+    By its words the earlier build finds the post as its comment alone, and a search there for messages alone finds none by words: the copy's release pass gives the messages' rows of `search_items` to their comments, and a trigger drops each new one.
+    A post written later is found once the search items worker has taken its comment, as any comment is.
+    Until the ticks have written the windows of a copied post ([Backfills](/legion/dispatch/server/backfills/)), it ranks here on its words alone.
 
 - **Stored documents: the block schema.**
 
@@ -455,14 +515,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A durable consumer must acknowledge a type or kind it does not know; otherwise a newer writer causes redelivery throughout the roll.
   Remove a member or kind only after no running build needs it.
   New envelope `source`, `urgency` and `expects_reply` values are reader-first, because an older listener can refuse the whole envelope rather than ignore the value.
-
-- **Deliveries of a later build's posts.**
-  A later build writes a post to one session as a comment with no issue and no document, and copies each message into a comment under the message's id.
-  This build's senders leave that build's deliveries to it: after a rollback they wait for a process of that build, which sends each only within the stream's duplicate window.
-  A Retry of a message and the addressee's own answer still act on such a delivery.
-  A Retry of a comment's mention opens an attempt of its own, which waits for that build where only that build sends the mention.
-  No copy of a comment waits for such a delivery, because it can still fail: the copy goes out at once, so the session can be shown the comment twice.
-  The prune keeps such a comment's row in `kept_delivery_expiries` past its retention, because that build reads the row to settle the attempts that the copy carried.
 
 - **Settings.**
   Key periodic passes by both lease and period, so builds using different intervals do not make each other's ticks look unserved.
