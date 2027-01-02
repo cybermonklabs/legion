@@ -1035,6 +1035,7 @@ jobs:
         run: |
           go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
           go run -buildvcs=false ./cmd/dispatch-grant -listeners "$RUNNER_TEMP/listener-grant.json"
+          go run -buildvcs=false ./cmd/dispatch-grant -staged "$RUNNER_TEMP/dispatch-grant-staged.json"
         working-directory: packages/envoy
       - uses: *upload_archive_action
         with:
@@ -1045,6 +1046,11 @@ jobs:
         with:
           name: legion-envoy-listener-grant
           path: ${{ runner.temp }}/listener-grant.json
+          if-no-files-found: error
+      - uses: *upload_archive_action
+        with:
+          name: legion-envoy-dispatch-grant-staged
+          path: ${{ runner.temp }}/dispatch-grant-staged.json
           if-no-files-found: error
       - *credential_tripwire
 
