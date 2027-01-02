@@ -356,10 +356,10 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 		return "/api/v2/issues/" + issue + "/tasks/" + task + "/release/" + operation
 	}
 
-	if got := call(http.MethodPut, launchPath("1"), report.Binding{BindingID: "b1", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusOK {
+	if got := call(http.MethodPut, internalPath(launchPath("1")), report.Binding{BindingID: "b1", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusOK {
 		t.Fatalf("the bind of the first launch answered %d %s, want 200", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, internalPath(launchPath("2")), report.Binding{BindingID: "b2", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusConflict {
 		t.Fatalf("the bind of launch 2 while launch 1 is unretired answered %d %s, want 409", got.Code, got.Body)
 	}
 
@@ -426,11 +426,11 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if got := call(http.MethodDelete, launchPath("1")+"?result=checkout_mismatch", nil, "b1"); got.Code != http.StatusConflict {
 		t.Errorf("a checkout mismatch of launch 1, retired with no result, answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2", TeamRun: "team-1", ReadinessRevision: 6}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, internalPath(launchPath("2")), report.Binding{BindingID: "b2", Session: "ses_2", TeamRun: "team-1", ReadinessRevision: 6}); got.Code != http.StatusConflict {
 		t.Fatalf("the bind of launch 2 of %s, which the open cleared, answered %d %s, want 409", attempt, got.Code, got.Body)
 	}
 
-	takePath := "/api/v2/issues/" + issue + "/tasks/" + task + "/take"
+	takePath := "/api/internal/issues/" + issue + "/tasks/" + task + "/take"
 	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-1", ReadinessRevision: 5}); got.Code != http.StatusConflict {
 		t.Errorf("a take at the readiness revision before the open answered %d %s, want 409", got.Code, got.Body)
 	}
@@ -451,10 +451,10 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	taken := func(number string) string {
 		return "/api/v2/issues/" + issue + "/runs/" + grant.Attempt + "/launches/" + number
 	}
-	if got := call(http.MethodPut, taken("2"), report.Binding{BindingID: "c2", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, internalPath(taken("2")), report.Binding{BindingID: "c2", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusConflict {
 		t.Errorf("a first launch of the new attempt numbered 2 answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, taken("1"), report.Binding{BindingID: "c1", Session: "ses_1", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusOK {
+	if got := call(http.MethodPut, internalPath(taken("1")), report.Binding{BindingID: "c1", Session: "ses_1", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusOK {
 		t.Fatalf("the bind of launch 1 of the new attempt answered %d %s, want 200", got.Code, got.Body)
 	}
 	if got := call(http.MethodDelete, taken("1")+"?result=checkout_mismatch", nil, "c1"); got.Code != http.StatusConflict {
@@ -557,7 +557,7 @@ func TestTheIdleRigsDispatchFakeShowsAReadAnOpenWhole(t *testing.T) {
 		board.show(issue, "in_progress")
 		w := newTaskFakeOf(t, board, issue, idleRigTaskGiven{key: task, attempt: attempt, team: "team-1", revision: 4}, idleRigTaskSlot{})
 		read := func() (dispatch.WorkflowSnapshot, string) {
-			answered := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+			answered := callTaskFake(t, w, http.MethodGet, "/api/internal/issues/"+issue+"/workflow", nil)
 			var snapshot dispatch.WorkflowSnapshot
 			if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil || answered.Code != http.StatusOK || len(snapshot.Tasks) != 1 {
 				return snapshot, fmt.Sprintf("the workflow read answered %d %s (%v), want 200 and the one task", answered.Code, answered.Body, err)
@@ -628,7 +628,7 @@ func TestTheIdleRigsDispatchFakeShowsAnEarlierAttemptWithTheTeamRunThatTookIt(t 
 	if got := callTaskFake(t, w, http.MethodPost, releasePath("open"), dispatch.TaskReleaseOpen{TeamRun: "team-1", ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}}); got.Code != http.StatusOK {
 		t.Fatalf("the open after the close answered %d %s, want 200", got.Code, got.Body)
 	}
-	taking := callTaskFake(t, w, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+task+"/take", dispatch.TaskTake{TeamRun: "team-2", RequestID: "q-1", ReadinessRevision: 6})
+	taking := callTaskFake(t, w, http.MethodPost, "/api/internal/issues/"+issue+"/tasks/"+task+"/take", dispatch.TaskTake{TeamRun: "team-2", RequestID: "q-1", ReadinessRevision: 6})
 	var grant dispatch.TaskGrant
 	if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Attempt == "" || grant.Attempt == "a-1" || grant.TeamRun != "team-2" {
 		t.Fatalf("the take of team-2 after the open answered %d %s (%v), want a new attempt of team-2", taking.Code, taking.Body, err)
@@ -700,7 +700,7 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 	t.Run("a take moves the task's readiness revision, and a bind wants the revision after it", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, idleRigTaskGiven{key: task, revision: 5}, idleRigTaskSlot{})
-		taking := callTaskFake(t, w, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+task+"/take", dispatch.TaskTake{TeamRun: team, RequestID: "q-1", ReadinessRevision: 5})
+		taking := callTaskFake(t, w, http.MethodPost, "/api/internal/issues/"+issue+"/tasks/"+task+"/take", dispatch.TaskTake{TeamRun: team, RequestID: "q-1", ReadinessRevision: 5})
 		var grant dispatch.TaskGrant
 		if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Attempt == "" {
 			t.Fatalf("the take answered %d %s (%v), want a grant", taking.Code, taking.Body, err)
@@ -708,37 +708,37 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 		if got := revision(t, w); got != 6 {
 			t.Errorf("the take left the readiness revision %d, want 6", got)
 		}
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(grant.Attempt, "1"), report.Binding{BindingID: "c1", TeamRun: team, ReadinessRevision: 5}), http.StatusConflict,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(grant.Attempt, "1")), report.Binding{BindingID: "c1", TeamRun: team, ReadinessRevision: 5}), http.StatusConflict,
 			"the bind of launch 1 at the readiness revision the take named")
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(grant.Attempt, "1"), report.Binding{BindingID: "c1", TeamRun: team, ReadinessRevision: 6}), http.StatusOK,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(grant.Attempt, "1")), report.Binding{BindingID: "c1", TeamRun: team, ReadinessRevision: 6}), http.StatusOK,
 			"the bind of launch 1 at the readiness revision after the take")
 	})
 	t.Run("a bind at a readiness revision other than the task's is refused", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 3}), http.StatusConflict,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 3}), http.StatusConflict,
 			"the bind at the readiness revision 3")
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}), http.StatusOK,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}), http.StatusOK,
 			"the bind at the task's readiness revision 4")
 	})
 	t.Run("a bind from another team run is refused", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", TeamRun: "team-2", ReadinessRevision: 4}), http.StatusConflict,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", TeamRun: "team-2", ReadinessRevision: 4}), http.StatusConflict,
 			"the bind from team-2")
 	})
 	t.Run("a bind read before a close and sent after it is refused", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
 		bound := report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), bound), http.StatusOK, "the bind before the close")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), bound), http.StatusOK, "the bind before the close")
 		want(t, callTaskFake(t, w, http.MethodPost, releasePath("close"), dispatch.TaskReleaseClose{TeamRun: team, Attempt: attempt, ReleaseID: "r-1"}), http.StatusOK, "the close")
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), bound), http.StatusConflict, "the same bind after the close")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), bound), http.StatusConflict, "the same bind after the close")
 	})
 	t.Run("a checkout mismatch of a launch placed at no revision is refused", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}), http.StatusOK, "the bind")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}), http.StatusOK, "the bind")
 		want(t, callTaskFake(t, w, http.MethodDelete, launchPath(attempt, "1")+"?result=checkout_mismatch", nil, "b1"), http.StatusConflict,
 			"the checkout mismatch of a launch placed at no revision")
 		if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Retired {
@@ -748,7 +748,7 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 	t.Run("a checkout mismatch of a launch placed at the revision its bind named stands", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
-		binding := callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead})
+		binding := callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead})
 		var confirmed report.Confirmation
 		if err := json.Unmarshal(binding.Body.Bytes(), &confirmed); err != nil || binding.Code != http.StatusOK || confirmed.Placement == nil ||
 			confirmed.Placement.Revision != repositoriesGitHubHead {
@@ -763,7 +763,7 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 	t.Run("a checkout mismatch of a launch placed at a revision that has a session is refused", func(t *testing.T) {
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", Session: "ses_1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead}), http.StatusOK,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), report.Binding{BindingID: "b1", Session: "ses_1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead}), http.StatusOK,
 			"the bind of a session at a revision")
 		want(t, callTaskFake(t, w, http.MethodDelete, launchPath(attempt, "1")+"?result=checkout_mismatch", nil, "b1"), http.StatusConflict,
 			"the checkout mismatch of a launch placed at a revision that has a session")
@@ -776,10 +776,10 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 		t.Parallel()
 		w := fake(t, held, idleRigTaskSlot{})
 		first := report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead}
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), first), http.StatusOK, "the first bind at a revision")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), first), http.StatusOK, "the first bind at a revision")
 		moved := first
 		moved.Session, moved.Revision = "ses_1", strings.Repeat("b", 40)
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), moved), http.StatusConflict,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), moved), http.StatusConflict,
 			"the second bind of launch 1 with a session at another revision")
 		if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Session != "" || rows[0].Placement == nil ||
 			rows[0].Placement.Revision != repositoriesGitHubHead {
@@ -787,11 +787,11 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 		}
 		same := first
 		same.Session = "ses_1"
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), same), http.StatusOK,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), same), http.StatusOK,
 			"the second bind of launch 1 with a session at its own revision")
 		unnamed := same
 		unnamed.Revision = ""
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), unnamed), http.StatusOK,
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath(attempt, "1")), unnamed), http.StatusOK,
 			"a bind of launch 1 again that names no revision")
 	})
 }
@@ -823,7 +823,7 @@ func TestTheIdleRigsDispatchFakeCountsAWorkflowReadOnlyOnceItsAnswerIsWritten(t 
 				held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt, team: "team-1", revision: 4}}},
 				runs: map[string]string{}, folds: map[string]int{}, launches: map[string][]dispatch.WorkflowLaunch{},
 				attempts: map[string]string{issue + "/" + attempt: task}, slots: map[string]idleRigTaskSlot{}, takes: map[string]idleRigTaskTake{}}
-			asked := httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+			asked := httptest.NewRequest(http.MethodGet, "/api/internal/issues/"+issue+"/workflow", nil)
 			if tc.ended {
 				asked = asked.WithContext(ended)
 			}
@@ -869,7 +869,7 @@ func TestTheIdleRigsDispatchFakeReportsAnAnswerItCouldNotGiveALiveRequest(t *tes
 			t.Parallel()
 			var reported []string
 			w := &idleRigTaskWork{t: t, fail: func(format string, args ...any) { reported = append(reported, fmt.Sprintf(format, args...)) }}
-			asked := httptest.NewRequest(http.MethodGet, "/api/v2/issues/T-9/workflow", nil)
+			asked := httptest.NewRequest(http.MethodGet, "/api/internal/issues/T-9/workflow", nil)
 			if tc.ended {
 				asked = asked.WithContext(ended)
 			}
@@ -1078,7 +1078,7 @@ func TestTheIdleRigsDispatchFakeRecordsWhatDispatchRecords(t *testing.T) {
 		}
 		var published []sent
 		w.publish = func(subject string, data []byte) { published = append(published, sent{subject, data}) }
-		takePath := "/api/v2/issues/" + issue + "/tasks/" + task + "/take"
+		takePath := "/api/internal/issues/" + issue + "/tasks/" + task + "/take"
 		taking := callTaskFake(t, w, http.MethodPost, takePath, dispatch.TaskTake{TeamRun: team, RequestID: "q-1", ReadinessRevision: 4})
 		var grant dispatch.TaskGrant
 		if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Attempt == "" {
@@ -1202,7 +1202,7 @@ func TestTheIdleRigsDispatchFakeRecordsWhatDispatchRecords(t *testing.T) {
 			{"a bind that asks for no write route", "", ""},
 		} {
 			_, w := fake(t, held)
-			binding := callTaskFake(t, w, http.MethodPut, launchPath("a-1", "1")+tc.query, report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4})
+			binding := callTaskFake(t, w, http.MethodPut, internalPath(launchPath("a-1", "1"))+tc.query, report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4})
 			var confirmed report.Confirmation
 			if err := json.Unmarshal(binding.Body.Bytes(), &confirmed); err != nil || binding.Code != http.StatusOK || confirmed.ReportWriteRoute != tc.route {
 				t.Errorf("%s answered %d %s (%v), want 200 and the write route %q", tc.name, binding.Code, binding.Body, err, tc.route)
@@ -1333,7 +1333,7 @@ func TestTheIdleRigsDispatchFakeRefusesAStaleRetakeObservationOrRebind(t *testin
 		inputs := []dispatch.WorkflowDependencyInput{{Issue: "T-8", TaskKey: "implementer", Attempt: "a-8", Revision: strings.Repeat("c", 40)}}
 		board, w := fake(t, idleRigTaskGiven{key: task, revision: 4, dependencies: inputs})
 		board.showWorkflow(issue, dispatch.WorkflowSnapshot{Issue: issue, Project: "T", Open: true, Status: liveInFlight[0]})
-		read := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+		read := callTaskFake(t, w, http.MethodGet, "/api/internal/issues/"+issue+"/workflow", nil)
 		var snapshot dispatch.WorkflowSnapshot
 		if err := json.Unmarshal(read.Body.Bytes(), &snapshot); err != nil || read.Code != http.StatusOK || len(snapshot.Tasks) != 1 {
 			t.Fatalf("the workflow of %s answered %d %s (%v), want one task", issue, read.Code, read.Body, err)
@@ -1343,7 +1343,7 @@ func TestTheIdleRigsDispatchFakeRefusesAStaleRetakeObservationOrRebind(t *testin
 			t.Errorf("the workflow shows the slot %+v, want the task's dependency inputs %+v", slot, inputs)
 		}
 		take := func(request string, sent []dispatch.WorkflowDependencyInput) *httptest.ResponseRecorder {
-			return callTaskFake(t, w, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+task+"/take",
+			return callTaskFake(t, w, http.MethodPost, "/api/internal/issues/"+issue+"/tasks/"+task+"/take",
 				dispatch.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: slot.ReadinessRevision, DependencyInputs: sent})
 		}
 		want(t, take("q-1", nil), http.StatusConflict, "a take that names no dependency inputs of a task that has some")
@@ -1398,9 +1398,9 @@ func TestTheIdleRigsDispatchFakeRefusesAStaleRetakeObservationOrRebind(t *testin
 		t.Parallel()
 		_, w := fake(t, held)
 		bound := report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4}
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath("1")+"?report_write_route=reports", bound), http.StatusOK, "the bind with the durable write route")
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath("1"), bound), http.StatusConflict, "the same bind with no write route")
-		want(t, callTaskFake(t, w, http.MethodPut, launchPath("1")+"?report_write_route=reports", bound), http.StatusOK, "the same bind with the durable write route again")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath("1"))+"?report_write_route=reports", bound), http.StatusOK, "the bind with the durable write route")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath("1")), bound), http.StatusConflict, "the same bind with no write route")
+		want(t, callTaskFake(t, w, http.MethodPut, internalPath(launchPath("1"))+"?report_write_route=reports", bound), http.StatusOK, "the same bind with the durable write route again")
 	})
 
 	t.Run("a launch's eligibility answers only the current bound launch and the team's daemon", func(t *testing.T) {
