@@ -284,6 +284,9 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	if err := sets.MakeStores(making, MailboxMaxBytes); err != nil {
 		return fmt.Errorf("make the rig's stores: %w", err)
 	}
+	if err := fanouttest.KeepNewestCopies(making, mailboxes.URLs); err != nil {
+		return fmt.Errorf("have the rig's mailboxes keep their newest copies: %w", err)
+	}
 	for _, on := range served {
 		on.Leads = &LeadRecord{}
 		if !on.OfLog {

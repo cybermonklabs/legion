@@ -475,12 +475,12 @@ func LogStream(made nats.StreamConfig) nats.StreamConfig {
 	return cfg
 }
 
-// MailboxStream is the rig's ENVOY_MAILBOXES under identity: the stream that topology declares, but with its
-// oldest copies discarded beyond maxBytes, so that a whole day's copies fit the run's disk.
+// MailboxStream is the rig's ENVOY_MAILBOXES under identity: the stream that topology declares, of at most maxBytes.
+// Beyond them it refuses a copy, as production's does, unless KeepNewestCopies has changed it.
 func MailboxStream(maxBytes int64, identity string) nats.StreamConfig {
 	stores := topology.Declared()
 	cfg := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == native.MailboxStream })].Config()
-	cfg.Discard, cfg.MaxBytes = nats.DiscardOld, maxBytes
+	cfg.MaxBytes = maxBytes
 	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
 	return cfg
 }
@@ -540,6 +540,20 @@ func (s *Sets) DeleteStores(ctx context.Context) error {
 // servers: they can be on other machines, so nothing here refuses one.
 func MakeStores(ctx context.Context, urls []string, mailboxMaxBytes int64) error {
 	return makeStores(ctx, func(string) ([]string, error) { return urls, nil }, mailboxMaxBytes)
+}
+
+// KeepNewestCopies has ENVOY_MAILBOXES at urls discard its oldest copies once it is full, so that a run can write more
+// copies than its disk holds.
+func KeepNewestCopies(ctx context.Context, urls []string) error {
+	return onServers(ctx, urls, func(js nats.JetStreamContext) error {
+		info, err := js.StreamInfo(native.MailboxStream, nats.Context(ctx))
+		if err != nil {
+			return err
+		}
+		info.Config.Discard = nats.DiscardOld
+		_, err = js.UpdateStream(&info.Config, nats.Context(ctx))
+		return err
+	})
 }
 
 func makeStores(ctx context.Context, urlsOf func(stream string) ([]string, error), mailboxMaxBytes int64) error {

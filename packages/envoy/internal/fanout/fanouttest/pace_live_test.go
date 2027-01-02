@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -49,8 +50,15 @@ func TestMakeStoresGivesTheLogTheSettingsFanoutRequires(t *testing.T) {
 		t.Fatalf("the rig's log carries %v on %d copies with identity %q: want the list subjects on 3 copies and an identity", log.Subjects, log.Replicas, log.Metadata[bus.StreamIDMetadataKey])
 	}
 	mailboxes := storedConfig(t, ctx, js, native.MailboxStream)
-	if mailboxes.Discard != jetstream.DiscardOld || mailboxes.MaxBytes != 1<<20 || mailboxes.Replicas != 3 || mailboxes.Metadata[bus.StreamIDMetadataKey] == "" {
-		t.Fatalf("the rig's mailboxes: %+v, want the oldest discarded beyond 1 MiB on 3 copies, with an identity", mailboxes)
+	if mailboxes.Discard != jetstream.DiscardNew || mailboxes.MaxBytes != 1<<20 || mailboxes.Replicas != 3 || mailboxes.Metadata[bus.StreamIDMetadataKey] == "" {
+		t.Fatalf("the rig's mailboxes: %+v, want a copy beyond 1 MiB refused, on 3 copies, with an identity", mailboxes)
+	}
+	if err := KeepNewestCopies(ctx, cluster.URLs()); err != nil {
+		t.Fatal(err)
+	}
+	mailboxes.Discard = jetstream.DiscardOld
+	if got := storedConfig(t, ctx, js, native.MailboxStream); !reflect.DeepEqual(got, mailboxes) {
+		t.Fatalf("the mailboxes that keep their newest copies: %+v, want %+v", got, mailboxes)
 	}
 	bucket := storedConfig(t, ctx, js, "KV_"+native.FanoutBucket)
 	if !bucket.AllowMsgTTL || bucket.AllowRollup || !bucket.DenyDelete || bucket.DenyPurge || bucket.MaxMsgsPerSubject != 1 {
