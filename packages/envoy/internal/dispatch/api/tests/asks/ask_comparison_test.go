@@ -634,10 +634,12 @@ func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 		{reason: "off", options: func(o *testserver.TestServerOptions) { o.AskCompare = nil }},
 		{reason: "private", change: private},
 		{reason: "day", change: func(w *comparisonWorld) {
+			apitest.CreateSuggestionProject(w.T, w.handler, "HIDDEN")
+			testserver.MakeProjectPrivateFor(w.T, w.database, w.deps, "HIDDEN", "bob")
 			apitest.SeedExec(w.T, w.database, "a day's comparisons", `
 				insert into near_copy_checks (created_at, kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
-				select now() + interval '1 day', 'ask', 'DEMO', $1, 'session', 'another', 'passed', false, '{"model_ms": 1800}', '', '', 0, 0
-				from generate_series(1, 5000)`, w.next)
+				select now() + interval '1 day', 'ask', project, $1, 'session', 'another', 'passed', false, '{"model_ms": 1800}', '', '', 0, 0
+				from generate_series(1, 2500), unnest(array['DEMO', 'HIDDEN']) project`, w.next)
 		}},
 		{reason: "search", change: func(w *comparisonWorld) { w.embedder.Err = errors.New("no vector today") }},
 		{reason: "model", reply: modeltest.Reply{Text: "I cannot say."}},
