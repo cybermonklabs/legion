@@ -28,7 +28,7 @@ const (
 )
 
 // ErrAbsenceUnknown reports a session that nothing says is live, while nothing can say that it ended either.
-// Session, SessionPlugin and Role give it, and it is ErrUnavailable and ErrUnreachable too.
+// Session, SessionPlugin, Role and a HolderSessions give it, and it is ErrUnavailable and ErrUnreachable too.
 var ErrAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
