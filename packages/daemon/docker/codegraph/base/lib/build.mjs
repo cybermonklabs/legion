@@ -761,15 +761,10 @@ export async function publish({
     await backend.remove(bucket, names.database, { generation: databasePut.generation });
     return decided;
   }
+  // The list this builder carries, over a lower revision only (c-r10-list). A list write that loses every retry writes
+  // nothing; the base is published.
   try {
-    const sources = await readJson(backend, bucket, SOURCES_NAME);
-    if (!sources || sources.value.revision < config.sources.revision)
-      await backend.upload(
-        bucket,
-        SOURCES_NAME,
-        { data: Buffer.from(`${JSON.stringify(config.sources)}\n`) },
-        { ifGenerationMatch: sources ? sources.generation : 0 }
-      );
+    await writeSources(backend, bucket, config.sources, { env });
   } catch (error) {
     if (!(error instanceof PreconditionFailed)) throw error;
   }
@@ -841,6 +836,20 @@ export async function retain({ backend, bucket, repo, repositoryId, hash, now = 
         : undefined;
     });
   return { retired, deleted, dropped: gone.length };
+}
+
+// Writes sources, the repository list this builder carries, as v1/sources.json in bucket, only over a lower revision
+// (c-r10-list): under the generation it read, and after a 412 it reads the list again and decides again, at most 5
+// more times. A writer that read before a newer revision landed so never puts its older one over it. Returns
+// { written, revision }, revision being the one the bucket holds after the write.
+export async function writeSources(backend, bucket, sources, { env = process.env } = {}) {
+  const { written, value } = await updateJson(backend, bucket, SOURCES_NAME, async (current) => {
+    // A test delays a writer here, after its read (c-r10-list).
+    await pausePoint("after-sources-read", env);
+    if (current && !(current.revision < sources.revision)) return undefined;
+    return sources;
+  });
+  return { written, revision: value?.revision ?? null };
 }
 
 // The pod's receipt (s2's RunResult), counts and times only, in each bucket that takes it.
