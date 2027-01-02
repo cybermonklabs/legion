@@ -23,7 +23,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
-  agent-staging.ts project roles [set [ROLE...]|immovable ROLE...]
+  agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -600,10 +600,10 @@ function savedIn(files: [string, string][]) {
     .filter(([path]) => !path.endsWith(".answer.json"))
     .map(([path, text]) => [path.replace(/\.json$/, ""), JSON.parse(text)] as const)
     .sort(([, one], [, other]) => Date.parse(one.saved_at) - Date.parse(other.saved_at))
-    .map(([path, { kind, key, attempt, launch, body }]) => {
+    .map(([path, { kind, key, attempt, launch, saved_at, body }]) => {
       const said = typeof body === "string" ? JSON.parse(body) : body;
       const answer = answers.get(path) ?? null;
-      return { kind, one: { key, attempt, launch, answer }, said };
+      return { kind, one: { key, attempt, launch, saved_at, answer }, said };
     });
   const of = (kind: string) => all.filter((each) => each.kind === kind);
   return {
@@ -1086,7 +1086,8 @@ async function turnDaemon(word: string) {
   const annotations = { "agent-staging/restarted": new Date().toISOString() };
   if (word === "stop") await patch({ spec: { replicas: 0 } });
   else if (word === "start") await patch({ spec: { replicas: 1 } });
-  else if (word === "restart") await patch({ spec: { template: { metadata: { annotations } } } });
+  else if (word === "restart")
+    await patch({ spec: { replicas: 1, template: { metadata: { annotations } } } });
   else throw new Error(`the daemon has no order ${word}`);
   const selector = selectorOf(await deploymentOfDaemon());
   const until = Date.now() + 10 * 60 * 1000;
@@ -1204,13 +1205,31 @@ function changed(map: ConfigMap, roles: string[]): { manager: string; map: Confi
   return { manager, map: { ...map, metadata, data } };
 }
 
-async function setRoles(roles: string[]) {
+async function loseTasks(issue: string, database: string) {
+  const sql = new Bun.SQL(database, { max: 1 });
+  try {
+    const [row] = await sql`select public.agent_report_lose_task(${issue}) as lost`;
+    if (!(Number(row?.lost) > 0)) throw new Error(`${issue} has no open launch that can be lost`);
+  } finally {
+    await sql.close();
+  }
+}
+
+async function setRoles(roles: string[], lose?: string) {
+  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
   const { manager, map } = changed(await configOfDaemon(), roles);
   const how = ["--server-side", "--force-conflicts", "--field-manager", manager];
   await kubectlWith(JSON.stringify(map), "apply", ...how, "--filename", "-");
   if ((await configOfDaemon()).data[configKey] !== map.data[configKey])
     throw new Error(`${map.metadata.name} does not have what was written`);
-  await turnDaemon("restart");
+  if (!lose || !database) return turnDaemon("restart");
+  try {
+    await turnDaemon("stop");
+    await loseTasks(lose, database);
+  } finally {
+    await turnDaemon("start");
+  }
 }
 
 async function readOf(issue: string, what: string, role: string): Promise<unknown> {
@@ -1337,12 +1356,26 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
 }
 
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
+function ofThisRun(issue: string) {
+  if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
+  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
+  if (made.issue !== issue || made.target?.mode !== "staging")
+    throw new Error(`${issue} is not the issue of this run on staging`);
+}
+
 async function call(argv: string[]): Promise<unknown> {
   const option = { type: "string" } as const;
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { from: option, match: option, body: option, times: option, instead: option },
+    options: {
+      from: option,
+      match: option,
+      body: option,
+      times: option,
+      instead: option,
+      lose: option,
+    },
   });
   const [verb, issue, ...words] = positionals;
   if (!issue) throw new Error(usage);
@@ -1350,15 +1383,16 @@ async function call(argv: string[]): Promise<unknown> {
     const [order, ...roles] = words;
     const orders = [undefined, "set", "immovable"];
     if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
+    if (values.lose !== undefined) {
+      if (order !== "set") throw new Error(usage);
+      ofThisRun(values.lose);
+    }
     await ask({ verb: "about", issue: nobody });
-    if (order === "set") return setRoles(roles);
+    if (order === "set") return setRoles(roles, values.lose);
     const text = (await configOfDaemon()).data[configKey];
     return order === "immovable" ? immovable(text, roles) : rolesIn(text);
   }
-  if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
-  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  if (made.issue !== issue || made.target?.mode !== "staging")
-    throw new Error(`${issue} is not the issue of this run on staging`);
+  ofThisRun(issue);
   switch (verb) {
     case "on":
       await ask({ verb, issue, order: orderOf(issue, words, values as Record<string, string>) });
@@ -1758,10 +1792,33 @@ async function selfTest() {
     ]),
     {
       reports: [
-        { key: "l", attempt: "a", launch: 2, facts: ["one\ntwo", "", "c1", 3], answer: null },
-        { key: "k", attempt: "a", launch: 1, facts: ["one\ntwo", "", "c1", 3], answer: "{}" },
+        {
+          key: "l",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.4Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: null,
+        },
+        {
+          key: "k",
+          attempt: "a",
+          launch: 1,
+          saved_at: "2027-01-01T00:00:01.5Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: "{}",
+        },
       ],
-      waits: [{ key: "w", attempt: "a", launch: 2, answer: null, wait: { until: "x" } }],
+      waits: [
+        {
+          key: "w",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.6Z",
+          answer: null,
+          wait: { until: "x" },
+        },
+      ],
     }
   );
 
