@@ -722,7 +722,8 @@ static int full_pathname(sqlite3_vfs *vfs, const char *name, int n, char *out) {
     char container[PATH_MAX];
     switch (read_marker(out, container, sizeof(container))) {
     case UNREADABLE_FILE:
-        return refuse("cannot inspect database", out);
+        if (generation_prefix(out)) return refuse("cannot inspect database", out);
+        break;
     case BAD_POINTER:
         return refuse("invalid pointer", out);
     case POINTER_FILE:
@@ -1000,7 +1001,6 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
     if (path && (flags & SQLITE_OPEN_MAIN_DB)) {
         char mapped[PATH_MAX];
         Marker marker = read_marker(path, mapped, sizeof(mapped));
-        if (marker == UNREADABLE_FILE) return refuse("cannot inspect database", path);
         if (marker == POINTER_FILE || marker == BAD_POINTER)
             return refuse("invalid or unmapped pointer", path);
         if (marker != CONTAINER_FILE) {
