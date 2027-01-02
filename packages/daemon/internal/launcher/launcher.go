@@ -435,6 +435,10 @@ func (m *manager) serveUntil(ctx context.Context, address string, dial transport
 		}
 		if acknowledged {
 			failed.Connected()
+			if input := agentInput.Load(); input != nil {
+				m.logf("launcher: control: the daemon ended, so the input of the agent closes")
+				_ = input.Close()
+			}
 		}
 		switch failed.Failed(clk.Now(), err) {
 		case redial.Failure:

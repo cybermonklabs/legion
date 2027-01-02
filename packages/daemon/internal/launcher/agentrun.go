@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -141,6 +142,8 @@ func goneWithin(ctx context.Context, target int, what string) error {
 	}
 }
 
+var agentInput atomic.Pointer[os.File]
+
 type agentHost struct {
 	m          *manager
 	generation uint64
@@ -227,6 +230,7 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 		}
 	}
 	close(h.active.agentSpawned)
+	agentInput.Store(write)
 	return running, nil
 }
 
