@@ -1,10 +1,7 @@
 package dispatchsettings
 
 import (
-	"context"
 	"errors"
-	"io"
-	"net/http"
 	"path/filepath"
 	"regexp"
 
@@ -35,22 +32,27 @@ var loopbackHost = regexp.MustCompile(`^(?i)(localhost|127(\.\d{1,3}){3}|\[::1\]
 
 func usesTokenFile(env Env) bool { return env.trimmed(identityVar) == identityTokenFile }
 
-type machineIdentity struct {
-	kind            string
-	tokenFile       string
-	brokerURL       string
-	deviceLoginFile string
-}
-
 func requiredVariable(env Env, name, kind string) (string, error) {
 	named := env.trimmed(name)
 	if named == "" {
-		return "", errors.New(name + " is required by " + identityVar + "=" + kind)
+		return "", newSettingError(name + " is required by " + identityVar + "=" + kind)
 	}
 	return named, nil
 }
 
-func machineIdentityOf(env Env, held *hookkit.Held) (*machineIdentity, error) {
+func requiredVariables(env Env, kind string, names ...string) ([]string, error) {
+	values := make([]string, 0, len(names))
+	for _, name := range names {
+		value, err := requiredVariable(env, name, kind)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, nil
+}
+
+func machineIdentityOf(env Env, held *hookkit.Held) (subjectSource, error) {
 	kind := env.trimmed(identityVar)
 	switch kind {
 	case "":
@@ -60,36 +62,33 @@ func machineIdentityOf(env Env, held *hookkit.Held) (*machineIdentity, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &machineIdentity{kind: kind, tokenFile: file}, nil
+		tokenType := subjectTokenTypeKubernetes
+		if kind == identityOIDC {
+			tokenType = subjectTokenTypeJWT
+		}
+		return projectedToken(file, machineTokenFileVar, tokenType), nil
 	case identityMetadata:
-		if _, err := requiredVariable(env, machineAudienceVar, kind); err != nil {
+		audience, err := requiredVariable(env, machineAudienceVar, kind)
+		if err != nil {
 			return nil, err
 		}
-		return &machineIdentity{kind: kind}, nil
+		return metadataIdentity(audience, env), nil
 	case identityPool:
-		for _, name := range []string{machineTokenFileVar, machineAudienceVar, poolAudienceVar, poolAccountVar} {
-			if _, err := requiredVariable(env, name, kind); err != nil {
-				return nil, err
-			}
+		values, err := requiredVariables(env, kind, machineTokenFileVar, machineAudienceVar, poolAudienceVar, poolAccountVar)
+		if err != nil {
+			return nil, err
 		}
-		return &machineIdentity{kind: kind}, nil
+		return poolIdentity(projectedToken(values[0], machineTokenFileVar, subjectTokenTypeKubernetes), values[2], values[3], values[1], env, held), nil
 	case identityGitHubActions:
-		requestURL, err := requiredVariable(env, actionsRequestURLVar, kind)
+		values, err := requiredVariables(env, kind, actionsRequestURLVar, actionsRequestToken, machineAudienceVar)
 		if err != nil {
-			return nil, err
-		}
-		requestToken, err := requiredVariable(env, actionsRequestToken, kind)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := requiredVariable(env, machineAudienceVar, kind); err != nil {
 			return nil, err
 		}
 		if held != nil {
-			held.Hold(requestToken)
-			dispatchhttp.HoldURLUserinfo(requestURL, held)
+			held.Hold(values[1])
+			dispatchhttp.HoldURLUserinfo(values[0], held)
 		}
-		return &machineIdentity{kind: kind}, nil
+		return githubActionsIdentity(values[0], values[1], values[2], held), nil
 	case identityDeviceLogin:
 		brokerURL, err := requiredVariable(env, brokerURLVar, kind)
 		if err != nil {
@@ -103,14 +102,15 @@ func machineIdentityOf(env Env, held *hookkit.Held) (*machineIdentity, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &machineIdentity{kind: kind, brokerURL: broker, deviceLoginFile: file}, nil
+		return newDeviceLoginIdentity(file, broker, held), nil
 	case identityPane:
-		if _, err := requiredVariable(env, paneRegistrarVar, kind); err != nil {
+		registrar, err := requiredVariable(env, paneRegistrarVar, kind)
+		if err != nil {
 			return nil, err
 		}
-		return &machineIdentity{kind: kind}, nil
+		return paneIdentity(registrar, paneRegistrarVar), nil
 	}
-	return nil, errors.New(identityVar + " names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane")
+	return nil, newSettingError(identityVar + " names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane")
 }
 
 func deviceLoginFile(env Env) (string, error) {
@@ -159,34 +159,6 @@ func brokerTradesDeviceLogin(env Env) bool {
 		return false
 	}
 	identity, err := machineIdentityOf(env, nil)
-	return err == nil && identity != nil && identity.kind == identityDeviceLogin
-}
-
-type brokerTokenCredential struct {
-	env     Env
-	session string
-	read    *readTrade
-	held    *hookkit.Held
-	stderr  io.Writer
-}
-
-func brokerCredential(env Env, session string, read *readTrade, held *hookkit.Held, stderr io.Writer) (dispatchhttp.Credential, error) {
-	return &brokerTokenCredential{env: env, session: session, read: read, held: held, stderr: stderr}, nil
-}
-
-func (b *brokerTokenCredential) Headers(ctx context.Context, method, url, session string) (http.Header, error) {
-	return nil, errors.New("the secrets broker trade is not ported yet")
-}
-
-func (b *brokerTokenCredential) Stale() {}
-
-type fileTokenCredential struct {
-	tokenFile   string
-	keyFile     string
-	url         string
-	proofOrigin string
-}
-
-func (f fileTokenCredential) Headers(ctx context.Context, method, url, session string) (http.Header, error) {
-	return nil, errors.New("the token-file credential is not ported yet")
+	_, device := identity.(*deviceLoginIdentity)
+	return err == nil && device
 }

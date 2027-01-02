@@ -2,6 +2,7 @@ package dispatchsettings
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -80,13 +81,19 @@ func isKnownBrokerRefusal(text string, context refusalContext) bool {
 		}
 		person, session := "", ""
 		hasPerson, hasSession := false, false
+		var again []string
 		for at, name := range known.pattern.SubexpNames() {
-			switch name {
-			case "person":
+			switch {
+			case name == "person":
 				person, hasPerson = matched[at], true
-			case "session":
+			case name == "session":
 				session, hasSession = matched[at], true
+			case strings.HasPrefix(name, samePersonGroup):
+				again = append(again, matched[at])
 			}
+		}
+		if slices.ContainsFunc(again, func(named string) bool { return named != person }) {
+			continue
 		}
 		if hasSession && (context.session == nil || session != *context.session) {
 			return false
