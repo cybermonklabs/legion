@@ -733,7 +733,12 @@ export async function seedAskWithQuestion(
   return editAsk(ask.id, { question: input.question }, options);
 }
 
-export function wholeAsk<A extends Omit<Result<"/api/v2/asks/{id}", "get">, "thread">>(ask: A) {
+type AskRead = Result<"/api/v2/asks/{id}", "get">;
+
+export function wholeAsk<
+  A extends Pick<AskRead, "id"> &
+    Partial<Pick<AskRead, "multiple" | "options" | "question" | "urgency">>,
+>(ask: A) {
   const { multiple, options, question, urgency } = ask;
   if (
     multiple === undefined ||
