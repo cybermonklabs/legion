@@ -61,6 +61,16 @@ The six share one module, which pins their dependency versions, and one image; t
   Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
 
+- For the replacement across workflow runs, a suite lacks an attempt where the record holds more jobs of its newest attempt than GitHub counts, or a job that started after that attempt's end, since only an attempt that the record does not know starts one there.
+  GitHub dates the start of some skipped jobs a few seconds after their run's end.
+  So a late start is no such sign where the job was skipped, was over by the end, started at most 10 seconds after it (`lateSkipMargin`) and belongs to the newest attempt, and GitHub gave a count of that attempt's jobs.
+  The count covers the case: a copy that an unknown rerun made of a recorded job is one job more than GitHub counts.
+  In a week of 48,637 such late skipped jobs, 34 started more than 10 seconds after the end.
+  The attempt stored on a run (`RunAttempt`) is no proof against the sign, because a listing of a short suite gives each of its runs the newest attempt that Dispatch knew.
+  A late copy in a rerun whose attempt no read has brought keeps the sign, and the older failure stays current.
+  GitHub sends no message for a copied job, so a copy reaches the record only through a listing, which brings every job of the rerun.
+  Where all messages of a rerun that began within those 10 seconds are lost and the record also lacks a job of the attempt before, the sign is therefore missing only while the answers of a short suite's listing are being folded: a settlement in that time can name an older failure as replaced too early.
+
 - The listener sends a saved settlement only while the record still reports the same, the runs of the merge window and of the merge bot apart; otherwise the listener releases the claim and makes the event again under a new generation, since a consumer drops a changed event that keeps its dedupe key.
   A new run of the merge window lets the saved settlement go out and is reported in a second one, with no further GitHub read.
 
