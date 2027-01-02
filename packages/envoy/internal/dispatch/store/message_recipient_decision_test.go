@@ -106,6 +106,7 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	messagesAlone(t, database)
 	for _, row := range []struct {
 		name, target, want string
 		viewer             Viewer
@@ -143,6 +144,7 @@ func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 func TestAMessageToAnAgentThatItsWriterMayNotSeeReachesTheReadersOfTheAgent(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	messagesAlone(t, database)
 	writer := Viewer{Person: "carol", Sees: []string{"RECPUB"}}
 	send := func(session, body string, replyTo any) string {
 		t.Helper()

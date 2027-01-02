@@ -651,6 +651,23 @@ def descriptors_of(pid, path):
 
 
 class TheImagesCodegraph(unittest.TestCase):
+    def test_prepends_the_preload_on_all_launcher_paths_when_installed(self):
+        with Scene() as s:
+            with open(os.path.join(s.libexec, "codegraph"), "w") as file:
+                file.write('#!/bin/sh\nprintf "%s" "$NODE_OPTIONS" >&2\n')
+            env = {"NODE_OPTIONS": "--stack-trace-limit=41"}
+            absent = s.direct(env, "status")
+            self.assertEqual(absent.wait(), 0)
+            self.assertEqual(absent.stderr(), env["NODE_OPTIONS"])
+            preload = os.path.join(s.libexec, "cgcow", "preload.cjs")
+            os.makedirs(os.path.dirname(preload))
+            touch(preload)
+            for args in [("--help",), ("status",), ("init", s.checkout("fresh"))]:
+                with self.subTest(args=args):
+                    command = s.direct(env, *args)
+                    self.assertEqual(command.wait(), 0)
+                    self.assertEqual(command.stderr(), f'--require="{preload}" {env["NODE_OPTIONS"]}')
+
     def test_runs_a_full_build_only_under_the_pods_build_lock(self):
         with Scene() as s:
             checkout = s.checkout("fresh")
@@ -2043,6 +2060,76 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
             if s.read_log():
                 s.error(f"codegraph init ran {s.read_log()} while PID {holder} held the lock")
             release()
+
+    def test_gives_the_cgcow_preload_to_codegraph_base_intercept_and_the_cli_on_every_route(self):
+        """With the cgcow preload installed, every Node program the launcher starts gets it first in NODE_OPTIONS, on
+        each command's own route: codegraph-base's gc-loop (every command), classify and index-ready, intercept (the
+        base path, and its pass-through to the CLI in an unlisted checkout), and the CLI after them (stock sync, a
+        read) or alone (status). TheImagesCodegraph covers the CLI alone."""
+        with Scene(base=True) as s:
+            preload = os.path.join(s.libexec, "cgcow", "preload.cjs")
+            os.makedirs(os.path.dirname(preload))
+            touch(preload)
+            log = os.path.join(s.tmp, "node-options")
+            touch(log)
+            # Each stand-in records its name, its arguments and its NODE_OPTIONS before it does anything else.
+            for program in ("codegraph", "codegraph-base/codegraph-base", "codegraph-base/intercept"):
+                path = os.path.join(s.libexec, program)
+                with open(path) as file:
+                    shebang, body = file.read().split("\n", 1)
+                with open(path, "w") as file:
+                    file.write(f'{shebang}\nprintf \'%s %s|%s\\n\' "${{0##*/}}" "$*" "$NODE_OPTIONS" >> {shlex.quote(log)}\n{body}')
+
+            def runs_since(start):
+                """The runs recorded after line start: [(program, command, NODE_OPTIONS)]."""
+                with open(log) as file:
+                    lines = file.read().splitlines()[start:]
+                runs = []
+                for line in lines:
+                    started, options = line.split("|", 1)
+                    program, _, args = started.partition(" ")
+                    runs.append((program, next((arg for arg in args.split() if not arg.startswith("-")), ""), options))
+                return runs
+
+            env = {"NODE_OPTIONS": "--stack-trace-limit=41"}
+            want = f'--require="{preload}" {env["NODE_OPTIONS"]}'
+            in_dir = ("/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller")
+            gc = ("codegraph-base", "gc-loop")
+            for name, argv, route in (
+                ("init, listed", (s.codegraph, "init", s.checkout("listed", "listed")), [("intercept", "init")]),
+                ("init, unlisted", (s.codegraph, "init", s.checkout("unlisted")), [("intercept", "init"), ("codegraph", "init")]),
+                (
+                    "sync without an index",
+                    (*in_dir, self.git_checkout(s, "synced", "listed"), s.codegraph, "sync"),
+                    [("codegraph-base", "classify"), ("intercept", "init"), ("codegraph", "sync")],
+                ),
+                (
+                    "a read without an index",
+                    (*in_dir, self.git_checkout(s, "queried", "listed"), s.codegraph, "query", "Thing"),
+                    [("codegraph-base", "classify"), ("intercept", "init"), ("codegraph", "query")],
+                ),
+                (
+                    "a read with an index",
+                    (*in_dir, self.git_checkout(s, "indexed", "listed", self.INDEX), s.codegraph, "query", "Thing"),
+                    [("codegraph-base", "index-ready"), ("codegraph", "query")],
+                ),
+                ("status", (s.codegraph, "status"), [("codegraph", "status")]),
+            ):
+                with open(log) as file:
+                    start = len(file.read().splitlines())
+                command = s.start(env, *argv)
+                if (code := command.wait()) != 0:
+                    s.error(f"{name}: exited {code}; stderr:\n{command.stderr()}")
+                # gc-loop starts in the background with every command: wait for it to record its start.
+                deadline = time.monotonic() + 10
+                while gc not in [run[:2] for run in runs_since(start)] and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                runs = runs_since(start)
+                if sorted(run[:2] for run in runs) != sorted([gc, *route]):
+                    s.error(f"{name}: ran {[run[:2] for run in runs]}, want {[gc, *route]} in any order")
+                for program, started, options in runs:
+                    if options != want:
+                        s.error(f"{name}: {program} {started} started with NODE_OPTIONS {options!r}, want {want!r}")
 
     def test_a_read_in_a_listed_checkout_without_an_index_runs_intercepts_init_first(self):
         for name, files, how, command_args, want_intercept in (

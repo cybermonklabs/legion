@@ -763,6 +763,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
+			SeesFiles:   m.inPane(),
 		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)

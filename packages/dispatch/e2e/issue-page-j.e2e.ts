@@ -679,8 +679,8 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
     await expect(presetCount(page, "conversation"), "Conversation drew a count").toHaveCount(0);
     await expect(
       contentsPane(page).locator(`[data-contents-entry="${message.id}"]`),
-      "the reader's message with no node under it is an entry of the Contents list"
-    ).toHaveCount(0);
+      "the reader's post is no entry of the Contents list"
+    ).toHaveCount(1);
     const firstRow = (await drawnRows(page)).find((row) => row.visible)?.id;
     expect(firstRow, "the outline draws no first row").toBeDefined();
     await nodeRows(page).first().focus();

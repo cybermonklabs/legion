@@ -79,6 +79,9 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 		if prefixed := pluginsName.FindString(text); prefixed != "" {
 			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
 		}
+		if name == "the Codex part" && (strings.Contains(text, "envoy_") || !strings.Contains(text, "`envoy --help`")) {
+			t.Errorf("%s for a task by command names a tool of Envoy or not `envoy --help`, and Codex has only the command", name)
+		}
 		if name == "the Claude Code part" {
 			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`"} {
 				if !strings.Contains(text, words) {
