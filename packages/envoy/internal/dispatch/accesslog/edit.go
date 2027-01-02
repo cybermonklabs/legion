@@ -53,8 +53,8 @@ const (
 )
 
 // StartEdit says that a run of the document edit of ctx's request starts, and gives the run its hand on
-// the line. An edit whose transaction PostgreSQL ended for another write runs again from here, as
-// edit_runs. The layers below the route reach the same hand with EditOf. A context that carries no line, or one
+// the line. An edit whose transaction PostgreSQL ended for another write, or that met a change of a block that it
+// changes too, runs again from here, as edit_runs. The layers below the route reach the same hand with EditOf. A context that carries no line, or one
 // Detached masks, gets the zero Edit.
 func StartEdit(ctx context.Context) Edit {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
