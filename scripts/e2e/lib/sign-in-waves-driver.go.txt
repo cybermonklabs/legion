@@ -401,6 +401,7 @@ func TestSignInWaves(t *testing.T) {
 	for name, holds := range map[string]func(*testing.T){
 		"the shortest time of a write settles on each disk": wavesDiskSettles,
 		"the longest time of an answer is never too short":  wavesSameIsNeverTooShort,
+		"the longest time since a beat is never too short":  wavesSinceIsNeverTooShort,
 	} {
 		if !t.Run(name, holds) {
 			t.FailNow()

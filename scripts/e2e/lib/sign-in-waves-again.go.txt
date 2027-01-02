@@ -208,8 +208,8 @@ const (
 
 const wavesReadLasts = 10 * time.Second
 
-// longest asks the database at url five times a second until in is closed, and gives the largest answer. It gives
-// none where a question fails or has no answer within wavesReadLasts.
+// longest asks the database at url five times a second for a time in ms until in is closed, and gives the longest. It
+// gives none where a question fails or has no answer within wavesReadLasts.
 func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) *int64 {
 	t.Helper()
 	limited := func(do func(ctx context.Context) error) error {
@@ -226,17 +226,33 @@ func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) 
 		return nil
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	most := int64(0)
-	for ended := false; !ended; {
-		var ms int64
-		if err := limited(func(ctx context.Context) error { return conn.QueryRow(ctx, asks).Scan(&ms) }); err != nil {
-			t.Errorf("%s: %s: %v", s.name, asks, err)
-			return nil
-		}
-		most = max(most, ms)
-		_, ended = testwait.Within(in, 200*time.Millisecond)
+	most, err := wavesLongestSince(func() (ms int64, err error) {
+		err = limited(func(ctx context.Context) error { return conn.QueryRow(ctx, asks).Scan(&ms) })
+		return ms, err
+	}, in)
+	if err != nil {
+		t.Errorf("%s: %s: %v", s.name, asks, err)
+		return nil
 	}
 	return &most
+}
+
+// wavesLongestSince is the longest time in ms since something last happened, which ask reads, until in is closed. It
+// can have happened right before an answer, which then no longer tells of the time before. So the answer before counts
+// with all the time since its question: the longest time can be too long by the time from one question to the next
+// answer, and never too short.
+func wavesLongestSince(ask func() (ms int64, err error), in <-chan struct{}) (most int64, err error) {
+	before, asked := int64(0), time.Now()
+	for ended := false; !ended; _, ended = testwait.Within(in, 200*time.Millisecond) {
+		asking := time.Now()
+		ms, err := ask()
+		if err != nil {
+			return 0, err
+		}
+		most = max(most, ms, before+time.Since(asked).Milliseconds())
+		before, asked = ms, asking
+	}
+	return most, nil
 }
 
 // wavesLastLook is when any process was last done with a look, in whole seconds, as a process reads it at the start
@@ -293,6 +309,27 @@ func wavesLongestSame(read func() string, in <-chan struct{}) (most time.Duratio
 			last, since = now, answered
 		}
 		answered = asked
+	}
+}
+
+// wavesSinceIsNeverTooShort holds wavesLongestSince to a beat that comes while a question waits for its answer.
+func wavesSinceIsNeverTooShort(t *testing.T) {
+	const beat, slow = 1500 * time.Millisecond, time.Second
+	began, in, waited := time.Now(), make(chan struct{}), false
+	time.AfterFunc(3*time.Second, func() { close(in) })
+	most, err := wavesLongestSince(func() (int64, error) {
+		if !waited && time.Since(began) > beat-slow/2 {
+			waited = true
+			testwait.Pause(slow)
+		}
+		since := time.Since(began)
+		if since > beat {
+			since = (since - beat) % (slow / 2)
+		}
+		return since.Milliseconds(), nil
+	}, in)
+	if longest := time.Duration(most) * time.Millisecond; err != nil || longest < beat || longest > beat+slow+slow/2 {
+		t.Errorf("nothing beat for %s, and the longest time is %s (%v)", beat, longest, err)
 	}
 }
 

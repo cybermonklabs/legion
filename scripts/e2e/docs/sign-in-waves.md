@@ -269,6 +269,7 @@ It writes the verdict into the second file, prints the table and each missed lim
   A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token (`tokens`, a refused one by its status and the last sentence of its answer), and when the last token came.
   `longest_without_beat_ms` is the longest time in the wave that one of the processes went without a beat, and `longest_without_look_ms` the longest time in which none of them was done with a look for ended rights.
   A process beats every 5 seconds and looks every 2, and both times are read from the databases five times a second.
+  Each can be too long by the time from one question to the next answer, but never too short.
   Where one of them could not be read, or not within ten seconds, it is `null`.
   `longest_without_own_look_ms` is for each process the longest time in which its counter of the last look stood still.
   It can be about a second too long, and longer where the process answers late, but never too short.
