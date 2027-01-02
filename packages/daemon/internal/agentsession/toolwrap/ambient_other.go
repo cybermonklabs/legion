@@ -12,6 +12,10 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 	return cmd.Start()
 }
 
+func startDroppingInheritable(cmd *exec.Cmd) error {
+	return cmd.Start()
+}
+
 func waitToolLeader(_ int) error { return errors.ErrUnsupported }
 
 func startInToolDirectory(_ string, _ func(string) (*exec.Cmd, error)) (*exec.Cmd, bool, error) {

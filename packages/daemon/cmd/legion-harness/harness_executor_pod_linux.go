@@ -72,7 +72,7 @@ func (p *podFlags) register(cmd *cobra.Command) {
 	f.StringVar(&p.enrollmentDir, "enrollment-dir", "", "the directory, mode 0700, of the pod's key and its enrolment, on a pod volume so a container restart keeps them")
 	f.StringVar(&p.savedDir, "saved-dir", "", "the directory of the role's task and of the reports and waits it saved for Dispatch")
 	f.StringVar(&p.launcherSocketDir, "launcher-socket-dir", "", "the directory of each session's launcher socket")
-	f.StringVar(&p.readyzListen, "readyz-listen", ":8170", "serve /readyz on this address")
+	f.StringVar(&p.readyzListen, "readyz-listen", "", "serve /readyz on this address; none by default, since the pod's launcher owns the pod's readiness")
 	f.StringVar(&p.terminationMessagePath, "termination-message-path", terminationlog.Path, "the container's termination message, which names each incarnation before it registers")
 }
 
@@ -156,7 +156,7 @@ func settlePod(p podFlags, ef executorFlags, getenv func(string) string) (podSet
 			return podSetup{}, fmt.Errorf("--%s %q is not an absolute path", dir.flag, dir.path)
 		}
 	}
-	if _, _, err := net.SplitHostPort(p.readyzListen); err != nil {
+	if _, _, err := net.SplitHostPort(p.readyzListen); p.readyzListen != "" && err != nil {
 		return podSetup{}, fmt.Errorf("--readyz-listen %q is not [host]:port", p.readyzListen)
 	}
 	pem, err := os.ReadFile(p.harnessCAFile)
@@ -213,15 +213,17 @@ func runPodExecutor(ctx context.Context, s podSetup, logger *slog.Logger) error 
 	defer link.close()
 	log := &tunnel.LogClient{HTTP: &http.Client{Transport: link}}
 
-	ln, err := net.Listen("tcp", p.readyzListen)
-	if err != nil {
-		return fmt.Errorf("--readyz-listen: %w", err)
-	}
 	ready := &readiness{}
-	stopReadiness := serveReadiness(ctx, ln, ready)
-	defer stopReadiness()
-	if s.listening != nil {
-		s.listening(ln.Addr().String())
+	if p.readyzListen != "" {
+		ln, err := net.Listen("tcp", p.readyzListen)
+		if err != nil {
+			return fmt.Errorf("--readyz-listen: %w", err)
+		}
+		stopReadiness := serveReadiness(ctx, ln, ready)
+		defer stopReadiness()
+		if s.listening != nil {
+			s.listening(ln.Addr().String())
+		}
 	}
 
 	lifetime, cancel := context.WithCancel(ctx)
@@ -246,10 +248,7 @@ func runPodExecutor(ctx context.Context, s podSetup, logger *slog.Logger) error 
 	if err != nil {
 		return err
 	}
-	cfg.URL = "tunnel://" + id
-	if s.namespacesOff {
-		cfg.EnableToolNamespaces = false
-	}
+	podExecutorConfig(&cfg, id, s.namespacesOff)
 	prepared, err := executor.PrepareRegistration(ctx, cfg)
 	if err != nil {
 		return err
@@ -291,6 +290,17 @@ func runPodExecutor(ctx context.Context, s podSetup, logger *slog.Logger) error 
 		return lostExecutor(s.ef.recordDir, ex.Err())
 	case err := <-failed:
 		return err
+	}
+}
+
+// podExecutorConfig is what a pod's executor sets over the host's executor config: the URL names
+// its tunnel, and each tool namespace maps the tool user, so a pod's tools get their namespaces
+// although they run as a separate user. Only tests turn the namespaces off.
+func podExecutorConfig(cfg *executor.Config, id string, namespacesOff bool) {
+	cfg.URL = "tunnel://" + id
+	cfg.ToolUserNamespaces = true
+	if namespacesOff {
+		cfg.EnableToolNamespaces = false
 	}
 }
 

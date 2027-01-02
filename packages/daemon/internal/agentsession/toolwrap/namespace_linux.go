@@ -31,15 +31,69 @@ func NamespaceAttrs() *syscall.SysProcAttr {
 	}
 }
 
+// maxIDLines is the kernel's bound on the lines of one uid_map or gid_map.
+const maxIDLines = 340
+
+// NamespaceAttrsFor is NamespaceAttrs for a namespace whose tools run as tool, or exactly
+// NamespaceAttrs when tool is nil. The tool's uid, primary group and every supplementary group
+// are mapped to themselves, so the tool keeps outside the namespace the user and groups that
+// decide what it may open, and toolwrap can switch to them: setgroups stays allowed, and toolwrap
+// holds CAP_SETUID and CAP_SETGID in the namespace to switch, and CAP_KILL to stop a tool that no
+// longer shares its user. The process that starts it writes these maps, which needs CAP_SETUID
+// and CAP_SETGID where it runs. The tool itself keeps no capability.
+func NamespaceAttrsFor(tool *Identity) (*syscall.SysProcAttr, error) {
+	attrs := NamespaceAttrs()
+	if tool == nil {
+		return attrs, nil
+	}
+	self := attrs.UidMappings[0]
+	if int(tool.UID) == self.ContainerID || int(tool.UID) == self.HostID {
+		return nil, fmt.Errorf("the tool user %d is also toolwrap's user in or outside its namespace", tool.UID)
+	}
+	attrs.UidMappings = append(attrs.UidMappings, syscall.SysProcIDMap{ContainerID: int(tool.UID), HostID: int(tool.UID), Size: 1})
+	mapped := map[uint32]bool{uint32(attrs.GidMappings[0].HostID): true}
+	for _, gid := range append([]uint32{tool.GID}, tool.Groups...) {
+		if !mapped[gid] {
+			mapped[gid] = true
+			attrs.GidMappings = append(attrs.GidMappings, syscall.SysProcIDMap{ContainerID: int(gid), HostID: int(gid), Size: 1})
+		}
+	}
+	if len(attrs.GidMappings) > maxIDLines {
+		return nil, fmt.Errorf("the tool user's %d groups exceed the kernel's %d lines of a group map", len(attrs.GidMappings)-1, maxIDLines)
+	}
+	attrs.GidMappingsEnableSetgroups = true
+	attrs.AmbientCaps = append(attrs.AmbientCaps, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL)
+	return attrs, nil
+}
+
 // CheckNamespace runs a bounded, fixed held tool before enabling the backend.
 func CheckNamespace(ctx context.Context, binary string) error {
+	return CheckNamespaceFor(ctx, binary, nil)
+}
+
+// CheckNamespaceFor is CheckNamespace for tools that run as tool: the probe's held tool runs as
+// that user, so the maps, the switch to the user and its groups, and a stop across users are
+// proven before any call relies on them.
+func CheckNamespaceFor(ctx context.Context, binary string, tool *Identity) error {
+	attrs, err := NamespaceAttrsFor(tool)
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "legion-tool-namespace-probe-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, binary, ModeProbeNamespace, dir)
-	cmd.SysProcAttr = NamespaceAttrs()
+	args := []string{ModeProbeNamespace, dir}
+	if tool != nil {
+		// The tool user reaches only its own directory below this one, which the probe makes.
+		if err := os.Chmod(dir, 0o711); err != nil {
+			return err
+		}
+		args = append(args, tool.Flag())
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.SysProcAttr = attrs
 	cmd.Env = []string{}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

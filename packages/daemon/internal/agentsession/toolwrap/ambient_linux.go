@@ -23,6 +23,25 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 	return cmd.Start()
 }
 
+// startDroppingInheritable is startDroppingAmbient for a tool that runs as the tool user in a
+// tool namespace, where toolwrap holds CAP_SETUID, CAP_SETGID and CAP_KILL as ambient, and so as
+// inheritable, capabilities. The tool gets an empty inheritable set as well, so no program it
+// executes can take one of them back through the capabilities its file names.
+func startDroppingInheritable(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return fmt.Errorf("read capabilities: %w", err)
+	}
+	data[0].Inheritable, data[1].Inheritable = 0, 0
+	if err := unix.Capset(&hdr, &data[0]); err != nil {
+		return fmt.Errorf("clear inheritable capabilities: %w", err)
+	}
+	return startDroppingAmbient(cmd)
+}
+
 func waitToolLeader(pid int) error {
 	var info unix.Siginfo
 	for {

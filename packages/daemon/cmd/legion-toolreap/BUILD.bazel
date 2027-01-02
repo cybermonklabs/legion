@@ -8,9 +8,13 @@ go_library(
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/daemon/internal/agentsession/reaper",
+            "//packages/daemon/internal/agentsession/toolwrap",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/agentsession/reaper",
+            "//packages/daemon/internal/agentsession/toolwrap",
+            "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
     }),
@@ -30,6 +34,7 @@ go_test(
         "main_test.go",
         "parent_test.go",
         "recovery_test.go",
+        "toolidentity_test.go",
     ],
     data = [":legion-toolreap"],
     embed = [":legion-toolreap_lib"],

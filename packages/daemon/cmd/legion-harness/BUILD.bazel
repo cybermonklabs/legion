@@ -24,6 +24,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestPeerUsersFileNeedsPeopleOnly",
     "TestPodEnrolmentDirectory",
     "TestPodExecutorIsNotDumpable",
+    "TestPodExecutorMapsItsToolUserIntoTheNamespaces",
     "TestPodExecutorRefusesTheOtherModesFlags",
     "TestPodExecutorServesThroughTheHarness",
     "TestPodExecutorShipsNoNamespaceSwitch",

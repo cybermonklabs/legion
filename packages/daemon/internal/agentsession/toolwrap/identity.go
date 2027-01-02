@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // NewIdentity is the identity a tool account gives its tools: the account's UID, its primary GID,
@@ -37,6 +38,28 @@ func NewIdentity(uid, gid string, groups []string) (*Identity, error) {
 		ids = append(ids, id)
 	}
 	return &Identity{UID: u, GID: g, Groups: ids}, nil
+}
+
+// Flag writes the identity as "uid:gid:group,group", the form ParseIdentityFlag reads.
+func (id *Identity) Flag() string {
+	groups := make([]string, len(id.Groups))
+	for i, g := range id.Groups {
+		groups[i] = strconv.FormatUint(uint64(g), 10)
+	}
+	return fmt.Sprintf("%d:%d:%s", id.UID, id.GID, strings.Join(groups, ","))
+}
+
+// ParseIdentityFlag reads the form Flag writes, with NewIdentity's refusals.
+func ParseIdentityFlag(s string) (*Identity, error) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("tool identity %q is not uid:gid:group,group", s)
+	}
+	var groups []string
+	if parts[2] != "" {
+		groups = strings.Split(parts[2], ",")
+	}
+	return NewIdentity(parts[0], parts[1], groups)
 }
 
 func parseID(s string) (uint32, error) {

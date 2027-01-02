@@ -13,15 +13,24 @@ import (
 )
 
 func main() {
-	probe := len(os.Args) == 3 && os.Args[1] == toolwrap.ModeProbeNamespace
+	probe := (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == toolwrap.ModeProbeNamespace
 	if probe || len(os.Args) == 2 && os.Args[1] == toolwrap.ModeNamespace {
 		if err := toolwrap.PrepareNamespace(); err != nil {
 			fmt.Fprintln(os.Stderr, "toolwrap:", err)
 			os.Exit(2)
 		}
 		if probe {
+			// A fourth argument names the tool user the namespace maps, whom the probe runs as.
+			var tool *toolwrap.Identity
+			if len(os.Args) == 4 {
+				var err error
+				if tool, err = toolwrap.ParseIdentityFlag(os.Args[3]); err != nil {
+					fmt.Fprintln(os.Stderr, "toolwrap:", err)
+					os.Exit(2)
+				}
+			}
 			fmt.Fprintln(os.Stderr, "toolwrap: checking that a detached tool can run and is visible")
-			if err := toolwrap.ProbeNamespaceTool(os.Args[2]); err != nil {
+			if err := toolwrap.ProbeNamespaceTool(os.Args[2], tool); err != nil {
 				fmt.Fprintln(os.Stderr, "toolwrap:", err)
 				os.Exit(2)
 			}

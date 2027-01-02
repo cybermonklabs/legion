@@ -28,6 +28,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/tunnel"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -538,5 +539,31 @@ func TestPodProverSignsOnlyThroughTheSigner(t *testing.T) {
 	proof, err := p.Prove(state, "claim-a", target)
 	if err != nil || proof != "signed enrolment-1 "+target {
 		t.Fatalf("Prove = %q, %v; want the signer's proof for %s", proof, err, target)
+	}
+}
+
+// A pod's executor maps its tool user into each tool namespace, and binds no /readyz unless told
+// to: the pod's launcher owns the pod's readiness. The host's config is the control: it leaves
+// ToolUserNamespaces unset, so a host with a separate tool user keeps process-group cleanup.
+func TestPodExecutorMapsItsToolUserIntoTheNamespaces(t *testing.T) {
+	host := executor.Config{EnableToolNamespaces: true}
+	if host.ToolUserNamespaces {
+		t.Fatal("the host's config maps a tool user into its namespaces")
+	}
+	pod := host
+	podExecutorConfig(&pod, "claim-a/3", false)
+	if !pod.ToolUserNamespaces || !pod.EnableToolNamespaces || pod.URL != "tunnel://claim-a/3" {
+		t.Fatalf("pod config = ToolUserNamespaces %v, EnableToolNamespaces %v, URL %q; want both on and the tunnel URL", pod.ToolUserNamespaces, pod.EnableToolNamespaces, pod.URL)
+	}
+	off := host
+	podExecutorConfig(&off, "claim-a/3", true)
+	if off.EnableToolNamespaces {
+		t.Fatal("the test-only switch left the namespaces on")
+	}
+	cmd := &cobra.Command{Use: "executor"}
+	var pf podFlags
+	pf.register(cmd)
+	if got := cmd.Flags().Lookup("readyz-listen").DefValue; got != "" {
+		t.Fatalf("--readyz-listen defaults to %q; the pod's launcher owns its readiness, so the executor binds none by default", got)
 	}
 }
