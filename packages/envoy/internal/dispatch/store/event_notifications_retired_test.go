@@ -155,8 +155,6 @@ type heldRemoval[State comparable] struct {
 	leaves           State
 }
 
-// requireEachRemovalWaitsForItsReader applies each migration while a reader holds its table. Each try has to answer
-// lock_not_available and leave what state reads as it was, and the try after the reader ends has to apply it.
 func requireEachRemovalWaitsForItsReader[State comparable](t *testing.T, database *Store, state func() State, want State, removals ...heldRemoval[State]) {
 	t.Helper()
 	fake := clocktest.New(time.Unix(0, 0).UTC())

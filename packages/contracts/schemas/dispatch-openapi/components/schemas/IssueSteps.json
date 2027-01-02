@@ -1,5 +1,12 @@
 {
   "properties": {
+    "claim_tasks": {
+      "description": "The current ordinary claim plan, in outline order, on issues without a Legion plan.",
+      "items": {
+        "$ref": "#/components/schemas/StepTask"
+      },
+      "type": "array"
+    },
     "conversation_sessions": {
       "description": "Recorded run and handoff session IDs whose agent conversation the reader can open.",
       "items": {

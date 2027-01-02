@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,18 +60,27 @@ func TestClaimPlanRepeatOfTheCurrentRevisionWritesNothing(t *testing.T) {
 func TestClaimPlanKeepsWorkflowTasksInTheirOriginalMember(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
+	rig.WriteStep(t, rig.Issue, uuid.NewString(), apitest.TourTaskStart("alpha", 1))
+	type stepsRead struct {
+		Tasks      json.RawMessage  `json:"tasks"`
+		ClaimTasks []model.StepTask `json:"claim_tasks"`
+	}
+	read := func() stepsRead {
+		path := "/api/v1/issues/" + rig.Issue.Key + "/steps"
+		return apitest.DecodeBody[stepsRead](t, apitest.WantStatus(t, "read the original steps endpoint",
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	}
+	before := read()
 	holder := rig.Worker(t, "claim-plan-read-holder")
 	apitest.WantStatus(t, "take the claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
 	apitest.WantStatus(t, "write a claim plan",
 		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, oneClaimTask("prepare", 0)), http.StatusOK)
-	path := "/api/v1/issues/" + rig.Issue.Key + "/steps"
-	answer := apitest.DecodeBody[struct {
-		Tasks      []model.StepTask `json:"tasks"`
-		ClaimTasks []model.StepTask `json:"claim_tasks"`
-	}](t, apitest.WantStatus(t, "read the original steps endpoint",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
-	if len(answer.Tasks) != 0 || len(answer.ClaimTasks) != 1 || answer.ClaimTasks[0].Task != "prepare" {
-		t.Fatalf("the steps read must keep claim tasks separate from the daemon's workflow tasks: %+v", answer)
+	after := read()
+	if string(after.Tasks) != string(before.Tasks) {
+		t.Fatalf("the claim plan changed the workflow task list from %s to %s", before.Tasks, after.Tasks)
+	}
+	if len(after.ClaimTasks) != 1 || after.ClaimTasks[0].Task != "prepare" {
+		t.Fatalf("steps read did not report the outline in claim_tasks: %+v", after.ClaimTasks)
 	}
 }
 
