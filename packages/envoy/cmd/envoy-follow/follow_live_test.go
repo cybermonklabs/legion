@@ -230,7 +230,7 @@ func TestFollow(t *testing.T) {
 	// The subtests run before startEnvoy's cleanup, since a parent's cleanup waits for its parallel subtests.
 	for name, run := range map[string]func(*testing.T, *envoy){
 		"a program gets each message once, also those of a stop, and none of a private project": eachMessageOnce,
-		"without the place that Envoy keeps, what was sent during a stop is missing":            withoutItsPlace,
+		"without the place that Envoy keeps, a program gets again what it has handled":          withoutItsPlace,
 		"a message that was not confirmed comes again with its event_id":                        unconfirmed,
 		"a gap that was not confirmed comes again with its event_id":                            unconfirmedGap,
 		"an account that Envoy does not let in is named":                                        notLetIn,
@@ -295,8 +295,8 @@ func withoutItsPlace(t *testing.T, e *envoy) {
 	e.startsFollowing(t, p, topic)
 	e.comments(t, "BETA", "after")
 	p.awaits(t, "after", func() bool { return len(p.of("e-after")) > 0 })
-	if got := p.taken("message"); !slices.Equal(got, []string{"e-before", "e-after"}) {
-		t.Errorf("the program got %q, so this test would pass without the place that Envoy keeps", got)
+	if got, want := p.taken("message"), []string{"e-before", "e-before", "e-during", "e-after"}; !slices.Equal(got, want) {
+		t.Errorf("the program got %q, want %q: each message comes once only because Envoy keeps the program's place", got, want)
 	}
 }
 

@@ -22,6 +22,9 @@ An agent session does not need this command: it follows topics with `envoy topic
 - **Three values from whoever runs your deployment:** the address of Envoy's message server, the
   audience for which a token must be signed, and the commit of an Envoy release.
 
+Over an address that starts with `nats://`, the account's token is not encrypted on its way, unless the server itself
+asks for encryption. Use such an address only inside your cluster, and only where whoever runs your deployment allows it.
+
 ## The first message, in Kubernetes
 
 Save this as `watch.yaml`. Put your three values in the places of `ENVOY_ADDRESS`, `ENVOY_AUDIENCE` and

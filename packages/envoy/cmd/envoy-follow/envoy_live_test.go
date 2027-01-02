@@ -175,8 +175,8 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 	}, natscallout.Deps{
 		ServiceToken: func(_ context.Context, token string) (identity.Caller, error) {
 			account, issued, expires, err := accountOf(token)
-			if now := time.Now(); issued.After(now) {
-				issued = now
+			if lead := time.Until(issued); lead > 0 {
+				issued, expires = issued.Add(-lead), expires.Add(-lead)
 			}
 			return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
 		},
@@ -332,7 +332,11 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 		t.Fatal(err)
 	}
 	synced := "$KV." + topology.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
-	if _, err := kvpublish.Put(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339))); err != nil {
+	kept, err := e.js.GetLastMsg("KV_"+topology.PrivateProjectsBucket, synced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept.Sequence); err != nil {
 		t.Fatal(err)
 	}
 	e.stopReading = e.startsTheReadService(t, ahead{clock.Real(), d})
@@ -369,7 +373,7 @@ func (e *envoy) comments(t *testing.T, project, text string) {
 	}
 }
 
-// forgets removes all that Envoy keeps of a program: its list of topics and its place in them.
+// forgets removes the record in which Envoy keeps a program's topics and its place. The program's mail stays.
 func (e *envoy) forgets(t *testing.T, program string) {
 	t.Helper()
 	subject := "$KV." + topology.SessionRecordsBucket + ".session." + program
