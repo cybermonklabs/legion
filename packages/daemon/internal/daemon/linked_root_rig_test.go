@@ -249,6 +249,7 @@ var rootHistories = []rootHistory{
 	{name: "a session's park, edit, the session's todo", steps: []rootStep{sessionPark, editRoot, sessionTodo}, ends: "stopped", endsBound: "runs", reads: []string{"in order"}},
 	{name: "label removed, a session's todo, edit, a session's in_progress, todo, label",
 		steps: []rootStep{unlabelled, sessionTodo, editRoot, begunBySome, todoRoot, relabelled}, ends: "runs", reads: []string{"only by listings"}},
+	{name: "a known person's close, todo, a session's in_progress, a stop from above, edit", known: 1, steps: []rootStep{otherClose, todoRoot, begunBySome, stopFromAbove, editRoot}, ends: "stopped", reads: []string{"late, the newest first"}},
 }
 
 type historyBoard struct {
@@ -547,7 +548,10 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 	h.board.put(idleParent, "in_progress", "", false)
 	h.board.mu.Lock()
 	h.board.issues[xpRoot].parent, h.board.issues[xpRoot].taskParent = edit.before, edit.bound
+	h.board.issues[xpRoot].seq = 0
 	h.board.mu.Unlock()
+	h.board.store(xpRoot, "issue.created", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo,
+		"status": "in_progress", "parent": edit.before, "labels": []string{dispatch.LegionLabel}})
 	return h
 }
 
