@@ -1,3 +1,5 @@
--- Run by hand, outside a transaction: DROP INDEX CONCURRENTLY refuses to run inside one, and no
--- runner applies a rollback script. The read of a run's newest step.recorded then scans the log.
+-- Run by hand outside a transaction, after each server that reads through this index is rolled back.
+-- While the migration's version row stands, a worker of a release that holds the migration builds the
+-- index again within about a minute. The earlier release's overdue check then reports the index until
+-- its row in index_build_declarations is deleted.
 drop index concurrently if exists public.events_step_record;
