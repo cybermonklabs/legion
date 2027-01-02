@@ -26,6 +26,7 @@ var noHistory = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.As
 
 var (
 	undeclaredKey         = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	valueInvalid          = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	projectMissing        = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 	reportCallerWrong     = apicode.Refusal{Condition: apicode.RunReportCallerWrong, Code: apicode.RunReportForbidden}
 	reportCallerUnproven  = apicode.Refusal{Condition: apicode.RunReportCallerProvesNoSession, Code: apicode.ActorKind}
@@ -49,7 +50,7 @@ var Work = routing.Declare(Operations, routing.Operation[ProjectInput, WorkAnswe
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsProjectRankOrder},
 		Read:       noHistory,
-		Refusals:   []apicode.Refusal{undeclaredKey, projectMissing},
+		Refusals:   []apicode.Refusal{undeclaredKey, valueInvalid, projectMissing},
 	},
 })
 
@@ -66,7 +67,7 @@ var HeldTasks = routing.Declare(Operations, routing.Operation[ProjectInput, Held
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Read:     noHistory,
-		Refusals: []apicode.Refusal{undeclaredKey, projectMissing, reportCallerWrong, reportCallerUnproven},
+		Refusals: []apicode.Refusal{undeclaredKey, valueInvalid, projectMissing, reportCallerWrong, reportCallerUnproven},
 	},
 })
 
@@ -82,7 +83,7 @@ var AdmissionBlock = routing.Declare(Operations, routing.Operation[ProjectInput,
 		Caller: routing.Caller{Kind: routing.CallerUnscoped},
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		Read:     noHistory,
-		Refusals: []apicode.Refusal{undeclaredKey, projectMissing, projectNotCovered, admissionBlockMissing},
+		Refusals: []apicode.Refusal{undeclaredKey, valueInvalid, projectMissing, projectNotCovered, admissionBlockMissing},
 	},
 })
 
