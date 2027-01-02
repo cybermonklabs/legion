@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -610,38 +611,118 @@ func TestNoSessionIsRegisteredThroughAProxyForThisMachine(t *testing.T) {
 	}
 }
 
-func TestEachServerIsAskedForTLSWhereOneOfThemIs(t *testing.T) {
-	plain, err := net.Listen("tcp", "127.0.0.1:0")
+type plainServer struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+	said  chan []string
+}
+
+func startPlain(t *testing.T) *plainServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plain.Close()
+	p := &plainServer{Listener: listener, said: make(chan []string, 1000)}
+	t.Cleanup(p.stop)
 	go func() {
 		for {
-			conn, err := plain.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			_, _ = conn.Write([]byte("INFO {}\r\n"))
-			_, _ = conn.Read(make([]byte, 1))
-			_ = conn.Close()
+			p.mu.Lock()
+			p.conns = append(p.conns, conn)
+			p.mu.Unlock()
+			go p.serve(conn)
 		}
 	}()
-	servers := []string{plain.Addr().String(), " tls://127.0.0.1:1"}
-	d, err := New(Config{Servers: servers, Sessions: 1, Out: t.TempDir()})
+	return p
+}
+
+func (p *plainServer) serve(conn net.Conn) {
+	_, _ = conn.Write([]byte(`INFO {"server_id":"plain","version":"2.15.4","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"))
+	var said []string
+	for lines := bufio.NewScanner(conn); lines.Scan(); said = append(said, lines.Text()) {
+		if lines.Text() == "PING" {
+			_, _ = conn.Write([]byte("PONG\r\n"))
+		}
+	}
+	_ = conn.Close()
+	p.said <- said
+}
+
+func (p *plainServer) stop() {
+	_ = p.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, conn := range p.conns {
+		_ = conn.Close()
+	}
+}
+
+func (p *plainServer) came() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns)
+}
+
+func TestTheSessionsOfADeadServerComeToBothOthers(t *testing.T) {
+	plain := []*plainServer{startPlain(t), startPlain(t), startPlain(t)}
+	cfg := Config{Sessions: 300, Out: t.TempDir()}
+	for _, p := range plain {
+		cfg.Servers = append(cfg.Servers, p.Addr().String())
+	}
+	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var errs []error
-	for range servers {
-		conn, err := d.sessions[0].dial(t.Context(), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
-		if err == nil {
-			conn.Close()
+	lost := make(chan *session, 2*cfg.Sessions)
+	dial := func(s *session) {
+		t.Helper()
+		conn, err := s.dial(t.Context(), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{
+			Push: func([]byte) {}, Live: func(nats.Header, []byte) {}, Lost: func(error) { lost <- s }, Failed: func(error) {},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		errs = append(errs, err)
+		t.Cleanup(conn.Close)
 	}
-	if !slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, nats.ErrSecureConnWanted) }) {
-		t.Errorf("the dials ended with %q, want %v from the server without TLS", errs, nats.ErrSecureConnWanted)
+	for _, s := range d.sessions {
+		dial(s)
+	}
+	var before []int
+	for _, p := range plain {
+		before = append(before, p.came())
+	}
+	plain[0].stop()
+	for range before[0] {
+		dial(testwait.Receive(t, "a session of the dead server to lose its connection", lost))
+	}
+	for i, p := range plain[1:] {
+		if came := p.came() - before[i+1]; came < before[0]/10 {
+			t.Errorf("of the %d sessions of the dead server %d came to server %d, want a tenth of them or more at each of the two others", before[0], came, i+1)
+		}
+	}
+	if err := d.End(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAServerWithoutTLSHearsNothingWhereAnotherIsAskedForIt(t *testing.T) {
+	plain := startPlain(t)
+	d, err := New(Config{Servers: []string{plain.Addr().String(), " tls://127.0.0.1:1"}, Sessions: 1, Out: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := d.sessions[0].dial(t.Context(), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+	if err == nil {
+		conn.Close()
+		t.Error("the session is connected, and the one server that is there offers no TLS")
+	}
+	if said := testwait.Receive(t, "the session to leave the server without TLS", plain.said); len(said) != 0 {
+		t.Errorf("the session told the server without TLS %q, want no word", said)
 	}
 	if err := d.End(); err != nil {
 		t.Error(err)

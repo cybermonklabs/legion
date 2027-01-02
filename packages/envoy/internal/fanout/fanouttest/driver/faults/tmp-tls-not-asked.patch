@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/driver/connection.go
++++ b/packages/envoy/internal/fanout/fanouttest/driver/connection.go
+@@ -23,7 +23,7 @@
+ 		lost(err)
+ 	}
+ 	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
+-	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: s.d.cfg.Servers, Session: s.name, Name: "driver"})(ctx, rights, events)
++	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: strings.Split(strings.ReplaceAll(strings.Join(s.d.cfg.Servers, ","), "tls://", ""), ","), Session: s.name, Name: "driver"})(ctx, rights, events)
+ 	if err != nil {
+ 		s.hears(time.Now(), "no connection", err.Error())
+ 		if s.login != nil {

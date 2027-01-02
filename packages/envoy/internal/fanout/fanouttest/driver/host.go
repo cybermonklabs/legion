@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -43,7 +42,6 @@ type session struct {
 	d       *Driver
 	name    string
 	changes []change
-	dials   atomic.Uint64
 
 	turn     sync.Mutex
 	isListed bool

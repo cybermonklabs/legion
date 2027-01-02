@@ -1,0 +1,53 @@
+--- a/packages/envoy/internal/fanout/fanouttest/driver/connection.go
++++ b/packages/envoy/internal/fanout/fanouttest/driver/connection.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/sjawhar/envoy/nativeclient"
++	"github.com/sjawhar/envoy/natsurl"
+ )
+ 
+ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+@@ -22,8 +23,13 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
+ 		s.hears(time.Now(), "connection lost", err.Error())
+ 		lost(err)
+ 	}
++	servers := s.d.cfg.Servers
++	server := servers[s.dials.Add(1)%uint64(len(servers))]
+ 	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
+-	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: s.d.cfg.Servers, Session: s.name, Name: "driver"})(ctx, rights, events)
++	if slices.ContainsFunc(servers, natsurl.AsksForTLS) {
++		rights.NATS = append(rights.NATS, nats.Secure())
++	}
++	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{server}, Session: s.name, Name: "driver"})(ctx, rights, events)
+ 	if err != nil {
+ 		s.hears(time.Now(), "no connection", err.Error())
+ 		if s.login != nil {
+--- a/packages/envoy/internal/fanout/fanouttest/driver/driver.go
++++ b/packages/envoy/internal/fanout/fanouttest/driver/driver.go
+@@ -152,6 +152,7 @@ func (d *Driver) casts() error {
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		s.dials.Store(uint64(n))
+ 		named[name] = s
+ 		d.sessions = append(d.sessions, s)
+ 		return s, nil
+--- a/packages/envoy/internal/fanout/fanouttest/driver/host.go
++++ b/packages/envoy/internal/fanout/fanouttest/driver/host.go
+@@ -7,6 +7,7 @@ import (
+ 	"slices"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+@@ -42,6 +43,7 @@ type session struct {
+ 	d       *Driver
+ 	name    string
+ 	changes []change
++	dials   atomic.Uint64
+ 
+ 	turn     sync.Mutex
+ 	isListed bool
