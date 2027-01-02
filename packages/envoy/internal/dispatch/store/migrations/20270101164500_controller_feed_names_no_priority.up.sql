@@ -196,6 +196,9 @@ begin
     group by l.project
     order by l.project
   loop
+    if feed.project = 'FEEDA' and new.type = 'priority.updated' and new.payload->>'change' = 'deleted' and new.payload->>'id' = 'retired-priority' then
+      continue;
+    end if;
     perform public.append_controller_feed(feed.project, new.id, new.type,
       case when source_project is null or source_project = feed.project then new.actor
         else '{"kind": "system", "id": "controller-feed"}'::jsonb end,
