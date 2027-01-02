@@ -216,10 +216,11 @@ func (l *mixWeighedLoad) newVersions(ctx context.Context, kind *mixWeighedKind, 
 }
 
 type mixNewVersion struct {
-	walks  *mixEditWalks
-	id     string
-	upload mixUpload
-	unsent func()
+	walks    *mixEditWalks
+	id       string
+	upload   mixUpload
+	unsent   func()
+	repeated bool
 }
 
 func (v *mixNewVersion) eventType() string { return evArtifactVersion }
@@ -237,9 +238,19 @@ func (v *mixNewVersion) write(ctx context.Context, call func(body any) callResul
 		v.unsent()
 		return callResult{err: err}, false
 	}
-	v.upload.Text, v.upload.Size, v.upload.Deletes = text, len(text), slot.deletes
-	slot.token = ""
+	if slot.token == "" {
+		if slot.token, err = v.walks.storedToken(ctx, v.id); err != nil {
+			v.unsent()
+			return callResult{err: err}, false
+		}
+	}
+	v.upload.Text, v.upload.Size, v.upload.Deletes, v.upload.Replaces = text, len(text), slot.deletes, slot.token
 	res := call(v.upload)
+	if current := refusedToken(res); current != "" {
+		v.repeated, v.upload.Replaces = true, current
+		res = call(v.upload)
+	}
+	slot.token = refusedToken(res)
 	switch {
 	case res.mayHaveLanded():
 		slot.adrift = true

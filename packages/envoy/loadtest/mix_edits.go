@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -857,7 +858,7 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 		return res, true
 	}
 	landed := res.ok()
-	slot.token = editedToken(res)
+	slot.token = cmp.Or(editedToken(res), refusedToken(res))
 	if editChangedNothing(res) {
 		ws.answeredUnchanged.Add(1)
 	}
@@ -905,14 +906,7 @@ func (ws *mixEditWalks) feasible(ctx context.Context, id string, body mixEditBod
 		}
 	}
 	if len(dropped) > 0 {
-		loaded, err := ws.documentsStore.LoadDocument(ctx, id)
-		if err != nil {
-			return false, err
-		}
-		if loaded.Doc == nil {
-			return false, errors.New("the edit's document has no stored tree")
-		}
-		live, err := pmdoc.ReadUnshared(loaded.Doc.GetXmlFragment("prosemirror"))
+		live, err := ws.storedTree(ctx, id)
 		if err != nil {
 			return false, err
 		}
