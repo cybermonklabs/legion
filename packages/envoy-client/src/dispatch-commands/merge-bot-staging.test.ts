@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotStagingV2 } from "@legion/contracts/dispatch-api-internal";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 
 const directory = temporaryDirectories("dispatch-merge-bot-staging");
 const id = "0193f0aa-0000-7000-8000-000000000001";
-const report: MergeBotStagingsV2 = {
+const report: { stagings: MergeBotStagingV2[] } = {
   stagings: [
     {
       id,
@@ -87,7 +87,23 @@ const report: MergeBotStagingsV2 = {
   ],
 };
 
-async function cli(extra: string[] = [], answer: unknown = report, day = "2026-12-07") {
+const firstPage = "/api/internal/merge-bot/staging?repo=acme%2Fwidgets&day=2026-12-07&limit=200";
+
+interface StagingPage {
+  readonly items: readonly MergeBotStagingV2[];
+  readonly total: number;
+  readonly next: string | null;
+}
+
+function onePage(items: readonly MergeBotStagingV2[]): Record<string, StagingPage> {
+  return { [firstPage]: { items, total: items.length, next: null } };
+}
+
+async function cli(
+  extra: string[] = [],
+  pages: Record<string, StagingPage> = onePage(report.stagings),
+  day = "2026-12-07"
+) {
   const root = directory();
   const requests: string[] = [];
   let output = "";
@@ -113,10 +129,11 @@ async function cli(extra: string[] = [], answer: unknown = report, day = "2026-1
       fetchImpl: Object.assign(
         async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           const url = new URL(new Request(input, init).url);
-          requests.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
-          if (url.pathname !== "/api/v2/merge-bot/staging")
-            return Response.json({ error: "unexpected route" }, { status: 500 });
-          return Response.json(answer);
+          const address = `${url.pathname}${url.search}`;
+          requests.push(`${init?.method ?? "GET"} ${address}`);
+          return address in pages
+            ? Response.json(pages[address])
+            : Response.json({ error: "unexpected route" }, { status: 500 });
         },
         { preconnect: fetch.preconnect }
       ),
@@ -128,9 +145,7 @@ async function cli(extra: string[] = [], answer: unknown = report, day = "2026-1
 test("dispatch merge-bot-staging prints members, sent and intended pushes, cancels and departures", async () => {
   const result = await cli();
   expect(result.code, result.output).toBe(0);
-  expect(result.requests).toEqual([
-    "GET /api/v2/merge-bot/staging?repo=acme%2Fwidgets&day=2026-12-07",
-  ]);
+  expect(result.requests).toEqual([`GET ${firstPage}`]);
   for (const line of [
     `staging ${id}: in flight`,
     "members: #7@1234567890ab",
@@ -149,10 +164,31 @@ test("dispatch merge-bot-staging prints members, sent and intended pushes, cance
 test("dispatch merge-bot-staging prints ended verdicts and an empty day", async () => {
   const ended = structuredClone(report);
   ended.stagings[0].verdict = "leaves";
-  expect((await cli([], ended)).output).toContain(`staging ${id}: leaves`);
-  const empty = await cli([], { stagings: [] });
+  expect((await cli([], onePage(ended.stagings))).output).toContain(`staging ${id}: leaves`);
+  const empty = await cli([], onePage([]));
   expect(empty.code, empty.output).toBe(0);
   expect(empty.output).toContain("No staging");
+});
+
+test("dispatch merge-bot-staging prints the stagings of every page as one answer", async () => {
+  const [first] = report.stagings;
+  const stagings = ["1", "2", "3"].map((last) => ({
+    ...structuredClone(first),
+    id: `${id.slice(0, -1)}${last}`,
+  }));
+  const second = `${firstPage}&page_token=second`;
+  const third = `${firstPage}&page_token=third`;
+  const pages = {
+    [firstPage]: { items: stagings.slice(0, 1), total: 3, next: second },
+    [second]: { items: stagings.slice(1, 2), total: 3, next: third },
+    [third]: { items: stagings.slice(2), total: 3, next: null },
+  };
+  const json = await cli(["--json"], pages);
+  expect(json.code, json.output).toBe(0);
+  expect(json.requests).toEqual([`GET ${firstPage}`, `GET ${second}`, `GET ${third}`]);
+  expect(JSON.parse(json.output)).toEqual({ stagings });
+  const text = await cli([], pages);
+  for (const staging of stagings) expect(text.output).toContain(`staging ${staging.id}:`);
 });
 
 test("dispatch merge-bot-staging shows the short commit or not built for each staging", async () => {
@@ -162,7 +198,7 @@ test("dispatch merge-bot-staging shows the short commit or not built for each st
   unbuilt.id = "0193f0aa-0000-7000-8000-000000000002";
   unbuilt.sha = "";
   built.stagings.push(unbuilt);
-  const result = await cli([], built);
+  const result = await cli([], onePage(built.stagings));
   expect(result.code, result.output).toBe(0);
   expect(result.output).toContain("commit: abcdef123456");
   expect(result.output).toContain("commit: not built");
@@ -170,7 +206,7 @@ test("dispatch merge-bot-staging shows the short commit or not built for each st
 });
 
 test("dispatch merge-bot-staging refuses an invalid day before a request", async () => {
-  const result = await cli([], report, "not-a-date");
+  const result = await cli([], onePage(report.stagings), "not-a-date");
   expect(result.code).not.toBe(0);
   expect(result.output).toContain("day must be a UTC date");
   expect(result.requests).toEqual([]);

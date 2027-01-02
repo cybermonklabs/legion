@@ -130,6 +130,7 @@ import {
   WRITE_CONFLICT,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { MergeBotStagingV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AgentStateRow,
   type AnswerAskStateInput,
@@ -153,7 +154,6 @@ import {
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
-  type MergeBotStagingsV2,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -670,6 +670,8 @@ const LIST_PAGE = 200;
 
 const LINKS_PATH = ["api", "v2", "references"];
 
+const STAGINGS_PATH = ["api", "internal", "merge-bot", "staging"];
+
 const LIST_READINGS = 3;
 
 export function listMoved(path: readonly string[]): string {
@@ -906,13 +908,16 @@ interface LinksPagedByOffset {
   readonly total: number;
 }
 
-type HoldersPagedByNext = {
-  readonly items: readonly LinkHolder[] | null;
+interface PageByNext<T> {
+  readonly items: readonly T[] | null;
   readonly next: string | null;
-} & (
-  | { readonly to: GraphNode; readonly from: null }
-  | { readonly to: null; readonly from: GraphNode }
-);
+}
+
+type HoldersPagedByNext = PageByNext<LinkHolder> &
+  (
+    | { readonly to: GraphNode; readonly from: null }
+    | { readonly to: null; readonly from: GraphNode }
+  );
 
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
@@ -2683,8 +2688,13 @@ export class DispatchClient {
     });
   }
 
-  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
+  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingV2[]> {
+    const first = await this.#json<PageByNext<MergeBotStagingV2>>("GET", STAGINGS_PATH, undefined, {
+      repo,
+      day,
+      limit: LIST_PAGE,
+    });
+    return this.#everyItemByNext(STAGINGS_PATH, first);
   }
 
   async retractResult(
@@ -3754,8 +3764,9 @@ export class DispatchClient {
     if ("node" in first) return this.#everyLinkByOffset(asked, first);
     const [end, direction] =
       first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
-    const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
-      (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
+    const links = (await this.#everyItemByNext(LINKS_PATH, first)).flatMap(
+      ({ node, links: held }) =>
+        (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
     );
     const newestFirst = (left: PlacedLink, right: PlacedLink) =>
       Date.parse(right.created_at) - Date.parse(left.created_at);
@@ -3781,15 +3792,15 @@ export class DispatchClient {
     return { node, links: placed.map(({ link }) => link) };
   }
 
-  async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {
-    const holders = [...(first.items ?? [])];
+  async #everyItemByNext<T>(path: readonly string[], first: PageByNext<T>): Promise<T[]> {
+    const items = [...(first.items ?? [])];
     for (let { next } = first; next; ) {
       const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-      const page = await this.#json<HoldersPagedByNext>("GET", LINKS_PATH, undefined, query);
-      holders.push(...(page.items ?? []));
+      const page = await this.#json<PageByNext<T>>("GET", path, undefined, query);
+      items.push(...(page.items ?? []));
       next = page.next;
     }
-    return holders;
+    return items;
   }
 
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
