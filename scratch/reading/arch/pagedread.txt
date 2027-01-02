@@ -1,0 +1,4 @@
+- `internal/dispatch/pagedread` reads much of a database for a command that runs beside the server.
+  Each page is a short transaction of its own with a rest after it, a page that a replica cancels is read again, and the reading stops where pages take more than three times as long as the first ones.
+  The caller keeps the position, so that a stopped command goes on from there.
+

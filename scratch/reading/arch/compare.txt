@@ -1,0 +1,5 @@
+  `doctext/compare` holds both copies against each other on one text: what each reads, what each writes, and whether each reads the other's text as the same document.
+  Its list of spellings is the one place that says which bytes may differ between two texts that read alike, and every other difference is a fault.
+  `envoy-dispatch compare-editor-code` runs it over the texts of a database (`doctext/compare/stored`), and a label of generated texts runs it with the editor's code under Bun.
+  A report without a difference counts only after the two codecs are shown to be two, so the command first compares a text to which a paragraph was added for one of them alone.
+
