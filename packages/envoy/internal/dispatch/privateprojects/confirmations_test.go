@@ -166,6 +166,7 @@ func TestASwitchIsAwaitedUntilBothConfirmItOrTheirTimeIsOver(t *testing.T) {
 		{"the list holds the switch before", list, []change{switches(0, 2), lists(0, 1)}, notListed, 10 * second},
 		{"the session database confirmed the switch before", both, []change{switches(0, 2), lists(0, 2), acks(0, 1)}, notHeld, 20 * second},
 		{"a newer switch that nobody confirms", both, []change{lists(0, 1), acks(0, 1), switches(half, 2)}, neither, 20 * second},
+		{"a newer switch that only the session database confirms", both, []change{lists(0, 1), switches(5*second+half, 2), acks(6*second+half, 2)}, notListed, 16 * second},
 		{"a newer switch that both confirm", both, []change{lists(0, 1), acks(0, 1), switches(half, 2), lists(4*second+half, 2), acks(5*second+half, 2)}, confirmed, 7*second + half},
 		{"a newer switch once the list's time was over for the one before", both, []change{switches(11*second+half, 2), acks(12*second+half, 2), lists(16*second+half, 2)}, confirmed, 19*second + half},
 		{"a newer switch in the listeners' time starts it again", list, []change{lists(0, 1), switches(2*second+half, 2), lists(2*second+half, 2)}, confirmed, 5*second + half},
