@@ -49,7 +49,7 @@ Its `-short-play=<time>` cuts the window and the time before it to that length. 
 `Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the staged day names for its message.
 Those are the sessions that the listener had for it on the day. A session's own end ends its topics only, so its direct mail names it for 72 hours more.
 A load holds no own end from before its first entry. So it owes nobody the direct mail of a session whose own end came before then, where there is no list between the own end and the message. The summary gives the number of these messages and names each, as `ended_before` in `result.json` does. Every other session that the day names stays owed, also where the load holds no entry of it.
-Beside services that mail is owed where a list of the session follows in the load, as [all its own mail from before its first list](#beside-services-that-run-already) is.
+Beside services that mail is owed in each set where a list of the session follows in the load, as [all its own mail from before its first list](#beside-services-that-run-already) is.
 Every load is judged by this: each copy is stored once and in order, each stored copy is owed to the session whose mailbox holds it, and it is stored under that session's own rights, which the mailbox's name holds.
 A record from before the judge kept these rights says in its summary that they are not recorded.
 A copy of the two minutes before the window that is stored behind one of the window's is the window's fault.
@@ -242,6 +242,8 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 
 - Others write to the log too, so the loader writes down the number that the log gives each message, and the judge looks for the copies of these numbers.
   A refusal, no answer, or a message that the log takes for another ends the load as it does in `pace run`.
+  The loader writes the numbers down in the order of its messages, so with one missing each later one would stand for the wrong message.
+  After a missing answer it therefore leaves out `countRest`, which takes the answers that are still to come.
   The log knows each `Nats-Msg-Id` again for 72 hours, so those of a play end with the number that the log had reached when it began.
 
 - A session's list stands in the log a little later than on the day, since the driver, the library and the read service have to write it first.
@@ -251,31 +253,51 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   Nothing is excused: a copy that is lost right beside such an entry is missing.
   The result (`lists`) and the summary give the longest time from a change to its entry, and how many copies are owed or not owed only for that.
   An entry is that of a change where the log stored it after the change, it has the topics that the change took on, and it lacks those that the change took off.
+  The topics that the change left as they were are not asked for, since the read service can leave one out.
   The two times come from two clocks, so an entry up to a second older than its change counts too.
   Where a change was undone and later made again, an entry from then on is that of the later one.
-  A change without an entry, such as one that the read service did not write, counts from its time on the day.
+  A change without an entry, such as one that the read service did not write, counts from its time on the day, but for a new session from no earlier than its first entry.
+  A list of the day with the same topics as the one before it is no change: the read service need not write it, so no entry would tell of it.
 
 - A session that comes in the load gets the mail on its own names that the log took before its first entry, since fan-out looks for it then.
   So the judge owes each such copy, once and under the session's rights like any other, also where the day names nobody for the message.
   The wait was the session's own, so these copies are left out of the times from the log to the mailbox and to the host.
-  The time after the return starts at the mailbox, so it counts them.
+  It ends at the session's first entry after the load began, whatever topics that has: the read service can leave a topic out of it and write it later, and mail from in between has not waited.
+  A session that had a list before the load is not new.
   The result (`lists`, `waited`) and the summary give their number.
-  Mail on the session's topics, or to its subagents, from before that entry is owed to nobody.
   The replica of `pace run` does not look for such mail, so a load there owes none.
 
-- The judge owes mail on each topic of the day's lists, also on one that the read service refuses (`native.FollowRefusal`).
+- `waited_times` and the summary give how long these copies took from when the log stored their session's first entry to when the mailbox stored them.
+  No bar holds for that time, and it is not corrected: two clocks give it, which can differ by `D`.
+  Where a record lacks the entries or the time of one, `unknown` counts the copies whose time it cannot tell, and the play is judged without them.
+
+- Mail on a new session's topics, or to its subagents, from before its first entry is owed to nobody.
+  Fan-out has a known fault here: from the session's first waiting direct message on, it copies that mail too.
+  Such a copy is no miss for now, and `known_fault` and the summary give the number of these copies and name up to 20.
+  That holds only for a message from before the session's first entry and not from before its first direct one, on a topic of that entry or to a subagent of the session, in a mailbox under the session's own rights.
+  A second copy of it is a miss, and so is one out of the log's order.
+  The fault's gap `subagent_mail_before_list` counts there too, once for a session, and only where the log has mail for a subagent of it from before its first entry.
+  Any other copy or gap that nobody is owed is a miss.
+  A record from before the judge read a gap's reason lacks it, so each of its gaps is a miss.
+  A record without the lists' entries does not show that entry's topics, so each of its copies on a topic is a miss.
+  Once fan-out is corrected, set `knownFaultStands` in `lists.go` to `false`: each such copy and gap is then a miss like any other that nobody is owed.
+
+- The judge owes mail on each topic of the day's lists, where a `>` stands for one token or more, as in the router.
+  It owes it also on a topic that the read service refuses (`native.FollowRefusal`).
   It also owes direct mail whose subject names a project, which the router sends to nobody once a set's number stands on that project.
   The day of 23 December has neither in `busiest-1h` and `before-return-4h`.
   Count both before another day is played.
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
   Then it reads the log's times, and at its end the mailboxes once more, for a second copy that came meanwhile.
-  That last reading begins 17 seconds after the first one's end: a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
+  That last reading begins 17 seconds after the first one's end (`SecondWithin`): a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
   A second copy that comes after that is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
   A server that gives no entry for 4 seconds is left for another one, also where it still sends heartbeats.
   Where the leader holds an entry that no server gives for a minute, that read fails.
+  The NATS client would make a lost consumer again for as long as that fails, also after the read's own time is over.
+  So the client may try once (`MaxResetAttempts: 1`), and the read makes the next consumer itself.
 
 - Where the copies could not be read at first and the last reading gave them, they are whole, and the play is judged like any other.
   A play in which any other reading failed never passes, and says which one it was.

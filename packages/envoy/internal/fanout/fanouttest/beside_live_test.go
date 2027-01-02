@@ -169,16 +169,25 @@ func TestTheCopiesThatAFailedReadingReadAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, header := range []nats.Header{header, nil} {
-		if _, err := js.PublishMsg(&nats.Msg{Subject: native.SessionMailboxPrefix + "a." + FixtureContext("a"), Header: header}, nats.Context(ctx)); err != nil {
+	gapHeader, err := native.CopyHeader{MailboxID: "mailboxes", LogID: "log", MessageID: FixtureContext("gap"), Kind: native.SessionLiveGap, Change: 1}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gap, err := native.FanoutGap{Reason: native.FanoutGapSubagentMailBeforeList, Since: 1}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []nats.Msg{{Header: gapHeader, Data: gap}, {Header: header}, {}} {
+		entry.Subject = native.SessionMailboxPrefix + "a." + FixtureContext("a")
+		if _, err := js.PublishMsg(&entry, nats.Context(ctx)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind), messageAt(1, time.Minute, "notifications.agent.a", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
 	over, end := context.WithCancel(ctx)
 	end()
-	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0); err == nil || len(copies) != 1 || copies[0].LogSeq != 1 {
-		t.Errorf("a reading that fails at the second entry gives %+v, %v; want the first one's copy, and why it failed", copies, err)
+	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0); err == nil || len(copies) != 2 || copies[0].Reason != native.FanoutGapSubagentMailBeforeList || copies[1].LogSeq != 1 {
+		t.Errorf("a reading that fails at the third entry gives %+v, %v; want the gap with its reason, the copy, and why it failed", copies, err)
 	}
 }
 
@@ -217,8 +226,9 @@ func TestTheListsThatWereReadStayWhereALaterReadFails(t *testing.T) {
 			t.Error(err)
 		}
 	})}
-	if seqs, stored, err := b.ListsStood(ctx, lists, w, time.Now().Add(-time.Minute), 0); err == nil || !slices.Equal(seqs, []uint64{1, 0}) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
-		t.Errorf("with the log gone after the first of two changes was read the lists stand at %v, as %+v, %v; want the first at 1 with its entry, and why the second was not read", seqs, stored, err)
+	l := &Loaded{Began: time.Now().Add(-time.Minute)}
+	if stored, err := b.ListsStood(ctx, lists, w, l, 0); err == nil || !slices.Equal(l.ListSeqs, []uint64{1, 0}) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
+		t.Errorf("with the log gone after the first of two changes was read the lists stand at %v, as %+v, %v; want the first at 1 with its entry, and why the second was not read", l.ListSeqs, stored, err)
 	}
 }
 
@@ -231,8 +241,9 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	body := writesItsList(t, js, issueTopic+"OTHER.>")
 	b.log.within = 100 * time.Millisecond
 	trouble.silent, trouble.refused, trouble.led = 1, 1, 1
-	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, time.Now().Add(-time.Minute), 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
-		t.Errorf("after three questions without the answer of its leader the lists stand at %v, as %+v, %v; want the one of the change at 1", seqs, stored, err)
+	l := &Loaded{Began: time.Now().Add(-time.Minute)}
+	if stored, err := b.ListsStood(ctx, FixtureLists{}, w, l, 0); err != nil || !slices.Contains(l.ListSeqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
+		t.Errorf("after three questions without the answer of its leader the lists stand at %v, as %+v, %v; want the one of the change at 1", l.ListSeqs, stored, err)
 	}
 	trouble.refused = 1
 	if times, err := b.LogTimes(ctx, 1, 1); err != nil || len(times) != 1 {

@@ -47,7 +47,7 @@ func (rec *Record) ReadHosts(dirs []string) (err error) {
 
 func (rec *Record) findLists(decoder route.ListDecoder) (err error) {
 	if len(rec.Lists) != 0 {
-		rec.Loaded.ListSeqs, _, err = rec.window.ListsAt(decoder, rec.Loaded.Began, rec.Lists)
+		_, err = rec.window.FindLists(rec.Loaded, decoder, rec.Lists)
 	}
 	return err
 }
@@ -85,9 +85,9 @@ func (rec *Record) Write(dir string) error {
 
 // OpenRecord reads the record at path, and its window from the staged day at replay, which has to be the file that
 // was played. It judges by this build's rules: by its bars of the arrangement, and by where it finds the day's list
-// changes among the entries that the record holds, which lists reads. Without these the record keeps the places that
-// its own build found. It refuses a record whose load this build would make otherwise, or would not play beside
-// services.
+// changes, and each session's first entry, among the entries that the record holds, which lists reads. Without these
+// the record keeps the places that its own build found. It refuses a record whose load this build would make
+// otherwise, or would not play beside services.
 func OpenRecord(path, replay string, lists route.ListDecoder) (*Record, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -185,7 +185,7 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 		if b := r.Judged.Returns; b != nil {
 			r.Judged.Returns = &fanouttest.Returns{Sessions: b.Sessions, Never: b.Never, NotBack: b.NotBack, NotAway: b.NotAway, Early: b.Early}
 		}
-		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, Hosts: r.Judged.Hosts, HostTimes: r.Judged.HostTimes, Returns: r.Judged.Returns, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
+		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, KnownFault: r.Judged.KnownFault, Hosts: r.Judged.Hosts, HostTimes: r.Judged.HostTimes, Returns: r.Judged.Returns, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
 	if rec.Loaded != nil && !r.StoresOnly {
 		from, to := r.Run.Started, r.Run.Started.Add(time.Duration(r.Run.Seconds*float64(time.Second)))

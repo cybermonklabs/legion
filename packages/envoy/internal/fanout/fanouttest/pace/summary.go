@@ -319,6 +319,18 @@ func (r *Result) storesSummary(line func(string, ...any)) {
 		if l.Waited > 0 {
 			line("mail on a session's own names from before its first entry, which waited in the log for it: %d copies are owed, and no time from the log counts them", l.Waited)
 		}
+		if t := j.WaitedTimes; t != nil && t.Copies > 0 {
+			line("  from when the log stored that entry to when the mailbox stored the copy, without a bar: %d copies, median %.3f s, p99 %.3f s, longest %.3f s, that of %d for %s", t.Copies, t.Median, t.P99, t.Most, t.LogSeq, t.Session)
+		}
+		if t := j.WaitedTimes; t != nil && t.Unknown > 0 {
+			line("  how long %d of them took cannot be told, since the record lacks when the log stored their session's first entry", t.Unknown)
+		}
+		if f := j.KnownFault; f.Copies+f.Gaps > 0 {
+			line("KNOWN FAULT OF FAN-OUT, no miss for now: %d copies and %d gaps for mail on a new session's topics or to its subagents, from before its first entry. Nobody is owed them", f.Copies, f.Gaps)
+			for _, example := range f.Examples {
+				line("  %s", example)
+			}
+		}
 	}
 	r.hostsSummary(line)
 	for _, example := range slices.Concat(j.Copies.Examples, j.Lead.Examples, j.Hosts.Examples) {

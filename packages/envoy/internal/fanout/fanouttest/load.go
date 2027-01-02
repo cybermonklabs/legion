@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -40,14 +41,16 @@ type LoadConfig struct {
 // Loaded is what Load wrote: the numbers of the log that the window took and, for each of its
 // messages in order, the log number of its first set, which the other sets' follow. In a log that is Shared
 // they need not follow it, so Seqs then holds the number of each set of each message. ListSeqs holds that of each
-// set of each of the window's lists where the read service wrote them, and 0 for one that is not there.
+// set of each of the window's lists where the read service wrote them, and 0 for one that is not there. FirstLists holds
+// each session's first entry in the log after the load began. A record holds the entries themselves, and not these.
 //
 // Judge takes a Shared load for a play beside services, where no harness asks fan-out anything: only the log and the
 // mailboxes tell what it did. Fan-out has not just started there, so the time before the window counts as the window
 // does, but for CopyWithin.
 type Loaded struct {
-	Shared            bool     `json:",omitempty"`
-	ListSeqs          []uint64 `json:",omitempty"`
+	Shared            bool                       `json:",omitempty"`
+	ListSeqs          []uint64                   `json:",omitempty"`
+	FirstLists        map[string]route.ListEntry `json:"-"`
 	FirstSeq, LastSeq uint64
 	Messages, Lists   int64
 	Grown             int64
