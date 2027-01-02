@@ -315,7 +315,7 @@ What it finds ends the command with code 4, except for a missing answer after th
 | A role's record without an epoch or without the time of its claim | Let the holder claim the role again |
 | Unread messages that cannot be read, with a stream and two numbers | Bring back the server that has them, or restore the stream |
 | A native session that holds a role | This is only on the way back: the listeners cannot serve such a session. Let it release the role, or wait until it has ended |
-| A copy that no server can read | "The way back past a copy that no server can read" |
+| A message that the leading server cannot read | "The way back past a message that cannot be read" |
 | A store or a side that gives no answer | Wait until the servers have a leader for it again. Once the command has started anew by itself, it waits for that without you |
 | A store that refused a write | The line has the store's reason. Take it away, and start the same call again: it goes on from where the move was |
 | The clock | The clock of the machine and that of the servers differ. Correct the one that is wrong |
@@ -374,13 +374,27 @@ Move the group back **before** you start an older release of the role service th
 Such a release cannot read those notes, and holds the messages back.
 The release notes say which releases know them, and "Move to the role service, and back" in the [guide](README.md#move-to-the-role-service-and-back) has the order for everything else.
 
-### The way back past a copy that no server can read
+### The way back past a message that cannot be read
 
-The role service keeps its messages in a store of its own.
-If a block of that store is broken on every server, the command cannot take such a message along.
-It ends with code 4, names each one, and prints one line of JSON that holds all of them with their role, their message id and their sender.
+The role service keeps its messages in stores of its own, `ENVOY_ROLE_MAILBOXES_0` to `_3`, each on three servers.
+The command reads a store from the server that leads it.
+If that server cannot read a message, the command does not stop the group.
+It ends with code 4, names each such message with its store, and prints one line of JSON that holds all of them with their role, their message id and their sender.
 
-Try to repair the store first: **a message that you leave behind reaches nobody.**
+**Leave no message behind before each of the three servers has led the store once: another server can still have what this one has lost.**
+The leader alone is asked, so a line of JSON from one run says nothing of the other two servers.
+Give the lead to another server with a token of the login `stepdown`, and start the Job again:
+
+```sh
+nats req --server "$NATIVE_NATS_URLS" --inbox-prefix _INBOX_envoy_stepdown \
+  '$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0' '{"placement":{"preferred":"<server>"}}'
+```
+
+The lead can change again by itself during the move.
+The command then stops again if the new leader cannot read a message that is not on your list.
+
+If no server can read every message, repair the store if you can: **a message that you leave behind reaches nobody.**
+Otherwise give the lead to the server that can read the most, and take the line that the command prints then.
 The command tells the sender and the holder of the role that the message ended unread, as far as they are known.
 
 To leave the messages behind, save that line as a file, and give it back:
