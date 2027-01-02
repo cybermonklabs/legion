@@ -1,16 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "advice": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/WriteAdvice"
-        },
-        {
-          "$ref": "#/components/schemas/SuggestionsOnlyAdvice"
-        }
-      ]
-    },
     "anchor": {
       "anyOf": [
         {
@@ -82,6 +72,9 @@
         "null",
         "string"
       ]
+    },
+    "comparison": {
+      "$ref": "#/components/schemas/Tied"
     },
     "created_at": {
       "format": "date-time",
@@ -232,9 +225,6 @@
     },
     "waiting_on_person": {
       "type": "string"
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

@@ -109,6 +109,7 @@ type AppContextOptions struct {
 	EnvoyDirectory           func(*envoy.Client) envoy.Directory
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -216,6 +217,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyDirectory:           opts.EnvoyDirectory,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
+		AskCompare:               opts.AskCompare,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
