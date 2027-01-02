@@ -3,18 +3,22 @@ package actors
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
+	rbacclient "k8s.io/client-go/kubernetes/typed/rbac/v1"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -143,9 +147,6 @@ func TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted(t *testin
 	check("after the first actor was deleted", []string{actorUserPrefix + second.Name})
 }
 
-// The sweep sets each binding to the users of the live records: it takes out a user with no open
-// record, the user of a record marked for delete and a subject that is no User, and puts back a
-// live one.
 func TestTheGrantSweepSetsEachBindingToTheLiveActors(t *testing.T) {
 	t.Parallel()
 	g, dispatch, central := grantRig(t)
@@ -243,7 +244,7 @@ func TestTheRuntimeRefusesAGrantClusterWithNoClient(t *testing.T) {
 		"a grant cluster with no client": {"dispatch": fake.NewClientset()},
 		"a client of no named cluster":   {"dispatch": fake.NewClientset(), "central": fake.NewClientset(), "grade": fake.NewClientset()},
 	} {
-		if _, err := newActorGrants(grantClusters(), clients, testProject, "legion-legion"); err == nil {
+		if _, err := newActorGrants(grantClusters(), clients, testProject, "legion-legion", 0); err == nil {
 			t.Errorf("%s: newActorGrants took it, want a refusal", name)
 		}
 	}
@@ -279,34 +280,26 @@ func TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding(t *testing
 }
 
 // An actor loses its grants once its record is marked for delete, before Agent Substrate deletes
-// it: a delete that stops later, at the read of its workloads RoleBinding or at the close of its
+// it: a delete that stops later, at a DeleteActor whose reply is lost or at the close of its
 // record, leaves the record open and marked, and the sweep gives the grants no one back.
 func TestAnActorMarkedForDeleteLosesItsGrantsWhenItsDeleteStopsLater(t *testing.T) {
 	t.Parallel()
-	for name, stop := range map[string]func(*rig, *atomic.Bool){
-		"at the read of its RoleBinding": func(_ *rig, refuse *atomic.Bool) { refuse.Store(true) },
-		"at the close of its record": func(g *rig, _ *atomic.Bool) {
+	for name, stop := range map[string]func(*rig){
+		"at a DeleteActor whose reply is lost": func(g *rig) { g.loseDelete.Store(true) },
+		"at the close of its record": func(g *rig) {
 			g.owners.failCall("MarkDeleted", errors.New("the rig fails this close of the record"))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var refuse atomic.Bool
-			g, dispatch, central := grantRig(t, func(kube *fake.Clientset, _ *Options) {
-				kube.PrependReactor("get", "rolebindings", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-					if refuse.Load() {
-						return true, nil, errors.New("the rig fails this read of the actor's RoleBinding")
-					}
-					return false, nil, nil
-				})
-			})
+			g, dispatch, central := grantRig(t)
 			loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
 			if err != nil {
 				t.Fatal(err)
 			}
 			g.rolesConnected(g.owner(testIssue).UID)
 			g.stopRole(loc)
-			stop(g, &refuse)
+			stop(g)
 			if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil {
 				t.Fatal("the delete that stops = nil, want its error")
 			}
@@ -327,6 +320,102 @@ func TestAnActorMarkedForDeleteLosesItsGrantsWhenItsDeleteStopsLater(t *testing.
 			check("after the delete stopped")
 			g.r.sweepGrants(g.ctx)
 			check("after the sweep")
+		})
+	}
+}
+
+// stallable sends its RBAC requests, once stalled is set, to hung: an API server that takes each
+// request and does not answer it.
+type stallable struct {
+	kubernetes.Interface
+	stalled *atomic.Bool
+	hung    kubernetes.Interface
+}
+
+func (k stallable) RbacV1() rbacclient.RbacV1Interface {
+	if k.stalled.Load() {
+		return k.hung.RbacV1()
+	}
+	return k.Interface.RbacV1()
+}
+
+func hungCluster(t *testing.T) kubernetes.Interface {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		http.Error(w, "the rig's API server does not answer", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestADeleteReachesAgentSubstrateWhileAGrantWriteDoesNotEnd(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Second
+	for name, stall := range map[string]func(*rig, *atomic.Bool) (resume func()){
+		"a grant cluster that does not answer": func(_ *rig, stalled *atomic.Bool) func() {
+			stalled.Store(true)
+			return func() { stalled.Store(false) }
+		},
+		"another grant write that does not end": func(g *rig, _ *atomic.Bool) func() {
+			g.r.grants.op <- struct{}{}
+			return func() { <-g.r.grants.op }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var stalled atomic.Bool
+			hung := hungCluster(t)
+			g, dispatch, central := grantRig(t, func(_ *fake.Clientset, o *Options) {
+				o.WorkloadBound = bound
+				o.GrantClients["central"] = stallable{Interface: o.GrantClients["central"], stalled: &stalled, hung: hung}
+			})
+			loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := g.owner(testIssue)
+			g.rolesConnected(owner.UID)
+			g.stopRole(loc)
+			resume := sync.OnceFunc(stall(g, &stalled))
+			t.Cleanup(resume)
+
+			done := make(chan error, 1)
+			go func() { done <- g.r.DeleteRescuedIssueActor(g.ctx, testIssue) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("DeleteRescuedIssueActor = %v, want the actor deleted", err)
+				}
+			case <-time.After(15 * bound):
+				t.Fatalf("the delete has not ended after %s, want it to end past the grant write's bound of %s", 15*bound, bound)
+			}
+			if _, open, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || open {
+				t.Fatalf("the owner record after the delete: open %t (%v), want it closed", open, err)
+			}
+			if _, held := g.actorState(owner); held {
+				t.Fatalf("Agent Substrate still holds actor %s after its delete", owner.Name)
+			}
+
+			resume()
+			g.r.sweepGrants(g.ctx)
+			for _, b := range []struct {
+				kube            *fake.Clientset
+				namespace, name string
+			}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
+				if got := subjectNames(t, b.kube, b.namespace, b.name); len(got) != 0 {
+					t.Errorf("after the sweep the binding %s/%s holds %q, want no one", b.namespace, b.name, got)
+				}
+			}
 		})
 	}
 }

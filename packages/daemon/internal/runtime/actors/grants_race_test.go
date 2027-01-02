@@ -112,13 +112,13 @@ func evalSiteGrant() []config.ActorGrantCluster {
 // second's whole operation between its read and its write.
 func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *actorGrants {
 	t.Helper()
-	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
+	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{
 		"dispatch": interleaved{Interface: kube, once: &sync.Once{}, other: func() { second(other) }},
-	}, testProject, "legion-legion")
+	}, testProject, "legion-legion", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

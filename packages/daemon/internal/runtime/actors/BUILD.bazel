@@ -128,6 +128,7 @@ go_test(
         "@io_k8s_client_go//kubernetes/fake",
         "@io_k8s_client_go//kubernetes/scheme",
         "@io_k8s_client_go//kubernetes/typed/rbac/v1:rbac",
+        "@io_k8s_client_go//rest",
         "@io_k8s_client_go//testing",
         "@io_k8s_client_go//tools/cache",
         "@io_k8s_client_go//tools/clientcmd",

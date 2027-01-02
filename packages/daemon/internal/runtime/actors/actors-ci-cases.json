@@ -67,6 +67,7 @@
     "TestTheVersionedFakeRefusesAStaleUpdate",
     "TestAnActorMarkedForDeleteLosesItsGrantsWhenItsDeleteStopsLater",
     "TestASweepTakesOutAnActorWhoseDeleteFoundNoUserDuringIt",
+    "TestADeleteReachesAgentSubstrateWhileAGrantWriteDoesNotEnd",
     "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",
     "TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant",
     "TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRule",

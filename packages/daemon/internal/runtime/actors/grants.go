@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,11 +45,15 @@ type actorGrants struct {
 	prefix   string // legion-<project>-actors.
 	atespace string
 	grants   []grant
-	op       sync.Mutex // one add, remove or sweep at a time
+	bound    time.Duration
+	op       chan struct{} // one add, remove or sweep at a time
 }
 
-func newActorGrants(clusters []config.ActorGrantCluster, clients map[string]kubernetes.Interface, project, atespace string) (*actorGrants, error) {
-	g := &actorGrants{prefix: "legion-" + strings.ToLower(project) + "-actors.", atespace: atespace}
+func newActorGrants(clusters []config.ActorGrantCluster, clients map[string]kubernetes.Interface, project, atespace string, bound time.Duration) (*actorGrants, error) {
+	g := &actorGrants{prefix: "legion-" + strings.ToLower(project) + "-actors.", atespace: atespace, bound: bound, op: make(chan struct{}, 1)}
+	if g.bound <= 0 {
+		g.bound = workloadBound
+	}
 	for _, c := range clusters {
 		client := clients[c.Cluster]
 		if client == nil {
@@ -207,12 +212,28 @@ func (g *actorGrants) each(ctx context.Context, write func(context.Context, gran
 	return errors.Join(errs...)
 }
 
+// begin bounds one add, remove or sweep together with its wait for the one before it, so that a
+// grant cluster that stops answering holds no start, delete or sweep past the bound.
+func (g *actorGrants) begin(ctx context.Context) (context.Context, func(), error) {
+	bounded, cancel := context.WithTimeout(ctx, g.bound)
+	select {
+	case g.op <- struct{}{}:
+		return bounded, func() { <-g.op; cancel() }, nil
+	case <-bounded.Done():
+		cancel()
+		return nil, nil, fmt.Errorf("wait for the daemon's other write of the grants: %w", bounded.Err())
+	}
+}
+
 // add puts user into each grant's binding, reading live in each update after the binding: a revoke
 // always writes the binding, so an update that read the actor live before a revoke fails and
 // reads it again. A record that cannot be read writes nothing.
 func (g *actorGrants) add(ctx context.Context, user string, live func(context.Context) (bool, error)) error {
-	g.op.Lock()
-	defer g.op.Unlock()
+	ctx, end, err := g.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	return g.each(ctx, func(ctx context.Context, gr grant) error {
 		return g.set(ctx, gr, false, func(ctx context.Context, held []string) ([]string, error) {
 			switch ok, err := live(ctx); {
@@ -227,8 +248,11 @@ func (g *actorGrants) add(ctx context.Context, user string, live func(context.Co
 }
 
 func (g *actorGrants) remove(ctx context.Context, user string) error {
-	g.op.Lock()
-	defer g.op.Unlock()
+	ctx, end, err := g.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	return g.each(ctx, func(ctx context.Context, gr grant) error {
 		return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
 			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user }), nil
@@ -236,11 +260,12 @@ func (g *actorGrants) remove(ctx context.Context, user string) error {
 	})
 }
 
-// sweep sets each grant's binding to the users that live returns, read in each update after the
-// binding, as add reads.
 func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
-	g.op.Lock()
-	defer g.op.Unlock()
+	ctx, end, err := g.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	return g.each(ctx, func(ctx context.Context, gr grant) error {
 		return g.set(ctx, gr, false, func(ctx context.Context, _ []string) ([]string, error) {
 			users, err := live(ctx)
