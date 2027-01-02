@@ -3,9 +3,9 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/topology
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -845,7 +845,7 @@
- 	default:
- 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
+@@ -873,7 +873,7 @@
+ 	if layout.Step == natslayout.StepNative {
+ 		grant = natslayout.AtNative(string(entry.Kind), grant)
  	}
 -	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
 +	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: true, Account: account}, placed

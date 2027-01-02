@@ -35,7 +35,7 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		}
 	})
 	t.Run("subjects", func(t *testing.T) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(declaredStreams())
 		require.NoError(t, err)
 		keeps := map[string][]string{}
 		for _, st := range stores {
@@ -118,9 +118,9 @@ func nativeCrossings(t *testing.T, l Layout) []reviewed.NativeCrossing {
 func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	t.Parallel()
 	cross := func(t *testing.T, entry string) (Account, error) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(declaredStreams())
 		require.NoError(t, err)
-		n := nativeBuilder{stores: stores, todays: todaysSubjects(stores)}
+		n := nativeBuilder{stores: stores}
 		for _, account := range append(slices.Clone(nativeStoreAccounts), RoleAccount) {
 			n.add(Account{Name: account})
 		}
@@ -129,7 +129,6 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 	for _, row := range []struct{ name, entry, named string }{
 		{"a-call", "$JS.API.STREAM.INFO.KV_envoy_zz", "KV_envoy_zz"},
-		{"another-call-on-the-removed-store", "$JS.API.STREAM.CREATE.KV_envoy_privacy_answer", "KV_envoy_privacy_answer"},
 		{"a-call-on-every-store", "$JS.API.STREAM.INFO.*", "$JS.API.STREAM.INFO.*"},
 		{"a-call-whose-answers-nobody-knows", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases"},
 		{"flow-control", "$JS.FC.KV_envoy_zz.>", "KV_envoy_zz"},
@@ -144,17 +143,23 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 	t.Run("a-store-without-an-account", func(t *testing.T) {
 		t.Parallel()
-		_, err := nativeStores(append(streamsOfNewServers(), "KV_envoy_zz"))
+		_, err := nativeStores(append(declaredStreams(), "KV_envoy_zz"))
 		require.ErrorContains(t, err, "KV_envoy_zz")
 	})
-	t.Run("the-info-of-the-removed-store-is-left-out", func(t *testing.T) {
+	t.Run("each-store-of-the-move-is-asked-about", func(t *testing.T) {
 		t.Parallel()
-		role, err := cross(t, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-		require.NoError(t, err)
-		require.Empty(t, role.ServiceImports)
+		for _, step := range []Step{StepFirstHold, StepContainment} {
+			for _, account := range declared(t, step, Inputs{}).Accounts {
+				if account.JetStream != nil {
+					require.Subset(t, declaredStreams(), account.JetStream.Streams, "the stores of %s at %s", account.Name, step)
+				}
+			}
+		}
 	})
-	for _, entry := range []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$KV.envoy_presence.>", "notifications.envoy.notice.*.*"} {
-		t.Run("todays-store-is-left-out/"+entry, func(t *testing.T) {
+	for _, entry := range []string{
+		"$JS.API.STREAM.INFO.KV_envoy_privacy_answer", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$KV.envoy_sessions.>", "envoy.intake.deliveries.>",
+	} {
+		t.Run("an-ended-store-is-left-out/"+entry, func(t *testing.T) {
 			t.Parallel()
 			role, err := cross(t, entry)
 			require.NoError(t, err)
@@ -166,13 +171,20 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 	t.Parallel()
 	rowComesWith := map[string]string{
-		"ENVOY_ROLE_MAILBOXES_0":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_1":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_2":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_3":   "dispatch://INFRA-8535",
-		"KV_envoy_role_leases":     "dispatch://INFRA-8535",
-		"KV_envoy_role_succession": "dispatch://INFRA-8535",
-		"KV_envoy_role_outcomes":   "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_0":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_1":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_2":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_3":    "dispatch://INFRA-8535",
+		"KV_envoy_role_leases":      "dispatch://INFRA-8535",
+		"KV_envoy_role_succession":  "dispatch://INFRA-8535",
+		"KV_envoy_role_outcomes":    "dispatch://INFRA-8535",
+		"KV_envoy_role_groups":      "dispatch://INFRA-8535",
+		"KV_envoy_role_groups_copy": "dispatch://INFRA-8535",
+		bus.Stream:                  "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_ci_state":         "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_dpop_proofs":      "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_transfers":        "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_legion_agents":          "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 	}
 	job := mustAccount(t, declared(t, StepNative, Inputs{}), TopologyAccount)
 	for _, a := range reviewed.Native().Accounts {
@@ -272,7 +284,7 @@ func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
 
 func TestTheReadersSeeEveryStoreAtNative(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}, JSReadUsers())
+	require.Equal(t, []string{"jsread-notifications", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-cistate", "jsread-store"}, JSReadUsers())
 	l := declared(t, StepNative, Inputs{})
 	var seen, stores []string
 	for _, user := range JSReadUsers() {

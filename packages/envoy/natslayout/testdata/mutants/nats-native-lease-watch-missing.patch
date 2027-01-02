@@ -3,11 +3,11 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/crossings
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -157,7 +157,6 @@
+@@ -205,7 +205,6 @@
  	}
  	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)
  	n.service(MoveToolAccount, ClientsAccount, natsgrant.CatchupSessionMoveInbox+".>", Response{})
 -	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
- 	for _, account := range nativeStoreAccounts {
- 		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))
- 	}
+ 	n.stream(JetStreamAccount, ClientsAccount, bus.LogInboxes)
+ 	n.stream(CIStateAccount, ClientsAccount, nats.InboxPrefix+"*")
+ 	for _, advisory := range natsgrant.CICopyAdvisories() {

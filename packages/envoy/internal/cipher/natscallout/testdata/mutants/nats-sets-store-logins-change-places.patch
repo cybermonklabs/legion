@@ -4,7 +4,7 @@
 # must fail: TestProgramsSignInOnBothSets/role-storage_as_role-storage
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -843,7 +843,14 @@
+@@ -868,7 +868,14 @@
  	case config.NATSJSRead:
  		account, placed = placeOfReader(layout, user)
  	default:
@@ -18,5 +18,5 @@
 +		}
 +		account, placed = placeOf(layout, occupant)
  	}
- 	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
- }
+ 	if layout.Step == natslayout.StepNative {
+ 		grant = natslayout.AtNative(string(entry.Kind), grant)

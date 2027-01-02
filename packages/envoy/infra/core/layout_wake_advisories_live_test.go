@@ -1,7 +1,10 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -12,7 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -27,9 +32,13 @@ type wakeAdvisoriesRig struct {
 
 // startWakeAdvisoriesRig starts the hub at step: with no step, as today's hubs run, every client and
 // the stream sit in $G; at a layout step the stream sits in JETSTREAM and the subscriber and the
-// sender in CLIENTS.
+// sender in CLIENTS. At native the subscriber has an account of its own, and the sender stands where a
+// daemon does.
 func startWakeAdvisoriesRig(t *testing.T, step natslayout.Step) wakeAdvisoriesRig {
 	t.Helper()
+	if step == natslayout.StepNative {
+		return startNativeWakeAdvisoriesRig(t)
+	}
 	sender := &rigStatic{name: "fixture-wake-ack-sender", grant: natsgrant.Permissions{
 		Publish: []string{"$JS.ACK." + bus.Stream + ".>"}, Subscribe: []string{"_INBOX_wake_ack_sender.>"},
 	}}
@@ -55,13 +64,37 @@ func startWakeAdvisoriesRig(t *testing.T, step natslayout.Step) wakeAdvisoriesRi
 	require.Equal(t, clients, s.account(t, subscriber.Conn), "the wake-advisories subscriber's account")
 	acks := connectStatic(t, s.url, sender)
 	require.Equal(t, clients, s.account(t, acks.Conn), "the acknowledgement sender's account")
+	return wakeAdvisoriesRig{side: side, subscriber: subscriber, sender: acks, stream: wakeStream(t, side)}
+}
+
+func wakeStream(t *testing.T, side *rigClient) jetstream.Stream {
+	t.Helper()
 	var filters []string
 	for _, consumer := range natsgrant.WakeAdvisoriesPool() {
 		if !slices.Contains(filters, consumer.Filter) {
 			filters = append(filters, consumer.Filter)
 		}
 	}
-	return wakeAdvisoriesRig{side: side, subscriber: subscriber, sender: acks, stream: createIn(t, side.Conn, bus.Stream, filters...)}
+	return createIn(t, side.Conn, bus.Stream, filters...)
+}
+
+func startNativeWakeAdvisoriesRig(t *testing.T) wakeAdvisoriesRig {
+	t.Helper()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	admin := everythingIn(natslayout.JetStreamAccount)
+	reader := nativeWakeAdvisories(t, l)
+	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon())
+	s := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), admin, reader, daemon))
+	side := static(t, s.url, admin.name, admin.seed)
+	return wakeAdvisoriesRig{side: side, subscriber: reader.connect(t, s.url), sender: daemon.connect(t, s.url), stream: wakeStream(t, side)}
+}
+
+func nativeWakeAdvisories(t *testing.T, l natslayout.Layout) *rigStatic {
+	t.Helper()
+	grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), rigWakeReaders)
+	require.NoError(t, err)
+	return nativeLogin(l, natsgrant.KindWakeAdvisories, natscred.ServiceUser, grant)
 }
 
 // wakeCreate is the request by which the agent-infra subscriber makes consumer, delivering to
@@ -116,7 +149,7 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 	shared := pool[0]
 	require.Equal(t, natsgrant.WakeFormAll, shared.Form, "the pool's first consumer")
 	thirteenth := natsgrant.WakeAdvisoriesConsumer{Generation: 4, Form: natsgrant.WakeFormAll, Name: natsgrant.KindWakeAdvisories + "-4-" + natsgrant.WakeFormAll, Filter: bus.LegionWakeTopic}
-	for _, step := range append([]natslayout.Step{natslayout.StepNone}, layoutSteps...) {
+	for _, step := range append([]natslayout.Step{natslayout.StepNone, natslayout.StepNative}, layoutSteps...) {
 		name := string(step)
 		if step == natslayout.StepNone {
 			name = "default"
@@ -238,9 +271,11 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 
 			require.NoError(t, r.sender.Publish(acked, []byte("+ACK")))
 			require.NoError(t, r.sender.FlushWithContext(rigContext(t)))
+			arrives, stop := context.WithTimeout(rigContext(t), ackArrives)
+			defer stop()
 			var own []string
 			for {
-				msg, err := acknowledged.NextMsgWithContext(rigContext(t))
+				msg, err := acknowledged.NextMsgWithContext(arrives)
 				require.NoError(t, err, "the sender's acknowledgement did not reach the subscriber; it heard %q", own)
 				if msg.Subject == acked {
 					require.Equal(t, "+ACK", string(msg.Data))
@@ -250,6 +285,99 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 			}
 			if step == natslayout.StepNone {
 				require.Equal(t, []string{"+TERM", "-NAK"}, own, "in $G the subscriber hears the reader's own acknowledgements")
+			}
+			if step == natslayout.StepNative {
+				require.Empty(t, own, "the account that holds the log passes on no acknowledgement of its own")
+			}
+		})
+	}
+}
+
+const ackArrives = 10 * time.Second
+
+func TestTheWakeAdvisoriesSubscriberHearsEachAcknowledgementOnceAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	wakes, log := nativeWakeAdvisories(t, l), everythingIn(natslayout.JetStreamAccount)
+	log.grant.Subscribe = []string{">"}
+	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon())
+	watch := nativeLogin(l, natsgrant.KindSessionWatch, natscred.ServiceUser, natsgrant.SessionWatch())
+	c := startRigCluster(t, withStatic(t, h.text(t, l), wakes, log, daemon, watch))
+	for _, row := range []struct {
+		name, reader string
+		sender       *rigStatic
+	}{
+		{"a-daemon", "legion-go-P1-wake", daemon},
+		{"the-session-watch", natsgrant.SessionWatchDurable, watch},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Contains(t, rigWakeReaders, row.reader)
+			acks := "$JS.ACK." + bus.Stream + "." + row.reader + "."
+			listen := func(login *rigStatic, s *rigServer) *natsgo.Subscription {
+				conn := static(t, s.url, login.name, login.seed)
+				sub, err := conn.SubscribeSync(acks + ">")
+				require.NoError(t, err)
+				require.NoError(t, conn.FlushWithContext(rigContext(t)))
+				require.NoError(t, conn.LastError(), "%s subscribes to %s>", login.name, acks)
+				return sub
+			}
+			listeners := map[string]*natsgo.Subscription{wakes.name: listen(wakes, c.servers[0]), log.name: listen(log, c.servers[2])}
+			senders := map[string]*rigClient{}
+			for i, s := range c.servers {
+				senders[fmt.Sprintf("%s1.%d.1.1700000000000000000.0", acks, i+1)] = static(t, s.url, row.sender.name, row.sender.seed)
+			}
+			send := func(subject string) {
+				require.NoError(t, senders[subject].Publish(subject, []byte("+ACK")))
+				require.NoError(t, senders[subject].FlushWithContext(rigContext(t)))
+			}
+			next := func(sub *natsgo.Subscription, wait time.Duration) (string, bool) {
+				msg, err := sub.NextMsg(wait)
+				if err != nil {
+					require.ErrorIs(t, err, natsgo.ErrTimeout)
+					return "", false
+				}
+				return msg.Subject, true
+			}
+			drain := func(sub *natsgo.Subscription) []string {
+				var heard []string
+				for got, more := next(sub, time.Millisecond); more; got, more = next(sub, time.Millisecond) {
+					heard = append(heard, got)
+				}
+				return heard
+			}
+			hears := func(sub *natsgo.Subscription, subject string) bool {
+				arrives, stop := context.WithTimeout(rigContext(t), ackArrives)
+				defer stop()
+				for arrives.Err() == nil {
+					send(subject)
+					for got, more := next(sub, 50*time.Millisecond); more; got, more = next(sub, 50*time.Millisecond) {
+						if got == subject {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			for subject, sender := range senders {
+				for listener, sub := range listeners {
+					require.True(t, hears(sub, subject), "%s never heard %s, sent on %s", listener, subject, sender.ConnectedServerName())
+				}
+			}
+			testwait.Span(t, noAnswer, "the repeated acknowledgements have all arrived before each is sent once")
+			for _, sub := range listeners {
+				drain(sub)
+			}
+			for subject := range senders {
+				send(subject)
+			}
+			testwait.Span(t, noAnswer, "a second copy takes another way through the servers, and comes as fast as the first")
+			for listener, sub := range listeners {
+				require.ElementsMatch(t, slices.Collect(maps.Keys(senders)), drain(sub), "%s hears each acknowledgement once", listener)
+			}
+			for subject, sender := range senders {
+				require.Empty(t, sender.errs.String(), "the server refused the sender of %s", subject)
 			}
 		})
 	}

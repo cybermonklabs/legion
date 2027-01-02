@@ -1016,6 +1016,14 @@ each, with the same seed files and entries. A request belongs to the set over wh
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
   account there is refused `no_account`.
+  Dispatch, the listeners, the daemon, ClickHouse and the readers of sessions, captures, consumers and wake advisories have accounts there.
+  Dispatch and the listeners lose the rights that only the old delivery path needs; their rights on today's servers stay unchanged.
+  No listener makes a store or ClickHouse's reader of the CI events there, so the topology Job has to run before the webhook listener starts: with `ENVOY_CI_LANE=on` that start waits until `clickhouse-ci` exists.
+  The listener beside Dispatch needs an entry of its own there, of the kind `dispatch-listener`: under Dispatch's own entry it can no longer answer what Dispatch asks at the listener's endpoints.
+  `JETSTREAM` holds the log alone.
+  `CISTATE` holds the six buckets that Dispatch or a listener watches, so their plain inbox deliveries come from one account.
+  Dispatch's push readers of the log use a separate inbox prefix, and the reader of the wake advisories takes its copies in an account of its own; the other log readers pull.
+  A change to these accounts takes effect through a restart of each server, not a reload.
 - **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
   name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
 - **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.

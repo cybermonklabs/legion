@@ -3,12 +3,12 @@
 # must fail: TestAnUnknownStoreStopsTheNativeLayout/a-store-without-an-account
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -52,7 +52,7 @@
- 	}
+@@ -91,7 +91,7 @@
+ 	)
  	for _, stream := range streams {
- 		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
--			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)
+ 		if !ended(stream) && !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream }) {
+-			return nil, fmt.Errorf("natslayout: %s gives the store %s no account, and does not say that it ends", StepNative, stream)
 +			continue
  		}
  	}
- 	return slices.DeleteFunc(placed, func(st nativeStore) bool { return !slices.Contains(streams, st.stream) }), nil
+ 	return placed, nil

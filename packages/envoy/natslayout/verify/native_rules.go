@@ -148,12 +148,30 @@ func rightWithoutCrossing(j *judge) {
 		if !o.hasGrant || a == nil || a.JetStream != nil {
 			continue
 		}
-		for _, subject := range j.reachedStores(o.grant) {
-			if !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.Subject) }) {
-				j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
+		carried := func(subject string) bool {
+			return slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.Subject) })
+		}
+		for _, reached := range j.reachedStores(o.grant) {
+			for _, subject := range j.lanesOf(reached, o.grant) {
+				if !carried(reached) && !carried(subject) {
+					j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
+				}
 			}
 		}
 	}
+}
+
+func (j *judge) lanesOf(subject string, grant natsgrant.Permissions) []string {
+	lanes := slices.Clone(j.rows.lanes)
+	for _, f := range j.rows.families {
+		lanes = append(lanes, f.Pattern)
+	}
+	slices.Sort(lanes)
+	lanes = slices.Compact(slices.DeleteFunc(lanes, func(lane string) bool { return !subjectUnder(lane, subject) }))
+	if len(lanes) == 0 {
+		return []string{subject}
+	}
+	return slices.DeleteFunc(lanes, func(lane string) bool { return !publishes(grant, lane) })
 }
 
 func crossingWithoutRight(j *judge) {
@@ -216,6 +234,27 @@ func callerShared(j *judge) {
 	}
 }
 
+func (j *judge) heardByAnother(o natslayout.Occupant, subject string) bool {
+	return slices.ContainsFunc(j.occupants(), func(other occupant) bool {
+		return other.Occupant != o && slices.ContainsFunc(other.grant.Subscribe, func(heard string) bool {
+			return natsgrant.SubjectsOverlap(strings.Fields(heard)[0], subject)
+		})
+	})
+}
+
+// The listener beside Dispatch writes to the log and answers Dispatch. It drops a request that names another
+// address than one of these, so Dispatch alone, which may ask it, cannot have an answer stored.
+const answersToDispatch = natsgrant.ReplyRoot + ".dispatch.*.endpoints.>"
+
+func (j *judge) askedByDispatchAlone(grant natsgrant.Permissions) bool {
+	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
+		return asker.Kind != natsgrant.KindDispatch && slices.ContainsFunc(grant.Subscribe, func(heard string) bool {
+			question, queue, _ := strings.Cut(heard, " ")
+			return queue == bus.DispatchEndpointsQueue && publishes(asker.grant, question)
+		})
+	})
+}
+
 func writesAndAnswers(j *judge) {
 	if !j.onNewServers() {
 		return
@@ -231,6 +270,12 @@ func writesAndAnswers(j *judge) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
+			if slices.Contains(o.grant.Subscribe, entry) && !j.heardByAnother(o.Occupant, entry) {
+				continue
+			}
+			if o.Kind == natsgrant.KindDispatchListener && subjectUnder(entry, answersToDispatch) && j.askedByDispatchAlone(o.grant) {
+				continue
+			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
 				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
 			}
