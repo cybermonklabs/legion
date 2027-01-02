@@ -96,8 +96,9 @@ func (s releaseOneSend) post() string {
 }
 
 type releaseOneArrival struct {
-	sender, key string
-	gone        <-chan struct{}
+	sender, key, remote string
+	at                  time.Time
+	gone                <-chan struct{}
 }
 
 type releaseOneListener struct {
@@ -214,6 +215,34 @@ func (l *releaseOneListener) awaitArrival(t *testing.T, within time.Duration, wh
 		case <-next:
 		case <-deadline:
 			t.Fatalf("%s: no such send reached the listener within %v (%d sends reached it)", what, within, seen)
+		}
+	}
+}
+
+func (l *releaseOneListener) logProof(t *testing.T, post string, killed time.Time) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, arrived := range l.arrivals {
+		if strings.HasPrefix(arrived.key, post) {
+			t.Logf("PROOF arrival %s sender=%s from=%s at=%s after_kill=%s", arrived.key, arrived.sender, arrived.remote, arrived.at.Format(time.RFC3339Nano), arrived.at.Sub(killed))
+		}
+	}
+	for _, send := range l.answered {
+		if send.post() == post {
+			t.Logf("PROOF publish %s sender=%s msgID=%s at=%s after_kill=%s duplicate=%t", send.key, send.sender, send.msgID, send.at.Format(time.RFC3339Nano), send.at.Sub(killed), send.duplicate)
+		}
+	}
+}
+
+func (l *releaseOneListener) awaitGone(t *testing.T, sender string) {
+	t.Helper()
+	l.mu.Lock()
+	arrivals := slices.Clone(l.arrivals)
+	l.mu.Unlock()
+	for _, arrived := range arrivals {
+		if arrived.sender == sender {
+			testwait.Receive(t, "the listener to see that the sender of "+arrived.key+" is gone", arrived.gone)
 		}
 	}
 }
@@ -405,7 +434,7 @@ func (l *releaseOneListener) noLiveSession(w http.ResponseWriter, session string
 
 func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
 	l.mu.Lock()
-	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, gone: r.Context().Done()})
+	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, remote: r.RemoteAddr, at: time.Now(), gone: r.Context().Done()})
 	close(l.arrival)
 	l.arrival = make(chan struct{})
 	var holding []*releaseOneHold
@@ -416,13 +445,9 @@ func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
 	}
 	l.mu.Unlock()
 	for _, hold := range holding {
-		select {
-		case <-hold.release:
-		case <-r.Context().Done():
-			return false
-		}
+		<-hold.release
 	}
-	return r.Context().Err() == nil
+	return true
 }
 
 func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, body listenerwire.MessageBody, session, role string) {
