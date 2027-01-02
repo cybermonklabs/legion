@@ -59,7 +59,7 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		probe []string
 	}{
 		{"the walk from each parent up to the issue", explaintest.Statement{SQL: placedOwners, Args: []any{
-			[]string{"lens", "lens"}, []string{"parent-1", "parent-2"}, source.issue, source.actor, source.viewer,
+			[]string{"lens", "lens"}, []string{"parent-1", "parent-2"}, source.issue, source.actor, source.viewer, []string{},
 		}}, placeOfANode},
 		{"the count of each parent's children", explaintest.Statement{SQL: countTreeSource, Args: parents}, childrenOfAParent},
 		{"the read of each parent's children", explaintest.Statement{SQL: readTreeSource, Args: append(parents, MaxChildren)}, childrenOfAParent},

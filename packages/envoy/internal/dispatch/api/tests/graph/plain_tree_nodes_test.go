@@ -343,6 +343,65 @@ func plainBranchStatus(t *testing.T, rig nodeOperationsRig, id, login string) in
 	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/tree?branch="+id, nil, login).Code
 }
 
+// TestThePlainTreeKeepsADeletedCommentThatHoldsARequirement: a comment deleted after a
+// requirement was written under it stands in the plain tree read, as in the conversation read,
+// deleted and with no words, with the requirement under it and the check under that, for the
+// issue's read and for a branch read of the comment and of the requirement. A deleted comment
+// that holds no requirement stays out of the read. Production change that fails it: a plain read
+// that drops every deleted comment, and with it what stands under it.
+func TestThePlainTreeKeepsADeletedCommentThatHoldsARequirement(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	holding := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	bare := rig.comment("alice", map[string]any{"body": "A remark with nothing under it."})
+	requirement := rig.requirement("alice", holding)
+	check := rig.check("alice", requirement.Address)
+	post, req, chk := addressedNode(holding).ID, addressedNode(requirement.Address).ID, addressedNode(check.Address).ID
+	for _, comment := range []string{holding, bare} {
+		apitest.WantStatus(t, "alice deletes a comment", apitest.DispatchRequest(t, rig.handler, http.MethodDelete,
+			"/api/v1/comments/"+addressedNode(comment).ID, nil, "alice"), http.StatusOK)
+	}
+	for _, login := range []string{"alice", "bob"} {
+		conversation := conversationOf(t, rig.handler, rig.issue, login)
+		held, found := treeNodeOf(conversation, graphstore.KindComment, post)
+		if !found || held.State != "deleted" {
+			t.Fatalf("%s's conversation read lists the deleted comment %t as %q, want it deleted", login, found, held.State)
+		}
+		for _, read := range []struct {
+			name    string
+			query   url.Values
+			comment bool
+			above   bool
+		}{
+			{"the issue's read", nil, true, true},
+			{"the comment's branch", url.Values{"branch": {post}}, false, true},
+			{"the requirement's branch", url.Values{"branch": {req}}, false, false},
+		} {
+			nodes, _ := plainTreeOf(t, rig.handler, rig.issue, read.query, login)
+			node, found := treeNodeOf(nodes.Nodes, graphstore.KindComment, post)
+			if found != read.comment {
+				t.Errorf("%s's %s lists the deleted comment: %t, want %t", login, read.name, found, read.comment)
+			}
+			if found && (node.State != held.State || node.Text != "" || node.DeletedAt == nil || node.ChildCount != 1) {
+				t.Errorf("%s's %s lists the deleted comment as %q with words %q, deleted at %v and %d children, want %q, no words, a time and its requirement",
+					login, read.name, node.State, node.Text, node.DeletedAt, node.ChildCount, held.State)
+			}
+			if _, found := treeNodeOf(nodes.Nodes, graphstore.KindComment, addressedNode(bare).ID); found {
+				t.Errorf("%s's %s lists the deleted comment that holds nothing", login, read.name)
+			}
+			rows := specRowsOf(nodes.Nodes)
+			want := []string{fmt.Sprintf("check %s settled under requirement %s", chk, req)}
+			if read.above {
+				want = append(want, fmt.Sprintf("requirement %s settled under comment %s", req, post))
+			}
+			slices.Sort(want)
+			if !slices.Equal(rows, want) {
+				t.Errorf("%s's %s lists\n  %v\nwant\n  %v", login, read.name, rows, want)
+			}
+		}
+	}
+}
+
 // TestACheckNamesOnlyTheRequirementsItsReaderSees: a check that serves a requirement every reader
 // sees and one alice keeps for herself names both in serves for alice, and only the first for bob,
 // who sees the check, in the plain tree read and in the conversation read. Production change that

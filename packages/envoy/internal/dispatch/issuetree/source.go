@@ -31,6 +31,7 @@ type StoreSource struct {
 	window         *CommentWindow
 	artifactOrders map[string]string
 	placed         map[branchOwner]bool
+	held           []string
 }
 
 type branchOwner struct{ kind, id string }
@@ -92,13 +93,16 @@ type CommentWindow struct {
 }
 
 const rootCommentWindowSize = 200
-const liveRootComment = `c.deleted_at is null and c.reply_to is null and c.answers is null and c.ask_id is null and c.artifact_id is null`
+
+func rootComment(held string) string {
+	return `(c.deleted_at is null or c.id::text=any(` + held + `)) and c.reply_to is null and c.answers is null and c.ask_id is null and c.artifact_id is null`
+}
 
 var readRootCommentWindow = `
 	with recent as (
 		select c.created_at,c.id
 		from comments c
-		where c.issue_key=$1 and ` + liveRootComment + ` and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `
+		where c.issue_key=$1 and ` + rootComment("$6::text[]") + ` and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `
 		  and ($3::timestamptz is null or (c.created_at,c.id)<($3,$4::uuid))
 		order by c.created_at desc,c.id desc limit $5 + 1
 	), placed as (
@@ -114,7 +118,10 @@ func (s *StoreSource) LoadCommentWindow(ctx context.Context) (*CommentWindow, er
 	if s.beforeTime != nil {
 		beforeID = s.beforeID
 	}
-	rows, err := s.q.Query(ctx, readRootCommentWindow, s.issue, s.actor, s.beforeTime, beforeID, rootCommentWindowSize)
+	if err := s.loadHeld(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.q.Query(ctx, readRootCommentWindow, s.issue, s.actor, s.beforeTime, beforeID, rootCommentWindowSize, s.heldArgument())
 	if err != nil {
 		return nil, fmt.Errorf("read root comment window: %w", err)
 	}
@@ -136,6 +143,9 @@ func (s *StoreSource) LoadCommentWindow(ctx context.Context) (*CommentWindow, er
 func (s *StoreSource) UseCommentWindow(window *CommentWindow) { s.window = window }
 
 func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, error) {
+	if err := s.loadHeld(ctx); err != nil {
+		return Position{}, err
+	}
 	row := s.q.QueryRow(ctx, `
 	select k.kind from (
 		select 'comment' kind from comments c where c.id=`+store.CanonicalUUID("$1")+`
@@ -144,8 +154,8 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		union all select 'block' from document_blocks d where d.node_id=$1
 		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1
 		  and n.kind not in ('artifact','ask','block','comment','message','issue')
-	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4")+`
-	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer)
+	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4", "$5::text[]")+`
+	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer, s.heldArgument())
 	var kind string
 	if err := row.Scan(&kind); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -159,7 +169,52 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 
 var placedIssue = `select exists(select from issues i where i.key=$1 and ` + VisibleIssue("i", "$2", "$3") + `)`
 
-var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
+var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5", "$6::text[]")
+
+var readHeldComments = `with recursive up(kind,id) as (
+	select n.kind,n.id
+	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+	`t.to_kind='`+graphstore.KindIssue+`' and t.to_id=$1 and t.kind='`+graphstore.TupleOfIssue+`' and t.from_kind in `+treeSpecKinds) + `) o
+	join graph_nodes n on n.kind=o.from_kind and n.id=o.from_id
+	where o.asserted and ` + treeNodeShown("n", "$2", "$3") + ` and ` + refs.VisibleNode("n.kind", "n.id", "$2") + ` and ` + access.ProjectClause("n.project_key", "$3") + `
+	union
+	select above.kind,above.id from up
+	cross join lateral (
+		select ` + graphstore.PostKindSQL("edge.to_kind") + ` as kind,edge.to_id as id
+		from (` + graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
+	`t.from_kind=up.kind and t.from_id=up.id and t.kind='part_of' and t.to_kind<>'value' and up.kind in `+treeSpecKinds) + `) edge
+		where edge.asserted
+		union all
+		select 'comment',coalesce(c.answers,c.reply_to)::text from comments c
+		where up.kind='comment' and c.id=` + store.CanonicalUUID("up.id") + ` and coalesce(c.answers,c.reply_to) is not null
+	) above
+	where above.kind='comment' or above.kind in ` + treeSpecKinds + `
+)
+select c.id::text from up join comments c on c.id=` + store.CanonicalUUID("up.id") + `
+where up.kind='comment' and c.issue_key=$1 and c.deleted_at is not null and ` + refs.VisibleKind("comment", "c.id::text", "$2")
+
+func (s *StoreSource) loadHeld(ctx context.Context) error {
+	if s.held != nil {
+		return nil
+	}
+	rows, err := s.q.Query(ctx, readHeldComments, s.issue, s.actor, s.viewer)
+	if err != nil {
+		return fmt.Errorf("read the deleted comments that hold a requirement or a check: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the deleted comments that hold a requirement or a check: %w", err)
+	}
+	s.held = append([]string{}, held...)
+	return nil
+}
+
+func (s *StoreSource) heldArgument() []string {
+	if s.held == nil {
+		return []string{}
+	}
+	return s.held
+}
 
 // place decides, once for the source's snapshot, whether each position stands in the reader's
 // visible tree. A row that a placed branch lists is placed by that listing. Children answers a
@@ -167,6 +222,9 @@ var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind
 // candidates reads.
 func (s *StoreSource) place(ctx context.Context, positions []Position) error {
 	defer access.Span(ctx)()
+	if err := s.loadHeld(ctx); err != nil {
+		return err
+	}
 	var kinds, ids []string
 	for _, p := range positions {
 		owner := branchOwner{p.Kind, p.ID}
@@ -187,7 +245,7 @@ func (s *StoreSource) place(ctx context.Context, positions []Position) error {
 	if len(kinds) == 0 {
 		return nil
 	}
-	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer)
+	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer, s.heldArgument())
 	if err != nil {
 		return fmt.Errorf("read the visible branches of a tree: %w", err)
 	}
@@ -285,7 +343,7 @@ func VisibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
-func visibleTreePosition(position, issue, actor, viewer string) string {
+func visibleTreePosition(position, issue, actor, viewer, held string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
 		when 'issue' then exists (
@@ -302,7 +360,8 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
 		when 'comment' then exists (
 			select from comments placement_comment where placement_comment.id=` + store.CanonicalUUID(id) + ` and placement_comment.issue_key=` + issue + `
-			and placement_comment.deleted_at is null and ` + refs.VisibleKind("comment", "placement_comment.id::text", actor) + `)
+			and (placement_comment.deleted_at is null or placement_comment.id::text=any(` + held + `))
+			and ` + refs.VisibleKind("comment", "placement_comment.id::text", actor) + `)
 		when 'ask' then exists (
 			select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` placement_ask where placement_ask.id=` + store.CanonicalUUID(id) + ` and placement_ask.issue_key=` + issue + `
 			and ` + refs.VisibleKind("ask", "placement_ask.id::text", actor) + `)
@@ -354,11 +413,11 @@ func treeNodeShown(alias, actor, viewer string) string {
 		` or ` + treePostBelow(alias, actor) + `))`
 }
 
-func visiblePlacement(kind, id, issue, actor, viewer string) string {
+func visiblePlacement(kind, id, issue, actor, viewer, held string) string {
 	return `exists (
 		with recursive placed(kind,id) as (
 			select initial.kind,initial.id from (values ((` + kind + `)::text,(` + id + `)::text)) initial(kind,id)
-			where ` + visibleTreePosition("initial", issue, actor, viewer) + `
+			where ` + visibleTreePosition("initial", issue, actor, viewer, held) + `
 			union
 			select placement_parent.kind,placement_parent.id from placed child
 			cross join lateral (
@@ -382,7 +441,7 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 				union all
 				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
 			) placement_parent
-			where ` + visibleTreePosition("placement_parent", issue, actor, viewer) + `
+			where ` + visibleTreePosition("placement_parent", issue, actor, viewer, held) + `
 		)
 		select from placed where kind='issue' and id=` + issue + `)`
 }
@@ -410,7 +469,7 @@ var selectedRequirementParent = `(select min(eligible.node_id)
 	having count(distinct eligible.node_id)=1)`
 
 var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
-	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
+	from comments c where p.kind='issue' and c.issue_key=p.id and ` + rootComment("$14::text[]") + `
 	and ` + visible("comment", "c.id::text") + `
 	and ($7::timestamptz is null or (c.created_at,c.id)<($7,$8::uuid))
 	and not $9::boolean
@@ -418,13 +477,13 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	and ($12::timestamptz is null or (c.created_at,c.id)<=($12,$13::uuid))
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='comment' and c.issue_key=$6 and (c.deleted_at is null or c.id::text=any($14::text[])) and c.answers::text=p.id and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='comment' and c.issue_key=$6 and (c.deleted_at is null or c.id::text=any($14::text[])) and c.answers is null and c.reply_to::text=p.id and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='ask' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to is null and c.ask_id::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='ask' and c.issue_key=$6 and (c.deleted_at is null or c.id::text=any($14::text[])) and c.answers is null and c.reply_to is null and c.ask_id::text=p.id and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
 	from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt) + ` a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
@@ -475,9 +534,9 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author,c.deleted_at,c.deleted_by
 	from ` + parentsInput + `
-	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
+	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $15) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
@@ -510,7 +569,7 @@ func (s *StoreSource) arguments(positions []Position) []any {
 		newestAt, newestID = s.window.Newest.MadeAt, s.window.Newest.ID
 	}
 	return []any{kinds, ids, after, s.actor, s.viewer, s.issue, s.beforeTime, before,
-		s.window != nil && s.window.Oldest == nil, oldestAt, oldestID, newestAt, newestID}
+		s.window != nil && s.window.Oldest == nil, oldestAt, oldestID, newestAt, newestID, s.heldArgument()}
 }
 
 func (s *StoreSource) counts(ctx context.Context, positions []Position, answers []Children) error {
@@ -554,9 +613,10 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var block, document, slug *string
 		var artifactID *string
 		var position, textVersion *int
-		var made *time.Time
+		var made, deletedAt *time.Time
+		var deletedBy []byte
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor, &deletedAt, &deletedBy); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		if n.Kind == "artifact" && artifactID != nil {
@@ -584,6 +644,16 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 				return nil, fmt.Errorf("decode the author of comment %s: %w", n.ID, err)
 			}
 			n.Text = refs.ShownCommentBody(s.reads, author, n.Text)
+		}
+		if deletedAt != nil {
+			by, err := conversationActor(deletedBy)
+			if err != nil {
+				return nil, fmt.Errorf("decode who deleted comment %s: %w", n.ID, err)
+			}
+			n.Text, n.State, n.DeletedAt = "", stateDeleted, deletedAt
+			if by.Kind != "" {
+				n.DeletedBy = &by
+			}
 		}
 		n.Attributes = make(map[string]string)
 		var values map[string]json.RawMessage

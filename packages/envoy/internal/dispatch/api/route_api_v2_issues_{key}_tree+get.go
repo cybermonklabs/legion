@@ -30,7 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Do not send comments_before with branch. " +
 			"Without view, each requirement and check stands under the node its current part_of names, " +
 			"with the text, state, attributes, rank, revision, serves and informed_by that view=conversation gives it; " +
-			"one that is gone is listed as rejected, or as withdrawn only while a listed node stands under it. " +
+			"one that is gone is listed as rejected, or as withdrawn only while a listed node, or a comment or ask the reader sees, stands under it; " +
+			"a deleted comment that holds a listed requirement or check is listed with state deleted and no text. " +
 			"Dispatch-Trees: 1 adds text_tree, attribute_trees for known prose attributes, " +
 			"selected_trees for the labels an ask's answer chose, and reason_tree for the reason an ask was closed with; " +
 			"the serialized trees and continuation cursors count inside the page limit, which is 1,000,000 bytes, and 2,000,000 with view=conversation. " +
