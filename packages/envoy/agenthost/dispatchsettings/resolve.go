@@ -134,7 +134,7 @@ func dispatchSettings(ctx context.Context, env Env, config envoyConfig, options 
 	default:
 		token := target.source.token
 		if target.source.kind == "file" {
-			value, err := fileBearer(target.source.file, target.url, "DISPATCH", env, options.Commands)
+			value, err := fileBearer(target.source.file, target.url, "DISPATCH", env, options.Commands, options.KeepCommands)
 			if err != nil {
 				return offWithError(options.messageFor(err))
 			}
@@ -526,7 +526,7 @@ func originText(value string) string {
 	return "undefined"
 }
 
-func fileBearer(bearer fileBearerSource, url, section string, env Env, commands func() CommandMode) (string, error) {
+func fileBearer(bearer fileBearerSource, url, section string, env Env, commands func() CommandMode, kept bool) (string, error) {
 	named, paired := originText(url), originText(bearer.server)
 	if named != paired {
 		return "", errors.New(section + "_URL names " + named + ", but " + bearer.path + "'s " + bearer.field + " is for " + paired + "; set " + section + "_TOKEN or " + section + "_TOKEN_FILE for it")
@@ -537,7 +537,7 @@ func fileBearer(bearer fileBearerSource, url, section string, env Env, commands 
 	if bearer.token == "" {
 		return "", errors.New(bearer.field + " in " + bearer.path + " must be a non-empty bearer token")
 	}
-	return fileValue(bearer.token, bearer.field, bearer.path, env, commands)
+	return fileValue(bearer.token, bearer.field, bearer.path, env, commands, kept)
 }
 
 type codexBound struct {
