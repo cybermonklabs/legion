@@ -1,7 +1,9 @@
 import { Button, IconButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { refusedOutright } from "../../../api/client";
+import { whoAmIQuery } from "../../../api/queries";
 import { ARM_ON_PRESS } from "../../../components/focus-place";
 import { usePanelFocusReturn } from "../../../components/panel-focus-return";
 import { newSendKey } from "../../../lib/send-key";
@@ -32,6 +34,7 @@ import {
   keepFilingAgain,
   keepFilingOut,
   keptFiling,
+  resumeFilingOut,
   subscribeFiling,
 } from "./filing-store";
 import { useHeldNotice } from "./useHeldNotice";
@@ -273,8 +276,16 @@ function OutNotice({
 export function FilingNotice({ barOpen }: { readonly barOpen: boolean }): ReactNode {
   const filing = useSyncExternalStore(subscribeFiling, keptFiling);
   const out = useSyncExternalStore(subscribeFiling, filingOut);
+  const login = useQuery(whoAmIQuery()).data?.login;
+  const resuming = useFiling();
   const [spoken, setSpoken] = useState("");
   const place = usePanelFocusReturn<HTMLDivElement>();
+  useEffect(() => {
+    if (login === undefined) return;
+    const resend = resumeFilingOut(login);
+    if (resend !== undefined)
+      void resuming.send(resend.last, undefined, resend.at)?.catch(() => undefined);
+  }, [login, resuming]);
   if (filing === undefined && out === undefined && spoken !== "") setSpoken("");
   return (
     <>
