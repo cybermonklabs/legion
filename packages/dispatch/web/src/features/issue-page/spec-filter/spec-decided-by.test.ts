@@ -315,6 +315,29 @@ test("the name of a decision that informed a statement is cut inside the long na
   expect(informed?.chip).toBe("See R2. Every address is drawn…");
 });
 
+test("the name of a decision that informed a statement ends with one cut mark when the limit falls behind a reference's cut name", () => {
+  const cited = statementRef("r2");
+  const words = `See ${cited} as the reader reads it.`;
+  const groups = bodyOf(
+    issueTree([
+      statement("r1"),
+      statement("r2"),
+      decisionNode("d1"),
+      decisionNode("d2", { text: words }),
+    ]),
+    [
+      decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
+      decision({ block_id: "d2", kind: "agent", links: [shaped(statementRef("r1"))], text: words }),
+    ],
+    READER,
+    [],
+    lineNamesOf(KEY, { lines: new Map([[cited, "R2. Every address is drawn…"]]) })
+  );
+  const informed = groups[0]?.runs[0]?.statements[0]?.alsoShapedBy[0];
+  expect(informed?.quote).toBe("See R2. Every address is drawn… as the reader reads it.");
+  expect(informed?.chip).toBe("See R2. Every address is drawn…");
+});
+
 test("a replaced decision shapes nothing", () => {
   const groups = bodyOf(issueTree([statement("r1")]), [
     decision({
