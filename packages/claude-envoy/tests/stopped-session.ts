@@ -211,6 +211,10 @@ export class Machine {
     return (await this.#view())?.owed ?? []
   }
 
+  async openChanges() {
+    return [...((await this.#view())?.native.changes.values() ?? [])]
+  }
+
   async notices(): Promise<readonly string[]> {
     return [...((await this.#view())?.native.noticeIds ?? [])]
   }
@@ -989,8 +993,8 @@ export async function claudeProcess(
                 steps: {
                   ...steps,
                   check() {
-                    steps.check()
                     lockTried()
+                    steps.check()
                   },
                 },
               })

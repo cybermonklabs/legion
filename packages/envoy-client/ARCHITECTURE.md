@@ -191,9 +191,11 @@ This package has no `AGENTS.md`.
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
   An issue read takes the links in texts from the server's short form, which bounds the mentions alone, and every link set on purpose to the issue from the graph read, so no number of mentions hides one.
-  Where the server has no short form, the read prints the whole list.
+  Where the server has no short form, the read says that the links in texts are unavailable.
   Where the short form runs past the server's time limit, the read asks for it once more without the mentions, and says that they were not read.
   The links that end at a part of the issue, such as a check, come from the graph read with `within=true`; a server that refuses it leaves the read as it was.
+  The client reads two forms of the graph read, a list of links and a list of the things that hold them,
+  because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -490,11 +492,29 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - On the native path the first list that Envoy gives replaces the follows that Envoy was asked for and has answered, as each later one does.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
-  A topic that those fields have, and neither that list nor an open change, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  A topic that those fields have, and neither that list nor an open follow, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  That holds also for a topic that left the saved list since Envoy gave its list, and was followed again then (`leftSinceListed` in `savedFollows`): Envoy's list still names it only because the unfollow is under way.
+  So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
+  Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
+  Any other reason of Envoy ends it.
   A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
-  The place of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
+
+- Only the session's own unfollow makes a topic count as left (`leftSinceListed`): one that it saves for Envoy, or a topic that is gone from a list saved on the relay.
+  A topic that Envoy itself ends does not count as left, nor does one that the session still follows in its other spelling.
+  It stops counting as left once Envoy ends it, or a list of Envoy brings it back into a saved list that lacked it.
+  A list that names the topic while the saved list has it already changes nothing, since Envoy can have made that list before the unfollow.
+  It also stops counting as left once Envoy has answered the newest ask for it with a list.
+  The ask alone is not enough, since Envoy's word of the earlier unfollow can still come while the ask is open.
+  The listener's answer to a registration closes that ask too (`answeredByListener`), but it says nothing of Envoy, and its line holds no list of Envoy.
+  Until Envoy's answer, an end from elsewhere is passed over as well.
+  The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
+
+- Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
+  The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+
+- The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
   Nothing here compares it, since only the library can judge by it whether the list still counts; the host reads `untold` there, the topics of the list of which the agent has not heard yet.
   `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
