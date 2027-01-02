@@ -9,8 +9,13 @@
 //
 // --commit also writes v1/<repo>/repositories/<id>/withdrawn-commits/<commit>.json, which makes the trigger and the
 // builder skip that commit (a sensitive tree); a generation mark alone lets the trigger build the commit again as a
-// new generation (R4). Each bucket stands alone: a failure in one never holds the other. Exit 0 every bucket holds the
-// mark, 1 a bucket failed, 3 refused (identity or bucket role), 2 usage error.
+// new generation (R4). In each bucket the mark the builder reads goes first: the commit's object for --commit, the
+// generation's record (engines/<hash>/withdrawals/<generation>.json) for --generation, then the index. The builder
+// reads those marks again at each attempt of its index compare-and-swap, so a builder that was already running
+// publishes nothing over them, in a bucket with no index too. A bucket whose index update failed keeps its mark: run the
+// command again (it changes nothing that holds). Each bucket stands alone: a failure in one never holds the other, and
+// it reports only the operation and a stable code, never storage text. Exit 0 every bucket holds the mark, 1 a bucket
+// failed, 3 refused (identity or bucket role), 2 usage error.
 import http from "node:http";
 import { BUILDER_IDENTITY, TEST_BUILDER_IDENTITY } from "./identity.mjs";
 import { indexWithdrawals } from "./marks.mjs";
@@ -128,6 +133,29 @@ export async function commitWithdrawn(backend, bucket, repo, repositoryId, commi
   return Boolean(await backend.stat(bucket, withdrawnCommitName(repo, repositoryId, commit)));
 }
 
+// Whether bucket holds the record of a withdrawal of generation: the builder publishes no entry of it there.
+export async function generationRecorded(
+  backend,
+  bucket,
+  repo,
+  repositoryId,
+  engineHash,
+  generation
+) {
+  return Boolean(
+    await backend.stat(bucket, withdrawalRecordName(repo, repositoryId, engineHash, generation))
+  );
+}
+
+// The stable code of a failed storage operation: the HTTP status, the system error code, or the kind of fault.
+function failureCode(error) {
+  if (error instanceof PreconditionFailed) return "precondition";
+  if (Number.isInteger(error?.status)) return `http-${error.status}`;
+  if (error instanceof SyntaxError) return "invalid-json";
+  if (typeof error?.code === "string" && /^E[A-Z0-9]+$/.test(error.code)) return error.code;
+  return "error";
+}
+
 async function createOnce(backend, bucket, name, value) {
   try {
     const put = await backend.upload(
@@ -165,13 +193,18 @@ export async function withdraw(opts, env = process.env) {
   let failed = false;
   let refused = false;
   for (const bucket of opts.buckets) {
+    let operation = "role";
     try {
       const role = await readJson(backend, bucket, ROLE_NAME);
       if (role?.value?.role !== opts.role) {
         refused = true;
-        buckets.push({ bucket, state: "refused", reason: `role ${role?.value?.role ?? "none"}` });
+        const named = role?.value?.role;
+        const shown =
+          named === undefined ? "none" : ["production", "test"].includes(named) ? named : "other";
+        buckets.push({ bucket, state: "refused", reason: `role ${shown}` });
         continue;
       }
+      operation = "mark";
       if (opts.commit)
         await createOnce(
           backend,
@@ -182,9 +215,18 @@ export async function withdraw(opts, env = process.env) {
             ...record,
           }
         );
+      else
+        for (const engineHash of opts.engines)
+          await createOnce(
+            backend,
+            bucket,
+            withdrawalRecordName(opts.repo, opts.repositoryId, engineHash, opts.generation),
+            { generation: opts.generation, commit: null, ...record }
+          );
       for (const engineHash of opts.engines) {
         const name = indexName(opts.repo, opts.repositoryId, engineHash);
         let marked = [];
+        operation = "index";
         const put = await updateJson(backend, bucket, name, (index) => {
           if (!index) return undefined;
           const targets = opts.generation
@@ -207,6 +249,7 @@ export async function withdraw(opts, env = process.env) {
             withdrawn: [...withdrawn],
           };
         });
+        operation = "record";
         for (const generation of marked)
           await createOnce(
             backend,
@@ -225,7 +268,7 @@ export async function withdraw(opts, env = process.env) {
       }
     } catch (error) {
       failed = true;
-      buckets.push({ bucket, state: "failed", reason: String(error.message || error) });
+      buckets.push({ bucket, state: "failed", operation, code: failureCode(error) });
     }
   }
   const code = refused ? 3 : failed ? 1 : 0;

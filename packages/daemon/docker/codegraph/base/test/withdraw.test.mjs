@@ -1,5 +1,6 @@
 // c-r20's tool arms: withdraw writes only as the builder, marks each bucket on its own with a record of who and why,
-// changes nothing on a second run, and a commit-level mark marks the commit for the trigger and the builder to skip.
+// changes nothing on a second run, a commit-level mark marks the commit for the trigger and the builder to skip, and a
+// failed bucket reports no storage text.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -136,4 +137,29 @@ test("a commit-level mark withdraws its generations and marks the commit for the
     const idx = await index(e, bucket);
     assert.deepEqual(idx.withdrawn, [gens[2]]);
   }
+});
+
+test("a failed bucket reports its operation and a stable code, never the storage error's text", async () => {
+  const { e, gens } = await fourBases();
+  const backend = createFileBackend(bucketsOf(e));
+  const name = indexName(REPO, ID, ENGINE);
+  const live = await backend.stat("west", name);
+  await backend.upload(
+    "west",
+    name,
+    { data: Buffer.from('{"a": sentinel-7f3a}') },
+    { ifGenerationMatch: live.generation }
+  );
+  const r = withdraw(e, gens[1]);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.ok(!(r.stdout + r.stderr).includes("sentinel-7f3a"), r.stdout + r.stderr);
+  assert.ok(!(r.stdout + r.stderr).includes(bucketsOf(e)), r.stdout + r.stderr);
+  const west = r.json.buckets.find((b) => b.bucket === "west");
+  assert.deepEqual(west, {
+    bucket: "west",
+    state: "failed",
+    operation: "index",
+    code: "invalid-json",
+  });
+  assert.equal(r.json.buckets.find((b) => b.bucket === "central").state, "marked");
 });

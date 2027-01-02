@@ -42,7 +42,7 @@ import { removeTree } from "./podstore.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
-import { commitWithdrawn } from "./withdraw.mjs";
+import { commitWithdrawn, generationRecorded } from "./withdraw.mjs";
 
 class Refusal extends Error {}
 
@@ -903,6 +903,16 @@ export async function publish({
   };
   let decided = null;
   await updateJson(backend, bucket, names.index, async (current) => {
+    // A withdrawal that landed while this builder ran (R20) writes its mark before it touches the index, so each
+    // attempt reads the marks again and publishes nothing over them.
+    if (await commitWithdrawn(backend, bucket, opts.repo, opts.repositoryId, entry.commit)) {
+      decided = { result: "commit-withdrawn" };
+      return undefined;
+    }
+    if (await generationRecorded(backend, bucket, opts.repo, opts.repositoryId, hash, generation)) {
+      decided = { result: "withdrawn" };
+      return undefined;
+    }
     const index = current ?? emptyIndex(null);
     const gone = await goneEntries(backend, bucket, index, entry.commit);
     let runSequence;
