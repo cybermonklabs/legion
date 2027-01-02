@@ -15,8 +15,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "advances_revision": {
@@ -26,15 +26,11 @@
       ]
     },
     "assignee": {
-      "anyOf": [
-        {
-          "description": "the lowercase email of a person who has signed in to Dispatch",
-          "format": "email",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "the lowercase email of a person who has signed in to Dispatch",
+      "format": "email",
+      "type": [
+        "null",
+        "string"
       ]
     },
     "blocked_by": {
@@ -42,9 +38,13 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
+    },
+    "cancel_reason": {
+      "description": "Asks a close to cancel the unfinished work, and says why.",
+      "type": "string"
     },
     "check_admission": {
       "type": "boolean"
@@ -74,35 +74,31 @@
         "$ref": "#/components/schemas/IssueDesignGateInput"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "design_gates_open": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        }
+      "type": [
+        "null",
+        "boolean"
       ]
     },
     "dry_run": {
       "type": "boolean"
     },
     "due_date": {
-      "anyOf": [
-        {
-          "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
-          "format": "date",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": [
+        "null",
+        "string"
       ]
+    },
+    "expected_revision": {
+      "description": "The issue's last_seq that a close was decided at.",
+      "type": "integer"
     },
     "expected_sequence": {
       "type": [
@@ -115,8 +111,8 @@
         "$ref": "#/components/schemas/ExternalLink"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "fold_reason": {
@@ -136,8 +132,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "labels_add": {
@@ -145,8 +141,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "milestones": {
@@ -167,8 +163,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "needs_add": {
@@ -176,8 +172,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "needs_remove": {
@@ -185,32 +181,24 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "parent": {
-      "anyOf": [
-        {
-          "description": "an issue key, such as CORE-123",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "an issue key, such as CORE-123",
+      "type": [
+        "null",
+        "string"
       ]
     },
     "priority": {
-      "anyOf": [
-        {
-          "description": "an issue priority, P0 to P3. Board rank orders admission, the merge window and the next issue. Numeric priority does not. These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, and P0 work uses the high model-gateway class. A holder's resolved priority decides which cap counts it and which gateway class it gets.",
-          "maximum": 3,
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
+      "description": "an issue priority, P0 to P3. Board rank orders admission, the merge window and the next issue. Numeric priority does not. These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, and P0 work uses the high model-gateway class. A holder's resolved priority decides which cap counts it and which gateway class it gets.",
+      "maximum": 3,
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
       ]
     },
     "rank": {
@@ -223,25 +211,44 @@
         }
       ]
     },
+    "reason": {
+      "description": "Why the state changes, posted as a message of the issue with the change.",
+      "type": "string"
+    },
     "refuse_open_foreign_children": {
       "type": "boolean"
     },
     "repo": {
-      "anyOf": [
-        {
-          "description": "a GitHub repository as \"owner/name\"",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "a GitHub repository as \"owner/name\"",
+      "type": [
+        "null",
+        "string"
       ]
+    },
+    "request_id": {
+      "description": "The UUID of a close. A repeat of it is the same close.",
+      "type": "string"
     },
     "route": {
       "type": [
         "null",
         "string"
       ]
+    },
+    "state": {
+      "description": "The state to set. done with request_id and expected_revision asks for a close that Dispatch verifies, or for a cancellation.",
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
     },
     "status": {
       "enum": [
@@ -269,6 +276,10 @@
     },
     "unlink_children": {
       "type": "boolean"
+    },
+    "write_id": {
+      "description": "A UUID that the event of this status write carries.",
+      "type": "string"
     }
   },
   "type": "object"

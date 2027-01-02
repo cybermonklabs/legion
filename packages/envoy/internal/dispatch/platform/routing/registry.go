@@ -150,6 +150,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.
+//   - The members of a struct that is embedded by its pointer are written only where the pointer is
+//     set, so an answer does not require them. Huma requires them as the object's own.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
@@ -171,11 +173,14 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
-		switch {
-		case requests[of]:
+		if requests[of] {
 			schema.Required = taggedRequired(built)
-		case version == 2:
-			schema.AdditionalProperties = false
+		} else {
+			behind := behindPointers(built)
+			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return behind[member] })
+			if version == 2 {
+				schema.AdditionalProperties = false
+			}
 		}
 		schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
 			return sets.LeftOutAtACut[SchemaMember{Owner: of, Name: member}]
@@ -187,6 +192,19 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			InPlace(r, schema)
 		}
 	}
+}
+
+func behindPointers(t reflect.Type) map[string]bool {
+	behind := map[string]bool{}
+	for _, field := range reflect.VisibleFields(t) {
+		for depth := 1; depth < len(field.Index); depth++ {
+			if t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer {
+				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				behind[cmp.Or(name, field.Name)] = true
+			}
+		}
+	}
+	return behind
 }
 
 // IsUnnamed reports whether the component name is that of a struct with no name of its own, which is

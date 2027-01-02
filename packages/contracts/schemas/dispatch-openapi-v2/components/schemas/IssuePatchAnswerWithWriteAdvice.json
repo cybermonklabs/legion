@@ -39,6 +39,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": "array"
+    },
     "claim": {
       "anyOf": [
         {
@@ -48,6 +54,9 @@
           "type": "null"
         }
       ]
+    },
+    "close": {
+      "$ref": "#/components/schemas/IssueCloseState"
     },
     "closed_at": {
       "format": "date-time",

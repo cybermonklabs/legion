@@ -128,7 +128,7 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 //
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
-	write := func(t *testing.T, installs ...pmdoc.BlockSchema) (reads, commits int) {
+	write := func(t *testing.T, at stateAddress, installs ...pmdoc.BlockSchema) (reads, commits int) {
 		t.Helper()
 		pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 		github := apitest.NewCheckRunsFake()
@@ -141,10 +141,10 @@ func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
 		testserver.AwaitSettledDocuments(t, database)
 		before := github.AllReads()
 		checks := apitest.InstallAtDirectCommit(t, installs...)
-		response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue),
+		response := apitest.DispatchRequest(t, handler, at.method, at.path(issue),
 			map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
 		docs.OnTransactionSchemaCheckForTest(nil)
-		requireIssueStateAnswer(t, response, issue, "done")
+		at.requireAnswer(t, response, issue, "done")
 		requireIssueStateReason(t, database, issue, "Delivered.", "alice")
 		for _, issue := range issues {
 			if closed := apitest.IssueEventCount(t, database, issue, "issue.closed"); closed != 1 {
@@ -153,16 +153,20 @@ func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
 		}
 		return github.AllReads() - before, int(checks.Load())
 	}
-	var reads, commits, repeatedReads, repeatedCommits int
-	t.Run("no install", func(t *testing.T) { reads, commits = write(t) })
-	t.Run("an install at its commit", func(t *testing.T) {
-		repeatedReads, repeatedCommits = write(t, pmdoctest.CalloutKindCreatableSince(t, 1))
-	})
-	if repeatedCommits <= commits {
-		t.Fatalf("the overtaken write reached %d commits and the undisturbed one %d, want a repeat", repeatedCommits, commits)
-	}
-	if reads != 2 || repeatedReads != reads {
-		t.Errorf("the overtaken write read %d GitHub check-run pages and the undisturbed one %d, want one for each issue in both", repeatedReads, reads)
+	for _, at := range stateAddresses {
+		t.Run(at.name, func(t *testing.T) {
+			var reads, commits, repeatedReads, repeatedCommits int
+			t.Run("no install", func(t *testing.T) { reads, commits = write(t, at) })
+			t.Run("an install at its commit", func(t *testing.T) {
+				repeatedReads, repeatedCommits = write(t, at, pmdoctest.CalloutKindCreatableSince(t, 1))
+			})
+			if repeatedCommits <= commits {
+				t.Fatalf("the overtaken write reached %d commits and the undisturbed one %d, want a repeat", repeatedCommits, commits)
+			}
+			if reads != 2 || repeatedReads != reads {
+				t.Errorf("the overtaken write read %d GitHub check-run pages and the undisturbed one %d, want one for each issue in both", repeatedReads, reads)
+			}
+		})
 	}
 }
 
@@ -234,22 +238,36 @@ func TestACloseJudgesItsChecksOnceForEachRunOfItsWrite(t *testing.T) {
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestARepeatedVerifiedCloseReadsGitHubOnce(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	rig := newInclusionCloseRig(t)
-	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	testserver.AwaitSettledDocuments(t, rig.Database)
-	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
-	response := rig.requestClose(t)
-	docs.OnTransactionSchemaCheckForTest(nil)
-	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
-	if checks.Load() < 2 {
-		t.Fatalf("the close reached %d commits, want a repeat after the first", checks.Load())
-	}
-	rig.requireDelivered(t, attempt, true)
-	rig.requireCompares(t, 1)
-	if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 1 {
-		t.Fatalf("%d close answers and %d issue.closed events are stored, want one of each", records, closed)
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by a change of the issue %t", changed), func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			rig := newInclusionCloseRig(t)
+			attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			testserver.AwaitSettledDocuments(t, rig.Database)
+			request, revision := uuid.NewString(), rig.Revision(t)
+			checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+			var response *httptest.ResponseRecorder
+			if changed {
+				response = closeByChange(t, rig.CloseRig, request, revision)
+			} else {
+				response = rig.Close(t, rig.Daemon, request, revision)
+			}
+			docs.OnTransactionSchemaCheckForTest(nil)
+			if changed {
+				wantClosedByChange(t, rig.CloseRig, response, request)
+			} else {
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			}
+			if checks.Load() < 2 {
+				t.Fatalf("the close reached %d commits, want a repeat after the first", checks.Load())
+			}
+			rig.requireDelivered(t, attempt, true)
+			rig.requireCompares(t, 1)
+			if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 1 {
+				t.Fatalf("%d close answers and %d issue.closed events are stored, want one of each", records, closed)
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -39,31 +40,65 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 		}
 	}
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
-		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
-			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
-				answer, err = check(ctx, request, stored)
-				return err
-			}, s.answersBrokerLookup)
-			return answer, allowed
-		}
-	}
-	if recovery := route.Hooks.Recovery; recovery != nil {
-		route.Recovery.Keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach && route.Hooks.AuthorizeStoredSuccess == nil
-		route.Recovery.Keyed.Refuse = recovery.Refuse
-		route.Recovery.Keyed.Replay = s.recoveryReplay(route, recovery)
+		route.AuthorizeStoredSuccess = s.judgesStoredSuccess(check)
 	}
 	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
 		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
 			return withholds(r.Context(), s.requestValue(r), stored)
 		}
 	}
+	route.Recovery.Keyed = s.withRecovery(route.Recovery.Keyed, route, route.Hooks.Recovery, route.Hooks.AuthorizeStoredSuccess != nil)
 	if selects := route.Hooks.KeyedFor; selects != nil {
+		mounted := route
 		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
 			rule, selected := selects(r.Context(), s.requestValue(r))
-			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
+			return s.keyedByRule(mounted, rule), selected
 		}
 	}
 	return route
+}
+
+func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.KeyedRoute {
+	keyed := s.withRecovery(core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, route, rule.Recovery, rule.AuthorizeStoredSuccess != nil)
+	keyed.Resumes, keyed.Fault = rule.Resumes, ruleFault(route, rule)
+	if check := rule.ReadsRow; check != nil {
+		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return humaserve.Authorize(s.Server, &core.ReplayedRefusal{ResponseWriter: w}, r, check, s.answersBrokerLookup)
+		}
+	}
+	if check := rule.AuthorizeStoredSuccess; check != nil {
+		keyed = keyed.JudgingKeptSuccess(s.judgesStoredSuccess(check))
+	}
+	return keyed
+}
+
+func ruleFault(route core.ApiRoute, rule routing.KeyedRule) error {
+	if namesKept(route) && (rule.Recovery != nil || rule.AuthorizeStoredSuccess != nil) {
+		return fmt.Errorf("the rule that KeyedFor selected answers a repeat of %s %s itself, past the check of what its KeptAnswer names",
+			route.Method, route.Pattern)
+	}
+	return rule.Fault()
+}
+
+func (s *server) judgesStoredSuccess(
+	check func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error),
+) func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool) {
+	return func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
+		allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+			answer, err = check(ctx, request, stored)
+			return err
+		}, s.answersBrokerLookup)
+		return answer, allowed
+	}
+}
+
+func (s *server) withRecovery(keyed core.KeyedRoute, route core.ApiRoute, recovery *routing.Recovery, judged bool) core.KeyedRoute {
+	if recovery != nil {
+		keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach && !judged
+		keyed.Resumes, keyed.Refuse = recovery.Resumes, recovery.Refuse
+		keyed.Replay = s.recoveryReplay(route, recovery)
+	}
+	return keyed
 }
 
 func (s *server) recoveryReplay(route core.ApiRoute, recovery *routing.Recovery) core.KeyedReplay {

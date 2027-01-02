@@ -34,8 +34,8 @@ import (
 //
 // It leaves out an operation at an address that nothing served before, whose types no row ever stated, and
 // what a listed module's type states in a Schema or TransformSchema method: the whole
-// schema of a type with one, and each member whose type has one. The emitter reads no such method,
-// so it cannot say which form is right. The comparison with the base's document holds them
+// schema of a type with one, each member whose type has one, and each schema that no field reaches,
+// which only such a method names. The emitter reads no such method, so it cannot say which form is right. The comparison with the base's document holds them
 // (envoy-dispatch openapi --against).
 func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 	t.Parallel()
@@ -135,6 +135,12 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 		movedValues = append(movedValues, humadoctest.JSONValues(facts)...)
 	}
 	reached := registryOf(movedValues, sets).Map()
+	inFields := map[reflect.Type]bool{}
+	for _, value := range movedValues {
+		if value != nil {
+			typesInFields(reflect.TypeOf(value), inFields)
+		}
+	}
 	registry := registryOf(slices.Concat(values, movedValues), sets)
 	built := map[string]json.RawMessage{}
 	for name, schema := range registry.Map() {
@@ -150,7 +156,7 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 		committed, held := emitted[name]
 		_, isMoved := reached[name]
 		switch {
-		case !held && isMoved:
+		case !held && isMoved && inFields[registry.TypeFromRef(routing.SchemaPrefix+name)]:
 			differences = append(differences, name+": the document holds no such schema")
 		case !held:
 		case isMoved:
@@ -174,6 +180,26 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 		}
 	}
 	return differences
+}
+
+func typesInFields(of reflect.Type, into map[reflect.Type]bool) {
+	switch of.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		typesInFields(of.Elem(), into)
+		return
+	}
+	if into[of] {
+		return
+	}
+	into[of] = true
+	if of.Kind() != reflect.Struct {
+		return
+	}
+	for _, field := range reflect.VisibleFields(of) {
+		if field.IsExported() {
+			typesInFields(field.Type, into)
+		}
+	}
 }
 
 func registryOf(values []any, sets routing.SchemaSets) huma.Registry {

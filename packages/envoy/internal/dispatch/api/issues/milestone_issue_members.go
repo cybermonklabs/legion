@@ -2,12 +2,10 @@ package issues
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,29 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-// MilestoneIssue is the summary of a visible issue grouped in a milestone.
-type MilestoneIssue struct {
-	Key      string     `json:"key"`
-	Title    string     `json:"title"`
-	Status   string     `json:"status" closedset:"issue_status"`
-	ClosedAt *time.Time `json:"closed_at" required:"true"`
-	DueDate  *string    `json:"due_date" required:"true" format:"date"`
-}
-
-// MilestoneWaitsInput replaces the milestone and visible issue waits, and visible ask waits when supplied.
-type MilestoneWaitsInput struct {
-	Milestones []string `json:"milestones" required:"true" nullable:"false"`
-	Issues     []string `json:"issues" required:"true" nullable:"false"`
-	Asks       []string `json:"asks,omitempty" nullable:"false"`
-}
-
-// MilestoneWaitsRead names the visible waits and counts the issues and asks left out.
-type MilestoneWaitsRead struct {
-	workflowstore.MilestoneWaits
-	OmittedIssues int `json:"omitted_issues" required:"true"`
-	OmittedAsks   int `json:"omitted_asks" required:"true"`
-}
 
 func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[string]bool) (map[string]MilestoneIssue, error) {
 	if len(keys) == 0 {
@@ -106,18 +81,7 @@ func visibleMilestoneIssues(keys []string, summaries map[string]MilestoneIssue) 
 	return visible
 }
 
-func checkMilestoneIssueNames(keys []string) error {
-	for i, key := range keys {
-		key = strings.ToUpper(strings.TrimSpace(key))
-		if key == "" || strings.ContainsRune(key, 0) {
-			return core.Errorf(apicode.MilestoneInput, "give issue keys such as OPS-4")
-		}
-		keys[i] = key
-	}
-	return nil
-}
-
-func (input *MilestoneInput) checkIssueLinks(parent, id string, assigned map[string]string, summaries map[string]MilestoneIssue) error {
+func checkMilestoneIssueLinks(input *MilestoneInput, parent, id string, assigned map[string]string, summaries map[string]MilestoneIssue) error {
 	if input.Issues != nil {
 		for _, key := range *input.Issues {
 			if _, seen := summaries[key]; !seen {
@@ -147,7 +111,7 @@ func (input *MilestoneInput) checkIssueLinks(parent, id string, assigned map[str
 	return nil
 }
 
-func (input *MilestoneInput) checkAskWaits(summaries map[string]MilestoneAsk) error {
+func checkMilestoneAskWaits(input *MilestoneInput, summaries map[string]MilestoneAsk) error {
 	if input.WaitsFor != nil {
 		for _, id := range input.WaitsFor.Asks {
 			if _, seen := summaries[id]; !seen {
@@ -158,7 +122,7 @@ func (input *MilestoneInput) checkAskWaits(summaries map[string]MilestoneAsk) er
 	return nil
 }
 
-func (input *MilestoneInput) applyIssueLinks(record *workflowstore.Milestone, summaries milestoneSummaries) []string {
+func applyMilestoneIssueLinks(input *MilestoneInput, record *workflowstore.Milestone, summaries milestoneSummaries) []string {
 	var dropped []string
 	if input.Issues != nil {
 		kept := make(map[string]bool, len(*input.Issues))
@@ -260,55 +224,4 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 		}
 	}
 	return graph, nil
-}
-
-func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	if input.WaitsFor == nil || input.WaitsFor.Milestones == nil || input.WaitsFor.Issues == nil {
-		return core.Errorf(apicode.MilestoneInput, "waits_for must give both arrays, milestones and issues")
-	}
-	if unknown := core.UndeclaredMembers(input.WaitsFor, raw); len(unknown) > 0 {
-		return core.Errorf(apicode.MilestoneInput, "unknown waits_for fields: %s", strings.Join(unknown, ", "))
-	}
-	if err := checkMilestoneIssueNames(input.WaitsFor.Issues); err != nil {
-		return err
-	}
-	var sent struct {
-		Asks json.RawMessage `json:"asks"`
-	}
-	if err := json.Unmarshal(raw, &sent); err != nil {
-		return core.Errorf(apicode.MilestoneInput, "waits_for must be an object")
-	}
-	if string(sent.Asks) == "null" {
-		return core.Errorf(apicode.MilestoneInput, "waits_for asks must be an array of ask IDs. Give [] to clear it")
-	}
-	for i, id := range input.WaitsFor.Asks {
-		canonical, valid := access.CanonicalID(id)
-		if !valid {
-			return askroutes.NoAsk(id)
-		}
-		input.WaitsFor.Asks[i] = canonical
-	}
-	for _, wait := range []struct {
-		kind string
-		ids  []string
-	}{
-		{"issue", input.WaitsFor.Issues},
-		{"milestone", input.WaitsFor.Milestones},
-		{"ask", input.WaitsFor.Asks},
-	} {
-		seen := make(map[string]bool, len(wait.ids))
-		for _, id := range wait.ids {
-			if id == "" {
-				return core.Errorf(apicode.MilestoneInput, "waits_for must give a %s ID", wait.kind)
-			}
-			if seen[id] {
-				return core.Errorf(apicode.MilestoneInput, "waits_for %s %q occurs more than once", wait.kind, id)
-			}
-			seen[id] = true
-		}
-	}
-	return nil
 }

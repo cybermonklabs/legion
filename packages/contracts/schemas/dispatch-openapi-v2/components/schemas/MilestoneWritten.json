@@ -167,6 +167,11 @@
     }
   },
   "required": [
+    "missing_tasks",
+    "issue_details",
+    "ask_details",
+    "omitted_issues",
+    "waits_for",
     "id",
     "name",
     "order",

@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// MilestoneAsk describes the current state of an issue's ask that a milestone waits for.
-type MilestoneAsk struct {
-	ID        string  `json:"id"`
-	Title     string  `json:"title"`
-	State     string  `json:"state" closedset:"ask_state"`
-	Recipient *string `json:"recipient" required:"true"`
-	IssueKey  string  `json:"issue_key"`
-}
-
 func milestoneAskKeys(records []workflowstore.Milestone, changes map[string]*MilestoneInput) map[string]bool {
 	keys := make(map[string]bool)
 	for _, record := range records {

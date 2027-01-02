@@ -181,15 +181,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
-	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
-	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(apiissues.MilestoneInput{}), "status"}:                   rawField{Fragment: openAPIMilestoneStatus, Nullable: true},
-	{reflect.TypeOf(apiissues.MilestoneInput{}), "status_note"}:              rawField{Fragment: openAPIMilestoneStatusNote},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
-	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
@@ -251,11 +243,7 @@ var (
 	}
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
-		"description": "an issue priority, P0 to P3. " +
-			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
-			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
-			"and P0 work uses the high model-gateway class. " +
-			"A holder's resolved priority decides which cap counts it and which gateway class it gets.",
+		"description": issuekit.PriorityText,
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",
@@ -266,16 +254,6 @@ var (
 		"format":      "date",
 		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
 		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
-	}
-	openAPIMilestoneStatus = map[string]any{
-		"type":        "string",
-		"enum":        []string{"not_started", "under_way", "blocked"},
-		"description": "The explicit milestone status. Give null to clear it.",
-	}
-	openAPIMilestoneStatusNote = map[string]any{
-		"type":        "string",
-		"maxLength":   200,
-		"description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
 	}
 
 	uploadPrimaryField = rawField{Fragment: map[string]any{

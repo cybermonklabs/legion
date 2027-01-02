@@ -5,8 +5,8 @@
         "type": "string"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "mode": {

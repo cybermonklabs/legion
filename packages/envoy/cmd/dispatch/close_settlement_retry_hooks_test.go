@@ -49,6 +49,18 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 			body: func(*testing.T, string) string { return `{"status":"done"}` },
 		},
 		{
+			name: "patch_state", method: http.MethodPatch,
+			path: func(key string) string { return "/api/v2/issues/" + key },
+			body: func(*testing.T, string) string { return `{"state":"done","reason":"The work is done."}` },
+		},
+		{
+			name: "patch_status_write", method: http.MethodPatch,
+			path: func(key string) string { return "/api/v2/issues/" + key },
+			body: func(t *testing.T, key string) string {
+				return fmt.Sprintf(`{"status":"done","expected_sequence":%d,"write_id":%q}`, lastSeq(t, key), uuid.NewString())
+			},
+		},
+		{
 			name: "status_write", method: http.MethodPost,
 			path: func(key string) string { return "/api/v2/issues/" + key + "/status-writes" },
 			body: func(t *testing.T, key string) string {

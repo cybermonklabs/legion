@@ -431,10 +431,13 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/ForeignChildOpenErrorProblemWithInvocationSteps"
+                  "$ref": "#/components/schemas/IssueCloseRefusalBodyProblemWithInvocationSteps"
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ForeignChildOpenErrorProblemWithInvocationSteps"
                 },
                 {
                   "$ref": "#/components/schemas/ParentStatusConflictBodyProblemWithInvocationSteps"
@@ -574,7 +577,19 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "CHECK_IN_NOT_OWNER": 403,
+      "CLOSE_ASK_OPEN": 409,
+      "CLOSE_CALLER_FORBIDDEN": 403,
+      "CLOSE_CHECK_FAILED": 409,
+      "CLOSE_CHECK_PENDING": 409,
+      "CLOSE_CHILD_OPEN": 409,
+      "CLOSE_DEFECT_OPEN": 409,
+      "CLOSE_DELIVERY_MISSING": 409,
+      "CLOSE_INPUT": 400,
+      "CLOSE_PULL_REQUEST_OPEN": 409,
+      "CLOSE_REQUEST_REUSED": 409,
+      "CLOSE_REVISION_STALE": 409,
       "COMPONENTS_INPUT": 400,
+      "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
@@ -595,6 +610,7 @@
       "INVALID_ISSUE": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
+      "INVALID_MESSAGE": 400,
       "INVALID_PRIORITY": 400,
       "INVALID_QUERY": 400,
       "INVALID_STATUS": 400,
@@ -616,6 +632,7 @@
       "LABELS_INPUT": 400,
       "LEGION_LABEL_NOT_PERMITTED": 403,
       "LOGIN_CHANGED": 409,
+      "MESSAGE_INPUT": 400,
       "MILESTONE_INPUT": 400,
       "MILESTONE_ISSUE_CONFLICT": 409,
       "MILESTONE_NOT_FOUND": 404,
@@ -640,6 +657,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "ROUTE_INVALID": 400,
       "RUN_REPORT_CONFLICT": 409,
@@ -647,6 +665,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
+      "STATE_INVALID": 400,
       "STATUS_CHANGE_INPUT": 400,
       "STATUS_WRITE_INPUT": 400,
       "STATUS_WRITE_NOT_PERMITTED": 403,
@@ -655,7 +674,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "WRITE_CONFLICT": 503
+      "WRITE_CONFLICT": 503,
+      "WRITE_ID_TAKEN": 409
     },
     "x-write-scope": "project"
   }

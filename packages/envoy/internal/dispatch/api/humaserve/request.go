@@ -46,6 +46,10 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 }
 
 func callersOf(server *core.Server, r *http.Request) routing.Callers {
+	named := func(supplied any) *model.Actor {
+		actor, _ := supplied.(*model.Actor)
+		return actor
+	}
 	callers := routing.NewCallers(
 		func() (any, bool, error) { return server.OptionalActor(r) },
 		func(supplied any) (any, error) {
@@ -53,11 +57,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 			if !ok {
 				return nil, core.ErrNoAdmittedCaller
 			}
-			var named *model.Actor
-			if supplied != nil {
-				named = supplied.(*model.Actor)
-			}
-			return server.RecordedActor(r, caller, human, named)
+			return server.RecordedActor(r, caller, human, named(supplied))
 		},
 		func() (any, error) { return actingPerson(server, r) },
 	)
@@ -69,6 +69,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		return caller, human, nil
 	}
 	callers.Principal = func(person string) (any, bool, bool, error) { return github.Of(server).BrowserPrincipal(r, person) }
+	callers.Writer = func(supplied any) (any, error) { return server.RequestWriter(r, named(supplied)) }
 	callers.Viewer = func(ctx context.Context) (any, error) {
 		caller, _, ok := core.AdmittedCallerOf(r)
 		if !ok {

@@ -36,6 +36,7 @@ type KeyedRoute struct {
 	Replay     KeyedReplay `json:"-" dispatch:"private"`
 	Resumes    bool        `json:"-" dispatch:"private"`
 	NeedsPoint bool        `json:"-" dispatch:"private"`
+	Fault      error       `json:"-" dispatch:"private"`
 
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`

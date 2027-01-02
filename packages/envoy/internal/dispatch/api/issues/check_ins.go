@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"slices"
 	"time"
 
@@ -12,26 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // MaxCheckInReminders is how many of an issue's newest reminders include=check_in_reminders gives.
 const MaxCheckInReminders = 200
-
-// CheckInView is an issue's check-in that is not removed, as the member check_in gives it.
-type CheckInView struct {
-	ID            string            `json:"id"`
-	ThreadID      string            `json:"thread_id" description:"The first comment of the thread the check-in is in."`
-	Owner         string            `json:"owner" description:"The login of the person who turned the check-in on."`
-	SessionID     string            `json:"session_id"`
-	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
-	State         string            `json:"state" enum:"active,paused"`
-	IntervalHours int               `json:"interval_hours" enum:"1,2,4,12,24"`
-	Prompt        string            `json:"prompt"`
-	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
-	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
-	Mark          model.CheckInMark `json:"mark"`
-}
 
 // CheckInReminderView is one reminder that Dispatch recorded for an issue, as the member
 // check_in_reminders lists it.
@@ -45,12 +30,8 @@ type CheckInReminderView struct {
 	Text         string    `json:"text" description:"The check-in's prompt when Dispatch recorded the reminder."`
 }
 
-// CheckInMemberText says what the member check_in holds, in the read of one issue, the issue lists
-// and the answer of a check-in write.
-const CheckInMemberText = "check_in, the issue's check-in that is not removed, null where it has none: its id, thread_id, owner, " +
-	"session_id and session_title (empty where the reader may not see the session), state (active or paused), " +
-	"interval_hours, prompt, next_due_at (null while it is paused or the issue is closed), mark, and now, " +
-	"Dispatch's check-in clock at the read"
+// CheckInMemberText says what the member check_in holds.
+const CheckInMemberText = ops.CheckInMemberText
 
 // CheckInRemindersText says what the member check_in_reminders holds.
 const CheckInRemindersText = "check_in_reminders, the newest 200 reminders Dispatch recorded for the issue, oldest first, of " +

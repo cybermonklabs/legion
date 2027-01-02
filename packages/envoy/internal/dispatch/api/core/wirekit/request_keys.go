@@ -58,6 +58,16 @@ func DropKeyedAnswer(ctx context.Context) {
 	}
 }
 
+type LeftOutOfKeptKey struct{}
+
+// LeaveOutOfKept names the members of the request's answer that are not kept under its Idempotency-Key, since a
+// repeat is given them as they then are.
+func LeaveOutOfKept(ctx context.Context, members ...string) {
+	if leftOut, ok := ctx.Value(LeftOutOfKeptKey{}).(*atomic.Pointer[[]string]); ok {
+		leftOut.Store(&members)
+	}
+}
+
 type ReadCheckPassedKey struct{}
 
 // MarkReadCheckPassed records that the request may see the resource its answer describes.
@@ -209,4 +219,5 @@ const StoredWriter = StoredSuccessorValue + "writer"
 
 type KeySettlement struct {
 	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NeedsPoint bool
+	LeavesOut                                                         *[]string
 }

@@ -4,10 +4,7 @@
       "items": {
         "$ref": "#/components/schemas/StatusChangeEntry"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "issue": {
       "$ref": "#/components/schemas/Issue"

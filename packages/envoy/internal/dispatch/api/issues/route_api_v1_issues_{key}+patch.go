@@ -24,7 +24,7 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		issuekit.LimitedAssigneeDescription+
 		issuekit.LimitedPrioritiesDescription+
 		issuekit.LimitedRouteDescription+
-		issueFoldDescription+
+		issuekit.IssueFoldText+
 		"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. "+
 		"An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
@@ -51,8 +51,8 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH locks "+
 		"the issues under the issue’s top parent together before any owner lock. Creation under a parent and each "+
 		"status-change unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
-		"inputs to each descendant’s issue.updated event. "+DependencyConflictText+childReopenRuleText+
-		acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
+		"inputs to each descendant’s issue.updated event. "+issuekit.DependencyConflictText+issuekit.ChildReopenRuleText+
+		issuekit.AcceptanceUndoRuleText+issuekit.ChildStatusRightsText+issuekit.LegionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
 		"closer is the resolution actor. The reason is Withdrawn by the close of <KEY>. Dispatch emits one "+
@@ -78,7 +78,7 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issuekit.IssueCloseChecksText,
+		"settlement saves them, moves the request and carries the approval instead. "+issuekit.IssueRankText+issuekit.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
 	Recovery: func(s *core.Server) core.RecoveryRoute {

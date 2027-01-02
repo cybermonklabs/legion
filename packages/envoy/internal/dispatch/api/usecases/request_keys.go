@@ -74,6 +74,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
 			}
+			if route.Fault != nil {
+				s.WriteHandlerError(w, r, route.Fault)
+				return
+			}
 		}
 		if prepared == nil {
 			invocation, invocationErr := requestkit.ParseInvocation(r)
@@ -182,8 +186,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 		}()
 		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
+		var leftOut atomic.Pointer[[]string]
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
+		runs = context.WithValue(runs, core.LeftOutOfKeptKey{}, &leftOut)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
@@ -191,6 +197,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		prepared.Attempts = &core.KeyedAttempts{
 			Begin: func() {
 				dropsAnswer.Store(false)
+				leftOut.Store(nil)
 				readChecked.Store(false)
 				outsideMayStand.Store(false)
 			},
@@ -218,6 +225,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
+			LeavesOut:               leftOut.Load(),
 			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
