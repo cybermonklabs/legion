@@ -1,6 +1,20 @@
-# Patterns to keep out of a spec
+# Rules for a spec, and patterns to keep out of it
 
-Read this before the first draft and again before you request approval.
+Read this before you draft or revise a spec, and again before you request approval.
+
+## The text
+
+- Write the spec in `skill://asd-ste100`'s strict mode.
+- Describe the current design, not the person or how people reached it.
+  Keep their words out of quotes and uploads.
+  Link to what the person wrote, not to a spec's or proxy's retelling of it.
+- Call their words a rule only if they did.
+- Cite code by file and symbol, not by line number.
+- For each issue you cite, say why it matters to this reader (`skill://plain-words`).
+- An out-of-outline spec needs no version for form alone.
+  Rewrite the affected parts in the outline and move their ask blocks with `doc-edit`'s `move`.
+
+## Patterns to keep out
 
 For each requirement and check, ask what breaks if you delete it and who would notice.
 Where the answer is nothing, delete it.

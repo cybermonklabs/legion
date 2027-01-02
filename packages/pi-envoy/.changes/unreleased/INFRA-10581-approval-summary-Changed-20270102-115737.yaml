@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  dispatch-writing-specs says that an approval request after an approval diffs the last approved
+  version of each document against its current one, and that its summary names, in a few words
+  each, every requirement or check the version weakens, moves or removes and what the person loses
+  by it, with a linked comment or document when the list does not fit in 1,000 characters. The rules
+  for a spec's text move to the reference that the skill reads before each draft or revision and
+  each approval request.
+time: 2027-01-02T11:57:37Z
+custom:
+  Issue: INFRA-10581

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The help of `dispatch request-approval --summary` states its limit of 1,000 characters (UTF-16
+  code units) and says that, after an earlier approval, the summary names each requirement or check
+  the new version weakens, moves or removes and what the person loses by it. Before, it asked for
+  one sentence on what changed.
+time: 2027-01-02T12:22:19Z
+custom:
+  Issue: INFRA-10581

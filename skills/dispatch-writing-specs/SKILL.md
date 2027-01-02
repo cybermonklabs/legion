@@ -17,7 +17,7 @@ For one, follow `skill://dispatch-writing-specs/references/conversation-tree.md`
 ## The conversation
 
 1. **Read the sources.** Read the issue, the code and what the person wrote.
-   Read `skill://dispatch-writing-specs/references/anti-patterns.md` before the first draft, and again before you request approval.
+   Read `skill://dispatch-writing-specs/references/anti-patterns.md`, which holds the rules for the text, before you draft or revise the spec, and again before you request approval.
 
 2. **Resolve the open questions.** Send the person your findings and a few open questions at a time before writing or revising the design.
    Read `skill://asking-well` before asking a person.
@@ -75,20 +75,6 @@ Part | Content
   Resolve circular release conditions with a recorded decision.
   Change a release condition that a person decided only with that person's decision.
 
-## Rules for the text
-
-- Write the spec in `skill://asd-ste100`'s strict mode.
-
-- Describe the current design, not the person or how people reached it.
-  Keep their words out of quotes and uploads.
-  Link to what the person wrote, not to a spec's or proxy's retelling of it.
-
-- Call their words a rule only if they did.
-
-- Cite code by file and symbol, not by line number.
-
-- For each issue you cite, say why it matters to this reader (`skill://plain-words`).
-
 ## Decisions
 
 - Give a choice its own entry in `## Decisions` only if choosing differently would change what the reader does.
@@ -112,11 +98,6 @@ Part | Content
 3. **Name the version.** Use `dispatch doc-edit --summary`.
    Notify workers only of changed requirements, verification or assigned work.
 
-## Old specs
-
-An out-of-outline spec needs no version for form alone.
-Rewrite the affected parts in the outline and move their ask blocks with `doc-edit`'s `move`.
-
 ## Approval
 
 - **Review under The Spec.** `dispatch spec-form --issue KEY` reports whether the spec is under a root of The Spec.
@@ -128,6 +109,11 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
   An unrun check never delays the request.
 
 - **Renew approval only for changed requirement wording or a weaker check.** A check moved to a smaller place that still catches its fault is not weaker.
+
+- **Name what the person loses.** Before each request after an approval, diff the last approved version of each document on the card (`dispatch doc-read --version`) against its current one.
+  In `--summary`, name each requirement or check that this version weakens, moves or removes, and what the person loses by it, in a few words each.
+  When that list does not fit the summary's 1,000 characters, put the detail in a Dispatch comment or document and link it.
+  Write that nothing is weaker only after that diff.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.
 

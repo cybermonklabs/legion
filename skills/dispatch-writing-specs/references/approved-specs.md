@@ -18,5 +18,5 @@
    Dispatch reads only the approved version's checks.
    If no requirement wording changed and no check is weaker, only two routes reopen the gate without the person:
    - Restore the approved text, except for changes that Dispatch carries, such as a changed `run`.
-   - Request approval again, and say that no requirement wording changed and no check is weaker.
+   - Diff the last approved version of each document against its current one, then request approval again and say that no requirement wording changed and no check is weaker.
      An owner's proxy, where the deployment runs one, can approve it in the person's name.
