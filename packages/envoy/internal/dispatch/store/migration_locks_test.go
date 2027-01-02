@@ -357,10 +357,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
-		standing = readStandingRelations(t, ctx, db)
+		lockForm := !m.NonTransactional && slices.Contains(lockForms, m.Name)
+		standing = readStandingRelations(t, ctx, db, lockForm)
 
 		if !m.NonTransactional {
-			if slices.Contains(lockForms, m.Name) {
+			if lockForm {
 				failures := probe.failures(t, m.SQL, standing)
 				for _, failure := range failures[:min(len(failures), 3)] {
 					t.Errorf("%s %s", m.Name, failure)

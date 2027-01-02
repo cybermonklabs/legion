@@ -125,7 +125,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	defer runner.Close(ctx)
 	probe := lockProbe{ctx: ctx, db: db, runner: runner}
 	probe.locks = probe.granted
-	standing := readStandingRelations(t, ctx, db)
+	standing := readStandingRelations(t, ctx, db, true)
 	for _, test := range []struct{ name, sql, want string }{
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
