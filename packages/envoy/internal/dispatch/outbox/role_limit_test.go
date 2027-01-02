@@ -588,12 +588,21 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	})
 
 	for _, row := range []struct {
+		name      string
 		answer    rolesend.Answer
+		recorded  bool
 		published bool
-	}{{rolesend.Answer{Outcome: rolesend.Stored}, false}, {rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, true}} {
-		t.Run("the publisher hold goes to another process before the record of a copy, answered "+string(row.answer.Outcome), func(t *testing.T) {
+	}{
+		{"answered stored", rolesend.Answer{Outcome: rolesend.Stored}, false, false},
+		{"answered stored, with its recipients written at the commit", rolesend.Answer{Outcome: rolesend.Stored}, true, false},
+		{"answered delivered", rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, false, true},
+	} {
+		t.Run("the publisher hold goes to another process before the record of a copy, "+row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
+			if !row.recorded {
+				rig.broker.LeaveRecipients()
+			}
 			event := rig.event(t)
 			rig.told.tell(row.answer)
 			sender := rig.outbox.deps.RoleSender
