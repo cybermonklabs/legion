@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,16 +45,21 @@ func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *te
 		p: p, listeners: []*programs{p, second}, agents: []*agent{here, there}, roles: []string{here.role, there.role, free}, inFlight: traffic.open.Load,
 	}
 
-	traffic.goesOn(t, here, there)
-	mover.moves(t, roles.GroupService)
-	traffic.goesOn(t, here, there)
-	mover.moves(t, roles.GroupListener)
+	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
+		traffic.goesOn(t, here, there)
+		there.leaves(t)
+		mover.awaitNothingUnconfirmed(t)
+		traffic.goesOn(t, here)
+		mover.moves(t, side)
+		there.listens(t)
+	}
 	traffic.goesOn(t, here, there)
 	traffic.ends()
 
 	late := second.newAgent(t, "ses_late")
 	late.takesRole(t, free)
-	traffic.requireEachOnce(t, here, there, late)
+	mover.agents = append(mover.agents, late)
+	traffic.requireEachOnce(t, mover)
 }
 
 func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T) {
@@ -89,7 +93,7 @@ func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T)
 	}
 	traffic.goesOn(t, here, there)
 	traffic.ends()
-	traffic.requireEachOnce(t, here, there)
+	traffic.requireEachOnce(t, mover)
 }
 
 // startSecondListener starts a listener on another machine. What it returns speaks to that one.
@@ -334,11 +338,12 @@ func (f *traffic) ends() {
 	f.done.Wait()
 }
 
-// requireEachOnce holds that each agent got each message that was accepted for its role, once and in the order of its sender.
-func (f *traffic) requireEachOnce(t *testing.T, agents ...*agent) {
+// requireEachOnce holds that each agent got each message that was accepted for its role, once and in the order of its
+// sender. It ends once nothing is left in the log that an agent can still get.
+func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Helper()
-	sent := map[string]int64{}
-	for _, a := range agents {
+	sent, got := map[string]int64{}, map[*agent]reading{}
+	for _, a := range m.agents {
 		want := map[string]bool{}
 		for _, l := range f.lines {
 			if l.role == a.role {
@@ -348,36 +353,30 @@ func (f *traffic) requireEachOnce(t *testing.T, agents ...*agent) {
 				}
 			}
 		}
-		testwait.Until(t, a.identity+" to get each message to "+a.role, func() (string, bool) {
-			missing := maps.Clone(want)
-			for _, frame := range a.mail() {
-				delete(missing, frame.item.PayloadSummary)
-			}
-			return fmt.Sprintf("%d of %d are missing: %v", len(missing), len(want), firstOf(missing)), len(missing) == 0
+		got[a] = testwait.Until(t, a.identity+" to get each message to "+a.role, func() (reading, bool) {
+			read := a.reads(t, want)
+			return read, len(read.Missing) == 0 || len(read.Twice)+len(read.Late) > 0
 		})
-		last := "words " + id.New()
-		status, body := a.by.post(t, a.by.open, "/v1/messages/send", listenerwire.SendRequest{
-			MessageBody:   listenerwire.MessageBody{Source: "agent", SourceSession: a.by.open.identity, Message: last, IdempotencyKey: id.New()},
-			TargetSession: a.identity,
-		})
-		require.Equal(t, http.StatusOK, status, "%s", body)
-		testwait.Eventually(t, a.identity+" to get the message behind them", func() bool {
-			return slices.ContainsFunc(a.mail(), func(frame relayed) bool { return frame.item.PayloadSummary == last })
-		})
-		a.requireOnceInOrder(t, want)
+		got[a].requireOnceInOrder(t, a)
+	}
+	m.awaitNothingUnread(t)
+	for a := range got {
+		want := map[string]bool{}
+		for _, frame := range a.mail() {
+			want[frame.item.PayloadSummary] = true
+		}
+		a.reads(t, want).requireOnceInOrder(t, a)
 	}
 	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
 }
 
-func firstOf(words map[string]bool) []string {
-	all := slices.Sorted(maps.Keys(words))
-	return all[:min(len(all), 12)]
-}
+// reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
+type reading struct{ Missing, Twice, Late []string }
 
-func (a *agent) requireOnceInOrder(t *testing.T, want map[string]bool) {
+func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 	t.Helper()
 	places, newest := map[string]string{}, map[string]int{}
-	var twice, late []string
+	var read reading
 	for _, frame := range a.mail() {
 		words := frame.item.PayloadSummary
 		if !want[words] {
@@ -385,7 +384,7 @@ func (a *agent) requireOnceInOrder(t *testing.T, want map[string]bool) {
 		}
 		if at, got := places[words]; got {
 			if at != frame.sequence {
-				twice = append(twice, fmt.Sprintf("%q on %s and %s", words, at, frame.sequence))
+				read.Twice = append(read.Twice, fmt.Sprintf("%q on %s and %s", words, at, frame.sequence))
 			}
 			continue
 		}
@@ -394,10 +393,20 @@ func (a *agent) requireOnceInOrder(t *testing.T, want map[string]bool) {
 		n, err := strconv.Atoi(number)
 		require.NoError(t, err)
 		if n < newest[sender] {
-			late = append(late, fmt.Sprintf("%q after %d", words, newest[sender]))
+			read.Late = append(read.Late, fmt.Sprintf("%q after %d", words, newest[sender]))
 		}
 		newest[sender] = max(newest[sender], n)
 	}
-	require.Empty(t, twice, "the messages that %s got twice", a.identity)
-	require.Empty(t, late, "the messages that %s got behind a later one of the same sender", a.identity)
+	for _, words := range slices.Sorted(maps.Keys(want)) {
+		if places[words] == "" {
+			read.Missing = append(read.Missing, words)
+		}
+	}
+	return read
+}
+
+func (r reading) requireOnceInOrder(t *testing.T, a *agent) {
+	t.Helper()
+	require.Empty(t, r.Twice, "the messages that %s got twice", a.identity)
+	require.Empty(t, r.Late, "the messages that %s got behind a later one of the same sender", a.identity)
 }
