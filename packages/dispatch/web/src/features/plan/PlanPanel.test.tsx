@@ -1,5 +1,5 @@
-import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -335,6 +335,19 @@ test("an issue with no plan task and no run says so, with no switch", async () =
   });
   expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
   expect(screen.queryByRole("group", { name: PRESET_NAMES.plan })).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")).toBeNull();
+});
+
+test("an open issue past its due day with no plan task and no chart says it is late", async () => {
+  renderPanel({
+    blocks: [],
+    issue: issueDetails(),
+    runs: { issue: "CORE-1", tasks: [] },
+    timeline: timelineRead([], { due_date: "2020-01-15" }),
+  });
+  expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")?.textContent).toContain("2020");
 });
 
 test("a refused first read of the plan's blocks says so with Retry, and draws no switch", async () => {
