@@ -31,7 +31,7 @@ func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 	if err := os.WriteFile(readable, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const path = "/api/v2/projects/PRIV/membership"
+	const path = "/api/internal/projects/PRIV/membership"
 	for _, setting := range []string{"BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE"} {
 		reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken(setting, missing), nil, time.Second, 1<<10)
 		_, err := reader.Get(t.Context(), "", path, nil)
@@ -52,7 +52,7 @@ func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 
 func TestARedirectIsAnAnswerAndTheTokenGoesNoFurther(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v2/access/projects/PRIV/repositories"
+	const path = "/api/internal/projects/PRIV/repositories"
 	for name, own := range map[string]bool{"the default client": false, "a client of its own": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
