@@ -1238,13 +1238,13 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
+	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(JetStreamAccount), natsgrant.RoleStorageMarkInbox)
 	want := map[string]string{
 		"$JS.API.INFO": "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES":      "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES":       "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES":    "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":     "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.FC.KV_envoy_role_leases.>":                  "KV_envoy_role_leases",
@@ -1262,6 +1262,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.holder.>":                   "ENVOY_NOTIFICATIONS",
 	}
+	want["$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.notifications.envoy.holder.>"] = "ENVOY_NOTIFICATIONS"
 	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
 	}
@@ -1289,7 +1290,10 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			}
 			role := mustAccount(t, l, "ROLE")
 			require.ElementsMatch(t, imports, role.ServiceImports)
-			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
+			require.Equal(t, []StreamImport{
+				{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")},
+				{Subject: "_INBOX_envoy.role-storage.service.notifications.>", From: containmentHolderAt(step, "ENVOY_NOTIFICATIONS")},
+			}, role.StreamImports)
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
 				require.Equal(t, entry != "envoy.live.session.*.*" && entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)

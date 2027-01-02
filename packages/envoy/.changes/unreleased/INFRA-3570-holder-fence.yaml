@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   A holder marker on `notifications.envoy.holder.<role>` in ENVOY_NOTIFICATIONS (stream generation 12) fences a review copy on the role's holder:
   `bus.Client.ReadHolderFence`, `WriteHolderMarker`, `PublishFencedAsKeptFor` and `PublishEnrolledDirectSendFenced` refuse a copy whose marker moved (`bus.ErrHolderMoved`).
-  Login level 9 keeps the marker lane to the listeners, Dispatch, the edge listener and the role service's storage login, which may also read the last marker.
+  Login level 9 keeps the marker lane to the listeners, Dispatch, the edge listener and the role service's storage login.
+  The storage login reads a role's last marker through a consumer whose one filter is that marker's subject, and it reads no other stored message of ENVOY_NOTIFICATIONS.
 custom:
   Issue: INFRA-3570

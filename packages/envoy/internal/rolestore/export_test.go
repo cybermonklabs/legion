@@ -30,6 +30,11 @@ func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map
 	return held.All, held.end, err
 }
 
+// LastHolderMark reads the role's last mark on conn as holderMarks.Last does.
+func LastHolderMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.HolderMark, error) {
+	return holderMarks{conn: conn}.Last(ctx, role)
+}
+
 // HolderMarkRefusal is what a refused write of a mark of a holder answers, as holderMarks.Write maps it.
 func HolderMarkRefusal(subject string, after uint64, err error) error {
 	return holderMarkRefusal(subject, after, err)

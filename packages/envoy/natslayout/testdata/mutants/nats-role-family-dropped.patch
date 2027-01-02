@@ -10,6 +10,6 @@
  		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
  		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
 -		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.HolderFenceSubjectPrefix + ">"},
  	}
  }
- 

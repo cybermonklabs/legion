@@ -14,6 +14,12 @@ import (
 // the prefix to the role service's.
 const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
+// RoleStorageMarkInbox is the prefix under which the role service's storage identity reads a role's
+// last holder marker: it sets the deliver subject of each consumer that reads one here. Its last
+// token is the word of the account that holds the notification stream (natslayout.AccountWord of
+// JETSTREAM), and only that account exports the prefix to the role service's.
+const RoleStorageMarkInbox = ReplyRoot + ".role-storage.service.notifications"
+
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
 // stores its notices, its wakes and the holder markers of the roles it moves. It may write the groups'
@@ -22,11 +28,15 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 // identity takes no call: those come on the role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
-// fan-out's state bucket: a stored-message get there would also read the key of the wakes. The
-// stored-message get on the notification stream reads a role's last holder marker; the right names no
-// subject, so it reads any message of that stream.
+// fan-out's state bucket: a stored-message get there would also read the key of the wakes. It reads no
+// stored message of the notification stream.
 //
-// The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier,
+// It makes consumers of two kinds. The watch on the leases delivers under RoleStorageInbox. On the
+// notification stream it may create only a consumer whose create subject names a holder marker's
+// subject, $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.notifications.envoy.holder.<role>:
+// nats-server refuses a create on that subject whose request names another filter or a second one, so
+// the consumer reads the role's markers alone. It reads the last marker, delivers it under
+// RoleStorageMarkInbox and ends once nobody listens. Role mail is the prefix without the hold's barrier,
 // which the held operator alone stores. The last two entries reach no stream: the push to a session,
 // and LoginSubject, since the role service serves nothing on a login whose end it does not know.
 // nats-server answers LoginSubject in every account, so no crossing carries it.
@@ -47,7 +57,7 @@ func RoleStorage() Permissions {
 		jsAPI+"STREAM.MSG.GET."+native.RoleMailboxStream,
 		jsAPI+"STREAM.PURGE."+native.RoleMailboxStream,
 		jsAPI+"STREAM.INFO."+bus.Stream,
-		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+".*."+bus.HolderFenceSubjectPrefix+">",
 		jsAPI+"CONSUMER.CREATE."+leases+".>",
 		jsAPI+"CONSUMER.DELETE."+leases+".>",
 		jsFlow+leases+".>",
@@ -71,7 +81,7 @@ func RoleStorage() Permissions {
 	)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{RoleStorageInbox + ".>"},
+		Subscribe:   []string{RoleStorageInbox + ".>", RoleStorageMarkInbox + ".>"},
 		PublishDeny: []string{bus.RoleMailboxHoldBarrier},
 	})
 }

@@ -2916,7 +2916,7 @@
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.c1.notifications.envoy.holder.P1.r1",
     "crosses": true
   },
   {

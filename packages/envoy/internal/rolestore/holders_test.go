@@ -1,12 +1,17 @@
 package rolestore_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -15,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The listener reads the fence of a review's copy from the subject on which the service marks the holder.
@@ -78,6 +85,116 @@ func TestAMarkOfTheHolderIsTheFenceOfTheListener(t *testing.T) {
 	if last, err := marks.Last(t.Context(), role); err != nil || last.Sequence != next || last.Next != "ses_c" {
 		t.Errorf("the service reads the last mark %+v (%v), want the listener's at %d", last, err, next)
 	}
+}
+
+// The storage login, with exactly its grant, may make a consumer on the notification stream only on the
+// subject of one holder mark and with that subject as the consumer's one filter: a create whose filter
+// lies outside the marks, whose filter differs from the one its subject names, or that adds a second
+// filter is refused and leaves no consumer. Its read of the last mark gives the mark's sequence and body,
+// and the consumer it reads through ends within moments of the read.
+func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
+	r := start(t)
+	r.empty(t, bus.Stream)
+	storage := testnats.Connect(t, r.cluster.URL(), testnats.SeedOption(t, r.storage), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+	listener := bustest.Client(t, r.cluster.URL())
+	const role, other = "legion-acme-reviewer", "legion-acme-architect"
+	mark, outside := bus.HolderFenceSubject(role), "notifications.agent.ses_a"
+	for _, row := range []struct {
+		what, consumer, filter string
+		config                 map[string]any
+	}{
+		{"a filter outside the marks", "outside", outside, map[string]any{"filter_subject": outside}},
+		{"a filter apart from the subject's", "apart", mark, map[string]any{"filter_subject": outside}},
+		{"a second filter beside the subject's", "second", mark, map[string]any{"filter_subjects": []string{mark, outside}}},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			config := map[string]any{
+				"name": row.consumer, "deliver_subject": natsgrant.RoleStorageMarkInbox + "." + row.consumer, "ack_policy": "none",
+				"inactive_threshold": time.Second, "direct": true,
+			}
+			maps.Copy(config, row.config)
+			body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": config, "action": "create"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			reply, err := bus.RequestConfirmedOnConn(ctx, storage, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+row.consumer+"."+row.filter, body)
+			var answer struct {
+				Error *jetstream.APIError `json:"error"`
+			}
+			if err == nil {
+				err = json.Unmarshal(reply.Data, &answer)
+			}
+			if err == nil && answer.Error == nil {
+				t.Errorf("the storage login made consumer %s", row.consumer)
+			}
+			if made := markReaders(t, r); len(made) != 0 {
+				t.Errorf("after the refused create (%v, %v) the stream holds the readers %v", err, answer.Error, made)
+			}
+		})
+	}
+	t.Run("the last mark", func(t *testing.T) {
+		read := func(of string) roleservice.HolderMark {
+			t.Helper()
+			got, err := rolestore.LastHolderMark(t.Context(), storage, of)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		if none := read(role); none.Sequence != 0 || none.Next != "" {
+			t.Errorf("before the first mark the read gives %+v, want none", none)
+		}
+		at := time.UnixMilli(time.Now().UnixMilli())
+		first, err := listener.WriteHolderMarker(t.Context(), bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", MovedAt: at.UnixMilli(), GiveUpAt: at.Add(time.Minute).UnixMilli()}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := listener.WriteHolderMarker(t.Context(), bus.HolderMove{Role: role, Previous: "ses_b", Next: "ses_c", MovedAt: at.UnixMilli(), GiveUpAt: at.Add(2 * time.Minute).UnixMilli()}, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := listener.WriteHolderMarker(t.Context(), bus.HolderMove{Role: other, Previous: "ses_c", Next: "ses_d"}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(role); got.Sequence != second || got.Next != "ses_c" || !got.GiveUpAt.Equal(at.Add(2*time.Minute)) {
+			t.Errorf("the read gives %+v, want the mark at %d to ses_c, given up at %s", got, second, at.Add(2*time.Minute))
+		}
+	})
+	t.Run("no reader stays", func(t *testing.T) {
+		for end := time.Now().Add(4 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			left := markReaders(t, r)
+			if len(left) == 0 {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the readers %v stay on %s after the reads", left, bus.Stream)
+			}
+		}
+	})
+}
+
+func markReaders(t *testing.T, r *rig) []string {
+	t.Helper()
+	var readers []string
+	for _, server := range r.cluster.Servers {
+		detail, err := server.NATSServer().JszAccount(&natsserver.JSzOptions{Account: "$G", Streams: true, Consumer: true, DirectConsumer: true, Config: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stream := range detail.Streams {
+			if stream.Name != bus.Stream {
+				continue
+			}
+			for _, consumer := range slices.Concat(stream.Consumer, stream.DirectConsumer) {
+				if consumer.Config != nil && strings.HasPrefix(consumer.Config.DeliverSubject, natsgrant.RoleStorageMarkInbox+".") {
+					readers = append(readers, server.Name()+"/"+consumer.Name)
+				}
+			}
+		}
+	}
+	return readers
 }
 
 func wrongLastSequence(err error) bool {

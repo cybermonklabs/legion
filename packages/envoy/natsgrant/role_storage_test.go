@@ -71,6 +71,8 @@ func engineSubjects(t *testing.T) []string {
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsCopyBucket,
 		"$JS.API.CONSUMER.CREATE." + leases + ".watch.$KV." + bus.RoleLeasesBucket + ".>",
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".n1." + bus.HolderFenceSubject(plainRole.Key()),
+		bus.HolderFenceSubject(plainRole.Key()),
 		"$JS.API.CONSUMER.DELETE." + leases + ".watch",
 		"$JS.FC." + leases + ".watch.x1",
 		"$KV." + bus.RoleLeasesBucket + "." + plainRole.Key(),
@@ -104,7 +106,7 @@ func TestTheRoleStorageGrantIsWhatTheEngineSends(t *testing.T) {
 			require.NotEmpty(t, natsgrant.HeldEntryStream(entry), "%s names no stream", entry)
 		}
 	}
-	require.Equal(t, []string{natsgrant.RoleStorageInbox + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{natsgrant.RoleStorageInbox + ".>", natsgrant.RoleStorageMarkInbox + ".>"}, grant.Subscribe)
 }
 
 func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
