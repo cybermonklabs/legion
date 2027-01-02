@@ -152,7 +152,7 @@ type Deps struct {
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message about the events that the build before Undelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
+	// second message. Who may read the message depends on the kind of its id (messageID). cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the

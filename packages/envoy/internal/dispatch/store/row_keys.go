@@ -42,6 +42,9 @@ func (l RowSecurityList) fillRows(name string) (string, error) {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
+	if lacks := l.lacksCopiedMark(name); lacks != "" {
+		compared += " or (" + lacks + ")"
+	}
 	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t"), nil
 }
 
@@ -120,18 +123,26 @@ func (l RowSecurityList) keyStatementAnswering(name, rows, returning, answer str
 	if err != nil {
 		return "", err
 	}
-	return l.keyStatementOf(name, rows, keys, stale, returning, answer), nil
+	return l.keyStatementOf(name, rows, keys, stale, l.lacksCopiedMark(name), returning, answer), nil
 }
 
-func (l RowSecurityList) keyStatementOf(name, rows, keys, stale, returning, answer string) string {
+// keyStatementOf writes the keys into each stale row. lacks says of a row that it also takes the mark that its source got after
+// the copy, and is empty where no row does.
+func (l RowSecurityList) keyStatementOf(name, rows, keys, stale, lacks, returning, answer string) string {
 	columns := l.KeyColumns(name)
 	assignments := make([]string, len(columns))
 	for index, column := range columns {
 		assignments[index] = column + ` = stale.key_` + column
 	}
+	lacksMark := ""
+	if lacks != "" {
+		lacksMark = ", (" + lacks + ") as lacks_mark"
+		assignments = append(assignments, `copied_project_keys = case when stale.lacks_mark
+				then array(select distinct project from unnest(held.copied_project_keys || '`+EveryProjectTarget+`'::text) project order by project) else held.copied_project_keys end`)
+	}
 	return `
 		with stale as materialized (
-			select t.row_place, k.*
+			select t.row_place, k.*` + lacksMark + `
 			from (` + rows + `) t
 			cross join lateral (` + keys + `) k
 			where t.row_place >= $1::tid and t.row_place < $2::tid
@@ -152,6 +163,9 @@ func (l RowSecurityList) staleKeys(name string) (keys, stale string, err error) 
 	stale = l.storesOtherKeys(name)
 	if pending := l.markedCopyPending(name, "t"); pending != "" {
 		stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
+	}
+	if lacks := l.lacksCopiedMark(name); lacks != "" {
+		stale = "((" + stale + ") or (" + lacks + "))"
 	}
 	return keys, stale, nil
 }

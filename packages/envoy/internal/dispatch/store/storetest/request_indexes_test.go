@@ -958,12 +958,19 @@ func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
 	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
-	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
-		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
-			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
-		}, rows, ownerFunctionProofs)
-		if err != nil {
-			t.Fatal(err)
+	functions := []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"}
+	var statements []requestStatement
+	for _, function := range functions {
+		statements = append(statements, requestStatement{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true})
+	}
+	asked, err := askDatabase(ctx, conn, statements, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := asked.judge(statements, ownerFunctionProofs)
+	for index, function := range functions {
+		if called := asked.answers[index].called; !slices.Contains(called, function) {
+			t.Errorf("the check ran the statement of %s and saw it call %v, so it judged nothing of it", function, called)
 		}
 		if got := faultsOf(report.faults, function); len(got) != 0 {
 			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)

@@ -60,6 +60,8 @@ const undeliveredWindowsQuery = `
 
 var undeliveredMessageNamespace = uuid.MustParse("6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a1b")
 
+// messageID is made from the window's events, so a post made again has the same one. Such an id also marks the post as a notice:
+// the row rules keep a comment of the outbox for readers of every project unless its id is random (store's noticeComment).
 func (w undeliveredWindow) messageID() string {
 	key := []byte(w.issueKey + "\x00" + w.role + "\x00" + strconv.FormatInt(w.openedAt.UnixMicro(), 10))
 	for _, note := range w.notes {
