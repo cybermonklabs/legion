@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 
@@ -41,6 +42,22 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			}, s.answersBrokerLookup)
 			return answer, allowed
 		}
+	}
+	if recovery := route.Hooks.Recovery; recovery != nil {
+		route.Recovery.Keyed.Replay = s.ReplayFromPoint(recovery.Replays == routing.ReplaysLost, func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte) {
+			var answer any
+			if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+				answer, err = recovery.Answer(ctx, request, point)
+				return err
+			}, s.answersBrokerLookup) {
+				return
+			}
+			if recovery.Replays == routing.ReplaysMerged {
+				s.WriteRefreshed(w, r, route.Shape.Status, stored, answer)
+				return
+			}
+			routing.WriteJSON(w, route.Shape.Status, answer)
+		})
 	}
 	return route
 }

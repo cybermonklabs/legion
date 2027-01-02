@@ -26,6 +26,7 @@ go_library(
         "problem.go",
         "query.go",
         "read.go",
+        "recovery.go",
         "refusals.go",
         "registry.go",
         "schema.go",
