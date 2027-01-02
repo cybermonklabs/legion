@@ -690,6 +690,20 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelects(self.base, {path: GO_TREE[path] + "\n// edited\n"})
 
+    def test_a_string_that_names_a_pattern_selects_no_bazel_file(self):
+        # Tester19718's R5-L2 of round 5: plan takes a string such as NATS's subject "*" for a pattern of
+        # Glob, from pg's directory and from each replayed package's. A Bazel file that it matches still
+        # selects nothing, as go reads none.
+        starred = self.tree_edit({PG + "subject.go": 'package pg\n\nconst subject = "*"\n'})
+        for path in (STORE + "BUILD.bazel", PG + "BUILD.bazel"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(starred, {path: GO_TREE[path] + "# edited\n"})
+        # Control: the pattern holds pg's test file, which the replay does not build and which selects nothing
+        # without the pattern (test_a_file_the_replay_s_go_does_not_read_selects_nothing).
+        with self.subTest(path=PG + "pg_test.go"):
+            reasons = self.assertSelects(starred, {PG + "pg_test.go": GO_TREE[PG + "pg_test.go"] + "\n// edited\n"})
+            self.assertIn(f"changes: {PG}pg_test.go", reasons[-1])
+
     def test_a_gitattributes_that_git_archive_reads_for_the_closure_selects_the_template_replay(self):
         # The replay's extractTree and plan's extract write the tree with git archive, which applies the
         # .gitattributes of the directory and each directory above.
