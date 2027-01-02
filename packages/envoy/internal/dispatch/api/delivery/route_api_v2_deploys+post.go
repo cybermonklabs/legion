@@ -8,12 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Sight:      routing.SightOpenOnly,
+		OwnerRules: []store.OwnerRule{store.OwnerRecordsDeploys},
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +

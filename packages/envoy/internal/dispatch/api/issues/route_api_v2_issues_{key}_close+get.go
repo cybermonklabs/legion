@@ -25,7 +25,7 @@ type issueCloseQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerKeepsCommitAnswers, store.OwnerReadsCommitRecords},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
 		Read: core.ReadNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +

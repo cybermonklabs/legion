@@ -102,7 +102,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 			}
 			counts.failed.Add(1)
 			if !row.taskBaseDue {
-				if stampErr := execDiscoveryWrite(ctx, r.pool, stampPullRequestHeadChecked+`
+				if stampErr := execDiscoveryWrite(ctx, r.pool, store.OwnerStoresPullRequestHeads, stampPullRequestHeadChecked+`
 					and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, nil, marks, row.CheckedAt); stampErr != nil {
 					err = errors.Join(err, fmt.Errorf("stamp the failed read: %w", stampErr))
 				}

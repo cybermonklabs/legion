@@ -21,7 +21,7 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads},
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerKeepsCommitAnswers, store.OwnerReadsCommitRecords, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},

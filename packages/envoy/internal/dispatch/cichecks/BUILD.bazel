@@ -12,7 +12,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
-        "@com_github_jackc_pgx_v5//:pgx",
+        "//packages/envoy/internal/dispatch/store",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

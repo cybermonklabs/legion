@@ -34,7 +34,16 @@ func scanDeploy(row pgx.Row, extra ...any) (model.Deploy, error) {
 	return deploy, nil
 }
 
-func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
+// CurrentDeploys reads the current deploy of each program of repo for a judgement. ListedDeploys reads them for an answer.
+func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) (deploys []model.Deploy, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) (err error) {
+		deploys, err = currentDeploys(ctx, q, repo)
+		return err
+	})
+	return deploys, err
+}
+
+func currentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
 	rows, err := q.Query(ctx, currentDeploysOfRepository, repo)
 	if err != nil {
 		return nil, err
@@ -49,6 +58,24 @@ func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.
 		deploys = append(deploys, deploy)
 	}
 	return deploys, rows.Err()
+}
+
+// ListedDeploys reads the current deploys of repo for an answer to reader: none where the repository is closed to them. q is the
+// snapshot that established the reader's projects.
+func ListedDeploys(ctx context.Context, q store.Queryer, repo string, reader RowReader) ([]model.Deploy, error) {
+	return deploysFor(ctx, q, repo, reader, func(q store.Queryer) ([]model.Deploy, error) { return currentDeploys(ctx, q, repo) })
+}
+
+func deploysFor(ctx context.Context, q store.Queryer, repo string, reader RowReader, read func(q store.Queryer) ([]model.Deploy, error)) ([]model.Deploy, error) {
+	deploys := []model.Deploy{}
+	err := store.AsOwnerIn(ctx, q, store.OwnerListsDeploys, func(q store.Queryer) error {
+		closed, err := RepositoryClosed(ctx, q, repo, reader)
+		if err == nil && !closed {
+			deploys, err = read(q)
+		}
+		return err
+	})
+	return deploys, err
 }
 
 func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
@@ -123,55 +150,75 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 		return model.Deploy{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+	var recorded model.Deploy
+	var created bool
+	var written []model.Event
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsDeploys, func(tx pgx.Tx) (err error) {
+		recorded, created, written, err = recordDeploy(ctx, tx, broker, deploy)
+		return err
+	}); err != nil {
 		return model.Deploy{}, false, err
+	}
+	if !created {
+		return recorded, false, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.Deploy{}, false, err
+	}
+	broker.Publish(written...)
+	return recorded, true, nil
+}
+
+func recordDeploy(ctx context.Context, tx pgx.Tx, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, []model.Event, error) {
+	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+		return model.Deploy{}, false, nil, err
 	}
 	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	} else if pointed == 0 {
 		if _, err := pointLatestDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-			return model.Deploy{}, false, err
+			return model.Deploy{}, false, nil, err
 		}
 	}
-	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
+	stored, repeated, err := repeatedDeploy(ctx, tx, deploy)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	if repeated {
-		return stored, false, nil
+		return stored, false, nil, nil
 	}
 	if deploy.Generation != nil {
 		recorded, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3`, deploy.Repo, deploy.Program, *deploy.Generation))
 		switch {
 		case err == nil:
-			return recorded, false, nil
+			return recorded, false, nil, nil
 		case !errors.Is(err, pgx.ErrNoRows):
-			return model.Deploy{}, false, err
+			return model.Deploy{}, false, nil, err
 		}
 		var newest *int64
 		if err := tx.QueryRow(ctx, `select max(generation) from deploys where repo = $1 and program = $2`,
 			deploy.Repo, deploy.Program).Scan(&newest); err != nil {
-			return model.Deploy{}, false, err
+			return model.Deploy{}, false, nil, err
 		}
 		if newest != nil && *deploy.Generation < *newest {
-			return model.Deploy{}, false, &DeployNotNewest{NewestGeneration: newest}
+			return model.Deploy{}, false, nil, &DeployNotNewest{NewestGeneration: newest}
 		}
 	}
 	current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
-		return model.Deploy{}, false, &DeployNotNewest{Current: current}
+		return model.Deploy{}, false, nil, &DeployNotNewest{Current: current}
 	}
 	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
 			generation, image_digest, config_fingerprint, fanned_out_at)
@@ -179,34 +226,38 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor,
 		deploy.Generation, deploy.ImageDigest, deploy.ConfigFingerprint))
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	promoted, err := keepRouteDeployPointer(ctx, tx, deploy)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	written, err := appendDeployWritten(ctx, tx, broker, projects, promoted, deploy)
 	if err != nil {
-		return model.Deploy{}, false, err
+		return model.Deploy{}, false, nil, err
 	}
 	if promoted {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
-			return model.Deploy{}, false, err
+			return model.Deploy{}, false, nil, err
 		}
 	} else {
 		deploy.OrderOutcome = string(OrderUnresolved)
 		if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = $1`, deploy.ID); err != nil {
-			return model.Deploy{}, false, err
+			return model.Deploy{}, false, nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Deploy{}, false, err
-	}
-	broker.Publish(written...)
-	return deploy, true, nil
+	return deploy, true, written, nil
 }
 
-func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (model.Deploy, bool, error) {
+func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (stored model.Deploy, repeated bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerRecordsDeploys, func(q store.Queryer) (err error) {
+		stored, repeated, err = repeatedDeploy(ctx, q, deploy)
+		return err
+	})
+	return stored, repeated, err
+}
+
+func repeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (model.Deploy, bool, error) {
 	if deploy.Generation != nil {
 		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3 and commit_sha = $4`,

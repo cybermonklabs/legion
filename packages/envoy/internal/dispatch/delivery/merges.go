@@ -250,12 +250,14 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 		return pulls, nil
 	}
 	var contained []string
-	if err := q.QueryRow(ctx, `
-		select array(
-			select distinct merge_sha from commit_holds
-			where repo = lower($1) and holds and commit_sha <> merge_sha
-				and commit_sha = any($2) and merge_sha = any($2)
-		)`, repo, commits).Scan(&contained); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select array(
+				select distinct merge_sha from commit_holds
+				where repo = lower($1) and holds and commit_sha <> merge_sha
+					and commit_sha = any($2) and merge_sha = any($2)
+			)`, repo, commits).Scan(&contained)
+	}); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(pulls, func(pull MergedPullRequest) bool {
@@ -342,9 +344,11 @@ func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
-	storeErr := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
+	storeErr := store.AsOwnerIn(ctx, pool, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
+		`, repoFull, commit, merge).Scan(&holds)
+	})
 	switch {
 	case storeErr == nil:
 		return holdAnswerOf(holds), nil
@@ -384,7 +388,7 @@ func pairFailure(err error) bool {
 }
 
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := execDiscoveryWrite(ctx, pool, store.OwnerKeepsCommitAnswers, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing

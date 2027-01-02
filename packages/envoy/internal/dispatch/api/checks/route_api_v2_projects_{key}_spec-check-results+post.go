@@ -7,12 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/spec-check-results", Caller: routing.Caller{Kind: routing.CallerResultsToken}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCommitRecords},
 		Description: "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, " +
 			"verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it " +
 			"(403 RESULTS_SCOPE_REQUIRED for every other credential). A commit that is no commit id, a blank check or a " +

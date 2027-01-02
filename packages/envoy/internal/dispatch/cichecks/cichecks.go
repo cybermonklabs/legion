@@ -18,11 +18,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // FileName is the file name inside .dispatch/ and Path is its repo-relative path.
@@ -251,18 +251,13 @@ func (m Map) AppOf(name string) int64 {
 	return GitHubActionsAppID
 }
 
-// Querier is the one method ReadHeads needs, which the store's pool and a transaction both have.
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // ReadHeads reads, in one statement, the version that each repository's head row names
 // (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
 // absent, and the empty Map applies to it. So is a repository whose version names the window's or
 // the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
 // repository sends no statement.
-func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
+func ReadHeads(ctx context.Context, q store.Queryer, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
 		return heads, nil
@@ -271,6 +266,15 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 	for i, repo := range repos {
 		keys[i] = strings.ToLower(repo)
 	}
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		return readHeads(ctx, q, keys, heads)
+	}); err != nil {
+		return nil, fmt.Errorf("read the CI checks maps of %d repositories: %w", len(keys), err)
+	}
+	return heads, nil
+}
+
+func readHeads(ctx context.Context, q store.Queryer, keys []string, heads map[string]Map) error {
 	rows, err := q.Query(ctx, `
 		select h.repo, m.app_id, m.apps, m.entries, m.workflows, m.status_creator_login, m.status_creator_id
 		from ci_check_map_heads h
@@ -278,7 +282,7 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		where h.repo = any($1)
 	`, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read the CI checks maps of %d repositories: %w", len(keys), err)
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -290,11 +294,11 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 			creatorID                *int64
 		)
 		if err := rows.Scan(&repo, &appID, &apps, &entries, &workflows, &creatorLogin, &creatorID); err != nil {
-			return nil, fmt.Errorf("scan the CI checks map heads: %w", err)
+			return fmt.Errorf("scan a row: %w", err)
 		}
 		read, err := Decode(appID, apps, entries, workflows)
 		if err != nil {
-			return nil, fmt.Errorf("the CI checks map of %s: %w", repo, err)
+			return fmt.Errorf("the CI checks map of %s: %w", repo, err)
 		}
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
@@ -304,10 +308,7 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		}
 		heads[repo] = read
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the CI checks map heads: %w", err)
-	}
-	return heads, nil
+	return rows.Err()
 }
 
 func emptyMap() Map {

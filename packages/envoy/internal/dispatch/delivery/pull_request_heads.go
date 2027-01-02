@@ -2538,7 +2538,7 @@ func stampPullRequestHeadCheckedAs(digest string) string {
 // unreadMarks is the number of the newest mark when the read began, 0 where none had been made. A
 // row with a later mark is left unread (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
+	if err := execDiscoveryWrite(ctx, pool, store.OwnerStoresPullRequestHeads, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
@@ -2547,7 +2547,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 const lateCopyLimit = time.Hour
 
 func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullRequestHead, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
+	if err := execDiscoveryWrite(ctx, pool, store.OwnerStoresPullRequestHeads, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
 		and coalesce(event_at < $3::timestamptz - $6::interval, true)`,
 		answer.Repo, answer.Number, now, AttributionRuleVersion, answer.unreadMarks, lateCopyLimit); err != nil {
 		return fmt.Errorf("settle the head of %s#%d, which refuses GitHub's answer: %w", answer.Repo, answer.Number, err)
@@ -2556,7 +2556,7 @@ func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullReque
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := execDiscoveryWrite(ctx, pool, store.OwnerStoresPullRequestHeads, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
