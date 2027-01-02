@@ -841,6 +841,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.k",
 		"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.$KV.envoy_dpop_proofs.k",
+		"$JS.API.DIRECT.GET.KV_envoy_presence",
 		"$JS.API.STREAM.INFO.KV_envoy_listener",
 		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
