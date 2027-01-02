@@ -2393,7 +2393,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			landed, err = d.claimHere(ctx, w, r, logger, ask)
 			return err
 		}, func(side roleSide) (err error) {
-			if body.IfClaimRevision != nil {
+			carried := false
+			if ask.written != "" && body.IfClaimRevision != nil {
+				if carried, err = d.sides.namesHolder(ctx, body.Role, body.SessionID); err != nil {
+					return err
+				}
+			}
+			if body.IfClaimRevision != nil && !carried {
 				writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("role %s's claim changed: the role service serves the role now", body.Role), "role": body.Role})
 				return nil
 			}
@@ -2402,7 +2408,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return err
 			}
 			landed, err = d.claimPassed(ctx, w, r, logger, caller, serviceClaim{
-				role: body.Role, session: body.SessionID, process: cmp.Or(claimantInstanceID, registeredInstanceID), replaced: replaced, soft: body.Soft, conditional: conditional,
+				role: body.Role, session: body.SessionID, process: cmp.Or(claimantInstanceID, registeredInstanceID), replaced: replaced, soft: body.Soft, conditional: conditional || carried,
 			}, present, claimed)
 			return err
 		})

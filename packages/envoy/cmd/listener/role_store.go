@@ -22,9 +22,16 @@ type heardCutoff struct {
 }
 
 type unansweredStore struct {
-	on   bus.LastOn
+	storeTerms
 	at   time.Time
 	send conditionedStore
+}
+
+// storeTerms is the condition that a write carries. Where no note says which group its role belongs to, beside is the
+// cutoff of the other group: the server compares one cutoff alone, so this one is read after the write.
+type storeTerms struct {
+	on     bus.LastOn
+	beside string
 }
 
 type roleStores struct {
@@ -49,12 +56,10 @@ func (r *roleStores) hear(cutoff roleCutoff, over rolePassLifetime) {
 	r.cutoffs[cutoff.on.Subject] = heardCutoff{cutoff, over}
 }
 
-func (r *roleStores) forget(on bus.LastOn) {
+func (r *roleStores) forget(subject string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cutoffs[on.Subject].on == on {
-		delete(r.cutoffs, on.Subject)
-	}
+	delete(r.cutoffs, subject)
 }
 
 func (r *roleStores) lost(msgID string, lost unansweredStore) {
@@ -96,13 +101,32 @@ func (s *roleSides) logCutoff(ctx context.Context, subject string) (roleCutoff, 
 	return cutoff, err
 }
 
-func (s *roleSides) storeCondition(ctx context.Context, role string) (bus.LastOn, error) {
-	var cutoff roleCutoff
-	_, err := s.mayGoOn(ctx, rolelease.ActMessage, role, func(ctx context.Context, group contracts.CutoffGroup) (number uint64, err error) {
-		cutoff, err = s.logCutoff(ctx, contracts.KeptCutoffSubject(group, contracts.RoleCutoffNumber(role)))
+func (s *roleSides) storeCondition(ctx context.Context, role string) (storeTerms, error) {
+	read := map[contracts.CutoffGroup]bus.LastOn{}
+	sight, err := s.mayGoOn(ctx, rolelease.ActMessage, role, func(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
+		cutoff, err := s.logCutoff(ctx, contracts.KeptCutoffSubject(group, contracts.RoleCutoffNumber(role)))
+		read[group] = cutoff.on
 		return cutoff.Number, err
 	})
-	return cutoff.on, err
+	if err != nil {
+		return storeTerms{}, err
+	}
+	terms := storeTerms{on: read[sight.CutoffOf[0]]}
+	if len(sight.CutoffOf) > 1 {
+		terms.beside = read[sight.CutoffOf[1]].Subject
+	}
+	return terms, nil
+}
+
+func (s *roleSides) storedInTime(ctx context.Context, terms storeTerms, ack bus.StoredAck) (bool, error) {
+	if terms.beside == "" {
+		return true, nil
+	}
+	cutoff, err := s.cutoff(ctx, bus.Stream, terms.beside)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
+	}
+	return !cutoff.Ours || ack.Sequence < cutoff.on.Sequence, nil
 }
 
 func (s *roleSides) widestCondition() *bus.LastOn {
@@ -120,7 +144,7 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 	}
 	for tries := 0; ; tries++ {
 		changed := s.waiting()
-		on, err := s.storeCondition(ctx, role)
+		terms, err := s.storeCondition(ctx, role)
 		if err != nil {
 			if !movedMeanwhile(err) {
 				return bus.StoredAck{}, err
@@ -138,22 +162,32 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 				return bus.StoredAck{}, err
 			}
 		}
-		ack, err := send(ctx, &on)
+		ack, err := send(ctx, &terms.on)
+		inTime := false
+		if err == nil {
+			inTime, err = s.storedInTime(ctx, terms, ack)
+		}
 		switch {
-		case err == nil:
+		case inTime:
 			s.stores.settled(msgID)
 			return ack, nil
+		case err == nil:
+			s.stores.settled(msgID)
+			s.stores.forget(terms.beside)
 		case bus.LastOnMoved(err):
-			s.stores.forget(on)
+			s.stores.forget(terms.on.Subject)
 		case bus.LastOnBusy(err):
 		default:
 			if forwardMayHaveStored(err) {
-				s.stores.lost(msgID, unansweredStore{on: on, at: s.clk.Now(), send: send})
+				s.stores.lost(msgID, unansweredStore{storeTerms: terms, at: s.clk.Now(), send: send})
 			}
 			return ack, err
 		}
 		if !pauseForCondition(ctx, tries) {
-			return ack, err
+			if err == nil {
+				err = s.away(role, roleCutOff)
+			}
+			return bus.StoredAck{}, err
 		}
 	}
 }
@@ -165,11 +199,15 @@ func (s *roleSides) settleStore(ctx context.Context, msgID string) (ack bus.Stor
 	}
 	for tries := 0; ; tries++ {
 		ack, err := earlier.send(ctx, &earlier.on)
+		inTime := false
+		if err == nil {
+			inTime, err = s.storedInTime(ctx, earlier.storeTerms, ack)
+		}
 		switch {
-		case err == nil:
+		case inTime:
 			s.stores.settled(msgID)
 			return ack, true, nil
-		case bus.LastOnMoved(err):
+		case err == nil || bus.LastOnMoved(err):
 			s.stores.settled(msgID)
 			return bus.StoredAck{}, false, nil
 		}

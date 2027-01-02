@@ -5,15 +5,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -120,6 +123,59 @@ func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing
 	}
 }
 
+func TestAMessageWithoutANoteIsRefusedByTheCutoffOfEitherGroup(t *testing.T) {
+	t.Parallel()
+	for _, group := range []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
+		for _, answer := range []string{"is heard", "is lost"} {
+			t.Run(string(group)+", and the first answer "+answer, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+				rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
+				rig.privateRig = newPrivateRigWith(t, privateRigOptions{url: url, now: time.Now})
+				rig.admin = testnats.Connect(t, url)
+				rig.followSides(t)
+				js, err := rig.admin.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				store := func(key string, before func(tries int) error) (bus.StoredAck, error) {
+					tries := 0
+					return rig.deps.sides.store(t.Context(), sidesRole, key, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) {
+						tries++
+						if err := before(tries); err != nil {
+							return bus.StoredAck{}, err
+						}
+						return rig.deps.delivery.keepPublish(ctx, bus.KeptRoleSubject(sidesRole), passEnvelope(sidesRole, "agent", sidesWriter, key, "late"), key, bus.Keep{On: on})
+					})
+				}
+				nothing := func(int) error { return nil }
+				early, err := store("early", nothing)
+				if err != nil || early.Sequence == 0 {
+					t.Fatalf("a message before the cutoff is stored as %+v with %v", early, err)
+				}
+				late := func(tries int) error {
+					if tries > 1 {
+						return nil
+					}
+					if _, err := js.Publish(contracts.KeptCutoffSubject(group, contracts.RoleCutoffNumber(sidesRole)), contracts.CutoffValue(7)); err != nil {
+						t.Error(err)
+					}
+					if answer == "is lost" {
+						return bus.ErrUnacknowledged
+					}
+					return nil
+				}
+				if ack, err := store("late", late); err == nil {
+					t.Errorf("a message that came after the cutoff is stored as %+v, want that its sender hears no such thing", ack)
+				}
+				if ack, err := store("late", nothing); err == nil {
+					t.Errorf("the same message sent again is stored as %+v, want that its sender hears no such thing", ack)
+				}
+			})
+		}
+	}
+}
+
 func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, after := range []roles.Group{onListener(), onService()} {
@@ -167,6 +223,36 @@ func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAClaimOnARevisionWhoseRoleMovesBeforeItsLookStandsOnlyWhereTheMoverCarriedItOver(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		carried bool
+		status  int
+	}{{true, http.StatusOK}, {false, http.StatusConflict}} {
+		t.Run(fmt.Sprintf("carried over: %t", row.carried), func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			sides, moved := rig.deps.sides, false
+			last := sides.last
+			sides.last = func(ctx context.Context, stream, subject string) (bus.StreamValue, error) {
+				if stream == roleClaimStream && !moved && rig.claimAtListener(t, sidesRole).HolderSessionID == sidesHolder {
+					moved = true
+					rig.movesToTheService(t, row.carried)
+				}
+				return last(ctx, stream, subject)
+			}
+			requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole, "if_claim_revision": 0}), row.status, "a claim on a revision whose role moves after its write")
+			if !moved {
+				t.Fatal("UNKNOWN: the claim read no cutoff after its write, so the role never moved")
+			}
+			if holds := rig.storedHolder(t, sidesRole).session == sidesHolder; holds != row.carried {
+				t.Errorf("the session holds the role at the service: %t, want %t", holds, row.carried)
+			}
+		})
 	}
 }
 
