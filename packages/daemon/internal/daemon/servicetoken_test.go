@@ -417,7 +417,7 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 	}
 }
 
-func TestAScopedDaemonRecoversARepositoryOwedAtBoot(t *testing.T) {
+func TestAScopedBootKeepsAdmissionHeldAfterARefusedRepositoryCut(t *testing.T) {
 	t.Parallel()
 	r, hub := newScopedBusRig(t, "-")
 	const stream = "ENVOY_NOTIFICATIONS"
@@ -449,13 +449,23 @@ func TestAScopedDaemonRecoversARepositoryOwedAtBoot(t *testing.T) {
 	r.boot(func(o *overrides) {
 		o.readRetry = &bootprobe.Retry{Initial: 500 * time.Millisecond, Max: 2 * time.Second}
 	})
-	testwait.Eventually(t, "the boot's owed repository recovery to ask for the cut", func() bool { return proxy.Refused(cut) > 0 })
+	testwait.Eventually(t, "the recovery of the boot's owed repository to fail on its refused cut", func() bool {
+		return slices.ContainsFunc(r.lines(notRecovered+"; recovering them again", map[string]any{
+			"repositories": []string{liveRepo},
+		}), func(line map[string]any) bool {
+			cause, _ := line["error"].(string)
+			return strings.Contains(cause, "read the committed stream cut with the stream leader")
+		})
+	})
+	if calls := proxy.Refused(cut); calls == 0 {
+		t.Fatal("the failed recovery never sent the cut that the proxy refuses")
+	}
 	if slices.Contains(slotHolders(t, r.st.Pool()), key) {
-		t.Fatalf("%s was admitted before the recovery got a confirmed notification cut", key)
+		t.Fatalf("%s was admitted after the repository's notification cut failed", key)
 	}
 	ack, err := r.js.Publish(ctx, "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated", []byte(`{}`))
 	if err != nil || ack.Stream != stream || ack.Sequence == 0 {
-		t.Fatalf("publish on the same stream while the cut was refused: ack %+v, error %v", ack, err)
+		t.Fatalf("the stream did not acknowledge an independent publish while recovery was blocked: ack %+v, error %v", ack, err)
 	}
 	proxy.Allow(cut)
 	testwait.Eventually(t, key+" to hold a slot after the repository recovers", func() bool {

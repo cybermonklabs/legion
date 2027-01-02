@@ -164,8 +164,11 @@ _STOPPED_WAITS = {
 
 _DISPATCH_RECOVERY = [
     "TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect",
-    "TestAScopedDaemonRecoversARepositoryOwedAtBoot",
     "TestAScopedRecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp",
+]
+
+_BOOT_REFUSED_DISPATCH_CUT = [
+    "TestAScopedBootKeepsAdmissionHeldAfterARefusedRepositoryCut",
 ]
 
 PART_TESTS = (
@@ -193,6 +196,7 @@ PART_TESTS = (
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + _DISPATCH_RECOVERY
+    + _BOOT_REFUSED_DISPATCH_CUT
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -252,19 +256,23 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
-    go_test_part(
-        name = "daemon_dispatch_recovery_test",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_DISPATCH_RECOVERY),
-            "-test.v",
-        ],
-        deadline = 120,
-        shared = True,
-        size = "small",
-        tools = ["jj"],
-    )
+    for name, cases in {
+        "daemon_dispatch_recovery_test": _DISPATCH_RECOVERY,
+        "daemon_boot_refused_dispatch_cut_test": _BOOT_REFUSED_DISPATCH_CUT,
+    }.items():
+        go_test_part(
+            name = name,
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored(cases),
+                "-test.v",
+            ],
+            deadline = 120,
+            shared = True,
+            size = "small",
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_kept_property_test",
