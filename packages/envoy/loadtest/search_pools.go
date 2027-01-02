@@ -63,7 +63,8 @@ func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile,
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local work_mem = '64MB'; set local statement_timeout = %d`, searchPrepareBound.Milliseconds())); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local work_mem = '512MB'; set local maintenance_work_mem = '1GB';
+		set local max_parallel_workers_per_gather = 8; set local statement_timeout = %d`, searchPrepareBound.Milliseconds())); err != nil {
 		return nil, err
 	}
 	kept, err := searchCountsComplete(ctx, tx)
@@ -82,8 +83,16 @@ func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile,
 	begin("count the items of each word")
 	for _, statement := range []string{
 		`create temporary table loadtest_search_words on commit drop as ` + words,
-		`create unique index on loadtest_search_words(word)`,
 		`analyze loadtest_search_words`,
+		`create temporary table loadtest_key_words on commit drop as
+			select w.word, w.items from loadtest_search_words w where w.word in (
+				select l.word from public.issues i cross join lateral unnest(tsvector_to_array(to_tsvector('pg_catalog.english', i.key))) l(word))`,
+		`create unique index on loadtest_key_words(word)`,
+		`analyze loadtest_key_words`,
+		`create temporary table loadtest_plain_words on commit drop as
+			select w.word, w.items from loadtest_search_words w
+			where w.word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english', w.word)) = array[w.word]`,
+		`analyze loadtest_plain_words`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return nil, err
@@ -158,8 +167,7 @@ func (p *searchPools) countProjects(ctx context.Context, tx pgx.Tx, query string
 
 func (p *searchPools) pickTerms(ctx context.Context, tx pgx.Tx, limits []float64, terms *[searchWordClasses][]string) error {
 	rows, err := tx.Query(ctx, `with classed as (
-		select word, width_bucket(items::float8 / $1::float8, $2::float8[]) + 1 as class from loadtest_search_words
-		where word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english', word)) = array[word]
+		select word, width_bucket(items::float8 / $1::float8, $2::float8[]) + 1 as class from loadtest_plain_words
 	), ranked as (
 		select word, class, row_number() over (partition by class order by md5(word), word) as at from classed
 	)
@@ -182,7 +190,7 @@ func (p *searchPools) pickKeys(ctx context.Context, tx pgx.Tx, profile searchPro
 		select i.key, array_agg(l.word order by l.word) as lexemes, coalesce(max(w.items), 0) as items
 		from public.issues i
 		cross join lateral unnest(tsvector_to_array(to_tsvector('pg_catalog.english', i.key))) l(word)
-		left join loadtest_search_words w on w.word = l.word
+		left join loadtest_key_words w on w.word = l.word
 		where i.project_key = $1 group by i.key
 	), classed as (
 		select key, lexemes, width_bucket(items::float8 / $2::float8, $3::float8[]) + 1 as class from measured
