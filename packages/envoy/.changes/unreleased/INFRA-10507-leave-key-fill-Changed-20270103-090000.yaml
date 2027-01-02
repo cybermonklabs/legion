@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The key fill no longer walks the tables `comment_fallback_copies`, `doc_conditional_edit_queue`, `embedding_window_states` and `event_write_ids`. An issue, a document, a comment or an ask that changes its project or its readers no longer passes them on to the rows of these tables. This version neither reads nor writes the four tables, and a later version deletes them.
+time: 2027-01-03T09:00:00Z
+custom:
+  Issue: INFRA-10507

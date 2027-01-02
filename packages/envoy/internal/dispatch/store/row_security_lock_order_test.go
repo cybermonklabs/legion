@@ -107,7 +107,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 			comments := classes["comments"]
 			comments.FixedKeys = fixed.reason
 			classes["comments"] = comments
-			installPropagation(t, database, classes, "broadcasts", "embedding_window_states")
+			installPropagation(t, database, classes, "broadcasts", "kept_delivery_expiries")
 			for _, project := range []string{"ALPHA", "BETA"} {
 				plant(t, database, "projects", map[string]any{"key": project})
 			}
@@ -121,8 +121,8 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			written := startRowSecurityStatement(t, ctx, writer, `insert into embedding_window_states (kind, owner_key, block_state)
-				values ('comment_block', 'comment/' || $1::text, 'state')`, post)
+			written := startRowSecurityStatement(t, ctx, writer, `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id)
+				values ('fixed', 'reviewer', 'comment', $1::uuid)`, post)
 			err, early := awaitBlockedBy(t, database, holderPID, writerPID, written)
 			wantEarly := fixed.reason != ""
 			if early != wantEarly {
@@ -147,7 +147,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 			if fixed.reason != "" {
 				want = `{"project_key":"ALPHA"}`
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from embedding_window_states t`), want)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from kept_delivery_expiries t`), want)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from broadcasts t where id = $1`, broadcast),
 				`{"target_project_keys":["ALPHA","BETA"]}`)
 		})

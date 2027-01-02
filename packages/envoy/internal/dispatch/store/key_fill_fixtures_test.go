@@ -150,6 +150,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
+	case "issues":
+		fixture.cleanup = `delete from public.issues_never_appended where project_key is null`
 	case "issues_never_appended":
 		fixture.row = map[string]string{"key": keyFillIssue}
 		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
@@ -345,8 +347,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"text_key": `'define:' || ` + keyFillSource("definitions", "n"), "project": `null`}
 	case "embeddings":
 		fixture.row = map[string]string{"kind": `'message_block'`, "id": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`, "text_snapshot": keyFillWords}
-	case "embedding_window_states":
-		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
 	case "search_items":
 		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
 	case "search_text_versions":

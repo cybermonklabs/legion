@@ -28,17 +28,16 @@ const (
 )
 
 var keyFillOwnRoots = map[string]string{
-	"artifacts":               "Artifacts",
-	"asks":                    "Asks",
-	"comments":                "Comments",
-	"embedding_window_states": "EmbeddingWindowStates",
-	"embeddings":              "Embeddings",
-	"events":                  "Events",
-	"going_events":            "GoingEvents",
-	"going_request_posts":     "GoingRequestPosts",
-	"going_request_sources":   "GoingRequestSources",
-	"messages":                "Messages",
-	"write_suggestions":       "WriteSuggestions",
+	"artifacts":             "Artifacts",
+	"asks":                  "Asks",
+	"comments":              "Comments",
+	"embeddings":            "Embeddings",
+	"events":                "Events",
+	"going_events":          "GoingEvents",
+	"going_request_posts":   "GoingRequestPosts",
+	"going_request_sources": "GoingRequestSources",
+	"messages":              "Messages",
+	"write_suggestions":     "WriteSuggestions",
 }
 
 // TestEveryKeyFillIsTimedByOneRoot: the tests that it lists allow a transaction a tenth more than its limit, because
@@ -58,7 +57,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument4,
-		TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates,
 		TestKeyFillsFinishBlocksAndDearestRowsEmbeddings,
 		TestKeyFillsFinishBlocksAndDearestRowsEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoing1,
@@ -138,9 +136,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsDocument3(t *testing.T) { proveKeyFil
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument4(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsEmbeddings(t *testing.T) { proveKeyFills(t) }

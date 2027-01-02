@@ -20,8 +20,6 @@ type itemCopy struct {
 }
 
 var itemCopies = map[string]itemCopy{
-	"embedding_window_states": {standing: "comment_block", item: "owner_key",
-		insert: `insert into embedding_window_states (kind, owner_key, block_state) values ($1, $2, 'a state')`},
 	"embeddings": {standing: "comment_block", item: "split_part(id, '#', 1)",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2::text || '#w1', 'a word', 'hash')`},
 	"search_text_versions": {standing: "comment", item: "id",
@@ -60,7 +58,7 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 		_, copies := itemCopies[name]
 		_, links := lostSources[name]
 		// A member who sees every project reads a row of events with the marker, which has a test of its own.
-		if len(entry.ownMarkers()) != 0 && !entry.EveryProjectReader && !copies && !links && markedElsewhere[name] == "" {
+		if len(entry.ownMarkers()) != 0 && entry.Leaving == "" && !entry.EveryProjectReader && !copies && !links && markedElsewhere[name] == "" {
 			t.Errorf("the registry marks rows of %s, and neither itemCopies, lostSources nor markedElsewhere has it", name)
 		}
 	}

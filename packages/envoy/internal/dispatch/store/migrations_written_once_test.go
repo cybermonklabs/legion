@@ -15,7 +15,7 @@ import (
 )
 
 var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
+	"doc_updates", "document_block_versions", "embeddings", "events", "search_items", "write_suggestions",
 }
 
 // TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
