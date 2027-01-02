@@ -692,6 +692,10 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	worker := f.worker(workingTeam.rig, source.Key, claim.RoleImplementer)
 	before := f.workflow("before-custody-change", source.Key)
 	f.assertStart(worker, source.Key, before.slot(t, "working"))
+	var retainedBefore map[string]any
+	if f.production {
+		retainedBefore = f.handoverRetainedLaunch(f.productionTeamWorkflow(workingTeam.rig, source.Key), worker.start)
+	}
 	inputHeadBefore := f.gitHome.Head(t, branch)
 	f.takeFor("before-release", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", before.PlanTask.ReadinessRevision, http.StatusConflict)
 	if !separate {
@@ -768,8 +772,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		if started.Attempt != taken.Attempt || started.TeamRun != incoming.run || next.start.TeamIssue != incoming.issue {
 			t.Fatal("the unheld task did not start under the new manager's grant")
 		}
-		retainedBefore := f.handoverRetainedLaunch(before, worker.start)
-		retainedAfter := f.handoverRetainedLaunch(during, worker.start)
+		retainedAfter := f.handoverRetainedLaunch(f.productionTeamWorkflow(workingTeam.rig, source.Key), worker.start)
 		if ticks, _, err := startTicks(worker.start.PID); err != nil || ticks != worker.start.StartTicks {
 			t.Fatalf("the retained worker did not survive the remaining task's take: ticks %d (%v)", ticks, err)
 		}

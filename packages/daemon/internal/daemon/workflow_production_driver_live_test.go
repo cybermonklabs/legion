@@ -111,7 +111,8 @@ func (f *composedOutside) productionCommon(source scratchIssue, team composedTea
 		f.t.Fatal("expected exactly one launch of the original task")
 	}
 	var attempt dispatch.WorkflowAttempt
-	for _, raw := range after.Attempts {
+	bound := f.productionTeamWorkflow(team.rig, source.Key)
+	for _, raw := range bound.Attempts {
 		if json.Unmarshal(raw, &attempt) != nil {
 			f.t.Fatal("could not read the original workflow attempt")
 		}
@@ -134,6 +135,16 @@ func (f *composedOutside) productionCommon(source scratchIssue, team composedTea
 		"parentage_unchanged": true, "no_duplicate_team": true,
 		"before": productionWorkflowObservation(f.t, before), "after": productionWorkflowObservation(f.t, after),
 	}
+}
+
+func (f *composedOutside) productionTeamWorkflow(rig *personHandoverRig, issue string) composedOutsideWorkflow {
+	f.t.Helper()
+	var view composedOutsideWorkflow
+	body := f.callWith(f.clients[rig], "executing-daemon-workflow", http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+	if json.Unmarshal(body, &view) != nil || view.Issue != issue {
+		f.t.Fatal("could not read the original workflow as the executing daemon")
+	}
+	return view
 }
 
 func productionWorkflowObservation(t *testing.T, view composedOutsideWorkflow) map[string]any {
