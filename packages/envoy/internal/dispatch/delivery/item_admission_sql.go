@@ -101,7 +101,7 @@ begin
 	end if;
 end $$;
 
-` + github.RepositoryNamesSQLForNobody() + `
+` + github.RepositoryNamesSQLForNobody + `
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
 returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp

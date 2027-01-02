@@ -48,12 +48,11 @@ func RecordRepositoryObservation(ctx context.Context, tx pgx.Tx, observation Rep
 // had the name before: it may hide, and never show. present says that the name is the repository's last one. It says so of
 // every name where GitHub answered under one that no stored rename holds: a rename is missing then, and only GitHub knows
 // the last name.
-func RepositoryNamesSQLForNobody() string {
-	return `create or replace function public.pull_request_repository_names(p_repos text[])
+const RepositoryNamesSQLForNobody = `create or replace function public.pull_request_repository_names(p_repos text[])
 returns table (asked text, name text, present boolean)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with asked as materialized (
-	select a.repo, case when a.repo <> '' then ` + lastRepositoryOfName("a.repo") + ` end as repository_id
+	select a.repo, case when a.repo <> '' then ` + lastRepositoryOfNameBegin + `a.repo` + lastRepositoryOfNameEnd + ` end as repository_id
 	from (select distinct repo from unnest(p_repos) given(repo)) a
 )
 select a.repo, a.repo, true from asked a
@@ -74,13 +73,13 @@ from asked a cross join lateral (
 	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
 	where o.repository_id = a.repository_id and stored.name <> ''
 ) other
-where other.name <> a.repo and a.repository_id = ` + lastRepositoryOfName("other.name") + `
+where other.name <> a.repo and a.repository_id = ` + lastRepositoryOfNameBegin + `other.name` + lastRepositoryOfNameEnd + `
 $$;
 `
-}
 
-func lastRepositoryOfName(name string) string {
-	return `(select o.repository_id from public.github_repository_observations o
-		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[` + name + `]
+const (
+	lastRepositoryOfNameBegin = `(select o.repository_id from public.github_repository_observations o
+		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[`
+	lastRepositoryOfNameEnd = `]
 		order by o.last_observed_at desc, o.repository_id desc limit 1)`
-}
+)
