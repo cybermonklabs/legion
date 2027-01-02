@@ -1,6 +1,6 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	none	dev box, kind, e2e or a person runs it: single-node-acceptance.sh --scenario two-merges --expect two-merges	-	-	treatment	-	-
-7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_26	TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch	-	treatment	-	-
-7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_26	TestAnOriginalTaskDispatchShowsNotReadyIsRefusedBeforeAnyGitHubRead	-	treatment	-	-
-7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_26	TestAnOwnTaskDispatchShowsNotReadyStartsNothingAndReadsNoGitHub	-	treatment	-	-
+7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_55	TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch	-	treatment	-	-
+7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_49	TestAnOriginalTaskDispatchShowsNotReadyIsRefusedBeforeAnyGitHubRead	-	treatment	-	-
+7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_50	TestAnOwnTaskDispatchShowsNotReadyStartsNothingAndReadsNoGitHub	-	treatment	-	-
 7520023fadca8d2be53379c349d76619a1357d3b0ca5486d1991cc31a8ac93a9	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1	TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge	-	treatment	-	-

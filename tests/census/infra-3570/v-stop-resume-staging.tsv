@@ -1,5 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_81	TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch	-	treatment	-	-
-3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/api:api_test_shard_3	TestRetiredTaskStopLeavesNativeAttemptRunning	-	treatment	-	-
-3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_81	TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue	-	treatment	-	-
+3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_106	TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch	-	treatment	-	-
+3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/api:api_test_shard_2	TestRetiredTaskStopLeavesNativeAttemptRunning	-	treatment	-	-
+3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_87	TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue	-	treatment	-	-
 3bda0c36bb7229ac86403f161987dba01b77486fa442510a704bd30446ce72f1	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestABacklogMoveCutsTheTurnOfEachWorkerItStops	-	treatment	-	-
