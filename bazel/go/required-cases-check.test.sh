@@ -94,6 +94,22 @@ run "-test.run" 1 "$filter" 0 "$first" -- -test.run '^(TestAlpha|TestCharlie)$'
 run "-test.run beside an allowed skip" 1 "$filter" 0 "$first" -- -test.skip "$store" -test.run '^(TestAlpha|TestCharlie)$'
 run "--test_filter" 1 "TESTBRIDGE_TEST_ONLY=TestAlpha" 0 "$first" TESTBRIDGE_TEST_ONLY=TestAlpha -- -test.skip "$store"
 
+# A tagged test's wrapper gives -test.run <the tag's tests> and exports it as GO_TEST_TAG_SELECTOR.
+tag='^(TestAlpha|TestBravo|TestStore)$'
+tagged=("GO_TEST_TAG_SELECTOR=$tag")
+run "a tagged shard" 0 "all 2 required cases passed" 0 "TestAlpha TestAlpha/one_case TestStore" "${tagged[@]}" -- -test.run "$tag"
+run "the next tagged shard" 0 "all 1 required cases passed" 1 "TestBravo" "${tagged[@]}" -- -test.run "$tag"
+run "a tagged whole run" 0 "all 3 required cases passed" none "TestAlpha TestAlpha/one_case TestBravo TestStore" "${tagged[@]}" -- -test.run "$tag"
+run "a tag that selects no required test" 1 "required tests the tag does not select: TestBravo" 0 "TestAlpha TestAlpha/one_case TestStore" \
+  'GO_TEST_TAG_SELECTOR=^(TestAlpha|TestStore)$' -- -test.run '^(TestAlpha|TestStore)$'
+run "a tagged shard whose report lacks a required case" 1 "missing passing assertions: TestAlpha/one_case" 0 "TestAlpha TestStore" "${tagged[@]}" -- -test.run "$tag"
+run "a tagged shard whose report holds an untagged test" 1 "unexpected: ['TestCharlie']" 0 "TestAlpha TestAlpha/one_case TestCharlie TestStore" "${tagged[@]}" -- -test.run "$tag"
+run "a caller's -test.run beside the tag's" 1 "$filter" 0 "TestAlpha TestAlpha/one_case" "${tagged[@]}" -- -test.run "$tag" -test.run '^(TestAlpha)$'
+run "a -test.run that is not the tag's selector" 1 "$filter" 0 "TestAlpha TestAlpha/one_case TestStore" "${tagged[@]}" -- -test.run '^(TestAlpha|TestBravo)$'
+run "a tag selector that is no list of whole names" 2 "is not one list of whole test names" 0 "TestAlpha TestAlpha/one_case TestStore" 'GO_TEST_TAG_SELECTOR=^TestA' -- -test.run '^TestA'
+run "the tag's selector with no GO_TEST_TAG_SELECTOR" 1 "$filter" 0 "TestAlpha TestAlpha/one_case TestStore" -- -test.run "$tag"
+run "a selector taken out by the caller's script" 0 "all 3 required cases passed" none "$whole" "${tagged[@]}" --
+
 run "a failed required case" 1 "required assertions were skipped or failed: TestBravo" none "TestAlpha TestAlpha/one_case !TestBravo TestCharlie TestStore TestStoreTwo" --
 run "a skipped required subtest" 1 "required assertions were skipped or failed: TestAlpha/one_case" none "TestAlpha ~TestAlpha/one_case TestBravo" --
 run "a failed case the declaration does not require" 0 "all 3 required cases passed" none "TestAlpha TestAlpha/one_case TestBravo !TestCharlie" --

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -64,6 +66,7 @@ const (
 	TypeLauncherSavedList            = "launcher_saved_list"
 	TypeLauncherSavedListResult      = "launcher_saved_list_result"
 	TypeLauncherDrain                = "launcher_drain"
+	TypeLauncherDrainTaken           = "launcher_drain_taken"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -168,7 +171,10 @@ type LauncherHello struct {
 	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
 	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
-	EnvoyProgram bool `json:"envoyProgram,omitempty"`
+	EnvoyProgram  bool     `json:"envoyProgram,omitempty"`
+	ActivationUID string   `json:"activationUid,omitempty"`
+	AdoptedIssue  string   `json:"adoptedIssue,omitempty"`
+	AdoptedRoles  []string `json:"adoptedRoles,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -201,6 +207,10 @@ type LauncherAdopt struct {
 	Provision     map[string]string            `json:"provision"`
 	Roles         map[string]LauncherAdoptRole `json:"roles"`
 	Actor         bool                         `json:"actor,omitempty"`
+	// CipherTokenURL is an actor's cipher token route, the https origin that answers the actor
+	// token for Cipher's audience: the actor's launcher keeps that token where each role's login
+	// reads a pod's projected token. Only an actor's adoption names it.
+	CipherTokenURL string `json:"cipherTokenUrl,omitempty"`
 }
 
 // LauncherAdoptRole is one role's part of LauncherAdopt: the launcher token its own connection
@@ -290,13 +300,26 @@ const LauncherDrainSIGTERM = "sigterm"
 
 // LauncherDrain is an actor's launcher telling its owner, on the actor link, that the actor is about
 // to lose its worker, so that the owner can save the actor before it goes. The launcher keeps every
-// role running. Reason is one lowercase word, such as LauncherDrainSIGTERM. ActiveTurns counts the
-// roles whose agent run, which the launcher runs for an agent program such as claude-code, had a
-// turn running when the drain was sent. A role whose program the launcher does not run as an agent
-// run is not counted, since the launcher cannot see its turns.
+// role running. ID names this notice: the launcher keeps it, and sends it again on each new actor
+// connection, until its daemon answers launcher_drain_taken of the same ID, so a daemon that ends
+// before it records the notice does not lose it. Reason is one lowercase word, such as
+// LauncherDrainSIGTERM. ActiveTurns counts the roles whose agent run, which the launcher runs for an
+// agent program such as claude-code, has a turn running when the notice is written: a notice sent
+// again counts again. A role whose program the launcher does not run as an agent run is not
+// counted, since the launcher cannot see its turns.
 type LauncherDrain struct {
+	ID          string `json:"id"`
 	Reason      string `json:"reason"`
 	ActiveTurns int    `json:"activeTurns"`
+	// ActivationUID is the actor's activation the SIGTERM came in, or empty when the launcher
+	// could not read it. The launcher never sends a notice in another activation.
+	ActivationUID string `json:"activationUid,omitempty"`
+}
+
+// LauncherDrainTaken is the daemon's answer to LauncherDrain of the same ID, on the same actor link:
+// the daemon has recorded the notice, so the launcher forgets it.
+type LauncherDrainTaken struct {
+	ID string `json:"id"`
 }
 
 type LauncherMemoryGuard struct {
@@ -509,7 +532,30 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
+	SessionDSN       Secret                    `json:"sessionDsn,omitempty"`
 }
+
+// Secret is a credential a frame carries to the launcher, such as the session store's login. The
+// frame's JSON holds it; fmt and slog show it as [redacted], so a log or an error that prints the
+// frame shows no part of it.
+type Secret string
+
+const redactedSecret = "[redacted]"
+
+// MaxSessionDSN is the longest session store login a launcher_start carries, in bytes.
+const MaxSessionDSN = 4096
+
+// String is [redacted].
+func (Secret) String() string { return redactedSecret }
+
+// GoString is [redacted].
+func (Secret) GoString() string { return redactedSecret }
+
+// Format writes [redacted] for every verb.
+func (Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redactedSecret)) }
+
+// LogValue is [redacted].
+func (Secret) LogValue() slog.Value { return slog.StringValue(redactedSecret) }
 
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
@@ -817,6 +863,7 @@ func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefr
 func (LauncherSavedList) FrameType() string            { return TypeLauncherSavedList }
 func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
 func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
+func (LauncherDrainTaken) FrameType() string           { return TypeLauncherDrainTaken }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -1041,6 +1088,18 @@ func (f LauncherDrain) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherDrain, plain(f))
 }
 
+func (f LauncherDrainTaken) MarshalJSON() ([]byte, error) {
+	type plain LauncherDrainTaken
+	return marshalFrame(TypeLauncherDrainTaken, plain(f))
+}
+
+func (f LauncherDrainTaken) Validate() error {
+	if f.ID == "" {
+		return fmt.Errorf("%w: launcher_drain_taken carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
 func (f LauncherSavedList) Validate() error {
 	if f.ID == "" {
 		return fmt.Errorf("%w: launcher_saved_list carries no id", ErrMalformedFrame)
@@ -1082,10 +1141,14 @@ var launcherDrainReasonShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 func (f LauncherDrain) Validate() error {
 	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_drain carries no id", ErrMalformedFrame)
 	case !launcherDrainReasonShape.MatchString(f.Reason):
 		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
 	case f.ActiveTurns < 0:
 		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
+	case f.ActivationUID != "" && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_drain activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
 	}
 	return nil
 }
@@ -1338,6 +1401,17 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no launcherId", ErrMalformedFrame)
 	case f.LeakCheckInstalled && f.LeakCheckTag == "":
 		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
+	case f.ActivationUID != "" && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_hello activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
+	case f.AdoptedIssue != "" && !f.Actor:
+		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted issue %q", ErrMalformedFrame, redact.Runes(f.AdoptedIssue, 80))
+	case len(f.AdoptedRoles) != 0 && !f.Actor:
+		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted roles", ErrMalformedFrame)
+	}
+	for _, role := range f.AdoptedRoles {
+		if !plainName(role) {
+			return fmt.Errorf("%w: launcher_hello adopted role %q is not one path name", ErrMalformedFrame, redact.Runes(role, 80))
+		}
 	}
 	return nil
 }
@@ -1357,6 +1431,9 @@ func (f LauncherStart) Validate() error {
 		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
 			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
+	}
+	if dsn := string(f.SessionDSN); len(dsn) > MaxSessionDSN || strings.ContainsAny(dsn, "\r\n\x00") {
+		return fmt.Errorf("%w: launcher_start sessionDsn is not one line of at most %d bytes", ErrMalformedFrame, MaxSessionDSN)
 	}
 	if credential := f.GitHubCredential; credential != nil {
 		if credential.WaitMs <= 0 {
@@ -1416,6 +1493,10 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0 && !f.Actor:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
+	case f.CipherTokenURL != "" && !f.Actor:
+		return fmt.Errorf("%w: a warm pod's launcher_adopt names a cipherTokenUrl, which only an actor's adoption names", ErrMalformedFrame)
+	case f.CipherTokenURL != "" && !httpsOrigin(f.CipherTokenURL):
+		return fmt.Errorf("%w: launcher_adopt cipherTokenUrl %q is not an https origin", ErrMalformedFrame, f.CipherTokenURL)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
@@ -1456,6 +1537,14 @@ func (f LauncherAdopt) controllerOnly() bool {
 
 // plainName is whether name is one path element: not empty, not `.` or `..`, and holding no `/`
 // and no NUL.
+// httpsOrigin says whether origin is https://<host>[:port], with no user, path, trailing slash,
+// query or fragment.
+func httpsOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawPath == "" &&
+		u.Opaque == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && !strings.Contains(origin, "#")
+}
+
 func plainName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
@@ -1646,6 +1735,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherSavedListResult](trimmed)
 	case TypeLauncherDrain:
 		return decodeInto[LauncherDrain](trimmed)
+	case TypeLauncherDrainTaken:
+		return decodeInto[LauncherDrainTaken](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

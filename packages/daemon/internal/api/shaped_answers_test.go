@@ -238,6 +238,20 @@ func valueStripCases() map[string]valueStripCase {
 				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
 			}}},
 		},
+		droppedControllerRuntime: {
+			state: actorControllerState, low: ServingFloor, high: entryNumber(actorRuntimeContract),
+			carries: func(t *testing.T, body []byte) bool {
+				runtime, _ := controllerRuntimeServed(t, body)
+				return runtime == actorControllerState(t).ControllerLocator.Runtime
+			},
+			stays: func(t *testing.T, _, below []byte) {
+				if runtime, carried := controllerRuntimeServed(t, below); carried {
+					t.Errorf("a caller at %d is served a controller locator of the runtime %q, want none: no older runtime stands for an actor's",
+						ServingFloor, runtime)
+				}
+			},
+			undeclaredState: State{ControllerLocator: &ControllerLocator{Runtime: undeclaredValue, External: true, SessionID: "ses_controller_shapes"}},
+		},
 		droppedClaimWord: {
 			state: func(*testing.T) State { return claimWordsEveryState() }, low: ServingFloor, high: entryNumber(claimWordsContract),
 			carries: func(t *testing.T, body []byte) bool {

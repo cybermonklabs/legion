@@ -60,6 +60,7 @@ type specs struct {
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
+	runsLaunchers           bool // config.Runtime.RunsLaunchers: a launcher narrows each role's GitHub reach
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
 	agentRole               func(claim.Role) bool
@@ -365,7 +366,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
 	reach := ""
-	if s.runtimeName != "kubernetes" {
+	if !s.runsLaunchers {
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
 	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)

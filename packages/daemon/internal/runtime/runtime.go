@@ -94,9 +94,9 @@ type RepositoryCacheGate interface {
 // the issue's work is rescued (`legion actor delete --issue KEY --rescued`). It deletes nothing while
 // the actor holds a saved report with no final answer, or a saved request it cannot read, and
 // returns *ActorHeldError then. It checks and deletes one actor, named by its UID, so a new actor of
-// the issue that starts between the check and the delete stays. An issue with no actor and no
-// volume returns an error that wraps ErrNoActor. A second call finishes a delete that stopped
-// halfway, with the actor gone and its volume left.
+// the issue that starts between the check and the delete stays. An issue with no actor returns an
+// error that wraps ErrNoActor. A second call finishes a delete that stopped halfway, which leaves
+// the actor in DELETING, perhaps with its volume.
 type ActorDeleter interface {
 	DeleteRescuedIssueActor(ctx context.Context, issue string) error
 }
@@ -253,6 +253,11 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// ErrNoPodReplacement is a runtime's refusal to read a pod's drift or to replace it: the actor
+// runtime moves an actor to a new template at the actor's next suspend, which the daemon's pod
+// update round does not drive. A round the refusal meets replaces nothing and stays open.
+var ErrNoPodReplacement = errors.New("the runtime reads no pod drift and replaces no pod: an actor moves to a new template at its next suspend")
 
 // PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
 // one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a

@@ -97,7 +97,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		owner: p.owner, log: log,
 		appOwners:   p.appOwners,
 		designSteps: cfg.Gates.Steps(),
-		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
+		runtimeName: cfg.Runtime.Name, runsLaunchers: cfg.Runtime.RunsLaunchers(), plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backendFor: cfg.BackendFor, agentRole: cfg.ACPRole, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		agentRun:      p.agentRuns.ordered,
@@ -117,7 +117,7 @@ func configuredBackend(cfg config.Config, c supervise.Claim) runtime.Backend {
 
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
+		return stagedNoInstall(c) || cfg.Runtime.RunsLaunchers() && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
 	}
 }
 

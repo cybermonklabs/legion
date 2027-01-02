@@ -1,0 +1,122 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
+
+# gazelle:build_tags actors_runtime_suite
+
+go_library(
+    name = "actors",
+    srcs = [
+        "cleanup.go",
+        "github.go",
+        "names.go",
+        "optional.go",
+        "owners.go",
+        "policy.go",
+        "requests.go",
+        "resolver.go",
+        "runtime.go",
+        "slots.go",
+        "spawn.go",
+        "suspend.go",
+        "transition.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/actorrequests",
+        "//packages/daemon/internal/actortoken",
+        "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "actors_test",
+    size = "small",
+    srcs = [
+        "cleanup_test.go",
+        "names_test.go",
+        "owners_fake_test.go",
+        "policy_test.go",
+        "registration_test.go",
+        "requests_test.go",
+        "rig_test.go",
+        "slots_test.go",
+        "suite_test.go",
+        "suspend_test.go",
+    ],
+    check = ":actors_cases_check",  # keep
+    embed = [":actors"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/atefake",
+        "//packages/daemon/internal/actorrequests",
+        "//packages/daemon/internal/actortoken",
+        "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/runtime/runtimetest",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workspace",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
+        "@com_github_google_uuid//:uuid",
+        "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "actors_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "actors_test",
+    check = ":actors_cases_check",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "actors_runtime_suite",
+    tags = ["x86_64"],
+)
+
+# keep
+required_cases_check(
+    name = "actors_cases_check",
+    cases = "actors-ci-cases.json",
+)

@@ -38,8 +38,9 @@ const (
 )
 
 const (
-	actorNameFile = "actor-name"
-	actorUIDFile  = "actor-uid"
+	actorNameFile       = "actor-name"
+	actorUIDFile        = "actor-uid"
+	actorActivationFile = "activation-uid"
 )
 
 const (
@@ -64,20 +65,35 @@ func ReadActorInfo(dir string) (ActorInfo, error) {
 	}{
 		{actorNameFile, &info.Name}, {actorUIDFile, &info.UID},
 	} {
-		body, err := os.ReadFile(filepath.Join(dir, file.name))
+		value, err := readActorFile(dir, file.name)
 		if err != nil {
-			return ActorInfo{}, fmt.Errorf("launcher: read the actor's %s: %w", file.name, err)
-		}
-		value := strings.TrimSpace(string(body))
-		switch {
-		case value == "":
-			return ActorInfo{}, fmt.Errorf("launcher: the actor's %s in %s is empty", file.name, dir)
-		case !isOneName(value):
-			return ActorInfo{}, fmt.Errorf("launcher: the actor's %s in %s is not one path name", file.name, dir)
+			return ActorInfo{}, err
 		}
 		*file.target = value
 	}
 	return info, nil
+}
+
+// ReadActorActivation reads the actor's current activation UID from the activation-uid SystemInfo
+// file in dir. Agent Substrate writes a new one at each resume while PID 1 runs, so the launcher
+// reads it at each use and keeps none.
+func ReadActorActivation(dir string) (string, error) {
+	return readActorFile(dir, actorActivationFile)
+}
+
+func readActorFile(dir, name string) (string, error) {
+	body, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return "", fmt.Errorf("launcher: read the actor's %s: %w", name, err)
+	}
+	value := strings.TrimSpace(string(body))
+	switch {
+	case value == "":
+		return "", fmt.Errorf("launcher: the actor's %s in %s is empty", name, dir)
+	case !isOneName(value):
+		return "", fmt.Errorf("launcher: the actor's %s in %s is not one path name", name, dir)
+	}
+	return value, nil
 }
 
 func (c *Config) readActor() error {
@@ -90,6 +106,9 @@ func (c *Config) readActor() error {
 		return fmt.Errorf("launcher: --sandbox or --pod-uid names another actor than the metadata in %s, actor %s", dir, info.Name)
 	}
 	c.Sandbox, c.PodUID = info.Name, info.UID
+	if c.actorActivation == nil {
+		c.actorActivation = func() (string, error) { return ReadActorActivation(dir) }
+	}
 	if c.actorTokens == nil {
 		if c.actorTokens, err = newActorTokenSource(c.ActorTokenURL, c.ActorTokenCAFile, time.Now); err != nil {
 			return err

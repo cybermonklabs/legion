@@ -539,6 +539,16 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "actor_owner_create_request",
+      "sha256": "05d70b7fcf780dca2cef40593b2a151e201705a999cf26cc674e8efb9c91f1a1",
+      "effect": "adds"
+    },
+    {
+      "name": "actor_owner_worker_pool",
+      "sha256": "23363007bd540ef9ce664c7304a3c9366460346ea677d4a749b8278e079bd318",
+      "effect": "adds"
     }
   ],
   "maps": {

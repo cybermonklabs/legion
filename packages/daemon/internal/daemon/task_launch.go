@@ -1986,8 +1986,8 @@ func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string,
 				return "", err
 			}
 		}
-		if inPods && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
-			loc.Sandbox.Container == runtime.IssuePodContainer {
+		if inPods && launch.ProcessGeneration != 0 && loc != nil &&
+			(loc.Sandbox != nil && loc.Sandbox.Container == runtime.IssuePodContainer || loc.Actor != nil) {
 			native = append(native, launch)
 		}
 	}
@@ -2320,7 +2320,7 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 func (w *workflowRuntime) taskLaunchPodScopeEnded(ctx context.Context, launch store.SavedTaskLaunch) error {
 	loc := cmp.Or(launch.ProcessLocator, launch.PreparedPod)
 	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
-	if inPods && loc != nil && loc.Sandbox != nil {
+	if inPods && loc != nil && launcherRun(*loc) {
 		return w.formerPodScopeEnded(ctx, reader, *loc)
 	}
 	if launch.ProcessLocator == nil && launch.PreparedPod != nil {
@@ -2356,7 +2356,7 @@ func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Cla
 // Sandbox of the warm pod that the issue adopted is gone while its pod still ends.
 func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.Claim) error {
 	loc := c.Locator
-	if loc == nil || loc.Sandbox == nil || c.ProcessEndedAt().IsZero() || w.outbox == nil || w.outbox.supervisor == nil {
+	if loc == nil || !launcherRun(*loc) || c.ProcessEndedAt().IsZero() || w.outbox == nil || w.outbox.supervisor == nil {
 		return nil
 	}
 	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
@@ -2382,13 +2382,21 @@ func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.
 	return nil
 }
 
-// formerPodScopeEnded asks for the pod that the launch itself names, which can have another name than
-// the issue's pod of today. A pod that the cluster no longer knows has ended, as for every stop of the
-// pod runtime: its node has confirmed the end of its containers, or is gone itself. When a person takes
-// the pod off by force while its node is cut off, nobody has confirmed anything, and this cannot tell.
+// launcherRun says whether the locator names a launcher's run, a pod's or an actor's, whose
+// launcher can say that what the run left has ended.
+func launcherRun(loc runtime.Locator) bool {
+	_, ok := loc.LauncherGeneration()
+	return ok
+}
+
+// formerPodScopeEnded asks for the pod or actor that the launch itself names, which can have another
+// name than the issue's pod or actor of today. A pod that the cluster no longer knows has ended, as for
+// every stop of the pod runtime: its node has confirmed the end of its containers, or is gone itself.
+// When a person takes the pod off by force while its node is cut off, nobody has confirmed anything,
+// and this cannot tell. An actor whose owner record is gone, or names another actor, has ended too.
 func (w *workflowRuntime) formerPodScopeEnded(ctx context.Context, reader runtime.NativeTaskScopeEndReader, loc runtime.Locator) error {
 	// The launch itself keeps no generation when its checkout failed.
-	generation := loc.Sandbox.Generation
+	generation, _ := loc.LauncherGeneration()
 	var recorded *time.Time
 	if p := loc.PreparedOn; p != nil && !p.PreparedAt.IsZero() {
 		recorded = &p.PreparedAt
@@ -2406,7 +2414,7 @@ func (w *workflowRuntime) formerPodScopeEnded(ctx context.Context, reader runtim
 	case err != nil:
 		return err
 	case !ended:
-		return wait.Errorf("the pod %s/%s does not say that what the agent left has ended", loc.Sandbox.Namespace, loc.Sandbox.Name)
+		return wait.Errorf("the %s does not say that what the agent left has ended", loc.Label())
 	}
 	return nil
 }
@@ -2422,10 +2430,14 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 		return stays
 	}
 	var wayOut string
-	if loc := former.ProcessLocator; loc != nil && loc.Sandbox != nil {
+	switch loc := former.ProcessLocator; {
+	case loc != nil && loc.Sandbox != nil:
 		wayOut = fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
 			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
 			"Do not force it while the node of the pod runs, because then the work can go on unseen.", loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
+	case loc != nil && loc.Actor != nil:
+		wayOut = fmt.Sprintf(" If the task still waits, and the issue's work is saved elsewhere, `legion actor delete --issue %s --rescued` deletes the actor %s/%s (UID %s) and its volume to go on. "+
+			"The delete ends every agent in the actor.", former.Issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
 	}
 	slot, _ := former.Claim.Slot()
 	if err := noticeKeeper(w.bootStore)(ctx, former.Issue, fmt.Sprintf("former-agent/%s/%d", former.Attempt, former.Launch),

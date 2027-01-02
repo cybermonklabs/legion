@@ -23,6 +23,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		return err
 	}
 	w.taskEnds.read(snapshot, launches)
+	w.ownJobPods.read(snapshot, launches)
 	for _, launch := range launches {
 		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
 			return err

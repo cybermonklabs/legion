@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,7 +43,10 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
-	WorkerStream         http.Handler
+	WorkerStream http.Handler
+	// OperatorRequests serves the operators' requests for the daemon's actors at
+	// actorrequests.Path, beside the worker stream; nil serves no route.
+	OperatorRequests     http.Handler
 	State                StateSource
 	StateTransactions    store.TxPool
 	StateReadBound       time.Duration
@@ -100,6 +104,10 @@ type Options struct {
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
 	DaemonURL            string
+	// ActorDaemonURL is the daemon's API as a role in an actor calls it, or empty: an agent signs
+	// its request's proof for the address it calls, so a proof signed for it passes as one signed
+	// for DaemonURL does.
+	ActorDaemonURL       string
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
@@ -232,6 +240,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.WorkerStream != nil {
 		mux.Handle("GET "+transport.Path, opts.WorkerStream)
 	}
+	if opts.OperatorRequests != nil {
+		mux.Handle("POST "+actorrequests.Path, opts.OperatorRequests)
+	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
 		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
@@ -289,7 +300,7 @@ func newServer(opts Options) *server {
 		source:               opts.ExperimentSource,
 		now:                  completion.now,
 		grants:               opts.Grants,
-		proofs:               newAgentProofs(opts.DaemonURL, completion.now),
+		proofs:               newAgentProofs(opts.DaemonURL, completion.now, opts.ActorDaemonURL),
 		pool:                 opts.Pool,
 		handlers:             opts.Handlers,
 		prepare:              opts.PrepareRepository,

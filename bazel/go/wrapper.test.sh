@@ -221,3 +221,36 @@ test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ 
 out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
 test_filter=',' unsharded_fails 'no tests matched filter ,'
+
+# A tagged run gives the inner the tag's selector first and tells its check that selector.
+cat > "$work/tagged-tests" <<'SH'
+#!/bin/sh
+[ "$1" = --tag ] && [ "$2" = fixture_tag ] || exit 2
+printf '%s\n' '^(TestTagged)$'
+SH
+cat > "$work/tag-check" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${GO_TEST_TAG_SELECTOR-unset}" "${@:2}" > "$WRAPPER_TEST_WORK/tag-check.out"
+SH
+cat > "$work/tagged-inner" <<'SH'
+#!/bin/sh
+printf '{"case":"TestTagged","status":"pass","seconds":0}\n{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/tagged-tests" "$work/tag-check" "$work/tagged-inner"
+mkdir -p "$work/tagged-outputs/casecap"
+TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/tagged-outputs" \
+  "$wrapper" --tagged "$work/tagged-tests" fixture_tag fixture/pkg --check "$work/tag-check" "$work/tagged-inner" -test.paniconexit0 >/dev/null
+printf '%s\n' '^(TestTagged)$' -test.run '^(TestTagged)$' -test.paniconexit0 > "$work/tag-check.want"
+cmp "$work/tag-check.want" "$work/tag-check.out" || { echo 'the check did not get the tag selector and its -test.run:' >&2; cat "$work/tag-check.out" >&2; exit 1; }
+
+# An untagged run tells its check no tag selector, even when its own environment holds one.
+cat > "$work/plain-inner" <<'SH'
+#!/bin/sh
+printf '{"case":"TestPlain","status":"pass","seconds":0}\n{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/plain-inner"
+mkdir -p "$work/plain-outputs/casecap"
+GO_TEST_TAG_SELECTOR='^(TestPlain)$' TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/plain-outputs" \
+  "$wrapper" --check "$work/tag-check" "$work/plain-inner" -test.run '^(TestPlain)$' >/dev/null
+printf '%s\n' unset -test.run '^(TestPlain)$' > "$work/plain-check.want"
+cmp "$work/plain-check.want" "$work/tag-check.out" || { echo 'an untagged run passed its check an inherited tag selector:' >&2; cat "$work/tag-check.out" >&2; exit 1; }

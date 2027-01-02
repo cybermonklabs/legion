@@ -254,6 +254,7 @@ type keyRecorder struct {
 	mu      sync.Mutex
 	keys    []string
 	gens    []uint64
+	podUIDs []string
 	latests []func() uint64
 }
 
@@ -262,6 +263,7 @@ func (r *keyRecorder) KeepPodSession(_ context.Context, s PodSession) (func(), e
 	defer r.mu.Unlock()
 	r.keys = append(r.keys, s.Thumbprint)
 	r.gens = append(r.gens, s.Generation)
+	r.podUIDs = append(r.podUIDs, s.PodUID)
 	r.latests = append(r.latests, s.Latest)
 	return func() {}, nil
 }
@@ -272,6 +274,12 @@ func (r *keyRecorder) registered() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.keys)
+}
+
+func (r *keyRecorder) pods() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.podUIDs)
 }
 
 func (r *keyRecorder) generations() []uint64 {

@@ -630,7 +630,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	signals := make(chan os.Signal, 1)
 	var sent atomic.Uint64
 	var reaping sync.WaitGroup
-	reaping.Go(func() { reapOrphans(ctx, signals, managers, guard) })
+	reaping.Go(func() { reapOrphans(ctx, signals, newRoster(managers), guard) })
 	reaping.Go(func() {
 		for {
 			select {

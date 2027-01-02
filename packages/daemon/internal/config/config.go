@@ -39,6 +39,13 @@ type Runtime struct {
 	Actors     *Actors
 }
 
+// RunsLaunchers says whether the runtime's roles run under a launcher that dials the daemon's worker
+// stream and answers its frames: true for kubernetes, where each pod's PID 1 is the launcher, and for
+// actors, where each actor's is. Under tmux each pane's worker shim dials the daemon itself.
+func (r Runtime) RunsLaunchers() bool {
+	return r.Name == "kubernetes" || r.Name == RuntimeActors
+}
+
 type ControllerLaunch string
 
 const (
@@ -338,9 +345,6 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
 	}
-	if purpose == loadRuntime && cfg.Runtime.Name == RuntimeActors {
-		return Config{}, errActorsNotRun
-	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
 	}
@@ -497,7 +501,7 @@ func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, []string, error
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		return nil, nil, a, []string{actorsNotRunWarning}, nil
+		return nil, nil, a, nil, nil
 	}
 	return nil, nil, nil, nil, shape
 }
@@ -1159,10 +1163,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
-	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
+	if cfg.Runtime.RunsLaunchers() && cfg.WorkerStopTimeout < shim.MinStopGrace {
 		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
 			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
 			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
+	}
+	if cfg.Runtime.Name == RuntimeActors && !cfg.APITLSRequested() {
+		return Config{}, errors.New("runtime actors needs tls_cert_file and tls_key_file: an actor's launcher dials the worker stream over WSS, and the daemon serves the stream only on its TLS API listener")
 	}
 	return cfg, nil
 }
@@ -1214,6 +1221,9 @@ func resolveControllerP0(file fileConfig, cfg *Config) {
 }
 
 func checkProviderKeyFiles(file fileConfig) error {
+	if file.Actors != nil && len(file.ProviderKeys) != 0 {
+		return errors.New("provider_keys is not used when runtime is actors: an actor's model calls go to the model gateway with its actor token, and no provider key reaches an actor; remove provider_keys")
+	}
 	if file.Kubernetes == nil {
 		return nil
 	}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -41,24 +42,43 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 	caught := make(chan chan<- os.Signal, 1)
 	released := make(chan struct{})
 	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		if err := os.WriteFile(filepath.Join(cfg.ActorMetadata, actorActivationFile), []byte("act-7f3a-1\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
 		cfg.actorSignals = func(terms chan<- os.Signal) func() {
 			caught <- terms
 			return func() { close(released) }
 		}
 	})
 	terms := testwait.Receive(t, "the actor launcher's catch of SIGTERM", caught)
-	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor {
-		t.Fatalf("the first hello is %+v, want the actor hello", hello)
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor || hello.ActivationUID != "act-7f3a-1" || hello.AdoptedIssue != "" {
+		t.Fatalf("the first hello is %+v, want the actor hello in activation act-7f3a-1, naming no adoption before its first", hello)
 	}
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	role := received(ctx, t, r.daemon.roles, r.done, "the controller's connection")
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the role hello"); hello.Role == "" || hello.ActivationUID != "act-7f3a-1" {
+		t.Fatalf("the role hello is %+v, want the controller's in activation act-7f3a-1: the daemon admits a role only in its actor link's activation", hello)
+	}
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 
 	terms <- syscall.SIGTERM
 	frame := received(ctx, t, r.daemon.actor, r.done, "the drain after SIGTERM")
-	if drain, ok := frame.(shimwire.LauncherDrain); !ok || drain != (shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM}) {
-		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{reason: sigterm, activeTurns: 0}", frame)
+	drain, ok := frame.(shimwire.LauncherDrain)
+	if !ok || drain.ID == "" || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 0 || drain.ActivationUID != "act-7f3a-1" {
+		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{id, reason: sigterm, activeTurns: 0, activationUid: act-7f3a-1}: the activation in the actor's SystemInfo directory", frame)
+	}
+	// The daemon's answer that it has the notice is a frame the actor link takes: the link stays up
+	// and answers the next request on the same connection.
+	if err := link.writer.WriteFrame(shimwire.LauncherDrainTaken{ID: drain.ID}); err != nil {
+		t.Fatalf("the daemon's launcher_drain_taken: %v", err)
+	}
+	if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: "list-after-taken"}); err != nil {
+		t.Fatalf("the daemon's launcher_saved_list: %v", err)
+	}
+	if result, ok := received(ctx, t, r.daemon.actor, r.done, "the saved list after launcher_drain_taken").(shimwire.LauncherSavedListResult); !ok || result.ID != "list-after-taken" {
+		t.Fatalf("after launcher_drain_taken the actor link answered %#v, want the saved list on the same connection", result)
 	}
 	if err := role.writer.WriteFrame(shimwire.LauncherRefreshGitHub{ID: "refresh-after-sigterm", GH: map[string]string{"acme/hosts.yml": "gh-after"}}); err != nil {
 		t.Fatalf("the controller's connection after SIGTERM: %v", err)
@@ -91,49 +111,152 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 	}
 }
 
-// A drain the actor link cannot send now is kept: while no connection is open, and while the open
-// one's daemon does not take the actor's frames, it is not written. The next connection whose
-// daemon takes them gets it once; a drain while such a connection is open goes out at once.
-func TestAKeptDrainGoesOutOnTheNextActorConnectionWhoseDaemonTakesIt(t *testing.T) {
+// A drain notice is kept until the daemon says it has it (launcher_drain_taken of its ID): while no
+// connection is open, and while the open one's daemon does not take the actor's frames, it is not
+// written; each connection whose daemon takes them gets it, the same notice each time, until the
+// daemon answers; an answer naming another notice forgets nothing; after the answer no connection
+// gets it. The control: a link that forgets the notice once it is written gives the second
+// connection nothing, and the test fails there.
+func TestAKeptDrainGoesOutOnEachActorConnectionUntilTheDaemonHasIt(t *testing.T) {
 	t.Parallel()
 	link := &poolLink{actor: true}
-	drain := shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM, ActiveTurns: 2}
-	if sent, err := link.sendDrain(drain); sent || err != nil {
-		t.Fatalf("a drain with no connection open: sent %t, %v; want it kept", sent, err)
+	kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if sent || err != nil || kept.ID == "" {
+		t.Fatalf("a drain with no connection open: %+v, sent %t, %v; want a notice with an id, kept", kept, sent, err)
 	}
 	var older lockedBuffer
 	olderWriter := shimwire.NewWriter(&older)
 	link.attach(olderWriter, nil, false)
-	if sent, err := link.sendDrain(drain); sent || err != nil {
-		t.Fatalf("a drain on a connection whose daemon does not take it: sent %t, %v; want it kept", sent, err)
+	if again, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM); sent || err != nil || again.ID != kept.ID {
+		t.Fatalf("a drain on a connection whose daemon does not take it: %+v, sent %t, %v; want the kept notice %s, kept", again, sent, err, kept.ID)
 	}
 	if older.Len() != 0 {
 		t.Fatalf("a connection whose daemon does not take the actor's frames got %q", older.String())
 	}
 	link.detach(olderWriter)
-	var newer lockedBuffer
-	link.attach(shimwire.NewWriter(&newer), nil, true)
-	if frames := decodedFrames(t, newer.String()); len(frames) != 1 || frames[0] != drain {
-		t.Fatalf("the next connection whose daemon takes the actor's frames got %#v, want the kept drain once", frames)
+	for _, connection := range []string{"the first", "the second"} {
+		var newer lockedBuffer
+		newerWriter := shimwire.NewWriter(&newer)
+		link.attach(newerWriter, nil, true)
+		if frames := decodedFrames(t, newer.String()); len(frames) != 1 || frames[0] != kept {
+			t.Fatalf("%s connection whose daemon takes the actor's frames, before the daemon said it has the notice, got %#v, want the kept notice %#v",
+				connection, frames, kept)
+		}
+		link.detach(newerWriter)
+	}
+	if link.drainTaken("drain-of-another") {
+		t.Fatal("an answer naming another notice forgot the kept one")
+	}
+	if !link.drainTaken(kept.ID) {
+		t.Fatalf("the daemon's answer for %s did not forget the kept notice", kept.ID)
 	}
 	var later lockedBuffer
-	laterWriter := shimwire.NewWriter(&later)
-	link.attach(laterWriter, nil, true)
+	link.attach(shimwire.NewWriter(&later), nil, true)
 	if later.Len() != 0 {
-		t.Fatalf("the drain went out twice: a later connection got %q", later.String())
+		t.Fatalf("the notice the daemon has went out again: a later connection got %q", later.String())
 	}
-	if sent, err := link.sendDrain(drain); !sent || err != nil {
-		t.Fatalf("a drain on an open connection whose daemon takes it: sent %t, %v; want it sent", sent, err)
+	next, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if !sent || err != nil || next.ID == kept.ID {
+		t.Fatalf("a drain on an open connection after the last one was taken: %+v, sent %t, %v; want a new notice, sent", next, sent, err)
 	}
-	if frames := decodedFrames(t, later.String()); len(frames) != 1 || frames[0] != drain {
-		t.Fatalf("the open connection got %#v, want the drain", frames)
+	if frames := decodedFrames(t, later.String()); len(frames) != 1 || frames[0] != next {
+		t.Fatalf("the open connection got %#v, want the new notice", frames)
 	}
 }
 
-// The drain counts the roles whose agent run has a turn running, and stops none of them: the role
-// whose turn runs keeps its child, whose process gets no SIGTERM in five times the role's stop
-// grace. The controls are the role whose agent run has no turn running and the idle role, which
-// the count leaves out.
+// A kept drain notice goes out only in the activation its SIGTERM came in. Agent Substrate writes a
+// new activation UID at each resume while PID 1 runs, and stops only the signaled activation; a
+// notice from activation A sent in activation B would tell the daemon that a running actor is
+// stopping. So the notice names its activation; while the actor runs that activation, each
+// connection gets it; once the actor runs another, the next connection gets nothing and the notice is
+// gone; a SIGTERM in the new activation makes a new notice naming it, and a SIGTERM there while a
+// stale notice is still kept makes a new notice too. The controls are the connection in the same
+// activation, which gets the notice, and the link whose activation cannot be read, which keeps it. A
+// link that never compares activations sends the stale notice to the connection in B, and the test
+// fails there.
+func TestAKeptDrainIsSentOnlyInTheActivationItsSIGTERMCameIn(t *testing.T) {
+	t.Parallel()
+	var activation atomic.Value
+	activation.Store("act-a")
+	link := &poolLink{actor: true, activation: func() (string, error) { return activation.Load().(string), nil }}
+	kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if sent || err != nil || kept.ActivationUID != "act-a" {
+		t.Fatalf("a drain with no connection open in activation act-a: %+v, sent %t, %v; want a kept notice naming act-a", kept, sent, err)
+	}
+	var same lockedBuffer
+	sameWriter := shimwire.NewWriter(&same)
+	link.attach(sameWriter, nil, true)
+	if frames := decodedFrames(t, same.String()); len(frames) != 1 || frames[0] != kept {
+		t.Fatalf("a connection in the notice's activation got %#v, want the kept notice %#v", frames, kept)
+	}
+	link.detach(sameWriter)
+
+	activation.Store("act-b")
+	var resumed lockedBuffer
+	resumedWriter := shimwire.NewWriter(&resumed)
+	link.attach(resumedWriter, nil, true)
+	if resumed.Len() != 0 {
+		t.Fatalf("a connection in activation act-b got %q: the notice of act-a went out after a resume", resumed.String())
+	}
+	if link.drainTaken(kept.ID) {
+		t.Fatalf("the notice %s of act-a is still kept in activation act-b", kept.ID)
+	}
+	next, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if !sent || err != nil || next.ID == kept.ID || next.ActivationUID != "act-b" {
+		t.Fatalf("a SIGTERM in activation act-b: %+v, sent %t, %v; want a new notice naming act-b, sent", next, sent, err)
+	}
+	if frames := decodedFrames(t, resumed.String()); len(frames) != 1 || frames[0] != next {
+		t.Fatalf("the connection in act-b got %#v, want the new notice %#v", frames, next)
+	}
+	link.detach(resumedWriter)
+
+	activation.Store("act-c")
+	last, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if sent || err != nil || last.ID == next.ID || last.ActivationUID != "act-c" {
+		t.Fatalf("a SIGTERM in activation act-c while the notice of act-b is kept: %+v, sent %t, %v; want a new kept notice naming act-c", last, sent, err)
+	}
+
+	unread := &poolLink{actor: true, activation: func() (string, error) { return "act-a", nil }}
+	held, _, err := unread.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if err != nil || held.ActivationUID != "act-a" {
+		t.Fatalf("a drain in activation act-a: %+v, %v; want a notice naming act-a", held, err)
+	}
+	unread.activation = func() (string, error) { return "", errors.New("activation-uid: permission denied") }
+	var blind lockedBuffer
+	unread.attach(shimwire.NewWriter(&blind), nil, true)
+	if frames := decodedFrames(t, blind.String()); len(frames) != 1 || frames[0] != held {
+		t.Fatalf("a connection whose activation cannot be read got %#v, want the kept notice %#v", frames, held)
+	}
+}
+
+// A notice that waited for a connection counts the active turns when it is written, not at the
+// SIGTERM: two turns began while no connection was open, and the notice the next connection gets
+// counts them. The control: a link that keeps the count of the SIGTERM sends 0, and the test fails.
+func TestAKeptDrainCountsTheTurnsWhenItIsSent(t *testing.T) {
+	t.Parallel()
+	link := &poolLink{actor: true}
+	var turns atomic.Int64
+	link.countTurns(func() int { return int(turns.Load()) })
+	if kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM); sent || err != nil || kept.ActiveTurns != 0 {
+		t.Fatalf("a drain with no connection open and no turn: %+v, sent %t, %v; want it kept, counting no turn", kept, sent, err)
+	}
+	turns.Store(2)
+	var written lockedBuffer
+	link.attach(shimwire.NewWriter(&written), nil, true)
+	frames := decodedFrames(t, written.String())
+	if len(frames) != 1 {
+		t.Fatalf("the next connection got %#v, want the kept notice", frames)
+	}
+	if drain, ok := frames[0].(shimwire.LauncherDrain); !ok || drain.ActiveTurns != 2 {
+		t.Fatalf("the kept notice went out as %#v, want it to count the 2 turns running when it was sent", frames[0])
+	}
+}
+
+// The drain counts the roles whose agent run has a turn running, and each role a shim runs, whose
+// turns the launcher cannot see, and stops none of them: the role whose turn runs keeps its child,
+// whose process gets no SIGTERM in five times the role's stop grace. The controls are the role
+// whose agent run has no turn running and the idle role, which the count leaves out, and a count
+// that leaves out the shim-run role, which sends 1.
 func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	t.Parallel()
 	termed := filepath.Join(t.TempDir(), "termed")
@@ -151,12 +274,14 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	turning.child = turningChild
 	between := &manager{role: "reviewer", cfg: Config{StopGrace: grace}}
 	between.child = &child{generation: 2, agentRun: &shimwire.LauncherAgent{Session: "ses-2", Conversation: "ses-2"}}
+	shimRun := &manager{role: "implementer", cfg: Config{StopGrace: grace}}
+	shimRun.child = &child{generation: 4, shimRun: true}
 	idle := &manager{role: "tester", cfg: Config{StopGrace: grace}}
 	var written lockedBuffer
 	link := &poolLink{actor: true}
 	link.attach(shimwire.NewWriter(&written), nil, true)
 	d := &drainer{link: link, logf: t.Logf}
-	d.setManagers([]*manager{turning, between, idle})
+	d.setManagers([]*manager{turning, between, shimRun, idle})
 	terms := make(chan os.Signal, 1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := d.serve(ctx, terms)
@@ -165,9 +290,12 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	<-time.After(5 * grace)
 	cancel()
 	<-done
-	want := shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM, ActiveTurns: 1}
-	if frames := decodedFrames(t, written.String()); len(frames) != 1 || frames[0] != want {
-		t.Fatalf("the drain is %#v, want %#v: one role's turn runs", frames, want)
+	frames := decodedFrames(t, written.String())
+	if len(frames) != 1 {
+		t.Fatalf("the actor link got %#v, want one drain", frames)
+	}
+	if drain, ok := frames[0].(shimwire.LauncherDrain); !ok || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 2 {
+		t.Fatalf("the drain is %#v, want reason sigterm and 2 active turns: one role's turn runs and one role runs a shim", frames[0])
 	}
 	turning.mu.Lock()
 	kept := turning.child == turningChild && turningChild.generation == 3

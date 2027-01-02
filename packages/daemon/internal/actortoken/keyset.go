@@ -56,18 +56,12 @@ func newIssuerKeys(issuer Issuer, client *http.Client, c clock.Clock) (*issuerKe
 	return keys, nil
 }
 
+// key returns the issuer's key kid for alg. It looks in the cached set first, also while a fetch
+// runs: a fetch that another token's unknown key started does not hold up a token whose key is
+// cached. It waits for a running fetch only when the cache does not have the key.
 func (k *issuerKeys) key(ctx context.Context, kid string, alg jose.SignatureAlgorithm) (crypto.PublicKey, error) {
 	for {
 		k.mu.Lock()
-		if inflight := k.inflight; inflight != nil {
-			k.mu.Unlock()
-			select {
-			case <-inflight:
-				continue
-			case <-ctx.Done():
-				return nil, fmt.Errorf("%w: waiting for its fetch: %w", ErrKeySet, context.Cause(ctx))
-			}
-		}
 		now := k.clock.Now()
 		if k.fetched && now.Sub(k.fetchedAt) < keySetMaxAge {
 			if key, found, err := usableKey(k.keys, kid, alg); found {
@@ -76,6 +70,15 @@ func (k *issuerKeys) key(ctx context.Context, kid string, alg jose.SignatureAlgo
 					return nil, fmt.Errorf("%w: %w", ErrSignature, err)
 				}
 				return key, nil
+			}
+		}
+		if inflight := k.inflight; inflight != nil {
+			k.mu.Unlock()
+			select {
+			case <-inflight:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("%w: waiting for its fetch: %w", ErrKeySet, context.Cause(ctx))
 			}
 		}
 		if k.attempted && now.Sub(k.attemptedAt) < keySetRefetchSpacing {

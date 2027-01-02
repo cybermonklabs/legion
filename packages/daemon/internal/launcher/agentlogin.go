@@ -141,7 +141,13 @@ func roleKeyDirHere(cfg Config, role string) string {
 	return onRealRoot(cmp.Or(cfg.RolesDir, cfg.fixedRoot()), roleKeyDirOf(cfg, role))
 }
 
+// podTokenFileOf is the file the login reads as the pod's projected token: a pod's projected token
+// under the fixed root, and in an actor the actor token for Cipher's audience, which the actor's
+// launcher keeps fresh under its roles directory (poolLink.startCipherToken).
 func podTokenFileOf(cfg Config) string {
+	if cfg.Actor && cfg.RolesDir != "" {
+		return filepath.Join(cfg.RolesDir, CipherTokenDirName, AgentSecretsTokenFile)
+	}
 	return filepath.Join(cfg.fixedRoot(), agentSecretsTokenDirName, AgentSecretsTokenFile)
 }
 

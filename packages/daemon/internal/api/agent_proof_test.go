@@ -40,6 +40,8 @@ type provingAgent struct {
 	key   *ecdsa.PrivateKey
 	thumb string
 	nonce string
+	// origin is the daemon address the agent calls and signs its proofs for: testDaemonURL when empty.
+	origin string
 }
 
 func newProvingAgent(t *testing.T, h *harness) *provingAgent {
@@ -69,7 +71,11 @@ func (a *provingAgent) hello(token claim.Token) {
 
 func (a *provingAgent) sign(method, path string) http.Header {
 	a.t.Helper()
-	proof, err := ciphertest.SignDPoP(a.key, method, testDaemonURL+path, a.nonce, "")
+	origin := a.origin
+	if origin == "" {
+		origin = testDaemonURL
+	}
+	proof, err := ciphertest.SignDPoP(a.key, method, origin+path, a.nonce, "")
 	if err != nil {
 		a.t.Fatal(err)
 	}
@@ -137,6 +143,54 @@ func TestAnArchitectActsWithTheKeyOfItsProcessAndHoldsNoGrant(t *testing.T) {
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, agent.sign(http.MethodGet, taskTakePath)), http.StatusForbidden, "AGENT_PROOF_REFUSED")
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, nil), http.StatusBadRequest, "MISSING_FIELD")
 	wantTakes(t, taken, 2)
+}
+
+// A role in an actor calls the daemon at the worker stream's name, not at the daemon's own address,
+// and signs its request's proof for the address it calls. The daemon takes a proof signed for
+// either address, and for no other. Control: a daemon told no actor address refuses the proof
+// signed for the worker stream's name.
+func TestAnAgentInAnActorProvesItsRequestForTheAddressItCalls(t *testing.T) {
+	t.Parallel()
+	const actorURL = "https://stream.legion.example"
+	for _, c := range []struct {
+		name, actorURL string
+		want           int
+	}{
+		{"a daemon told the actor address", actorURL, http.StatusOK},
+		{"control: a daemon told no actor address", "", http.StatusForbidden},
+	} {
+		taken := 0
+		h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
+			o.DaemonURL, o.ActorDaemonURL = testDaemonURL, c.actorURL
+			o.TakeTask = func(_ context.Context, _ supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
+				if err := current(); err != nil {
+					return TaskTakeResponse{}, err
+				}
+				taken++
+				return TaskTakeResponse{Issue: issue, Task: task, Attempt: "24ba7cc0-9418-4c22-9ce0-52148a4bd885"}, nil
+			}
+		})
+		h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
+		seedTree(t, h, "LEGION-208", "LEGION-209")
+		architect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+		agent := newProvingAgent(t, h)
+		agent.hello(architect.token)
+		agent.origin = actorURL
+		if answer := agent.ask(http.MethodPost, taskTakePath, takeBuild); answer.Code != c.want {
+			t.Fatalf("%s: a take signed for %s = %d %s, want %d", c.name, actorURL, answer.Code, answer.Body, c.want)
+		}
+		if c.want != http.StatusOK {
+			wantTakes(t, &taken, 0)
+			continue
+		}
+		agent.origin = testDaemonURL
+		if answer := agent.ask(http.MethodPost, taskTakePath, takeBuild); answer.Code != http.StatusOK {
+			t.Fatalf("%s: a take signed for the daemon's own address = %d %s, want 200", c.name, answer.Code, answer.Body)
+		}
+		agent.origin = "https://other.legion.example"
+		refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, agent.sign(http.MethodPost, taskTakePath)), http.StatusForbidden, "AGENT_PROOF_REFUSED")
+		wantTakes(t, &taken, 2)
+	}
 }
 
 func provenArchitect(t *testing.T, h *harness) (agent *provingAgent, token claim.Token) {

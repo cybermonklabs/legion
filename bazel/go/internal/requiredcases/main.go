@@ -1,7 +1,10 @@
 // Command requiredcases judges a Go test's test.xml against the cases a declaration requires of
 // it, for bazel/go/required-cases-check.sh, which runs it as
 //
-//	requiredcases <name> <declaration> <label> <test.xml> <skipped tests, |-separated>
+//	requiredcases <name> <declaration> <label> <test.xml> <skipped tests, |-separated> <tagged tests, |-separated>
+//
+// The tagged tests are a tagged test's selection (GO_TEST_TAG_SELECTOR), empty for an untagged
+// test: each required case must be among them, and a shard is judged on its tests the tag selects.
 //
 // It is a Bazel-built input of the check, so the check needs no interpreter on the machine that
 // runs the test.
@@ -29,12 +32,13 @@ func main() {
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	if len(args) != 5 {
-		fmt.Fprintln(stderr, "usage: requiredcases <name> <declaration> <label> <test.xml> <skipped tests, |-separated>")
+	if len(args) != 6 {
+		fmt.Fprintln(stderr, "usage: requiredcases <name> <declaration> <label> <test.xml> <skipped tests, |-separated> <tagged tests, |-separated>")
 		return 2
 	}
 	name, declared, label, report := args[0], args[1], args[2], args[3]
 	skipped := lineSet(strings.Split(args[4], "|"))
+	tagged := lineSet(strings.Split(args[5], "|"))
 	refuse := func(message string, status int) int {
 		fmt.Fprintf(stderr, "%s: %s: %s\n", name, label, message)
 		return status
@@ -79,6 +83,15 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "%s: %s names no required case of %s\n", name, declared, declarationLabel)
 		return 2
 	}
+	if len(tagged) > 0 {
+		tops := map[string]bool{}
+		for _, c := range required {
+			tops[topLevel(c)] = true
+		}
+		if untagged := sortedKeys(tops, func(t string) bool { return !tagged[t] }); len(untagged) > 0 {
+			return refuse("required tests the tag does not select: "+strings.Join(untagged, ", "), 1)
+		}
+	}
 	if len(skipped) > 0 && !sharded {
 		return refuse("-test.skip needs the binary's test inventory, which only a shard's run lists", 2)
 	}
@@ -98,6 +111,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		for t := range skipped {
 			delete(shardTests, t)
+		}
+		if len(tagged) > 0 {
+			maps.DeleteFunc(shardTests, func(t string, _ bool) bool { return !tagged[t] })
 		}
 		required = slices.DeleteFunc(required, func(c string) bool { return !shardTests[topLevel(c)] })
 	}

@@ -1,0 +1,444 @@
+package actors
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/sjawhar/legion/atefake"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+// spawned is a rig whose issue LEGION-208 has a running actor, with its tester started and each
+// of its roles connected, and the actor's owner record and Agent Substrate paths.
+func spawned(t *testing.T) (*rig, Owner, atefake.Paths) {
+	t.Helper()
+	g, owner, paths, _ := spawnedAt(t)
+	return g, owner, paths
+}
+
+// spawnedAt is spawned with the tester's locator.
+func spawnedAt(t *testing.T) (*rig, Owner, atefake.Paths, runtime.Locator) {
+	t.Helper()
+	g := newRig(t)
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	paths, err := g.ate.Paths(&ateapi.ObjectRef{Atespace: owner.Atespace, Name: owner.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths.Volume); err != nil {
+		t.Fatalf("the actor's volume %s: %v", paths.Volume, err)
+	}
+	return g, owner, paths, loc
+}
+
+// idle is spawned with its tester stopped: a delete needs the actor with no role running.
+func idle(t *testing.T) (*rig, Owner, atefake.Paths) {
+	t.Helper()
+	g, owner, paths, loc := spawnedAt(t)
+	g.stopRole(loc)
+	return g, owner, paths
+}
+
+// stopRole stops the locator's generation and waits until its launcher tells that no child runs.
+func (g *rig) stopRole(loc runtime.Locator) {
+	g.t.Helper()
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		g.t.Fatal(err)
+	}
+	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+		state, connected := g.r.launchers.State(loc.Claim, loc.Actor.UID)
+		return connected && state.Child == nil
+	}) {
+		g.t.Fatalf("the launcher of %s still tells a child after its stop", loc.Claim)
+	}
+}
+
+func (g *rig) answerSavedList(uid string, answer shimwire.LauncherSavedListResult) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.holds[uid] = answer
+}
+
+func (g *rig) answerWorkspace(uid string, answer shimwire.WorkspaceWorkResult) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.workspace[uid] = answer
+}
+
+// requireKept fails unless the actor, its volume and its live record are all still there.
+func (g *rig) requireKept(owner Owner, paths atefake.Paths, after string) {
+	g.t.Helper()
+	if _, ok := g.actorState(owner); !ok {
+		g.t.Fatalf("after %s, Agent Substrate no longer holds actor %s (uid %s), want it kept", after, owner.Name, owner.UID)
+	}
+	if _, err := os.Stat(paths.Volume); err != nil {
+		g.t.Fatalf("after %s, the actor's volume %s: %v, want it kept", after, paths.Volume, err)
+	}
+	if live := g.owner(owner.Key); live.UID != owner.UID || live.Deleting() {
+		g.t.Fatalf("after %s, the owner record is %+v, want the live record of uid %s, not intended deleted", after, live, owner.UID)
+	}
+}
+
+// requireDeleted fails unless Agent Substrate holds no actor of the name, its volume is gone, and
+// its record is closed for reason.
+func (g *rig) requireDeleted(owner Owner, paths atefake.Paths, reason DeleteReason) {
+	g.t.Helper()
+	if _, err := g.client.GetActor(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name}); !errors.Is(err, substrate.ErrGone) {
+		g.t.Fatalf("GetActor of the deleted actor %s: %v, want ErrGone", owner.Name, err)
+	}
+	if _, err := os.Stat(paths.Volume); !errors.Is(err, os.ErrNotExist) {
+		g.t.Fatalf("the deleted actor's volume %s: %v, want it gone", paths.Volume, err)
+	}
+	record, ok := g.owners.record(owner.Name)
+	if !ok || !record.closed || record.DeleteReason != reason {
+		g.t.Fatalf("the deleted actor's record is %+v (found %t), want it closed for %s", record, ok, reason)
+	}
+}
+
+// v-saved-report-keeps-disk: an issue actor that holds a saved report with no final answer, a saved
+// request its launcher cannot read, or unpushed work keeps its actor and volume through cleanup; the
+// daemon alerts naming the issue, and cleanup waits. Once nothing holds it, cleanup deletes the
+// actor, its volume is gone, and its record is closed. The control is a cleanup that reads only
+// the unpushed work (the saved list skipped): it deletes the actor that holds a saved report.
+func TestASavedReportKeepsTheActorAndItsVolumeThroughCleanup(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	saved := time.Now().Add(-time.Minute).UTC()
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{Holds: []shimwire.LauncherSavedHold{{Slot: "tester", Key: "turn-7", SavedAt: saved}}})
+
+	err := g.r.CleanupTree(g.ctx, testTree)
+	if err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "tester/turn-7") {
+		t.Fatalf("CleanupTree = %v, want a wait that names the saved report tester/turn-7", err)
+	}
+	g.requireKept(owner, paths, "a cleanup held by a saved report")
+	alerts := g.alerts.all()
+	if !slices.ContainsFunc(alerts, func(a string) bool {
+		return strings.HasPrefix(a, "actor-cleanup-held "+testIssue+": ") && strings.Contains(a, "tester/turn-7")
+	}) {
+		t.Fatalf("alerts %q, want an actor-cleanup-held alert naming %s and its saved report", alerts, testIssue)
+	}
+
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || held.Issue != testIssue || !slices.Equal(held.Keys, []string{"tester/turn-7"}) {
+		t.Fatalf("DeleteRescuedIssueActor = %v, want an ActorHeldError of %s naming tester/turn-7", err, testIssue)
+	}
+	g.requireKept(owner, paths, "a rescued delete held by a saved report")
+
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{Unread: []string{"request-3.json"}})
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "request-3.json") {
+		t.Fatalf("CleanupTree = %v, want a wait that names the unread request-3.json", err)
+	}
+	g.requireKept(owner, paths, "a cleanup held by an unread saved request")
+
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{Error: "the saved directory cannot be read"})
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "the saved directory cannot be read") {
+		t.Fatalf("CleanupTree = %v, want a wait that names the launcher's list error", err)
+	}
+	g.requireKept(owner, paths, "a cleanup whose saved list failed")
+
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{})
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree with nothing held = %v, want the actor deleted", err)
+	}
+	g.requireDeleted(owner, paths, DeleteCleanup)
+	if _, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || live {
+		t.Fatalf("a live record of %s after its cleanup (%v), want none", testIssue, err)
+	}
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("a second CleanupTree = %v, want nothing to do", err)
+	}
+}
+
+// Unpushed work holds a cleanup, and not a rescued delete: an operator's rescue says that the work
+// is saved elsewhere. The control is a rescued delete that reads the saved list no more: it deletes
+// the actor that holds a saved report (TestASavedReportKeepsTheActorAndItsVolumeThroughCleanup).
+func TestUnpushedWorkHoldsACleanupAndNotARescuedDelete(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	g.answerWorkspace(owner.UID, shimwire.WorkspaceWorkResult{Changed: true})
+	err := g.r.CleanupTree(g.ctx, testTree)
+	if err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "unpushed work") {
+		t.Fatalf("CleanupTree = %v, want a wait for the unpushed work", err)
+	}
+	g.requireKept(owner, paths, "a cleanup held by unpushed work")
+
+	g.answerWorkspace(owner.UID, shimwire.WorkspaceWorkResult{Count: 2, Commits: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}})
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "2 commits") {
+		t.Fatalf("CleanupTree = %v, want a wait for the two unpushed commits", err)
+	}
+	g.requireKept(owner, paths, "a cleanup held by unpushed commits")
+
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("DeleteRescuedIssueActor = %v, want the actor deleted: a rescue reads no unpushed work", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+}
+
+// An actor whose launcher is not connected cannot list its saved reports, so it is held.
+func TestAnActorWhoseLauncherIsNotConnectedIsHeld(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := spawned(t)
+	link := g.r.links.Link(owner.UID, owner.UID)
+	if link == nil {
+		t.Fatal("the running actor has no launcher link")
+	}
+	link.Close()
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || !strings.Contains(held.Reason, "not connected") {
+		t.Fatalf("DeleteRescuedIssueActor = %v, want an ActorHeldError for a launcher that is not connected", err)
+	}
+	g.requireKept(owner, paths, "a rescued delete of an actor with no launcher link")
+}
+
+// A delete that Agent Substrate stopped halfway leaves the actor in DELETING, perhaps with its
+// volume, and the owner record intended deleted and not closed. The next DeleteRescuedIssueActor
+// sends DeleteActor again, which finishes it, and closes the record. Once the record is closed the
+// issue has no actor, and a call returns runtime.ErrNoActor, as for an issue that never had one.
+//
+// Control: a DeleteRescuedIssueActor that takes no live record as nothing to delete returns nil for
+// the issue with neither.
+func TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	if err := g.ate.SetNodeError("local", status.Error(codes.Unavailable, "the node does not answer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "the node does not answer") {
+		t.Fatalf("DeleteRescuedIssueActor whose delete stopped halfway = %v, want that error", err)
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateDeleting {
+		t.Fatalf("Agent Substrate's actor after the halfway delete = %+v (held %t), want it held in DELETING", actor, held)
+	}
+	if _, err := os.Stat(paths.Volume); err != nil {
+		t.Fatalf("the volume of the actor in DELETING %s: %v, want it still there", paths.Volume, err)
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the halfway delete = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+
+	if err := g.ate.SetNodeError("local", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("the next DeleteRescuedIssueActor = %v, want it to finish the delete", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+
+	for _, issue := range []string{testIssue, "LEGION-999"} {
+		if err := g.r.DeleteRescuedIssueActor(g.ctx, issue); !errors.Is(err, runtime.ErrNoActor) {
+			t.Errorf("DeleteRescuedIssueActor(%s) with no actor and no volume = %v, want runtime.ErrNoActor", issue, err)
+		}
+	}
+}
+
+// A delete whose reply was lost after Agent Substrate committed it leaves the record intended
+// deleted and the actor gone. The next DeleteRescuedIssueActor sends DeleteActor again, which
+// answers NotFound for the record's UID; the call closes the record all the same, so the issue's
+// next actor can be reserved.
+//
+// Control: a delete that leaves the record open when DeleteActor answers NotFound. The issue can
+// then never have an actor again, since each reserve answers ErrOwnerDeleting.
+func TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	g.loseDelete.Store(true)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "reply of DeleteActor was lost") {
+		t.Fatalf("DeleteRescuedIssueActor whose delete lost its reply = %v, want that error", err)
+	}
+	if _, held := g.actorState(owner); held {
+		t.Fatal("Agent Substrate still holds the actor whose delete committed")
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the lost reply = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+	if err := g.client.DeleteActor(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}); !errors.Is(err, substrate.ErrGone) {
+		t.Fatalf("DeleteActor of uid %s after the committed delete = %v, want NotFound (substrate.ErrGone)", owner.UID, err)
+	}
+
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("the next DeleteRescuedIssueActor, whose DeleteActor answers NotFound = %v, want it to close the record", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.Is(err, runtime.ErrNoActor) {
+		t.Errorf("DeleteRescuedIssueActor(%s) after its record closed = %v, want runtime.ErrNoActor", testIssue, err)
+	}
+
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("spawn of the issue's next actor = %v, want its record reserved and the actor started", err)
+	}
+	next := g.owner(testIssue)
+	if next.UID == "" || next.UID == owner.UID || next.Deleting() {
+		t.Fatalf("the issue's next record = %+v, want the live record of a new actor (the old uid was %s)", next, owner.UID)
+	}
+	if _, held := g.actorState(next); !held {
+		t.Fatalf("Agent Substrate holds no actor of the issue's next record %+v", next)
+	}
+}
+
+// A record whose CreateActor got no response holds the request ID of that create. Cleanup sends
+// the same create, with the same ID, again: Agent Substrate answers with the actor that the first
+// create made, so the record binds its UID, and cleanup deletes the actor, which never ran, with
+// nothing read. The owner reads no actor to learn what became of the create.
+//
+// Control: a create of the same name with another request ID is ErrExists, so only the recorded ID
+// binds the actor that the first create made.
+func TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	reserved, _, err := g.owners.Reserve(g.ctx, Owner{Atespace: atespaceOf(testProject), Name: "legion-208-abcdefgh", RequestID: uuid.NewString(),
+		Kind: OwnerIssue, Key: testIssue, Template: issueTemplate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := g.client.CreateActor(g.ctx, reserved.Atespace, reserved.Name, reserved.Template, reserved.RequestID)
+	if err != nil {
+		t.Fatalf("the create whose response the daemon never read: %v", err)
+	}
+	if _, err := g.client.CreateActor(g.ctx, reserved.Atespace, reserved.Name, reserved.Template, uuid.NewString()); !errors.Is(err, substrate.ErrExists) {
+		t.Fatalf("control: a create of %s with another request ID = %v, want ErrExists", reserved.Name, err)
+	}
+	before := g.reads.Load()
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree of a record whose create got no response = %v, want its actor bound and deleted", err)
+	}
+	record, ok := g.owners.record(reserved.Name)
+	if !ok || !record.closed || record.UID != first.UID || record.DeleteReason != DeleteCleanup {
+		t.Fatalf("the record is %+v (found %t), want it bound to uid %s and closed for cleanup", record, ok, first.UID)
+	}
+	if _, err := g.client.GetActor(g.ctx, substrate.Ref{Atespace: reserved.Atespace, Name: reserved.Name}); !errors.Is(err, substrate.ErrGone) {
+		t.Fatalf("GetActor of the deleted actor %s: %v, want ErrGone", reserved.Name, err)
+	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("the cleanup read actor state %d times, want none", reads)
+	}
+}
+
+// A create that Agent Substrate refuses is aborted: cleanup closes its record with no actor, and
+// reads no actor to learn why. Control: TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds,
+// whose create Agent Substrate answers, binds and deletes the actor instead.
+func TestCleanupClosesTheRecordOfARefusedCreate(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	reserved, _, err := g.owners.Reserve(g.ctx, Owner{Atespace: atespaceOf(testProject), Name: "legion-208-abcdefgh", RequestID: uuid.NewString(),
+		Kind: OwnerIssue, Key: testIssue, Template: "no-such-template"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := g.reads.Load()
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree of a record whose create is refused = %v, want the record closed", err)
+	}
+	if record, ok := g.owners.record(reserved.Name); !ok || !record.closed || record.UID != "" {
+		t.Fatalf("the record is %+v (found %t), want it closed with no UID", record, ok)
+	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("the cleanup read actor state %d times, want none", reads)
+	}
+}
+
+// A record with no UID and no request ID is one that only a daemon before migration 20270102030745
+// can leave, and none writes an actor owner record; the table takes one, so that a daemon rolled back
+// to the release before still writes its records. Cleanup sends no create for it: the actor client
+// refuses a create with no request ID and sends nothing, so the create is aborted, and the record is
+// closed with no actor. Control: TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds,
+// whose record holds its request ID, binds and deletes the actor its create made.
+func TestCleanupClosesARecordWithNoRequestIDAndSendsNoCreate(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	reserved, _, err := g.owners.Reserve(g.ctx, Owner{Atespace: atespaceOf(testProject), Name: "legion-208-abcdefgh", RequestID: uuid.NewString(),
+		Kind: OwnerIssue, Key: testIssue, Template: issueTemplate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.owners.mu.Lock()
+	g.owners.byName(reserved.Atespace, reserved.Name).RequestID = ""
+	g.owners.mu.Unlock()
+	before := g.reads.Load()
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree of a record with no request ID = %v, want the record closed", err)
+	}
+	if record, ok := g.owners.record(reserved.Name); !ok || !record.closed || record.UID != "" {
+		t.Fatalf("the record is %+v (found %t), want it closed with no UID", record, ok)
+	}
+	if _, err := g.client.GetActor(g.ctx, substrate.Ref{Atespace: reserved.Atespace, Name: reserved.Name}); !errors.Is(err, substrate.ErrGone) {
+		t.Fatalf("GetActor of %s: %v, want ErrGone: no create was sent", reserved.Name, err)
+	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("the cleanup read actor state %d times, want none", reads)
+	}
+}
+
+// A role of a slot that a later adoption added to the actor's launcher, a plan agent's, holds the
+// delete of its actor while it runs, as a role of the issue does. The control is the delete once it
+// stopped.
+func TestARunningPlanAgentsSlotHoldsTheDeleteOfItsActor(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, func(o *Options) {
+		o.PlanAgents = func(context.Context, string) (map[claim.Agent]claim.Role, error) {
+			return map[claim.Agent]claim.Role{"reviewer-2": claim.RoleReviewer}, nil
+		}
+	})
+	tester, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	g.stopRole(tester)
+	agent := g.spec(testIssue, claim.RoleReviewer, 1)
+	agent.Claim = g.claimOf(testIssue, "reviewer-2")
+	loc, err := g.r.Spawn(g.ctx, agent)
+	if err != nil {
+		t.Fatalf("the spawn of the plan agent reviewer-2 = %v, want its slot added to the live actor", err)
+	}
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || !strings.Contains(held.Reason, "reviewer-2 runs generation 1") {
+		t.Fatalf("DeleteRescuedIssueActor while reviewer-2 runs = %v, want an ActorHeldError naming reviewer-2 and its generation 1", err)
+	}
+	g.stopRole(loc)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("control: DeleteRescuedIssueActor once reviewer-2 stopped = %v, want the actor deleted", err)
+	}
+}
+
+// A role that runs in an actor holds its delete: a cleanup and a rescued delete each need the actor
+// with no role running, so that no agent writes a saved report during the delete. Control: the same
+// actor with its tester stopped is deleted (TestUnpushedWorkHoldsACleanupAndNotARescuedDelete).
+func TestARunningRoleHoldsTheDeleteOfItsActor(t *testing.T) {
+	t.Parallel()
+	g, owner, paths, loc := spawnedAt(t)
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || !strings.Contains(held.Reason, "runs generation 1") {
+		t.Fatalf("DeleteRescuedIssueActor while the tester runs = %v, want an ActorHeldError naming its generation 1", err)
+	}
+	g.requireKept(owner, paths, "a rescued delete while the tester runs")
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "runs generation 1") {
+		t.Fatalf("CleanupTree while the tester runs = %v, want a wait naming its generation 1", err)
+	}
+	g.requireKept(owner, paths, "a cleanup while the tester runs")
+	g.stopRole(loc)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("control: DeleteRescuedIssueActor once the tester stopped = %v, want the actor deleted", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+}

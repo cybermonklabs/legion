@@ -43,7 +43,7 @@ func (d *drainer) activeTurns() int {
 	active := 0
 	for _, m := range managers {
 		m.mu.Lock()
-		if m.child != nil && m.child.agentRun != nil && m.child.agentRun.Turn != "" {
+		if c := m.child; c != nil && (c.shimRun || c.agentRun != nil && c.agentRun.Turn != "") {
 			active++
 		}
 		m.mu.Unlock()
@@ -51,7 +51,10 @@ func (d *drainer) activeTurns() int {
 	return active
 }
 
+// serve reports each SIGTERM as a drain on the actor link. The link keeps the notice until its
+// daemon answers that it has it, and counts the active turns each time it writes the notice.
 func (d *drainer) serve(ctx context.Context, terms <-chan os.Signal) <-chan struct{} {
+	d.link.countTurns(d.activeTurns)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -61,14 +64,13 @@ func (d *drainer) serve(ctx context.Context, terms <-chan os.Signal) <-chan stru
 				return
 			case <-terms:
 			}
-			drain := shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM, ActiveTurns: d.activeTurns()}
-			switch sent, err := d.link.sendDrain(drain); {
+			switch drain, sent, err := d.link.sendDrain(shimwire.LauncherDrainSIGTERM); {
 			case err != nil:
-				d.logf("launcher: SIGTERM: launcher_drain could not be sent: %v; it is sent at the next actor connection whose daemon takes it; every role keeps running", err)
+				d.logf("launcher: SIGTERM: launcher_drain %s could not be sent: %v; it is sent at the next actor connection whose daemon takes it; every role keeps running", drain.ID, err)
 			case sent:
-				d.logf("launcher: SIGTERM: sent launcher_drain (%d active turns); every role keeps running", drain.ActiveTurns)
+				d.logf("launcher: SIGTERM: sent launcher_drain %s (%d active turns); it is kept until the daemon answers that it has it; every role keeps running", drain.ID, drain.ActiveTurns)
 			default:
-				d.logf("launcher: SIGTERM: no actor connection whose daemon takes launcher_drain is open; it is sent at the next one; every role keeps running")
+				d.logf("launcher: SIGTERM: no actor connection whose daemon takes launcher_drain is open; launcher_drain %s is sent at the next one; every role keeps running", drain.ID)
 			}
 		}
 	}()

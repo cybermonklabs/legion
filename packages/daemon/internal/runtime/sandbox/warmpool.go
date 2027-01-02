@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,7 +125,7 @@ func poolIssueKeys(obj any) ([]string, error) {
 // runs the keep pass at once.
 type warmPool struct {
 	mu       sync.Mutex
-	sessions map[string]*poolSession
+	links    *launcherconn.Links
 	reserved map[string]bool
 	adopted  map[string]adoptedGuestRecord
 	kick     chan struct{}
@@ -140,7 +138,7 @@ type adoptedGuestRecord struct {
 }
 
 func newWarmPool() *warmPool {
-	return &warmPool{sessions: map[string]*poolSession{}, reserved: map[string]bool{}, adopted: map[string]adoptedGuestRecord{}, kick: make(chan struct{}, 1)}
+	return &warmPool{links: launcherconn.NewLinks(), reserved: map[string]bool{}, adopted: map[string]adoptedGuestRecord{}, kick: make(chan struct{}, 1)}
 }
 
 // refill asks the keep pass to run at once.
@@ -972,7 +970,7 @@ func (r *Runtime) pushAdoption(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	if session == nil {
 		return fmt.Errorf("warm pod %s's pool launcher is not connected from its pod %s", s.Name, pod.UID)
 	}
-	result, err := session.adopt(ctx, frame)
+	result, err := session.Adopt(ctx, frame)
 	if err != nil {
 		return fmt.Errorf("adopt warm pod %s: %w", s.Name, err)
 	}
@@ -988,19 +986,13 @@ func (r *Runtime) pushAdoption(ctx context.Context, s *sandbox, pod *corev1.Pod)
 // projects none of. A pod whose Secrets cannot be read, or whose launcher refuses, is logged and
 // tried again at the next refresh.
 func (r *Runtime) pushAdoptions(ctx context.Context) {
-	r.pool.mu.Lock()
-	sessions := make([]*poolSession, 0, len(r.pool.sessions))
-	for _, session := range r.pool.sessions {
-		sessions = append(sessions, session)
-	}
-	r.pool.mu.Unlock()
-	for _, session := range sessions {
-		s, err := r.storedSandbox(session.name)
+	for _, session := range r.pool.links.All() {
+		s, err := r.storedSandbox(session.Key)
 		if err != nil || s == nil || s.Labels[labelIssue] == "" {
 			continue
 		}
 		pod := r.storedPod(s.Name)
-		if !ownedBy(pod, s.UID) || string(pod.UID) != session.podUID {
+		if !ownedBy(pod, s.UID) || string(pod.UID) != session.PodUID {
 			continue
 		}
 		frame, err := r.adoptionFrame(ctx, s, pod)
@@ -1008,12 +1000,12 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 			r.log.Warn("sandbox runtime: an adopted warm pod's secrets could not be read for its launcher", "sandbox", s.Name, "err", err)
 			continue
 		}
-		digest, err := frameDigest(frame)
-		if err != nil || session.tookDigest(digest) {
+		digest, err := launcherconn.FrameDigest(frame)
+		if err != nil || session.TookDigest(digest) {
 			continue
 		}
 		sending, cancel := context.WithTimeout(ctx, apiTimeout)
-		result, err := session.adopt(sending, frame)
+		result, err := session.Adopt(sending, frame)
 		cancel()
 		switch {
 		case err != nil:
@@ -1082,181 +1074,6 @@ func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *
 	return nil
 }
 
-// frameDigest is the SHA-256 of frame's JSON with no id: two adoptions of the same files are one.
-func frameDigest(frame shimwire.LauncherAdopt) ([sha256.Size]byte, error) {
-	frame.ID = ""
-	encoded, err := json.Marshal(frame)
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	return sha256.Sum256(encoded), nil
-}
-
-// poolSession is one warm pod's pool launcher connection: authenticated by the pod's pool token
-// from the pod the Sandbox owns now (poolHello), it carries the daemon's adoptions and the
-// launcher's answers.
-type poolSession struct {
-	pool   *warmPool
-	name   string
-	podUID string
-	id     string
-
-	mu      sync.Mutex
-	conn    net.Conn
-	write   *shimwire.Writer
-	waiters map[string]chan shimwire.LauncherAdoptResult
-	closed  bool
-	// took is the digest of the last adoption the launcher answered OK on this connection.
-	took [sha256.Size]byte
-	// sending serializes adoptions on the connection: the launcher answers them one at a time.
-	sending sync.Mutex
-}
-
-// session is the pool launcher connected from the pod podUID of the warm pod name, nil for none.
-func (p *warmPool) session(name, podUID string) *poolSession {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	session := p.sessions[name]
-	if session == nil || session.podUID != podUID {
-		return nil
-	}
-	session.mu.Lock()
-	closed := session.closed
-	session.mu.Unlock()
-	if closed {
-		return nil
-	}
-	return session
-}
-
-// accept registers a pool launcher's authenticated connection from the warm pod name; the newest
-// replaces any earlier one, which is closed so its waiters fail.
-func (p *warmPool) accept(name string, hello shimwire.LauncherHello) *poolSession {
-	session := &poolSession{pool: p, name: name, podUID: hello.PodUID, id: hello.LauncherID, waiters: map[string]chan shimwire.LauncherAdoptResult{}}
-	p.mu.Lock()
-	old := p.sessions[name]
-	p.sessions[name] = session
-	p.mu.Unlock()
-	if old != nil {
-		old.close()
-	}
-	return session
-}
-
-// ServeLauncher reads the launcher's answers until the connection ends; any other frame ends it.
-func (s *poolSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwire.Writer) {
-	s.mu.Lock()
-	s.conn, s.write = conn, writer
-	closed := s.closed
-	s.mu.Unlock()
-	defer s.close()
-	if closed {
-		return
-	}
-	frames := shimwire.NewReader(reader)
-	for {
-		line, err := frames.ReadLine()
-		if err != nil {
-			return
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			return
-		}
-		result, ok := frame.(shimwire.LauncherAdoptResult)
-		if !ok {
-			return
-		}
-		s.mu.Lock()
-		waiter := s.waiters[result.ID]
-		delete(s.waiters, result.ID)
-		s.mu.Unlock()
-		if waiter != nil {
-			waiter <- result
-			close(waiter)
-		}
-	}
-}
-
-func (s *poolSession) close() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	for _, waiter := range s.waiters {
-		close(waiter)
-	}
-	s.waiters = nil
-	conn := s.conn
-	s.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-	s.pool.mu.Lock()
-	if s.pool.sessions[s.name] == s {
-		delete(s.pool.sessions, s.name)
-	}
-	s.pool.mu.Unlock()
-}
-
-// tookDigest is whether the launcher's last OK answer on this connection was to an adoption of
-// digest.
-func (s *poolSession) tookDigest(digest [sha256.Size]byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.took == digest
-}
-
-// adopt sends frame under a fresh id and waits for the launcher's answer, until ctx ends or the
-// connection does.
-func (s *poolSession) adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwire.LauncherAdoptResult, error) {
-	s.sending.Lock()
-	defer s.sending.Unlock()
-	id, err := launcherToken()
-	if err != nil {
-		return shimwire.LauncherAdoptResult{}, err
-	}
-	frame.ID = id[:16]
-	digest, err := frameDigest(frame)
-	if err != nil {
-		return shimwire.LauncherAdoptResult{}, err
-	}
-	waiter := make(chan shimwire.LauncherAdoptResult, 1)
-	s.mu.Lock()
-	if s.closed || s.write == nil {
-		s.mu.Unlock()
-		return shimwire.LauncherAdoptResult{}, errors.New("the pool launcher's connection is closed")
-	}
-	s.waiters[frame.ID] = waiter
-	write := s.write
-	s.mu.Unlock()
-	if err := write.WriteFrameContext(ctx, frame); err != nil {
-		s.close()
-		return shimwire.LauncherAdoptResult{}, fmt.Errorf("send launcher_adopt: %w", err)
-	}
-	select {
-	case result, ok := <-waiter:
-		if !ok {
-			return shimwire.LauncherAdoptResult{}, errors.New("the pool launcher's connection closed before its answer")
-		}
-		if result.OK {
-			s.mu.Lock()
-			s.took = digest
-			s.mu.Unlock()
-		}
-		return result, nil
-	case <-ctx.Done():
-		s.mu.Lock()
-		if s.waiters != nil {
-			delete(s.waiters, frame.ID)
-		}
-		s.mu.Unlock()
-		return shimwire.LauncherAdoptResult{}, ctx.Err()
-	}
-}
-
 // poolHello authenticates a pool launcher's hello (shimwire.LauncherHello.Pool): the Sandbox it
 // names is one of this project's warm pods, the pod it names is that Sandbox's own now, and its
 // token is the one the warm pod's pool Secret holds, read once and held as a launcher Secret's is
@@ -1281,6 +1098,18 @@ func (r *Runtime) poolHello(hello shimwire.LauncherHello) (stream.LauncherHandle
 		return nil, shimwire.LauncherHelloAck{}, "pool launcher token is not current"
 	}
 	return r.pool.accept(view.sandbox.Name, hello), shimwire.LauncherHelloAck{}, ""
+}
+
+// session is the pool launcher connected from the pod podUID of the warm pod name, nil for none.
+func (p *warmPool) session(name, podUID string) *launcherconn.Link {
+	return p.links.Link(name, podUID)
+}
+
+// accept registers a pool launcher's authenticated connection from the warm pod name; the newest
+// replaces any earlier one, which is closed so its waiters fail. A warm pod's launcher takes no
+// actor frame.
+func (p *warmPool) accept(name string, hello shimwire.LauncherHello) *launcherconn.Link {
+	return p.links.Accept(name, hello, false)
 }
 
 // poolIssueIndexers are the Sandbox informer's indexers: poolIssueIndex alone. They are given at

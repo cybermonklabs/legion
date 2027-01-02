@@ -177,11 +177,13 @@ type plan struct {
 	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
+	ownJobPods              *ownJobPods
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
+	actorOperators          *actorOperators // the operator route's admission under runtime actors; nil serves no route
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
 	taskStartDue            func(supervise.Claim, func())
@@ -349,8 +351,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		release:    &projectRelease{},
-		taskEnds:   &taskEnds{},
+		release:  &projectRelease{},
+		taskEnds: &taskEnds{}, ownJobPods: &ownJobPods{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
@@ -361,10 +363,14 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
-	if cfg.Runtime.Name == "kubernetes" {
+	switch cfg.Runtime.Name {
+	case "kubernetes":
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, p)
-	} else {
+	case config.RuntimeActors:
+		p.paneActs = ownActs{}
+		prepareActors(cfg, o, reads.actors, log, p)
+	default:
 		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, p)
 	}
 	if err != nil {
@@ -374,7 +380,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 }
 
 func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
-	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
+	if !cfg.Runtime.RunsLaunchers() && reads.tmux.pane == nil {
 		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user")
 	}
 	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {

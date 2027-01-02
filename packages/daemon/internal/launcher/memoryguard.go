@@ -50,6 +50,11 @@ func (c Config) buildCensus(census memoryguard.CensusConfig) *memoryguard.Census
 const maxWaitingMemoryKills = 32
 
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
+	return serveRosterMemoryGuard(ctx, cfg, newRoster(managers), pids)
+}
+
+func serveRosterMemoryGuard(ctx context.Context, cfg Config, roles *roster, pids *pidGuard) <-chan struct{} {
+	managers := roles.all()
 	done := make(chan struct{})
 	controllerPod := cfg.controllerPod()
 	logf := managers[0].log.linef
@@ -63,22 +68,21 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	if controllerPod {
 		start = memoryguard.ControllerStart()
 	}
-	byRole := make(map[string]*manager, len(managers))
-	for _, m := range managers {
-		byRole[m.role] = m
-	}
-	classify := newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID).classify
+	classifier := newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID)
+	classifier.managers = roles.all
+	classify := classifier.classify
 	sink := func(k memoryguard.Kill) {
-		if m := byRole[k.Role]; m != nil {
+		if m := roles.role(k.Role); m != nil {
 			m.queueMemoryKill(k.LauncherMemoryKill)
 		}
 	}
+	var guard *memoryguard.Guard
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: guestSessionDrain, Self: cfg.selfPID}).Run
 	} else {
-		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod, Self: cfg.selfPID})
+		guard = cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod, Self: cfg.selfPID})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}
@@ -96,6 +100,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			m.sendMemoryKillsUntil(ctx)
 		}()
 	}
+	roles.join(func(m *manager, _ []*manager) {
+		if guard != nil {
+			m.memoryGuard = guard
+		}
+		m.memoryWake = make(chan struct{}, 1)
+		roles.spawn(func() { m.sendMemoryKillsUntil(ctx) })
+	})
 	running.Add(1)
 	go func() {
 		defer running.Done()
@@ -129,7 +140,7 @@ type podClassifier struct {
 	exe                 string
 	testPGData          []string
 	testPGBootstrapUser string
-	managers            []*manager
+	managers            func() []*manager
 	pids                *pidGuard
 }
 
@@ -142,7 +153,7 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self
 			paths = append(paths, again)
 		}
 	}
-	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, testPGData: paths, managers: func() []*manager { return managers }, pids: pids}
 	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
 		classifier.testPGBootstrapUser = account.Username
 	}
@@ -161,7 +172,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
 	var inits []runningRole
-	for _, m := range c.managers {
+	for _, m := range c.managers() {
 		m.mu.Lock()
 		if m.child != nil {
 			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})

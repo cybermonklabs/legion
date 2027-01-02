@@ -1460,7 +1460,13 @@ func serviceAccountName(key, value string) error {
 }
 
 func readPodEnv(value *yaml.Node) (map[string]string, error) {
-	const key = podKey + ".env"
+	return readOperatorEnv(value, podKey+".env",
+		fmt.Sprintf("a credential comes from a Secret, so mount one with %s.volumes or name its key in provider_keys", podKey))
+}
+
+// readOperatorEnv reads a runtime block's `env`: the operator's plain variables, by name, that every
+// role of the runtime is told. A credential-shaped name is refused, for the reason credential gives.
+func readOperatorEnv(value *yaml.Node, key, credential string) (map[string]string, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -1482,8 +1488,7 @@ func readPodEnv(value *yaml.Node) (map[string]string, error) {
 		case twice:
 			return nil, fmt.Errorf("%s entry %d names a variable an earlier entry names", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
-			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: a credential comes from a Secret, so mount one with %s.volumes or name its key in provider_keys",
-				key, i/2+1, podKey)
+			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: %s", key, i/2+1, credential)
 		}
 		if name == runtime.SpendAttributesVariable {
 			if why := spendAttributesRefusal(text); why != "" {

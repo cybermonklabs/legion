@@ -125,9 +125,9 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	}
 	incarnation := m.claim.Locator.Incarnation
 	podUID, slot := incarnation, ""
-	if loc := m.claim.Locator; loc.Runtime == runtime.RuntimeSandbox && loc.Sandbox != nil {
-		podUID = loc.Sandbox.PodUID
-		slot = fmt.Sprintf("%s-g%d", m.claim.Slot(), loc.Sandbox.Generation)
+	if uid, generation, ok := sessionInstance(m.claim.Locator); ok {
+		podUID = uid
+		slot = fmt.Sprintf("%s-g%d", m.claim.Slot(), generation)
 	}
 	if m.claim.Enrollment == nil || m.claim.Enrollment.Incarnation != incarnation {
 		if m.identity == nil || m.identity.incarnation != incarnation || m.claim.Session == "" {
@@ -239,9 +239,24 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 	return m.persist(ctx)
 }
 
+// sessionInstance is the instance that loc's session registers and enrolls at Cipher with, and
+// the generation of its run: a Sandbox pod's UID and generation, and an actor's UID, in place of a
+// pod's, and its role's generation. Any other runtime's session has none.
+func sessionInstance(loc *runtime.Locator) (uid string, generation uint64, ok bool) {
+	switch {
+	case loc == nil:
+	case loc.Runtime == runtime.RuntimeSandbox && loc.Sandbox != nil:
+		return loc.Sandbox.PodUID, loc.Sandbox.Generation, true
+	case loc.Runtime == runtime.RuntimeActors && loc.Actor != nil:
+		return loc.Actor.UID, loc.Actor.RoleGeneration, true
+	}
+	return "", 0, false
+}
+
 func (m *Machine) ensureRegistered(ctx context.Context) error {
 	loc := m.claim.Locator
-	if !m.registers() || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+	podUID, generation, instance := sessionInstance(loc)
+	if !m.registers() || !instance {
 		return nil
 	}
 	if m.identity == nil || m.identity.incarnation != loc.Incarnation {
@@ -304,9 +319,9 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 		verified = taken
 	}
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
-		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
+		PodUID: podUID, Session: session, Thumbprint: thumbprint, Generation: generation, Bound: m.deps.Timeouts.RPC,
 		Binding: binding, Taken: func() { taken(time.Time{}) }, Verified: verified, Now: m.deps.Clock.Now,
-		Latest: m.latestGeneration(loc.Sandbox.Generation),
+		Latest: m.latestGeneration(generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
 	})

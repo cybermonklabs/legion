@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -59,6 +60,33 @@ func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 	}
 	if stored := h.store.load(testToken); stored.Enrollment == nil || stored.Enrollment.Incarnation != "pod-uid-9/1" {
 		t.Fatalf("stored enrollment %+v, want it bound to the process incarnation", stored.Enrollment)
+	}
+}
+
+// A process in an Agent Substrate actor enrolls and registers its session at Cipher as a pod's
+// process does, with the actor's UID in place of the pod's UID and its role's generation: the
+// actor's UID is its session's instance.
+func TestAnActorsProcessEnrollsAndRegistersWithTheActorsUIDAndItsRolesGeneration(t *testing.T) {
+	t.Parallel()
+	const actorUID = "5b1f3c9e-7a42-4d1e-9c0b-2e8f6a4d1c37"
+	h := newHarness(t)
+	broker := h.withSecrets()
+	recorder := &keyRecorder{}
+	h.deps.Registrar = recorder
+	h.start(h.store.load(testToken))
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeActors, Claim: testToken, Incarnation: runtime.ActorIncarnation(actorUID, 1),
+		Actor: &runtime.ActorLocator{Atespace: "legion-legion", Name: "legion-legion-209", UID: actorUID, Role: claim.RoleImplementer, RoleGeneration: 1},
+	}})
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	want := PodEnrollment{PodUID: actorUID, Slot: "implementer-g1", Thumbprint: testIdentity.Thumbprint, PodToken: testIdentity.PodToken, Session: session, Claim: string(testToken)}
+	if enrollments := broker.enrolled(); len(enrollments) != 1 || enrollments[0] != want {
+		t.Fatalf("enrolled %+v, want %+v", enrollments, want)
+	}
+	if got := recorder.pods(); !slices.Equal(got, []string{actorUID}) || !slices.Equal(recorder.generations(), []uint64{1}) {
+		t.Fatalf("registered the session for the instances %q at generations %v, want the actor's UID once at its role's generation 1", got, recorder.generations())
 	}
 }
 

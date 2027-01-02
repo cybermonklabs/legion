@@ -112,6 +112,13 @@ func operatorOverlays(cfg Config) everyRoleOverlays {
 	if t := cfg.Runtime.Tmux; t != nil {
 		return everyRoleOverlays{key: "runtime.tmux.pi_config_files", files: t.PiConfigFiles}
 	}
+	if a := cfg.Runtime.Actors; a != nil {
+		const key = actorsKey + ".env PI_CONFIG_FILES"
+		if value := a.Env["PI_CONFIG_FILES"]; value != "" {
+			return everyRoleOverlays{key: key, files: strings.Split(value, ":")}
+		}
+		return everyRoleOverlays{key: key}
+	}
 	return everyRoleOverlays{}
 }
 

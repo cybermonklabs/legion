@@ -1350,7 +1350,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
 	reaping = true
-	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
+	go func() { reapOrphans(ctx, signals, newRoster(managers), guard); close(done) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -2228,6 +2228,63 @@ func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *test
 		t.Fatalf("the connection file signs in as %q, want %q", parsed.User.Username(), testDatabase.User)
 	}
 	g.stop(3)
+}
+
+// INFRA-9495 R3: a role reads the session store's login that its start carries from
+// OMP_SESSION_SQL_DSN_FILE, a file of mode 0400 owned by the role's user in a memory filesystem that
+// role-init mounts for the role alone, so the launcher's own view of that path holds no file. It needs
+// user namespaces, so it runs in GitHub CI. The control is a role-init that mounts no memory
+// filesystem and writes the file on the shared disk.
+func TestAnActorRoleReadsItsSessionLoginFromAMemoryFileOfItsOwn(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	f := newFleet(t, 10*time.Second, "tester")
+	const login = "postgres://legion_actor:role-session-password@sessions.legion.example:6432/legion_sessions"
+	file := filepath.Join(f.fixed, "session-store", "dsn")
+	const probe = `dir=$(/usr/bin/dirname "$1")
+{ /usr/bin/stat -c '%a %u' "$1"; /usr/bin/stat -f -c %T "$dir"
+  if [ "$(/usr/bin/stat -c %d "$dir")" = "$(/usr/bin/stat -c %d "$dir/..")" ]; then echo shared; else echo own; fi
+  /bin/cat "$1"; } > /tmp/login.tmp && /bin/mv /tmp/login.tmp /tmp/login`
+	f.role("tester").readInOrder()
+	got := f.role("tester").start(shimwire.LauncherStart{
+		ID: "start-login", Generation: 1, Env: []string{ompsessions.DSNFileVariable + "=" + file}, SessionDSN: login,
+		Argv: []string{"/bin/sh", "-c", probe, "probe", file},
+	})
+	if !got.OK {
+		t.Fatalf("the start with a session store login = %#v; the launcher's log: %s", got, f.stderr.String())
+	}
+	if read := f.waitForRoleFile("tester", 1, f.roleTmp("tester", "login")); read != "400 1000\ntmpfs\nown\n"+login {
+		t.Errorf("the role reads its login file as %q; want mode 400, owned by the role's user 1000, in a memory filesystem of its own, holding the start's login", read)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the launcher's view of %s = %v; want no file there, as the role's memory filesystem holds it", file, err)
+	}
+	if strings.Contains(f.stderr.String(), "role-session-password") {
+		t.Errorf("the launcher's log holds the session store's login: %s", f.stderr.String())
+	}
+	f.role("tester").stop(1)
+}
+
+// INFRA-9495 R3: a launcher that starts its role without role-init refuses a start that carries the
+// session store's login, as it has no memory filesystem of the role's own to write it in, and its
+// refusal and log hold no part of the login. The control is a launcher that starts the role anyway.
+func TestAStartWithASessionLoginIsRefusedWithoutRoleInit(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	start := g.childStart(1, marker, nil)
+	start.SessionDSN = "postgres://legion_actor:launcher-password@sessions.legion.example:6432/legion_sessions"
+	start.Env = append(start.Env, ompsessions.DSNFileVariable+"=/var/run/legion/session-store/dsn")
+	got := g.start(start)
+	if got.OK || !strings.Contains(got.Error, "role-init") || strings.Contains(got.Error, "launcher-password") {
+		t.Errorf("the start with a session store login without role-init = %#v; want it refused naming role-init and holding no part of the login", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused start's child published its marker: %v", err)
+	}
+	if strings.Contains(g.stderr.String(), "launcher-password") {
+		t.Errorf("the launcher's log holds the session store's login: %s", g.stderr.String())
+	}
 }
 
 func testDialTCP(ctx context.Context, address string) (net.Conn, error) {

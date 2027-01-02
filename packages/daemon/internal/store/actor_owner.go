@@ -60,20 +60,31 @@ type ActorOwnerState struct {
 	SuspendedSince      *time.Time
 	SuspendedSeconds    int64
 	DeleteReason        ActorDeleteReason
+
+	// ActivationUID, Volumes and WorkerPool are what the last lifecycle response of the actor said of it: the UID of
+	// its current activation, empty once it is SUSPENDED or CRASHED, the names of its volumes, which Agent Substrate
+	// names at the actor's first resume, and the WorkerPool of the last worker it ran on. The owner reads no actor's
+	// state from Agent Substrate, so the record holds them.
+	ActivationUID string
+	Volumes       []string
+	WorkerPool    string
 }
 
 // ActorOwner is the daemon's record of one Agent Substrate actor that it owns, a row of actor_owners. The daemon
 // writes the record before each call to Agent Substrate that changes the actor.
 //
 // Atespace and Name pick the actor before it exists. UID is empty until CreateActor answers, and then never changes.
+// CreateRequestID is the request ID of the create of the actor, a UUID that the reservation writes before the call and
+// that never changes: the owner sends the same create, with the same ID, until a response carries the UID.
 // Project, Kind and Key name what the actor serves: Key is the issue's key, or the project's key for its controller.
 // A record is live until DeletedAt is set, that is, until the actor is recorded gone, or recorded as never made: the
 // record is then closed, and nothing changes it. At most one record of an owner is live, so an owner's next actor
 // waits until its old actor is recorded gone. A record intended deleted stays so.
 type ActorOwner struct {
-	Atespace string
-	Name     string
-	UID      string
+	Atespace        string
+	Name            string
+	UID             string
+	CreateRequestID string
 
 	Project string
 	Kind    ActorOwnerKind
@@ -118,9 +129,9 @@ var ErrActorDeleteReason = errors.New("the actor owner record holds another reas
 
 var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion is neither cleanup nor rescued")
 
-const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), project, owner_kind, owner_key, template,
-	intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at, suspended_since, suspended_seconds,
-	delete_reason, deleted_at, revision, created_at, updated_at`
+const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), coalesce(create_request_id::text, ''), project,
+	owner_kind, owner_key, template, intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
+	suspended_since, suspended_seconds, delete_reason, activation_uid, volumes, worker_pool, deleted_at, revision, created_at, updated_at`
 
 const (
 	liveActorOwner  = `project = $1 and owner_kind = $2 and owner_key = $3 and deleted_at is null`
@@ -133,9 +144,10 @@ const reserveAttempts = 3
 func scanActorOwner(row pgx.Row) (ActorOwner, error) {
 	var owner ActorOwner
 	var kind, state, reason string
-	err := row.Scan(&owner.Atespace, &owner.Name, &owner.UID, &owner.Project, &kind, &owner.Key, &owner.Template,
-		&state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
-		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
+	err := row.Scan(&owner.Atespace, &owner.Name, &owner.UID, &owner.CreateRequestID, &owner.Project, &kind, &owner.Key,
+		&owner.Template, &state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
+		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.ActivationUID, &owner.Volumes, &owner.WorkerPool, &owner.DeletedAt,
+		&owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
 	owner.Kind, owner.IntendedState, owner.DeleteReason = ActorOwnerKind(kind), ActorIntendedState(state), ActorDeleteReason(reason)
 	return owner, err
 }
@@ -169,11 +181,12 @@ func (s *Store) readOneActorOwner(ctx context.Context, what, where string, args 
 	return *found, true, nil
 }
 
-// ReserveActorOwner records an actor before the daemon asks Agent Substrate to create it, so that the name is the
-// daemon's before the actor exists. It writes no UID: BindActorUID writes it once CreateActor answers.
+// ReserveActorOwner records an actor before the daemon asks Agent Substrate to create it, so that the name and the
+// request ID of the create are the daemon's before the actor exists. It writes no UID: BindActorUID writes it once
+// CreateActor answers.
 //
-// It checks in this order. First the record as given: it needs the atespace, the name, the project and the key, and
-// no UID, no intent to delete and no delete reason; a controller's key that is not its project is refused with
+// It checks in this order. First the record as given: it needs the atespace, the name, the project, the key and the
+// create's request ID, and no UID, no activation, no volumes, no worker pool, no intent to delete and no delete reason; a controller's key that is not its project is refused with
 // ErrActorControllerKey. Next, the key of an issue's actor must name an issue of the project in issues, or the call
 // is refused with ErrActorIssueNotInProject. The refusal is the same for an issue of another project as for a key that
 // no issue has, so it tells nothing of another project. Then the owner's live record comes before the name: where the
@@ -192,6 +205,10 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 		return ActorOwner{}, false, fmt.Errorf("%s: the record needs the actor's atespace and name", what)
 	case owner.Project == "" || owner.Key == "":
 		return ActorOwner{}, false, fmt.Errorf("%s: the record needs the project and the key of what the actor serves", what)
+	case owner.CreateRequestID == "":
+		return ActorOwner{}, false, fmt.Errorf("%s: the record needs the request ID that the actor's CreateActor sends", what)
+	case owner.ActivationUID != "" || len(owner.Volumes) > 0 || owner.WorkerPool != "":
+		return ActorOwner{}, false, fmt.Errorf("%s: a reservation comes before CreateActor, so it holds no activation, no volume and no worker pool", what)
 	case owner.UID != "":
 		return ActorOwner{}, false, fmt.Errorf("%s: a reservation comes before CreateActor, so it holds no UID; BindActorUID writes the UID %s", what, owner.UID)
 	case owner.IntendedState == ActorDeleted:
@@ -216,13 +233,13 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 		for range reserveAttempts {
 			rows, err := tx.Query(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template,
 					intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
-					suspended_since, suspended_seconds)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+					suspended_since, suspended_seconds, create_request_id)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 				on conflict do nothing
 				returning `+actorOwnerColumns,
 				owner.Atespace, owner.Name, owner.Project, string(owner.Kind), owner.Key, owner.Template,
 				string(owner.IntendedState), owner.TransitionID, owner.TransitionPhase, owner.TransitionStartedAt,
-				owner.EarliestTimerAt, owner.SuspendedSince, owner.SuspendedSeconds)
+				owner.EarliestTimerAt, owner.SuspendedSince, owner.SuspendedSeconds, owner.CreateRequestID)
 			if err != nil {
 				return err
 			}
@@ -334,6 +351,27 @@ func (s *Store) ActorOwners(ctx context.Context, project string) ([]ActorOwner, 
 	})
 }
 
+// TreeActorOwners reads the live records of project's issue actors whose issue is of tree: the actors a cleanup of the
+// tree deletes. A record intended deleted whose deletion is not yet confirmed is among them. The records come in the
+// order of their issue keys.
+func (s *Store) TreeActorOwners(ctx context.Context, project, tree string) ([]ActorOwner, error) {
+	what := fmt.Sprintf("read the issue actors of tree %s of %s", tree, project)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]ActorOwner, error) {
+		rows, err := tx.Query(ctx, `select `+actorOwnerColumns+` from actor_owners
+			where project = $1 and owner_kind = 'issue' and deleted_at is null
+				and owner_key in (select key from issues where project = $1 and tree = $2)
+			order by owner_key, created_at, atespace, actor_name`, project, tree)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		owners, err := collectActorOwners(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return owners, nil
+	})
+}
+
 // ChangeActorOwner applies change to the record of project that holds the actor UID uid, where the record is still at
 // revision, and returns the record it wrote, at the next revision. change gets the fields that a change can write and
 // returns them as the record is to hold them; the actor that the record names, what the actor serves, the deletion
@@ -382,14 +420,19 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 		case next.IntendedState != ActorDeleted && next.DeleteReason != "":
 			return fmt.Errorf("%w: the change wants it %s for %q", ErrActorReasonNotDeleted, next.IntendedState, next.DeleteReason)
 		}
+		volumes := next.Volumes
+		if volumes == nil {
+			volumes = []string{}
+		}
 		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set template = $3,
 				intended_state = $4, transition_id = $5, transition_phase = $6, transition_started_at = $7,
 				earliest_timer_at = $8, suspended_since = $9, suspended_seconds = $10, delete_reason = $11,
-				revision = revision + 1, updated_at = clock_timestamp()
+				activation_uid = $12, volumes = $13, worker_pool = $14, revision = revision + 1, updated_at = clock_timestamp()
 			where `+actorOwnerOfUID+`
 			returning `+actorOwnerColumns,
 			project, uid, next.Template, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
-			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason)))
+			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason),
+			next.ActivationUID, volumes, next.WorkerPool))
 		return err
 	})
 	if err != nil {
@@ -402,7 +445,7 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 // actor, for the reason that the record holds. The record must be intended deleted already: ChangeActorOwner records
 // the deletion and its reason before the call to Agent Substrate. A record not intended deleted is refused with
 // ErrActorNotIntendedDeleted, and a UID that no record of project holds with ErrNoActorOwner. The closed record holds
-// the deletion time, no transition and no timer, and the time since SuspendedSince added to SuspendedSeconds; both
+// the deletion time, no transition, no timer and no activation, and the time since SuspendedSince added to SuspendedSeconds; both
 // times are read from the database's clock when the record is closed. The owner's next actor can then be reserved.
 // Closing it again changes nothing.
 func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string) (ActorOwner, error) {
@@ -460,6 +503,7 @@ func (s *Store) closeActorOwner(ctx context.Context, unbound bool, where string,
 		}
 		closed, err = scanActorOwner(tx.QueryRow(ctx, fmt.Sprintf(`update actor_owners set intended_state = 'deleted', delete_reason = $%[1]d,
 				deleted_at = $%[2]d, transition_id = '', transition_phase = '', transition_started_at = null, earliest_timer_at = null,
+				activation_uid = '',
 				suspended_seconds = suspended_seconds + greatest(0, coalesce(extract(epoch from $%[2]d::timestamptz - suspended_since)::bigint, 0)),
 				suspended_since = null, revision = revision + 1, updated_at = $%[2]d
 			where %[3]s

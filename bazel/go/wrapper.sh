@@ -5,7 +5,8 @@
 #   --tagged <tagged-tests> <tag> <package directory>
 #       runs tagged-tests over the package's test files first, and gives the inner
 #       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
-#       test runs.
+#       test runs. It exports that selector as GO_TEST_TAG_SELECTOR, so that a check can tell the
+#       tag's selection from a caller's test-name filter.
 #   --shard <index> <count>
 #       runs the inner as shard <index> (counted from 0) of <count> unless the caller
 #       selects tests by name. For a shard run it exports
@@ -108,6 +109,9 @@ if [ -n "$tag" ]; then
     exit 1
   fi
   set -- -test.run "$pattern" "$@"
+  export GO_TEST_TAG_SELECTOR="$pattern"
+else
+  unset GO_TEST_TAG_SELECTOR
 fi
 
 # The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter

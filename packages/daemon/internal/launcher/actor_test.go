@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -390,6 +393,25 @@ func TestReadActorInfoReadsTheActorsNameAndUID(t *testing.T) {
 	}
 }
 
+// The activation UID is read from the SystemInfo directory at each call: a resume writes a new one
+// while PID 1 runs, and the next read names it. A missing file is refused with its name.
+func TestReadActorActivationReadsTheActivationAtEachCall(t *testing.T) {
+	t.Parallel()
+	dir := actorMetadataDir(t)
+	if _, err := ReadActorActivation(dir); err == nil || !strings.Contains(err.Error(), actorActivationFile) {
+		t.Fatalf("ReadActorActivation with no %s = %v, want a refusal naming it", actorActivationFile, err)
+	}
+	path := filepath.Join(dir, actorActivationFile)
+	for _, want := range []string{"act-1", "act-2"} {
+		if err := os.WriteFile(path, []byte(want+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadActorActivation(dir); err != nil || got != want {
+			t.Fatalf("ReadActorActivation after the activation %s was written = %q, %v; want %s", want, got, err, want)
+		}
+	}
+}
+
 // An actor's launcher runs the roles-dir form with no roles, workspace or pool, and an https origin
 // for its token route; a launcher that is no actor names none of the actor's flags.
 func TestTheActorLauncherConfigRefusals(t *testing.T) {
@@ -581,9 +603,62 @@ func TestTheActorLauncherSaysHelloWithTheActorTokenAndTakesItsRolesFromTheAdopti
 	}
 }
 
+// An actor's launcher serves each role a later adoption adds, for the actor's whole life: it
+// answers the adoption OK and writes the added role's gh files, then the added role says hello with
+// the actor token. An adoption that leaves out a role it serves is refused. The control is a
+// launcher that takes only the roles of its first adoption: it refuses the adoption that adds the
+// implementer.
+func TestAnActorsLauncherServesTheRolesALaterAdoptionAdds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	actor := received(ctx, t, r.daemon.hellos, r.done, "the actor hello")
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the first adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the first adoption's answer is %+v, want OK", answer)
+	}
+	if role := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello"); role.Role != "controller" {
+		t.Fatalf("the first role hello is %+v, want the controller's", role)
+	}
+	more := r.daemon.adoption
+	more.ID, more.Roles = "adopt-more", maps.Clone(more.Roles)
+	more.Repo, more.DefaultBranch, more.InitArgv = "acme/widgets", "main", []string{"/bin/true"}
+	more.Roles["implementer"] = shimwire.LauncherAdoptRole{GH: map[string]string{"acme/hosts.yml": "gh-implementer"}}
+	if err := link.writer.WriteFrame(more); err != nil {
+		t.Fatal(err)
+	}
+	answer, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to the adoption that adds the implementer").(shimwire.LauncherAdoptResult)
+	if !ok || !answer.OK || answer.ID != "adopt-more" {
+		t.Fatalf("the answer to the adoption that adds the implementer is %+v, want OK", answer)
+	}
+	role := received(ctx, t, r.daemon.hellos, r.done, "the implementer's hello")
+	if role.Actor || role.Role != "implementer" || role.Token != actor.Token {
+		t.Fatalf("the hello after the adoption that adds the implementer is %+v, want the implementer's with the actor token", role)
+	}
+	if body, err := os.ReadFile(filepath.Join(r.dir, "implementer", RoleGHDir, "acme", "hosts.yml")); err != nil || string(body) != "gh-implementer" {
+		t.Errorf("the implementer's gh file is %q, %v; want the adoption's", body, err)
+	}
+	less := r.daemon.adoption
+	less.ID = "adopt-less"
+	if err := link.writer.WriteFrame(less); err != nil {
+		t.Fatal(err)
+	}
+	refused, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to the adoption that leaves out the implementer").(shimwire.LauncherAdoptResult)
+	if !ok || refused.OK || !strings.Contains(refused.Error, "implementer") {
+		t.Errorf("the answer to the adoption that leaves out the implementer is %+v, want a refusal naming it", refused)
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
+	}
+}
+
 // Each reconnect says hello with a token fetched for it: when the daemon drops the actor link, its
 // next hello carries the token route's second token, and when it drops the role's connection, the
-// role's next hello carries the third. The first hellos share the first token.
+// role's next hello carries the third. The first hellos share the first token. The actor link's
+// hello names the roles it serves: none before its first adoption, and the controller after it,
+// so that a daemon that restarted keeps each of them. The control is a hello that names no roles.
 func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -604,6 +679,9 @@ func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T
 	again := received(ctx, t, r.daemon.hellos, r.done, "the actor link's hello after the daemon dropped it")
 	if !again.Actor || tokenFetch(t, again.Token) != 2 {
 		t.Fatalf("the hello after the actor link dropped is %+v with the token of fetch %d, want the actor link's with fetch 2's", again, tokenFetch(t, again.Token))
+	}
+	if len(first.AdoptedRoles) != 0 || !slices.Equal(again.AdoptedRoles, []string{"controller"}) {
+		t.Errorf("the actor hellos name the roles %v and then %v, want none before the first adoption and then the controller it serves", first.AdoptedRoles, again.AdoptedRoles)
 	}
 	_ = roleConn.conn.Close()
 	roleAgain := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello after the daemon dropped it")
@@ -647,7 +725,10 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateRoot := filepath.Join(volume, RoleStateHomeRoot)
-	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) { cfg.StateHome = stateRoot })
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		cfg.StateHome = stateRoot
+		cfg.volumeMounted = func() (bool, error) { return true, nil }
+	})
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
@@ -656,7 +737,7 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	dir := settings.Saved
 	writeSaved(t, dir, "held.json", savedReport("held", savedAt))
 	writeSaved(t, dir, "answered.json", savedReport("answered", savedAt))
-	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
+	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}", At: savedAt.Add(time.Second)})
 	if err := os.WriteFile(filepath.Join(dir, "garbled.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -682,6 +763,62 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	cancel()
 	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v", err)
+	}
+}
+
+// Until the issue volume is mounted at VolumeRoot, the actor link answers launcher_saved_list with
+// an error and no list, which the daemon takes as a hold on the actor and its volume: a read of the
+// state homes before the mount finds only the image's directory, and an empty list there would tell
+// the daemon the actor holds no saved report. Both the unmounted volume and a mount table that cannot
+// be read answer so, and neither lists the held report that lies under the state homes. The control
+// is TestTheActorLinkAnswersLauncherSavedList, whose mounted volume lists it; a link that reads the
+// state homes without asking whether the volume is mounted lists it here too, and this test fails.
+func TestTheActorLinkAnswersNoSavedListBeforeTheIssueVolumeIsMounted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		mounted func() (bool, error)
+		want    string
+	}{
+		{"not mounted", func() (bool, error) { return false, nil }, "is not mounted"},
+		{"mounts unreadable", func() (bool, error) { return false, errors.New("mountinfo: permission denied") }, "mountinfo: permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			stateRoot := t.TempDir()
+			saved := filepath.Join(stateRoot, "controller", agentSavedDir)
+			if err := os.MkdirAll(saved, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeSaved(t, saved, "held.json", savedReport("held", time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)))
+			r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+				cfg.StateHome, cfg.volumeMounted = stateRoot, tc.mounted
+			})
+			link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+			if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+				t.Fatalf("the adoption's answer is %+v, want OK", answer)
+			}
+			if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: "list-early"}); err != nil {
+				t.Fatal(err)
+			}
+			frame := received(ctx, t, r.daemon.actor, r.done, "the answer to launcher_saved_list")
+			result, ok := frame.(shimwire.LauncherSavedListResult)
+			if !ok {
+				t.Fatalf("the actor link answered launcher_saved_list with %#v, want launcher_saved_list_result", frame)
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatalf("the result does not validate: %v", err)
+			}
+			if result.ID != "list-early" || !strings.Contains(result.Error, tc.want) || len(result.Holds) != 0 || len(result.Unread) != 0 {
+				t.Fatalf("the result is %+v, want list-early with an error naming %q and no list: the volume is not known to be mounted", result, tc.want)
+			}
+			cancel()
+			if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("Run = %v", err)
+			}
+		})
 	}
 }
 
@@ -711,5 +848,166 @@ func TestAnActorsAgentStartMustKeepItsRolesStateHome(t *testing.T) {
 		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir, ""); err == nil || !strings.Contains(err.Error(), "XDG_STATE_HOME is "+state) {
 			t.Errorf("an actor's start whose XDG_STATE_HOME is %s = %v, want a refusal naming that XDG_STATE_HOME", state, err)
 		}
+	}
+}
+
+// stepClock answers each After with a channel the test fires, so a loop that waits on it runs one
+// step for each value the test sends.
+type stepClock struct {
+	steps chan chan time.Time
+	done  <-chan struct{}
+}
+
+func (c *stepClock) Now() time.Time { return time.Now() }
+
+func (c *stepClock) After(time.Duration) <-chan time.Time {
+	step := make(chan time.Time, 1)
+	select {
+	case c.steps <- step:
+	case <-c.done:
+	}
+	return step
+}
+
+// An actor's first adoption that names a cipher token route makes its launcher fetch the actor
+// token for Cipher's audience and write it where each role's login reads a pod's projected token,
+// before it makes the roles' files, so each slot gets its broker key directory as in a pod that
+// projects the token; at a later check past the token's renewal, a fresh token replaces it there.
+// The launcher also keeps each token at a pod's projected token path under the fixed root, which an
+// enrolled role's shim renews its enrollment with and role-init leaves in each role's view. An
+// adoption whose route answers no token is refused and writes nothing. Control: an adoption that
+// names no route writes no token and makes no broker key directory, as in a pod that projects none.
+func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	route := newTokenRoute(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		// Each token's renewal is already past, so the next check fetches a fresh one.
+		now := time.Now()
+		_, _ = io.WriteString(w, testActorToken(now.Add(-600*time.Second), now.Add(60*time.Second), n)+"\n")
+	})
+	refusing := newTokenRoute(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no token for this actor", http.StatusForbidden)
+	})
+	adoption := func(origin string) shimwire.LauncherAdopt {
+		return shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME", Workspace: "/legion/tree", Actor: true, CipherTokenURL: origin,
+			Roles: map[string]shimwire.LauncherAdoptRole{"controller": {}}}
+	}
+	link := func(caFile string) (*poolLink, *stepClock) {
+		cfg := Config{RolesDir: t.TempDir(), Actor: true, ActorTokenCAFile: caFile, roleFixedRoot: t.TempDir()}
+		p := newActorLink(cfg, &pidGuard{})
+		clk := &stepClock{steps: make(chan chan time.Time), done: ctx.Done()}
+		p.clock = clk
+		return p, clk
+	}
+	read := func(cfg Config) (string, error) {
+		body, err := os.ReadFile(podTokenFileOf(cfg))
+		return strings.TrimSpace(string(body)), err
+	}
+	mirror := func(cfg Config) (string, error) {
+		body, err := os.ReadFile(filepath.Join(cfg.roleFixedRoot, agentSecretsTokenDirName, AgentSecretsTokenFile))
+		return strings.TrimSpace(string(body)), err
+	}
+	keyDir := func(cfg Config) bool {
+		info, err := os.Stat(brokerKeysForSlot(cfg.RolesDir, "controller"))
+		return err == nil && info.IsDir()
+	}
+
+	plain, _ := link(route.caFile)
+	if answer := plain.adopt(ctx, adoption("")); !answer.OK {
+		t.Fatalf("control: an adoption with no cipher route = %+v, want OK", answer)
+	}
+	if _, err := read(plain.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(plain.cfg) {
+		t.Fatalf("control: an adoption with no cipher route left a token (%v) or a broker key directory (%t)", err, keyDir(plain.cfg))
+	}
+	if _, err := mirror(plain.cfg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("control: an adoption with no cipher route left a token where a shim renews (%v)", err)
+	}
+
+	refused, _ := link(refusing.caFile)
+	if answer := refused.adopt(ctx, adoption(refusing.server.URL)); answer.OK || !strings.Contains(answer.Error, "the actor token for Cipher") {
+		t.Fatalf("an adoption whose cipher route answers no token = %+v, want a refusal naming the Cipher token", answer)
+	}
+	if _, err := read(refused.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(refused.cfg) {
+		t.Fatalf("a refused adoption left a token (%v) or a broker key directory (%t)", err, keyDir(refused.cfg))
+	}
+	if _, err := mirror(refused.cfg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused adoption left a token where a shim renews (%v)", err)
+	}
+
+	p, clk := link(route.caFile)
+	if answer := p.adopt(ctx, adoption(route.server.URL)); !answer.OK {
+		t.Fatalf("an adoption with a cipher route = %+v, want OK", answer)
+	}
+	if want := filepath.Join(p.cfg.RolesDir, CipherTokenDirName, AgentSecretsTokenFile); podTokenFileOf(p.cfg) != want {
+		t.Fatalf("an actor's login reads %s, want the launcher's cipher token %s", podTokenFileOf(p.cfg), want)
+	}
+	token, err := read(p.cfg)
+	if err != nil || tokenFetch(t, token) != 1 {
+		t.Fatalf("the token where each role's login reads it = %q, %v; want the route's first", token, err)
+	}
+	if !keyDir(p.cfg) {
+		t.Fatal("the controller's slot has no broker key directory: its login has nowhere to keep its key")
+	}
+	if shim, err := mirror(p.cfg); err != nil || shim != token {
+		t.Fatalf("the token where an enrolled role's shim reads it = %q, %v; want the route's first, %q", shim, err, token)
+	}
+	step := testwait.Receive[chan time.Time](t, "the cipher token's next check", clk.steps)
+	step <- time.Now()
+	testwait.Eventually(t, "the fresh cipher token to replace the first where each role's login and each shim read it", func() bool {
+		token, err := read(p.cfg)
+		shim, shimErr := mirror(p.cfg)
+		return err == nil && shimErr == nil && tokenFetch(t, token) == 2 && shim == token
+	})
+}
+
+// An actor's workspace provision reads the GitHub token its adoption carries: the launcher writes
+// the token into the store-token directory under its roles directory and names that file to the
+// provision in ProvisionTokenFileEnv, since the daemon cannot name the actor's roles directory.
+// The control is a launcher that names no file: the provision reads no token and the test fails.
+func TestAnActorsProvisionReadsTheTokenItsAdoptionCarries(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	mark := filepath.Join(t.TempDir(), "provision-env")
+	adoption := shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main",
+		Workspace: "/legion/acme/widgets/acme-7", Actor: true,
+		InitArgv:  []string{"/bin/sh", "-c", `printf '%s\n%s\n' "$` + ProvisionTokenFileEnv + `" "$(cat "$` + ProvisionTokenFileEnv + `")" > "$MARK"`},
+		InitEnv:   []string{"PATH=/usr/bin:/bin", "MARK=" + mark},
+		Provision: map[string]string{ProvisionTokenFile: "ghs-provision-acme/widgets"},
+		Roles:     map[string]shimwire.LauncherAdoptRole{"architect": {}}}
+	p := newActorLink(Config{RolesDir: t.TempDir(), Actor: true}, &pidGuard{})
+	if answer := p.adopt(ctx, adoption); !answer.OK {
+		t.Fatalf("an actor's adoption with a provisioning token = %+v, want OK", answer)
+	}
+	file := filepath.Join(p.cfg.RolesDir, StoreTokenDirName, ProvisionTokenFile)
+	body, err := os.ReadFile(mark)
+	if want := file + "\nghs-provision-acme/widgets\n"; err != nil || string(body) != want {
+		t.Fatalf("the actor's provision read %q, %v; want the token file %s and the adoption's token", body, err, file)
+	}
+}
+
+// An actor's workspace provision reads the git origin's CA bundle its adoption carries, as a pod's
+// workspace-init reads it from its provisioning Secret: the launcher names the file it wrote to the
+// provision in workspace.GitOriginCAFileVariable, the variable workspace.GitOriginFrom reads. The
+// control is a launcher that names the token file alone: the provision reads no CA bundle.
+func TestAnActorsProvisionReadsTheGitOriginsCABundleItsAdoptionCarries(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	mark := filepath.Join(t.TempDir(), "provision-env")
+	read := `printf '%s\n%s\n' "$` + workspace.GitOriginCAFileVariable + `" "$(cat "$` + workspace.GitOriginCAFileVariable + `")" > "$MARK"`
+	adoption := shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main",
+		Workspace: "/legion/acme/widgets/acme-7", Actor: true,
+		InitArgv:  []string{"/bin/sh", "-c", read},
+		InitEnv:   []string{"PATH=/usr/bin:/bin", "MARK=" + mark, workspace.GitBaseURLVariable + "=https://git.acme.example"},
+		Provision: map[string]string{ProvisionTokenFile: "ghs-provision-acme/widgets", workspace.GitOriginCASecret: "acme-origin-ca"},
+		Roles:     map[string]shimwire.LauncherAdoptRole{"architect": {}}}
+	p := newActorLink(Config{RolesDir: t.TempDir(), Actor: true}, &pidGuard{})
+	if answer := p.adopt(ctx, adoption); !answer.OK {
+		t.Fatalf("an actor's adoption with the git origin's CA bundle = %+v, want OK", answer)
+	}
+	file := filepath.Join(p.cfg.RolesDir, StoreTokenDirName, workspace.GitOriginCASecret)
+	body, err := os.ReadFile(mark)
+	if want := file + "\nacme-origin-ca\n"; err != nil || string(body) != want {
+		t.Fatalf("the actor's provision read %q, %v; want the CA file %s and the adoption's bundle", body, err, file)
 	}
 }

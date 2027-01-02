@@ -77,8 +77,17 @@ const (
 	// startup so rollbacks from a release with AsyncTrash enabled reclaim disk.
 	GateAsyncTrash Gate = "AsyncTrash"
 
+	// GateContainerDevices controls whether an ActorTemplate container may
+	// ask for devices of its actor's sandbox kernel.
+	GateContainerDevices Gate = "ContainerDevices"
+
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
+
+	// GateEgressTCPHostnameRules controls tcp egress rules matched by hostname.
+	// This is implemented by correlating DNS names with fake addresses in the
+	// worker so connections are tunneled to the egress gateway by name.
+	GateEgressTCPHostnameRules Gate = "EgressTCPHostnameRules"
 
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
@@ -95,6 +104,10 @@ const (
 	// field and snapshots are stored under ate-api-server's
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
+
+	// GateUserNamespaces controls whether an ActorTemplate may run its
+	// containers in a user namespace, and unmask /proc in one.
+	GateUserNamespaces Gate = "UserNamespaces"
 )
 
 // All is the pseudo-gate name that enables every known gate.
@@ -128,6 +141,14 @@ var realGates = map[Gate]GateInfo{
 			{Title: "Observability", Path: "../guides/observability.md"},
 		},
 	},
+	GateContainerDevices: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Lets an `ActorTemplate` container ask for the `/dev/fuse` and `/dev/net/tun` devices of its actor's sandbox kernel (`devices`).",
+		Docs: []DocLink{
+			{Title: "Container Devices", Path: "api-guide.md#container-devices-devices"},
+		},
+	},
 	GateEgressClientCertificates: {
 		IntroducedIn: "v1.1",
 		ClientOptIn:  true,
@@ -135,6 +156,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "MintActorCertificate", Path: "api-guide.md#mintactorcertificate"},
 			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
+		},
+	},
+	GateEgressTCPHostnameRules: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables `tcp` egress rules matched by hostname. This is implemented by correlating DNS names with fake addresses in the worker so connections are tunneled to the egress gateway by name.",
+		Docs: []DocLink{
+			{Title: "DNS Correlation", Path: "../guides/dns-correlation.md"},
 		},
 	},
 	GateExternalVolumes: {
@@ -169,6 +198,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "Snapshot Storage Layout", Path: "api-guide.md#snapshot-storage-layout"},
 			{Title: "Snapshot storage", Path: "../guides/operator-install.md#snapshot-storage"},
+		},
+	},
+	GateUserNamespaces: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Lets an `ActorTemplate` run its containers in a user namespace (`host_users: false`), and lets a container in one unmask `/proc` (`security_context.proc_mount`), as Kubernetes `hostUsers` and `procMount` do.",
+		Docs: []DocLink{
+			{Title: "User Namespaces", Path: "api-guide.md#user-namespaces-hostusers"},
 		},
 	},
 }

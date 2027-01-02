@@ -151,6 +151,21 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
         })
         .optional(),
     }),
+    z.object({
+      runtime: z.literal("actors"),
+      claim: optionalNonEmptyString,
+      incarnation: optionalNonEmptyString,
+      outsideTask: optionalBoolean,
+      actor: z
+        .object({
+          atespace: optionalNonEmptyString,
+          name: optionalNonEmptyString,
+          uid: optionalNonEmptyString,
+          role: optionalNonEmptyString,
+          roleGeneration: optionalPositiveInt,
+        })
+        .optional(),
+    }),
   ])
 );
 
@@ -975,7 +990,7 @@ const legionAdmission = /* @__PURE__ */ lazySchema("legionAdmission", () =>
 
 const legionControllerLocator = /* @__PURE__ */ lazySchema("legionControllerLocator", () =>
   z.object({
-    runtime: z.enum(["tmux", "kubernetes"]).optional(),
+    runtime: z.enum(["tmux", "kubernetes", "actors"]).optional(),
     external: z.literal(true).optional(),
     sessionId: nonEmptyString.optional(),
     registeredAt: timestamp.optional(),

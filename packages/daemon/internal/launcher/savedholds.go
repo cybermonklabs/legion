@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -21,13 +22,17 @@ const savedRequestBytes = 16 << 20
 // SavedHolds lists the saved reports with no final answer of every role whose XDG_STATE_HOME is
 // under stateRoot (RoleStateHomeRoot in an actor): each `<slot>/agent/saved/<key>.json`, where the
 // agent run of that slot saves its requests, that decodes as a launcherwire.SavedReport and has no
-// `<key>.answer.json` beside it. A request file that cannot be read or decoded, or that is no
+// answer beside it. An answer is a `<key>.answer.json` that the agent run's sender can read and
+// that agentrun.DecodeSavedAnswer takes, as the sender does: the sender sends the report again
+// while it cannot, so a report whose answer file is damaged, unreadable or no regular file is
+// named in unread, not left out. A request file that cannot be read or decoded, or that is no
 // regular file, is named in unread, as a path under stateRoot, since it may be a hold; so is a slot
 // that is a symbolic link, by its name, since its saved reports are not read through the link.
 // A stateRoot or a slot's saved directory that does not exist holds nothing, since an agent run
 // makes its saved directory before it saves a request there; any other error opening or reading a
-// directory is err. It reads through an os.Root of stateRoot, so a link a role plants in its state
-// home leads nowhere outside stateRoot, and it opens no file that would block.
+// directory is err, also a saved directory that is no directory, such as a FIFO. It reads through
+// an os.Root of stateRoot, so a link a role plants in its state home leads nowhere outside
+// stateRoot, and it opens no file or directory that would block.
 func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []string, err error) {
 	root, err := os.OpenRoot(stateRoot)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -73,12 +78,11 @@ func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []
 			case report == nil:
 				continue
 			}
-			_, err := root.Lstat(path.Join(dir, key+launcherwire.SavedAnswerSuffix))
-			switch {
-			case err == nil:
-				continue
-			case !errors.Is(err, fs.ErrNotExist):
+			switch answered, read := readSavedAnswer(root, path.Join(dir, key+launcherwire.SavedAnswerSuffix)); {
+			case !read:
 				unread = append(unread, name)
+				continue
+			case answered:
 				continue
 			}
 			holds = append(holds, shimwire.LauncherSavedHold{Slot: slot.Name(), Key: key, SavedAt: report.SavedAt})
@@ -91,13 +95,45 @@ func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []
 	return holds, unread, nil
 }
 
+// readRootDir reads the directory name of root. It opens it with O_NONBLOCK and O_DIRECTORY, so a
+// FIFO that a role put in the directory's place is refused at once rather than holding the open for
+// ever, which would hang the actor link and the launcher's stop.
 func readRootDir(root *os.Root, name string) ([]fs.DirEntry, error) {
-	dir, err := root.Open(name)
+	dir, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
 	return dir.ReadDir(-1)
+}
+
+// readSavedAnswer reads the answer file name of root as the agent run's sender does: answered when
+// it is a regular file that agentrun.DecodeSavedAnswer takes, not answered when it does not exist,
+// and read false when it exists and the sender could not take it.
+func readSavedAnswer(root *os.Root, name string) (answered, read bool) {
+	info, err := root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, true
+	case err != nil || !info.Mode().IsRegular():
+		return false, false
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false, false
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false, false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, savedRequestBytes+1))
+	if err != nil || len(data) > savedRequestBytes {
+		return false, false
+	}
+	if _, err := agentrun.DecodeSavedAnswer(data); err != nil {
+		return false, false
+	}
+	return true, true
 }
 
 func readSavedReport(root *os.Root, name string, kind fs.FileMode) (report *launcherwire.SavedReport, ok bool) {
