@@ -166,6 +166,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
 //     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
+//   - A member of a struct that is embedded by pointer is not required, since encoding/json leaves it out
+//     where that pointer is nil.
 //   - A member that a handler reads from its bytes has the schema that sets states for it (Unparsed).
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	registerUnparsed(r, sets.Unparsed)
@@ -306,6 +308,9 @@ func followFields(schema *huma.Schema, t reflect.Type, version int, unparsed fun
 		if member == nil {
 			continue
 		}
+		if behindPointer(t, field) {
+			schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+		}
 		stated := unparsed(name)
 		if stated != nil {
 			member = stated
@@ -346,6 +351,17 @@ func followFields(schema *huma.Schema, t reflect.Type, version int, unparsed fun
 		listNull(member)
 		schema.Properties[name] = member
 	}
+}
+
+func behindPointer(t reflect.Type, field reflect.StructField) bool {
+	for _, index := range field.Index[:len(field.Index)-1] {
+		embedded := t.Field(index).Type
+		if embedded.Kind() == reflect.Pointer {
+			return true
+		}
+		t = embedded
+	}
+	return false
 }
 
 // listClosedSets gives each member with a closedset tag of a component of r the values of its set, for
