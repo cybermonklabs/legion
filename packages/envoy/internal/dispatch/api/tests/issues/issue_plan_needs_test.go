@@ -127,7 +127,7 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 		map[string]string{"parent": parent.Key}), http.StatusOK)
 	apitest.WantStatus(t, "the public reader cannot open the private waiter", private.Call(t, http.MethodGet, "", testserver.TourPerson("bob"), nil),
 		http.StatusNotFound)
-	path, parentPath := "/api/v1/issues/"+waiter.Issue.Key, "/api/v1/issues/"+parent.Key
+	path, parentPath := "/api/v2/issues/"+waiter.Issue.Key+"?include=blocks,plan_needs", "/api/v2/issues/"+parent.Key+"?include=children"
 	alice := readPlanNeeds(t, tour, path, "alice")
 	wantPlanNeeds(t, "the owner's current outgoing needs", alice.PlanNeeds, outgoing)
 	wantPlanNeeds(t, "the owner's current incoming needs", alice.PlanNeededBy, incoming)
@@ -156,10 +156,18 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 		return apitest.DecodeBody[map[string]any](t, response), apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 	}
 	for _, login := range []string{"alice", "bob"} {
-		past, absent := readAtCut(path, login)
-		for _, key := range []string{"plan_needs", "plan_needed_by"} {
-			if _, present := past[key]; present || !slices.Contains(absent, "/"+key) {
-				t.Errorf("read as %s: %s present = %t, declared omissions = %v", login, key, present, absent)
+		for _, read := range []struct {
+			path string
+			keys []string
+		}{
+			{"/api/v1/issues/" + waiter.Issue.Key, []string{"plan_needs", "plan_needed_by"}},
+			{"/api/v2/issues/" + waiter.Issue.Key + "?include=blocks", []string{"plan_needed_by"}},
+		} {
+			past, absent := readAtCut(read.path, login)
+			for _, key := range read.keys {
+				if _, present := past[key]; present || !slices.Contains(absent, "/"+key) {
+					t.Errorf("read %s as %s: %s present = %t, declared omissions = %v", read.path, login, key, present, absent)
+				}
 			}
 		}
 		pastParent, absent := readAtCut(parentPath, login)
@@ -187,7 +195,7 @@ func TestIssueReadsLeaveOutABlockedIssueTheReaderCannotSee(t *testing.T) {
 	}
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	v1, v2 := "/api/v1/issues/"+blocker.Issue.Key, "/api/v2/issues/"+blocker.Issue.Key
-	for _, path := range []string{v1, testserver.WithAsOf(t, v1, apitest.DatabaseCut(t, tour.Database)), v2 + "?include=blocks", v2 + "?include=blocker_evidence"} {
+	for _, path := range []string{v1, testserver.WithAsOf(t, v2+"?include=blocks", apitest.DatabaseCut(t, tour.Database)), v2 + "?include=blocks", v2 + "?include=blocker_evidence"} {
 		for login, want := range map[string][]string{"alice": {visible.Issue.Key, hidden.Issue.Key}, "bob": {visible.Issue.Key}} {
 			read, body := readPlanNeedsBody(t, tour, path, login)
 			got := read.Blocks

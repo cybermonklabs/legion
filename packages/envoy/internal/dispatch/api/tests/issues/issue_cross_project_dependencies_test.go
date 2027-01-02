@@ -43,7 +43,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		if targets == nil {
 			targets = []string{}
 		}
-		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
 			"blocked_by": targets,
 		}, "alice")
 	}
@@ -55,11 +55,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	blockedBy := func(key string) []string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response).BlockedBy
+		return apitest.ReadIssue(t, handler, key, "alice").BlockedBy
 	}
 	eventNames := func(key, eventType, blocker string) bool {
 		t.Helper()
@@ -108,7 +104,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	if got := blockedBy(alpha[0]); len(got) != 0 {
 		t.Fatalf("cleared blocked_by of %s = %v, want []", alpha[0], got)
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "ALPHA", "title": "Created waiting on another project",
 		"blocked_by": []string{beta[1]}, "force": true,
 	}, "alice")
@@ -121,26 +117,18 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 
 	setBlockers("the first half of a cross-project ring", alpha[1], []string{beta[2]})
 	expectRefusal("a ring of two cross-project links", patchBlockers(beta[2], []string{alpha[1]}),
-		http.StatusConflict, "DEPENDENCY_CYCLE")
+		http.StatusConflict, "ISSUE_CYCLE")
 
-	parent := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	parentKey := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "Parent of a waiting child", "force": true,
-	}, "alice")
-	if parent.Code != http.StatusCreated {
-		t.Fatalf("create a parent: status=%d body=%s", parent.Code, parent.Body.String())
-	}
-	parentKey := apitest.DecodeBody[model.Issue](t, parent).Key
-	child := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	}, "alice").Key
+	childKey := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "Child of a waiting parent", "parent": parentKey, "force": true,
-	}, "alice")
-	if child.Code != http.StatusCreated {
-		t.Fatalf("create a child: status=%d body=%s", child.Code, child.Body.String())
-	}
-	childKey := apitest.DecodeBody[model.Issue](t, child).Key
+	}, "alice").Key
 	expectRefusal("a child waiting on its parent", patchBlockers(childKey, []string{parentKey}),
-		http.StatusConflict, "DEPENDENCY_CYCLE")
+		http.StatusConflict, "ISSUE_CYCLE")
 	expectRefusal("a parent waiting on its descendant", patchBlockers(parentKey, []string{childKey}),
-		http.StatusConflict, "DEPENDENCY_CYCLE")
+		http.StatusConflict, "ISSUE_CYCLE")
 	expectRefusal("an issue waiting on itself", patchBlockers(alpha[2], []string{alpha[2]}),
 		http.StatusBadRequest, "BLOCKED_BY_INPUT")
 
@@ -157,10 +145,10 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		if response.Code == http.StatusOK {
 			return
 		}
-		if response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"DEPENDENCY_CYCLE"`) {
+		if response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"ISSUE_CYCLE"`) {
 			return
 		}
-		t.Fatalf("%s round %d: status=%d body=%s, want 200 or 409 DEPENDENCY_CYCLE",
+		t.Fatalf("%s round %d: status=%d body=%s, want 200 or 409 ISSUE_CYCLE",
 			name, round, response.Code, response.Body.String())
 	}
 	raceOverRing := func(name string, ring, committed, writes []dependencyEdge) {
@@ -271,7 +259,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 		createIssue := func(project, title string) string {
 			t.Helper()
-			response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			response := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": project, "title": title, "spec": "# Spec", "force": true,
 			})
 			if response.Code != http.StatusCreated {
@@ -281,7 +269,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 		readBlockedBy := func(t *testing.T, key string) []string {
 			t.Helper()
-			read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+			read := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+key, nil)
 			if read.Code != http.StatusOK {
 				t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
 			}
@@ -289,7 +277,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 		patchBlockedBy := func(t *testing.T, key string, targets []string) *httptest.ResponseRecorder {
 			t.Helper()
-			return rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+key, token, map[string]any{
+			return rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+key, token, map[string]any{
 				"blocked_by": targets,
 			}))
 		}
@@ -299,14 +287,14 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		kept := createIssue(apitest.BrokerTestProject, "An issue already waiting on another project")
 		sibling := createIssue(apitest.BrokerTestProject, "Another issue of its own project")
 		outside := createIssue("OTH", "An issue of another project")
-		if laid := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+kept, map[string]any{
+		if laid := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+kept, map[string]any{
 			"blocked_by": []string{outside},
 		}); laid.Code != http.StatusOK {
 			t.Fatalf("a person links %s to %s: status=%d body=%s", kept, outside, laid.Code, laid.Body.String())
 		}
 
 		t.Run("an issue made with the link is 201", func(t *testing.T) {
-			created := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+			created := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues", token, map[string]any{
 				"project": apitest.BrokerTestProject, "title": "Made waiting on another project", "spec": "# Spec",
 				"blocked_by": []string{outside}, "force": true,
 			}))
@@ -365,7 +353,7 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	}
 	patch := func(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, "alice")
 	}
 	setStatus := func(t *testing.T, key, status string) {
 		t.Helper()
@@ -375,11 +363,7 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	}
 	statusOf := func(t *testing.T, key string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response).Status
+		return apitest.ReadIssue(t, handler, key, "alice").Status
 	}
 
 	for _, row := range []struct{ child, write string }{
@@ -465,7 +449,7 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 		{"status": "in_progress", "refuse_open_foreign_children": true},
 		{"title": "Retitled", "refuse_open_foreign_children": true},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+core[0], body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_ISSUE"`) {
 			t.Fatalf("%v: status=%d body=%s, want 400 INVALID_ISSUE", body, response.Code, response.Body.String())
 		}
@@ -487,14 +471,14 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		plain <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[1], map[string]any{"status": "retro"}, "alice")
+		plain <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+core[1], map[string]any{"status": "retro"}, "alice")
 	}()
 	if response := apitest.AwaitResponse(t, plain); response.Code != http.StatusOK {
 		t.Fatalf("a status write with no field while the dependency lock is held: status=%d body=%s", response.Code, response.Body.String())
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], map[string]any{
+		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+core[0], map[string]any{
 			"status": "retro", "refuse_open_foreign_children": true,
 		}, "alice")
 	}()
@@ -514,7 +498,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 
 func patchIssueParent(t *testing.T, handler http.Handler, key, parent string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": parent}, "alice")
 }
 
 func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
@@ -564,9 +548,9 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("move %s under %s: status=%d body=%s, want 200", beta[2], alpha[2], response.Code, response.Body.String())
 	}
 	ring := patchIssueParent(t, handler, alpha[2], beta[2])
-	if ring.Code != http.StatusConflict || !strings.Contains(ring.Body.String(), `"code":"PARENT_INPUT"`) ||
+	if ring.Code != http.StatusConflict || !strings.Contains(ring.Body.String(), `"code":"ISSUE_CYCLE"`) ||
 		!strings.Contains(ring.Body.String(), "would create a cycle") {
-		t.Fatalf("a ring of parents through two projects: status=%d body=%s, want 409 PARENT_INPUT would create a cycle",
+		t.Fatalf("a ring of parents through two projects: status=%d body=%s, want 409 ISSUE_CYCLE would create a cycle",
 			ring.Code, ring.Body.String())
 	}
 
@@ -586,9 +570,9 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("a create 33 links below its root: status=%d body=%s, want 409 PARENT_TOO_DEEP", deeper.Code, deeper.Body.String())
 	}
 	lifted := patchIssueParent(t, handler, chain[0], alpha[0])
-	if lifted.Code != http.StatusConflict || !strings.Contains(lifted.Body.String(), `"code":"PARENT_INPUT"`) ||
+	if lifted.Code != http.StatusConflict || !strings.Contains(lifted.Body.String(), `"code":"PARENT_TOO_DEEP"`) ||
 		!strings.Contains(lifted.Body.String(), "at most 32 links") {
-		t.Fatalf("moving the chain's root under %s: status=%d body=%s, want 409 PARENT_INPUT", alpha[0], lifted.Code, lifted.Body.String())
+		t.Fatalf("moving the chain's root under %s: status=%d body=%s, want 409 PARENT_TOO_DEEP", alpha[0], lifted.Code, lifted.Body.String())
 	}
 }
 
@@ -603,10 +587,7 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	}
 	clearParent := func(key string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": nil}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("clear %s's parent: status=%d body=%s", key, response.Code, response.Body.String())
-		}
+		apitest.ChangeIssue(t, handler, key, map[string]any{"parent": nil}, "alice")
 	}
 	for round := range crossProjectRaceRounds {
 		clearParent(alpha)
@@ -626,8 +607,7 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 			switch {
 			case response.Code == http.StatusOK:
 				taken++
-			case response.Code == http.StatusConflict && (strings.Contains(response.Body.String(), `"code":"PARENT_INPUT"`) ||
-				strings.Contains(response.Body.String(), `"code":"DEPENDENCY_CYCLE"`)):
+			case response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"ISSUE_CYCLE"`):
 				refused++
 			default:
 				t.Fatalf("round %d: status=%d body=%s, want 200 or a 409 cycle refusal", round, response.Code, response.Body.String())
@@ -656,7 +636,7 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 			}
 			createIssue := func(project, title string) string {
 				t.Helper()
-				return apitest.CreatedIssue(t, "create "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				return apitest.CreatedIssue(t, "create "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 					"project": project, "title": title, "spec": "# Spec", "force": true,
 				})).Key
 			}
@@ -687,17 +667,17 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				return count
 			}
 
-			filed := apitest.CreatedIssue(t, "a scoped create that names "+field+" "+approved, rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+			filed := apitest.CreatedIssue(t, "a scoped create that names "+field+" "+approved, rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues", token, map[string]any{
 				"project": "BETA", "title": "Filed against another project's issue", "spec": "# Spec", field: value, "force": true,
 			})))
 			if filed.Project != "BETA" || !slices.Equal(named(filed), want) {
 				t.Fatalf("the scoped create made %s of project %s with %s %v, want an issue of BETA with %s %v", filed.Key, filed.Project, field, named(filed), field, want)
 			}
-			apitest.CreatedIssue(t, "the issue a near copy copies", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			apitest.CreatedIssue(t, "the issue a near copy copies", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
 			}))
 			checksBefore := nearCopyChecks()
-			nearCopy := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+			nearCopy := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues", token, map[string]any{
 				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe, field: value,
 			}))
 			apitest.RequireDuplicateRefusal(t, nearCopy)
@@ -705,14 +685,14 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
 			}
 
-			set := rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{field: value}))
+			set := rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+own, token, map[string]any{field: value}))
 			if set.Code != http.StatusOK {
 				t.Fatalf("a scoped PATCH that sets %s %v: status=%d body=%s, want 200", field, want, set.Code, set.Body.String())
 			}
-			if got := named(apitest.DecodeBody[model.Issue](t, rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil))); !slices.Equal(got, want) {
+			if got := named(apitest.DecodeBody[model.Issue](t, rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+own, nil))); !slices.Equal(got, want) {
 				t.Fatalf("the scoped PATCH left %s with %s %v, want %v", own, field, got, want)
 			}
-			closer := apitest.CreatedIssue(t, "create the issue a scoped caller closes", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			closer := apitest.CreatedIssue(t, "create the issue a scoped caller closes", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": "BETA", "title": "An issue a scoped caller closes", "spec": apitest.CloseDecision, "force": true,
 			}))
 			asks := func() int {
@@ -724,7 +704,7 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				return count
 			}
 			asksBefore := asks()
-			closed := rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
+			closed := rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+closer.Key, token, map[string]any{
 				field: value, "status": "done",
 			}))
 			if closed.Code != http.StatusOK {
@@ -749,11 +729,11 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	approved := apitest.CreatedIssue(t, "create another project's approved issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	approved := apitest.CreatedIssue(t, "create another project's approved issue", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "ALPHA", "title": "Another project's approved issue", "spec": "# Spec", "force": true,
 	})).Key
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+approved, "verification.md", apitest.TwoChecks)
-	underAlpha := apitest.CreatedIssue(t, "create a BETA issue under ALPHA's", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	underAlpha := apitest.CreatedIssue(t, "create a BETA issue under ALPHA's", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "BETA", "title": "Records on another project's check", "parent": approved, "force": true,
 	})).Key
 	const token = "a-token-scoped-to-beta"
@@ -840,7 +820,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 
 	sessionCreate := func(project, title, parent string) (string, *testserver.TestWriteAdvice) {
 		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": project, "title": title, "parent": parent, "force": true,
 			"components": map[string]any{"mode": "inherit"},
 			"actor":      apitest.AdviceSessionActor("session-across-projects"),
@@ -887,7 +867,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	}
 	readTree := func(project string) tree {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/architecture", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/architecture", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s's architecture: status=%d body=%s", project, response.Code, response.Body.String())
 		}
@@ -953,9 +933,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 		t.Errorf("the create of %s under %s answered legion_managed_status %s, want true", alphaChild, alphaRoot, answerOrNone(advice))
 	}
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+betaChild, withRepo("acme/beta1"), "alice"); response.Code != http.StatusOK {
-		t.Fatalf("give %s values of its own: status=%d body=%s", betaChild, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, betaChild, withRepo("acme/beta1"), "alice")
 	grandchild := apitest.ReadIssue(t, handler, betaGrandchild, "alice")
 	if repo := valueOrNone(grandchild.ResolvedRepo); repo != "acme/beta1" {
 		t.Errorf("%s under %s: resolved_repo = %s, want acme/beta1", betaGrandchild, betaChild, repo)

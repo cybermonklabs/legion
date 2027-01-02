@@ -6,16 +6,16 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestTheIssueReferencesRouteListsNoDecidedBy(t *testing.T) {
+func TestTheReferencesOfADocumentListItsDecidedBy(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
@@ -33,15 +33,19 @@ func TestTheIssueReferencesRouteListsNoDecidedBy(t *testing.T) {
 		t.Fatalf("%s's document holds %d decided_by rows to person alice, want the one the server states for d1", issue.Key, decided)
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice")
+	target := "/api/v2/references?limit=200&from=dispatch://" + issue.Key + "/spec"
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/issues/%s/references: status=%d body=%s", issue.Key, response.Code, response.Body.String())
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
+	page := apitest.DecodeBody[core.PageForTest[model.GraphEdge]](t, response)
 	var links []string
-	for _, row := range apitest.DecodeBody[model.IssueReferences](t, response).Links {
-		links = append(links, row.Node.Kind+" "+row.Node.ID+" ["+strings.Join(row.Kinds, ",")+"]")
+	for _, edge := range page.Items {
+		links = append(links, edge.Kind+" "+edge.Node.Kind+" "+edge.Node.ID)
 	}
-	if want := []string{"issue " + cited.Key + " [mentions]"}; !slices.Equal(links, want) {
-		t.Errorf("GET /api/v1/issues/%s/references lists the links %v, want %v: the decision's mention, and not its decided_by", issue.Key, links, want)
+	slices.Sort(links)
+	want := []string{"attached_to issue " + issue.Key, "decided_by person alice", "mentions issue " + cited.Key}
+	if page.Total != len(want) || !slices.Equal(links, want) {
+		t.Errorf("GET %s lists %d links %v, want %v: the document's place, and the decision's decided_by and mention", target, page.Total, links, want)
 	}
 }

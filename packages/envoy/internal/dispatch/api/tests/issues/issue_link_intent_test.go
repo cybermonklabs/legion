@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,12 +43,7 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	seedLinkWindowRepositoryIdentity(t, h)
 	issue := func(title string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "WIN", "title": title, "force": true}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response).Key
+		return apitest.CreateIssue(t, handler, map[string]any{"project": "WIN", "title": title, "force": true}, "alice").Key
 	}
 	x := &linkWindow{h: h, handler: handler, w: &windowWrites{h: h}}
 	x.high, x.other, x.low = issue("S's second issue"), issue("T's work"), issue("S's first issue")
@@ -74,7 +68,7 @@ func linkURL(n int) string {
 
 func linkRequest(t *testing.T, issue string, n int) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue,
+	return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"external_links": []map[string]string{{"url": linkURL(n)}}}, "alice")
 }
 

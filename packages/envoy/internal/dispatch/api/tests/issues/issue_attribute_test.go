@@ -35,10 +35,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	if issue != "ACME-1" {
 		t.Fatalf("issue = %s", issue)
 	}
-	child := apitest.DispatchRequest(t, writer, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Build the parser"}, "alice")
-	if child.Code != http.StatusCreated {
-		t.Fatalf("create child: %d %s", child.Code, child.Body.String())
-	}
+	apitest.CreateIssue(t, writer, map[string]string{"project": "ACME", "title": "Build the parser"}, "alice")
 	plan := testserver.CreateIssueDocument(t, writer, issue, "plan.md", apitest.QualifiedIssuePlan)
 	stopWriter()
 	restoreWriter()

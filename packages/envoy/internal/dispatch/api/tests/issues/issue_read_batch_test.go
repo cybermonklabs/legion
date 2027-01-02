@@ -35,7 +35,7 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	fixture := testserver.BuildFullIssueRead(t, handler)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+fixture.Key, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+fixture.Key+"?include=blocks,open_asks,children,referenced_by_count", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -51,10 +51,9 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	read := apitest.DecodeBody[struct {
 		Blocks    []string `json:"blocks"`
 		Artifacts []struct {
-			Kind     string `json:"kind"`
-			Versions []struct {
-				Number int `json:"number"`
-			} `json:"versions"`
+			Kind          string `json:"kind"`
+			VersionCount  int    `json:"version_count"`
+			LatestVersion *int   `json:"latest_version"`
 		} `json:"artifacts"`
 		OpenAsks []struct {
 			ID                string `json:"id"`
@@ -77,7 +76,7 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 		t.Fatalf("artifacts = %d, want the spec, two documents and the file", len(read.Artifacts))
 	}
 	for _, artifact := range read.Artifacts {
-		if artifact.Kind == "doc" && len(artifact.Versions) == 0 {
+		if artifact.Kind == "doc" && (artifact.VersionCount == 0 || artifact.LatestVersion == nil) {
 			t.Fatal("a document carries no version")
 		}
 	}
@@ -103,13 +102,9 @@ func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateReferenceAPIProject(t, handler, "TALK")
 	commented := apitest.CreateReferenceAPIIssue(t, handler, "TALK")
-	quiet := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	quietKey := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "TALK", "title": "An issue nobody commented on",
-	}, "alice")
-	if quiet.Code != http.StatusCreated {
-		t.Fatalf("create the quiet issue: status=%d body=%s", quiet.Code, quiet.Body.String())
-	}
-	quietKey := apitest.DecodeBody[model.Issue](t, quiet).Key
+	}, "alice").Key
 	asked := apitest.CreateIssueAsk(t, handler, commented.Key, "Should the epic split in two?")
 	for _, comment := range []map[string]any{
 		{"body": "I want to split this epic in two: CSV export and PDF export."},
@@ -122,7 +117,7 @@ func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
 	}
 	read := func(key string) map[string]any {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=comment_count", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
@@ -131,8 +126,8 @@ func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
 	if count, held := read(commented.Key)["comment_count"]; count != float64(3) {
 		t.Errorf("the read of %s, which holds 3 comments, carries comment_count %v (held %t), want 3", commented.Key, count, held)
 	}
-	if count, held := read(quietKey)["comment_count"]; held {
-		t.Errorf("the read of %s, which holds no comment, carries comment_count %v, want none", quietKey, count)
+	if count, held := read(quietKey)["comment_count"]; count != float64(0) {
+		t.Errorf("the read of %s, which holds no comment, carries comment_count %v (held %t), want 0", quietKey, count, held)
 	}
 }
 
@@ -144,15 +139,13 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	waiting := apitest.CreateOutcomeIssue(t, handler, "WAIT", "API: client retries on 429")
 	blockWaiting := func(keys []string) {
 		t.Helper()
-		if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+waiting, map[string]any{
+		apitest.ChangeIssue(t, handler, waiting, map[string]any{
 			"blocked_by": keys,
-		}, "alice"); patched.Code != http.StatusOK {
-			t.Fatalf("set %s's blocked_by to %v: status=%d body=%s", waiting, keys, patched.Code, patched.Body.String())
-		}
+		}, "alice")
 	}
 	read := func() (string, []any, bool) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+blocker, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+blocker+"?include=blocks", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: status=%d body=%s", blocker, response.Code, response.Body.String())
 		}
@@ -173,11 +166,11 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	if at, lists := strings.Index(body, `"blocks":`), strings.Index(body, `"artifacts":`); at < 0 || lists < 0 || at > lists {
 		t.Errorf("the read of %s writes blocks at byte %d and artifacts at byte %d, want blocks before the lists: %s", blocker, at, lists, body)
 	}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=WAIT", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=WAIT", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list WAIT: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, listed)
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, listed).Items
 	at := slices.IndexFunc(rows, func(row map[string]any) bool { return row["key"] == blocker })
 	if at < 0 {
 		t.Fatalf("the listing of WAIT holds no row for %s: %s", blocker, listed.Body.String())
@@ -205,6 +198,7 @@ func issueReadStatementNames(statements []string) []string {
 		issues.IssueGatedStepsStatementForTest:      "issueGatedStepsStatement",
 		issues.IssueChildrenStatementForTest:        "issueChildrenStatement",
 		core.ArtifactVersionsStatementForTest:       "artifactVersionsStatement",
+		documentkit.ArtifactHeadsStatementForTest:   "artifactHeadsStatement",
 		issues.IssueCommentCountStatementForTest:    "issueCommentCountStatement",
 	}
 	known[issuekit.IssueRowStatements[issuekit.IssueRowForm{Progress: true}]] = "issueRowStatements"
@@ -368,13 +362,9 @@ func TestIssueReadLatestSendsNoStatementPerVersion(t *testing.T) {
 	options, database := testserver.TracedIssueReadOptions(t, counter)
 	handler, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateReferenceAPIProject(t, handler, "HISTORY")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "HISTORY", "title": "Long version history", "spec": "# Spec\n\nOriginal.\n",
 	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create issue: %d %s", created.Code, created.Body)
-	}
-	issue := apitest.DecodeBody[model.Issue](t, created)
 	id := issue.PrimaryArtifactID
 	path := "/api/v1/issues/" + issue.Key
 	var firstTrips, firstBatch []string
