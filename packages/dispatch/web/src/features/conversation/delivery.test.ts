@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import {
   DELIVERY_CAPABILITIES,
   RECEIPT_TIMEOUT_CAUSE,
@@ -9,6 +10,7 @@ import deliveryModes from "../../../../../contracts/fixtures/session-delivery-mo
 
 import {
   acceptedAttemptFailure,
+  attemptsToSession,
   broadcastDelivery,
   capabilitiesForTarget,
   deliveryCapabilities,
@@ -73,6 +75,30 @@ test("an attempt's state is read as one of the four, a queued one as queued", ()
     "failed",
   ]);
   expect(deliveryOutcomeState("held")).toBe("sent");
+});
+
+test("a post kept for a role that reached no session counts in the conversation that holds it, unless its session wrote the post", () => {
+  const kept: CommentDelivery = {
+    attempt: 1,
+    comment_id: "post",
+    created_at: "2026-09-14T00:00:00Z",
+    delivery: "steer",
+    duplicate: false,
+    envelope_id: null,
+    error: null,
+    reply_id: null,
+    resolve_error: null,
+    session_id: null,
+    state: "queued",
+    target: "role:reviewer",
+  };
+  const deliveries = [kept];
+  expect(attemptsToSession({ author: { id: "alice", kind: "user" }, deliveries }, "s1")).toEqual(
+    deliveries
+  );
+  expect(attemptsToSession({ author: { id: "s1", kind: "session" }, deliveries }, "s1")).toEqual(
+    []
+  );
 });
 
 test("a deleted post is sent again in no mode, and a standing one still may be", () => {
