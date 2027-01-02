@@ -1,12 +1,20 @@
 import { expect, test } from "bun:test";
 import type { IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
-import type { DispatchEvent, IssueDetails } from "../../api/types";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import type { DispatchEvent } from "../../api/types";
 import type { IssueAgent } from "./activity-contract";
 import { fixtureIssueSessions } from "./activity-fixture";
 import { eventWho } from "./event-who";
 import { agentFacts, agentNames } from "./issue-facts";
-import { failedChecks, issuePulls, type WaitsInput, waitsRule, waitsTone } from "./issue-waits";
+import {
+  failedChecks,
+  issuePulls,
+  type WaitsInput,
+  type WaitsIssue,
+  waitsRule,
+  waitsTone,
+} from "./issue-waits";
+
+type Asks = WaitsIssue["open_asks"];
 
 const TO = "2027-01-02T07:00:00.000Z";
 const NOW = Date.parse(TO);
@@ -34,7 +42,7 @@ function input(
   given: {
     readonly agents?: readonly IssueAgent[];
     readonly events?: readonly DispatchEvent[];
-    readonly issue?: Partial<IssueDetails>;
+    readonly issue?: Partial<WaitsIssue>;
   } & Partial<Pick<WaitsInput, "blockers" | "subagentsLastStep">>
 ): WaitsInput {
   const agents = given.agents ?? fixtureIssueSessions(WINDOW, NOW).items;
@@ -43,7 +51,13 @@ function input(
     blockers: given.blockers ?? [],
     events,
     facts: agentFacts(agents, events, NOW),
-    issue: { ...issueDetails(), status: "in_progress", ...given.issue } as IssueDetails,
+    issue: {
+      closed_at: null,
+      key: "INFRA-9412",
+      open_asks: [],
+      status: "in_progress",
+      ...given.issue,
+    },
     names: agentNames(agents),
     now: NOW,
     subagentsLastStep: given.subagentsLastStep ?? null,
@@ -67,7 +81,7 @@ test("an open question outranks a blocker, and the oldest question leads", () =>
   const asks = [
     { asked_of: "sam", created_at: at(10), id: "2", question: "Newer?" },
     { asked_of: "ana", created_at: at(90), id: "1", question: "Older?" },
-  ] as IssueDetails["open_asks"];
+  ] as Asks;
   const rule = waitsRule(
     input({
       blockers: [{ key: "INFRA-1", status: "todo", title: "Blocker" }],
@@ -82,15 +96,17 @@ test("an open question outranks a blocker, and the oldest question leads", () =>
 test("a question on the agent's own turn does not wait for a person", () => {
   const asks = [
     { asked_of: "ana", created_at: at(90), id: "1", question: "Note?", waiting_on: "agent" },
-  ] as IssueDetails["open_asks"];
+  ] as Asks;
   expect(waitsRule(input({ issue: { open_asks: asks } })).kind).toBe("working");
 });
 
-test("a done blocker does not hold the issue", () => {
+test("each blocker Dispatch calls unmet holds the issue, a blocker the reader cannot see by no key, and none lets it go", () => {
   const blocked = waitsRule(input({ blockers: [{ key: "INFRA-1", status: "todo", title: "B" }] }));
   expect(blocked.kind).toBe("blocker");
-  const free = waitsRule(input({ blockers: [{ key: "INFRA-1", status: "done", title: "B" }] }));
-  expect(free.kind).not.toBe("blocker");
+  const hidden = waitsRule(input({ blockers: [{ key: null, status: null, title: null }] }));
+  expect(hidden).toEqual({ blockers: [{ key: null, status: null, title: null }], kind: "blocker" });
+  expect(waitsTone(hidden)).toBe("still");
+  expect(waitsRule(input({ blockers: [] })).kind).not.toBe("blocker");
 });
 
 test("a person's comment as the newest event waits for an agent to act on it, naming who is at work", () => {

@@ -1,8 +1,13 @@
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  replaceEqualDeep,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { isReadRefusal } from "../../api/client";
-import { issueEventsQuery } from "../../api/issue-events";
+import { api, isReadRefusal } from "../../api/client";
+import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -97,9 +102,28 @@ function ActivityRow({
   );
 }
 
+function activityQuery(issueKey: string) {
+  return infiniteQueryOptions({
+    initialPageParam: null as number | null,
+    queryKey: ["events", issueKey],
+    queryFn: ({ pageParam }) =>
+      api.getIssueEvents(
+        issueKey,
+        pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
+      ),
+    getNextPageParam: (page): number | null | undefined =>
+      page.length >= 200 ? page.at(-1)?.seq : undefined,
+    structuralSharing: (current, incoming) =>
+      replaceEqualDeep(
+        current,
+        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
+      ),
+  });
+}
+
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const query = issueEventsQuery(issueKey);
+  const query = activityQuery(issueKey);
   const log = useInfiniteQuery(query);
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);

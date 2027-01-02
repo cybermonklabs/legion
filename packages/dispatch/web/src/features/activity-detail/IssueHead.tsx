@@ -1,10 +1,10 @@
-import type { IssueDetails } from "@legion/contracts";
+import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
-import { issueEventsQuery } from "../../api/issue-events";
 import type { DispatchEvent } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { statusText } from "../../lib/issue-status";
@@ -30,8 +30,10 @@ import {
   issueAtQuery,
   issueMoment,
   issuePullsQuery,
+  issueRecordQuery,
   issueSessionsQuery,
   issueStuckQuery,
+  readableData,
 } from "./detail-read";
 import { dispatchEventWords } from "./event-words";
 import {
@@ -155,13 +157,14 @@ function RuleWords({
         <>
           <b>Waits for {who} to answer</b>
           {rule.asks.length > 1 ? ` (${rule.asks.length} questions)` : ""} · since {since(asked)}: “
-          {plainQuote(ask.question)}”
+          {plainQuote(ask.question ?? "")}”
         </>
       );
     }
     case "blocker": {
       const [blocker, ...more] = rule.blockers;
       if (blocker === undefined) return null;
+      if (blocker.key === null) return <b>Waits for an issue you cannot see</b>;
       return (
         <>
           <b>
@@ -279,7 +282,7 @@ function countsWords({
   sessions,
 }: {
   readonly facts: readonly AgentFacts[];
-  readonly issue: IssueDetails;
+  readonly issue: Pick<IssueReadV2, "assignee" | "progress">;
   readonly pulls: { readonly open: number; readonly total: number } | null;
   readonly sessions: IssueSessions | undefined;
 }): ReactNode[] {
@@ -350,31 +353,37 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const moment = issueMoment(scope);
   const issue = useQuery(issueAtQuery(issueKey, moment));
   const parent = useQuery(issueAtQuery(issue.data?.parent ?? null, moment));
-  const blockerReads = useQueries({
-    queries: (issue.data?.blocked_by ?? []).map((key) => issueAtQuery(key, moment)),
-  });
-  const events = useInfiniteQuery(issueEventsQuery(issueKey));
+  const unmet = issue.data?.unmet_blockers ?? [];
+  const blockerReads = useQueries({ queries: unmet.map((key) => issueAtQuery(key, moment)) });
+  const record = useQuery(issueRecordQuery(issueKey, moment));
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
   const stuck = useQuery(issueStuckQuery(issueKey, scope));
   const pulls = useInfiniteQuery(issuePullsQuery(issueKey));
-  const now = Date.parse(sessions.data?.observed_at ?? stuck.data?.stuck?.as_of ?? scope.to);
-  const ordered = useMemo(() => newestFirst(events.data?.pages.flat() ?? []), [events.data]);
+  const stuckData = readableData(stuck);
+  const now = Date.parse(sessions.data?.observed_at ?? stuckData?.stuck?.as_of ?? scope.to);
+  const ordered = useMemo(() => newestFirst(record.data ?? []), [record.data]);
   const bounded = useMemo(() => eventsUntil(ordered, now), [now, ordered]);
   const facts = useMemo(
     () => agentFacts(sessions.data?.items ?? [], bounded, now),
     [bounded, now, sessions.data]
   );
   const names = useMemo(() => agentNames(sessions.data?.items ?? []), [sessions.data]);
-  const blockers: Blocker[] = (issue.data?.blocked_by ?? []).map((key, index) => {
-    const held = blockerReads[index]?.data;
+  const blockers: Blocker[] = unmet.map((key, index) => {
+    const read = blockerReads[index];
+    const held = read === undefined ? undefined : readableData(read);
     return held === undefined
       ? { key, status: null, title: null }
       : { key, status: held.status, title: held.title };
   });
+  if (issue.data?.eligible === false && unmet.length === 0) {
+    blockers.push({ key: null, status: null, title: null });
+  }
   const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
   const subagentsLastStep = lastSubagentStep(sums);
   const rule =
-    issue.data === undefined || blockerReads.some((read) => read.isPending)
+    issue.data === undefined ||
+    record.data === undefined ||
+    blockerReads.some((read) => read.isPending)
       ? null
       : waitsRule({
           blockers,
@@ -386,14 +395,14 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
           subagentsLastStep,
           visible: (event) => dispatchEventWords(event, issueKey) !== null,
         });
-  const pullPages = pulls.data?.pages ?? [];
+  const pullData = readableData(pulls);
+  const pullPages = pullData?.pages ?? [];
   const pullsMixed = pullPages.some((page) => page.revision !== pullPages[0]?.revision);
-  const pullsWhole = pulls.data !== undefined && !pulls.hasNextPage && !pullsMixed;
-  const ownPulls = issuePulls(stuck.data?.items ?? [], issueKey);
-  const refused = [issue, events].find((read) => accessRefusal(read.error));
+  const pullsWhole = pullData !== undefined && !pulls.hasNextPage && !pullsMixed;
+  const ownPulls = issuePulls(stuckData?.items ?? [], issueKey);
+  const refused = [issue, record].find((read) => accessRefusal(read.error));
   return {
     bounded,
-    events,
     facts,
     issue,
     names,
@@ -401,13 +410,16 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     ordered,
     ownPulls,
     parent,
+    pullPages,
     pulls,
     pullsMixed,
     pullsWhole,
+    record,
     refused: refused ?? null,
     rule,
     sessions,
     stuck,
+    stuckData,
   };
 }
 
@@ -418,10 +430,8 @@ export function IssueHead({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { facts, issue, now, ownPulls, parent, pulls, pullsWhole, rule, sessions } = useIssueView(
-    issueKey,
-    scope
-  );
+  const { facts, issue, now, ownPulls, parent, pullPages, pullsWhole, record, rule, sessions } =
+    useIssueView(issueKey, scope);
   const parentKey = issue.data?.parent ?? null;
   if (issue.isError && (issue.data === undefined || isReadRefusal(issue.error))) {
     return (
@@ -434,10 +444,10 @@ export function IssueHead({
     );
   }
   const details = issue.data;
-  if (details === undefined || rule === null) return <header className="min-h-16" />;
-  const tone = waitsTone(rule);
+  if (details === undefined) return <header className="min-h-16" />;
+  const tone = rule === null ? "plain" : waitsTone(rule);
   const checks = failedChecks(ownPulls.values());
-  const pullItems = (pulls.data?.pages ?? []).flatMap((page) => page.items ?? []);
+  const pullItems = pullPages.flatMap((page) => page.items ?? []);
   const pullCounts = pullsWhole
     ? {
         open: pullItems.filter((pull) => pull.state === "open" || pull.state === "draft").length,
@@ -445,7 +455,7 @@ export function IssueHead({
       }
     : null;
   const counts = countsWords({ facts, issue: details, pulls: pullCounts, sessions: sessions.data });
-  const parentTitle = parent.data?.title;
+  const parentTitle = readableData(parent)?.title;
   return (
     <header className="min-w-0" data-testid="activity-issue-head">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -486,14 +496,20 @@ export function IssueHead({
           )}
         </p>
       )}
-      <p
-        className={`m-0 my-2 text-sm leading-prose [overflow-wrap:anywhere] [&_b]:font-semibold ${BOLD[tone]}`}
-        data-testid="activity-issue-wait"
-        data-wait-rule={rule.kind}
-      >
-        <RuleWords issueKey={issueKey} now={now} rule={rule} scope={scope} />
-        <ChecksWords checks={checks} now={now} />
-      </p>
+      {rule !== null ? (
+        <p
+          className={`m-0 my-2 text-sm leading-prose [overflow-wrap:anywhere] [&_b]:font-semibold ${BOLD[tone]}`}
+          data-testid="activity-issue-wait"
+          data-wait-rule={rule.kind}
+        >
+          <RuleWords issueKey={issueKey} now={now} rule={rule} scope={scope} />
+          <ChecksWords checks={checks} now={now} />
+        </p>
+      ) : record.isError ? (
+        <p className="m-0 my-2 text-sm text-ink-muted">Could not load the events.</p>
+      ) : (
+        <LoadingLine className="my-2">Loading the events…</LoadingLine>
+      )}
       <p
         className="m-0 mb-4 text-sm text-ink-secondary [&_b]:font-semibold [&_b]:text-ink-primary"
         data-testid="activity-issue-counts"

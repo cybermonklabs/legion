@@ -20,9 +20,3 @@ export interface LogEntry {
   readonly who: LogWho;
   readonly words: LogWords;
 }
-
-export interface LogMore {
-  readonly busy: boolean;
-  readonly failed: boolean;
-  readonly onMore: () => void;
-}

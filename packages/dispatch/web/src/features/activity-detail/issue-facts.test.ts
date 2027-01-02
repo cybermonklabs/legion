@@ -34,7 +34,8 @@ function result(
   seq: number,
   minutesAgo: number,
   verdict: "fail" | "pass",
-  check = "grading-suite"
+  check = "grading-suite",
+  commit?: string
 ): DispatchEvent {
   return {
     actor: { id: TESTER_ID, kind: "session" },
@@ -45,6 +46,7 @@ function result(
     payload: {
       check_block_id: check,
       check_issue: "INFRA-9412",
+      ...(commit === undefined ? {} : { commit_sha: commit }),
       result_id: `r-${seq}`,
       role: "tester",
       verdict,
@@ -120,6 +122,18 @@ test("an agent failed when the newest result of a check in its newest 15-minute 
   expect(tester([result(2, 100, "pass"), result(1, 300, "fail")])?.failed).toBe(false);
   expect(tester([result(2, 100, "pass"), result(1, 110, "fail")])?.failed).toBe(false);
   expect(tester([result(2, 100, "pass"), result(1, 110, "fail", "notify")])?.failed).toBe(true);
+});
+
+test("results at the newest result's commit form its round, however far apart in time", () => {
+  const [head, old] = ["a".repeat(40), "b".repeat(40)];
+  expect(
+    tester([result(3, 10, "pass", "grading-suite", head), result(2, 200, "fail", "notify", head)])
+      ?.failed
+  ).toBe(true);
+  expect(
+    tester([result(3, 10, "pass", "grading-suite", head), result(2, 12, "fail", "notify", old)])
+      ?.failed
+  ).toBe(false);
 });
 
 test("a withdrawn result and a result after the page's time count for nothing", () => {

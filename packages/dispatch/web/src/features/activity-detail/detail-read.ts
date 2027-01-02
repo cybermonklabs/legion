@@ -1,8 +1,8 @@
-import type { PageOfIssuePullRequestV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueReadV2, PageOfIssuePullRequestV2 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, isNoRoute, isNotOfferedYet, isReadRefusal } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
-import type { DispatchEvent, IssueDetails } from "../../api/types";
+import type { DispatchEvent } from "../../api/types";
 import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
 import type { DetailScope } from "./detail-address";
 
@@ -11,7 +11,7 @@ function readQuery(scope: DetailScope) {
     from: scope.from,
     project: scope.project,
     to: scope.to,
-    ...(scope.cut === "" ? {} : { cut: scope.cut }),
+    ...(scope.pinned ? { cut: pageMoment(scope) } : {}),
   };
 }
 
@@ -55,20 +55,35 @@ export function stuckWindow(scope: DetailScope) {
   return { from: scope.from, project: scope.project, to: pageMoment(scope) };
 }
 
+function noRefusalRetry(count: number, error: Error): boolean {
+  return !isReadRefusal(error) && queryRetry(count, error);
+}
+
+export function readableData<T>(read: {
+  readonly data: T | undefined;
+  readonly error: unknown;
+}): T | undefined {
+  return accessRefusal(read.error) ? undefined : read.data;
+}
+
 export function issueAtQuery(key: string | null, at: string | null) {
   return queryOptions({
     enabled: key !== null,
-    queryFn: (): Promise<IssueDetails> => {
+    queryFn: ({ signal }): Promise<IssueReadV2> => {
       if (key === null) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, {
-        artifacts: "documents",
-        referenced_by_count: "none",
-        versions: "latest",
-        ...(at === null ? {} : { as_of: at }),
-      });
+      return api.get(
+        "/api/v2/issues/{key}",
+        { key },
+        {
+          exclude: ["artifacts"],
+          include: ["open_asks", "progress"],
+          ...(at === null ? {} : { as_of: at }),
+        },
+        { signal }
+      );
     },
     queryKey: ["activity", "issue", key, at] as const,
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retry: noRefusalRetry,
   });
 }
 
@@ -88,30 +103,54 @@ export function issueStuckQuery(key: string, scope: DetailScope) {
 
 const EVENTS_PAGE = 200;
 
-export function sessionEventsQuery(issueKey: string, at: string) {
-  return infiniteQueryOptions({
+const IDS_PER_READ = 50;
+
+export function issueRecordQuery(issueKey: string, at: string | null) {
+  return queryOptions({
     enabled: issueKey !== "",
-    getNextPageParam: (page: readonly DispatchEvent[]): number | undefined =>
-      page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined,
-    initialPageParam: null as number | null,
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(issueKey, {
-        as_of: at,
-        limit: EVENTS_PAGE,
-        ...(pageParam === null ? { order: "desc" } : { before: pageParam }),
-      }),
-    queryKey: ["activity", "session-events", issueKey, at] as const,
+    queryFn: async ({ signal }): Promise<readonly DispatchEvent[]> => {
+      const record: DispatchEvent[] = [];
+      let before: number | null = null;
+      for (;;) {
+        const page = await api.getIssueEvents(
+          issueKey,
+          {
+            limit: EVENTS_PAGE,
+            ...(at === null ? {} : { as_of: at }),
+            ...(before === null ? { order: "desc" } : { before }),
+          },
+          signal
+        );
+        record.push(...page);
+        const oldest = page.at(-1);
+        if (page.length < EVENTS_PAGE || oldest === undefined) return record;
+        before = oldest.seq;
+      }
+    },
+    queryKey: ["activity", "record", issueKey, at] as const,
+    retry: noRefusalRetry,
   });
 }
 
-export function eventsReachedBack(
-  pages: readonly (readonly DispatchEvent[])[],
-  hasMore: boolean,
-  since: number
-): boolean {
-  if (!hasMore) return true;
-  const oldest = pages.at(-1)?.at(-1);
-  return oldest !== undefined && Date.parse(oldest.created_at) < since;
+export function markEventsQuery(issueKey: string, ids: readonly number[], at: string) {
+  return queryOptions({
+    enabled: ids.length > 0,
+    queryFn: async ({ signal }): Promise<readonly DispatchEvent[]> => {
+      const found: DispatchEvent[] = [];
+      for (let start = 0; start < ids.length; start += IDS_PER_READ) {
+        found.push(
+          ...(await api.getIssueEvents(
+            issueKey,
+            { as_of: at, ids: ids.slice(start, start + IDS_PER_READ).join(",") },
+            signal
+          ))
+        );
+      }
+      return found;
+    },
+    queryKey: ["activity", "mark-events", issueKey, at, ids] as const,
+    retry: noRefusalRetry,
+  });
 }
 
 const PULLS_PAGE = 200;

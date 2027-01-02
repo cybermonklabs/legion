@@ -1,15 +1,16 @@
-import type { IssueDetails } from "@legion/contracts";
-import type { IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type { IssueReadV2, IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import type { DesignTone } from "../activity-strip/design-tone";
 import { roleName } from "../activity-strip/design-words";
 import { type EventWho, eventWho } from "./event-who";
 import { type AgentFacts, AT_WORK_MS, atWork } from "./issue-facts";
 
-type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
+type OpenAsk = NonNullable<IssueReadV2["open_asks"]>[number];
+
+export type WaitsIssue = Pick<IssueReadV2, "closed_at" | "key" | "open_asks" | "status">;
 
 export interface Blocker {
-  readonly key: string;
+  readonly key: string | null;
   readonly status: string | null;
   readonly title: string | null;
 }
@@ -58,7 +59,7 @@ export interface WaitsInput {
   readonly blockers: readonly Blocker[];
   readonly events: readonly DispatchEvent[];
   readonly facts: readonly AgentFacts[];
-  readonly issue: IssueDetails;
+  readonly issue: WaitsIssue;
   readonly names: ReadonlyMap<string, string>;
   readonly now: number;
   readonly subagentsLastStep: number | null;
@@ -128,8 +129,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     .filter((ask) => ask.waiting_on !== "agent")
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   if (asks.length > 0) return { asks, kind: "ask" };
-  const blockers = input.blockers.filter((blocker) => blocker.status !== "done");
-  if (blockers.length > 0) return { blockers, kind: "blocker" };
+  if (input.blockers.length > 0) return { blockers: input.blockers, kind: "blocker" };
   const shown = events.filter(input.visible);
   const newest = shown[0];
   const working = facts.filter((one) => atWork(one, now));

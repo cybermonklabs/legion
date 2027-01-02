@@ -977,6 +977,18 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   expect(await get(`${events}?after=1&order=desc`)).toEqual(
     invalid("after cannot be combined with before or order=desc")
   );
+  for (const ids of ["1", "%201,2", "1,", ""]) {
+    const answer = await get(`${events}?ids=${ids}`);
+    expect(answer).toEqual(
+      ids === "1," ? invalid("ids must be positive integers") : { body: [], status: 200 }
+    );
+  }
+  for (const ids of ["0", "-1", "one"]) {
+    expect(await get(`${events}?ids=${ids}`)).toEqual(invalid("ids must be positive integers"));
+  }
+  expect(
+    await get(`${events}?ids=${Array.from({ length: 51 }, (_, index) => index + 1).join(",")}`)
+  ).toEqual(invalid("ids must include at most 50 values"));
   expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
@@ -1026,7 +1038,7 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     );
   }
   for (const path of [
-    `${events}?ids=1`,
+    `${events}?exclude_types=comment.created`,
     `${messages}?before=x`,
     `${messages}/019a2c01`,
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
@@ -1074,6 +1086,15 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
     "2 issue.closed done status,closed_at",
     "1 ask.resolved q-open",
   ]);
+  const held = (await call(running, "GET", "/api/v1/issues/CORE-21/events")).body as {
+    id: number;
+    seq: number;
+  }[];
+  const idOf = (seq: number) => held.find((one) => one.seq === seq)?.id ?? 0;
+  expect(await events(`?ids=${idOf(4)},${idOf(2)}&limit=1&order=desc`)).toEqual([
+    "2 issue.closed done status,closed_at",
+    "4 issue.updated backlog status,closed_at",
+  ]);
   const [closed] = (await call(running, "GET", "/api/v1/issues/CORE-21/events?after=1&limit=1"))
     .body as { actor: unknown; notify: boolean; payload: Record<string, unknown> }[];
   expect(closed).toMatchObject({
@@ -1111,6 +1132,34 @@ test("the events read and the issue read take as_of as Dispatch does, and the fa
   expect((await at(issue, new Date().toISOString())).status).toBe(200);
   expect((await at(issue, before)).status).toBe(501);
   expect((await report(running)).offContract).toEqual([]);
+});
+
+test("the v2 issue read answers the Activity page's parts: its open questions, progress and eligibility, at a time as Dispatch does", async () => {
+  const running = twoQuestions();
+  const path = "/api/v2/issues/CORE-21?exclude=artifacts&include=open_asks&include=progress";
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  const issue = read.body as Result<"/api/v2/issues/{key}", "get">;
+  expect(issue).toMatchObject({ eligible: true, key: "CORE-21", unmet_blockers: [] });
+  expect(issue.open_asks?.map(({ id, ref, state }) => [id, ref, state])).toEqual([
+    ["q-open", "/issues/CORE-21/asks/q-open", "open"],
+  ]);
+  expect(issue.progress).toEqual({ children: null, tasks: null });
+  const before = new Date(Date.now() - 1_000).toISOString();
+  await patchIssue(running, "CORE-21", { status: "done" });
+  const at = (asOf: string) => call(running, "GET", `${path}&as_of=${encodeURIComponent(asOf)}`);
+  expect((await at(new Date().toISOString())).status).toBe(200);
+  expect((await at(before)).status).toBe(501);
+  expect((await at("later")).status).toBe(400);
+  for (const partial of [
+    "/api/v2/issues/CORE-21",
+    "/api/v2/issues/CORE-21?exclude=artifacts&include=open_asks",
+  ]) {
+    expect((await call(running, "GET", partial)).status).toBe(501);
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(3);
 });
 
 test("keyed Close replays only for the same request and login, and another Close sees the closed issue", async () => {

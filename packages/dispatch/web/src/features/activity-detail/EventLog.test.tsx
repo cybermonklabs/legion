@@ -1,10 +1,10 @@
-import { afterEach, expect, type Mock, mock, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { EventLog } from "./EventLog";
-import type { LogEntry, LogMore } from "./event-log-model";
+import type { LogEntry } from "./event-log-model";
 
 const EMPTY = "No events in these days.";
 const MINUTE = 60_000;
@@ -52,12 +52,6 @@ function phoneWidth(): void {
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-}
-
-function more(
-  fields: Partial<Pick<LogMore, "busy" | "failed">> = {}
-): LogMore & { readonly onMore: Mock<() => void> } {
-  return { busy: false, failed: false, onMore: mock(() => {}), ...fields };
 }
 
 test("day headings follow the entries newest first, one for each UTC day", () => {
@@ -275,41 +269,6 @@ test("who is bold for a person, carries its title, and a link to an agent's page
   expect(screen.getByTitle("OSSV-472 architect").className).not.toContain("font-semibold");
   await user.click(screen.getByRole("link", { name: "architect" }));
   expect(screen.getByText("The architect's page")).toBeTruthy();
-});
-
-test("with older pages on the server, the fold counts the rows loaded and ends with a button that loads them", async () => {
-  const user = userEvent.setup();
-  const older = more();
-  const { container } = render(<EventLog empty={EMPTY} entries={minutesBack(31)} more={older} />);
-  expect(container.querySelector("details summary")?.textContent).toBe(
-    "1 older event loaded · to 30 Dec 05:42"
-  );
-  const load = screen.getByRole("button", { name: "Show older events" });
-  expect(load.closest("details")).not.toBeNull();
-  await user.click(load);
-  expect(older.onMore).toHaveBeenCalledTimes(1);
-});
-
-test("a short list with older pages still offers the button, with no fold", () => {
-  const { container } = render(<EventLog empty={EMPTY} entries={minutesBack(2)} more={more()} />);
-  expect(container.querySelector("details")).toBeNull();
-  expect(screen.getByRole("button", { name: "Show older events" })).toBeTruthy();
-});
-
-test("a failed load offers a retry, and a load in flight waits", async () => {
-  const user = userEvent.setup();
-  const failed = more({ failed: true });
-  const { rerender } = render(<EventLog empty={EMPTY} entries={minutesBack(2)} more={failed} />);
-  expect(screen.getByText("Could not load them.")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(failed.onMore).toHaveBeenCalledTimes(1);
-  const busy = more({ busy: true, failed: true });
-  rerender(<EventLog empty={EMPTY} entries={minutesBack(2)} more={busy} />);
-  expect(screen.queryByText("Could not load them.")).toBeNull();
-  const waiting = screen.getByRole("button", { name: "Loading…" });
-  expect(waiting.getAttribute("aria-disabled")).toBe("true");
-  await user.click(waiting);
-  expect(busy.onMore).not.toHaveBeenCalled();
 });
 
 test("the empty words show when no entry is left", () => {

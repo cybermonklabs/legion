@@ -51,6 +51,21 @@ function eventPosition(ask: Ask, name: string): number | Answer {
     : refusal("INVALID_QUERY", `${name} must be an integer from 0 to ${MAX_INTEGER_COLUMN}`, 400);
 }
 
+function eventIds(ask: Ask): readonly number[] | Answer {
+  const raw = ask.query.get("ids") ?? "";
+  if (goTrimmed(raw) === "") return [];
+  const parts = raw.split(",");
+  if (parts.length > MAX_EVENT_IDS) {
+    return refusal("INVALID_QUERY", `ids must include at most ${MAX_EVENT_IDS} values`, 400);
+  }
+  const ids = parts.map((part) => goInteger(goTrimmed(part)));
+  return ids.every((id) => id !== undefined && id >= 1)
+    ? ids.filter((id) => id !== undefined)
+    : refusal("INVALID_QUERY", "ids must be positive integers", 400);
+}
+
+const MAX_EVENT_IDS = 50;
+
 const issueEvents: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(issueEvents, ask);
@@ -67,6 +82,8 @@ const issueEvents: Endpoint = {
     if (typeof after !== "number") return after;
     const before = eventPosition(ask, "before");
     if (typeof before !== "number") return before;
+    const ids = eventIds(ask);
+    if ("status" in ids) return ids;
     const order = goTrimmed(ask.query.get("order") ?? "");
     if (!["", "asc", "desc"].includes(order)) {
       return refusal("INVALID_QUERY", "order must be asc or desc", 400);
@@ -81,6 +98,14 @@ const issueEvents: Endpoint = {
     }
     const cut = asOfCut(ask);
     if (typeof cut === "object") return cut;
+    if (ids.length > 0) {
+      return answers(
+        issueEventsOf(world, key ?? "").filter(
+          ({ created_at, id }) =>
+            ids.includes(id) && (cut === undefined || Date.parse(created_at) <= cut)
+        ) satisfies Result<"/api/v1/issues/{key}/events", "get">
+      );
+    }
     const kept = issueEventsOf(world, key ?? "").filter(
       ({ created_at, seq }) =>
         seq > after &&
@@ -92,7 +117,7 @@ const issueEvents: Endpoint = {
   },
   method: "GET",
   path: "/api/v1/issues/{key}/events",
-  queries: ["after", "as_of", "before", "limit", "order"],
+  queries: ["after", "as_of", "before", "ids", "limit", "order"],
 };
 
 const issueMessages: Endpoint = {

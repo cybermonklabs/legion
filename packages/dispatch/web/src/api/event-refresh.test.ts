@@ -297,6 +297,25 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
   }
 );
 
+test("an issue's event reads the live Activity issue and record of that issue again, and no pinned one", () => {
+  const client = new QueryClient();
+  const live: QueryKey[] = [
+    ["activity", "issue", "CORE-1", null],
+    ["activity", "record", "CORE-1", null],
+  ];
+  const kept: QueryKey[] = [
+    ["activity", "issue", "CORE-1", "2026-12-19T00:00:00Z"],
+    ["activity", "record", "CORE-1", "2026-12-19T00:00:00Z"],
+    ["activity", "issue", "CORE-2", null],
+  ];
+  for (const queryKey of [...live, ...kept]) client.setQueryData(queryKey, { held: true });
+  refreshQueries(client, eventRefreshTargets(eventOf("comment.created", PAYLOAD), VIEWER));
+  expect(
+    [...live, ...kept].filter((queryKey) => client.getQueryState(queryKey)?.isInvalidated === true)
+  ).toEqual(live);
+  client.clear();
+});
+
 test("a reconnect gap and an access change drop each Activity read", () => {
   for (const reads of [lostConnectionReads, accessChangeReads]) {
     const client = new QueryClient();

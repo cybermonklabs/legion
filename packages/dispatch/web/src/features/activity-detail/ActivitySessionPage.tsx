@@ -1,5 +1,5 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useMemo } from "react";
+import { type UseQueryResult, useQueries, useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -31,10 +31,10 @@ import {
   useDetailScope,
 } from "./detail-address";
 import {
-  eventsReachedBack,
+  issueRecordQuery,
   issueSessionsQuery,
+  markEventsQuery,
   sessionActivityQuery,
-  sessionEventsQuery,
 } from "./detail-read";
 import { EventLog } from "./EventLog";
 import type { LogEntry, LogWords } from "./event-log-model";
@@ -58,6 +58,8 @@ import {
 } from "./issue-facts";
 
 const MARK_EVENT = /^dispatch-(\d+)$/;
+
+const DISPATCH_LINK = "dispatch://";
 
 function sessionName(detail: SessionDetail): string {
   return detail.role === null && detail.agent_name !== null && detail.agent_name !== ""
@@ -256,12 +258,44 @@ function sessionState(facts: SessionFacts, now: number, noStep: string): ChartSt
   return facts.failed ? { lead: "failed", text, tone: "bad" } : { text, tone: "plain" };
 }
 
+function readsOf(reads: readonly UseQueryResult<readonly DispatchEvent[]>[]) {
+  return {
+    events: reads.flatMap((read) => read.data ?? []),
+    failed: reads.find((read) => read.isError) ?? null,
+    pending: reads.some((read) => read.isPending),
+  };
+}
+
+function markEventId(mark: TimelineMark): number | null {
+  const id = MARK_EVENT.exec(mark.id)?.[1];
+  return id === undefined ? null : Number(id);
+}
+
+function markIssue(mark: TimelineMark): string | null {
+  const key = mark.href?.startsWith(DISPATCH_LINK) ? mark.href.slice(DISPATCH_LINK.length) : "";
+  return key.split("/")[0] || null;
+}
+
 function issueEventOf(
   mark: TimelineMark,
   byId: ReadonlyMap<number, DispatchEvent>
 ): DispatchEvent | undefined {
-  const id = MARK_EVENT.exec(mark.id)?.[1];
-  return id === undefined ? undefined : byId.get(Number(id));
+  const id = markEventId(mark);
+  return id === null ? undefined : byId.get(id);
+}
+
+function unreadMarks(
+  marks: readonly TimelineMark[],
+  byId: ReadonlyMap<number, DispatchEvent>
+): [string, number[]][] {
+  const byIssue = new Map<string, number[]>();
+  for (const mark of marks) {
+    const id = markEventId(mark);
+    const key = markIssue(mark);
+    if (!mark.truncated || id === null || key === null || byId.has(id)) continue;
+    byIssue.set(key, [...(byIssue.get(key) ?? []), id]);
+  }
+  return [...byIssue].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 function markText(
@@ -466,31 +500,47 @@ function SessionBody({
   readonly scope: DetailScope;
 }): ReactNode {
   const resultKey = issueKey || detail.issues[0]?.key || "";
-  const issueEvents = useInfiniteQuery(sessionEventsQuery(resultKey, detail.observed_at));
-  const windowStart = Date.parse(detail.window.from);
-  const pages = issueEvents.data?.pages ?? [];
-  const reachedBack = eventsReachedBack(pages, issueEvents.hasNextPage, windowStart);
-  const { fetchNextPage, isFetching, isFetchNextPageError } = issueEvents;
-  useEffect(() => {
-    if (!reachedBack && !isFetching && !isFetchNextPageError) void fetchNextPage();
-  }, [fetchNextPage, isFetching, isFetchNextPageError, reachedBack]);
+  const at = detail.observed_at;
+  const recordKeys = [...new Set([issueKey, ...detail.issues.map((one) => one.key)])].filter(
+    (key) => key !== ""
+  );
+  const records = useQueries({
+    combine: readsOf,
+    queries: recordKeys.map((key) => issueRecordQuery(key, at)),
+  });
   const issueAgents = useQuery({
     ...issueSessionsQuery(resultKey, scope),
     enabled: resultKey !== "" && scope.project !== "",
   });
-  const now = Date.parse(detail.observed_at);
-  const events = useMemo(
+  const now = Date.parse(at);
+  const windowStart = Date.parse(detail.window.from);
+  const recorded = useMemo(
     () =>
       eventsUntil(
-        [...(issueEvents.data?.pages.flat() ?? [])].sort((a, b) => b.seq - a.seq),
+        [...records.events].sort(
+          (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
+        ),
         now
       ),
-    [issueEvents.data, now]
+    [now, records.events]
   );
-  const byId = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
+  const recordedById = useMemo(
+    () => new Map(recorded.map((event) => [event.id, event])),
+    [recorded]
+  );
+  const unread = unreadMarks(detail.events, recordedById);
+  const markReads = useQueries({
+    combine: readsOf,
+    queries: unread.map(([key, ids]) => markEventsQuery(key, ids, at)),
+  });
+  const byId = useMemo(() => {
+    const found = new Map(recordedById);
+    for (const event of markReads.events) found.set(event.id, event);
+    return found;
+  }, [recordedById, markReads.events]);
   const name =
     agentNames(issueAgents.data?.items ?? []).get(detail.session_id) ?? sessionName(detail);
-  const facts = useMemo(() => sessionFacts(detail, events, name), [detail, events, name]);
+  const facts = useMemo(() => sessionFacts(detail, recorded, name), [detail, name, recorded]);
   const wordsOf = useMemo(
     () => (mark: TimelineMark) => markText(mark, byId, resultKey),
     [byId, resultKey]
@@ -498,17 +548,18 @@ function SessionBody({
   const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
   const rows = useMemo(() => sessionRows(detail, facts, wordsOf), [detail, facts, wordsOf]);
   const counts = countParts(detail, facts);
-  if (resultKey !== "" && (issueEvents.isError || isFetchNextPageError)) {
+  const failed = records.failed ?? markReads.failed;
+  if (failed !== null) {
     return (
       <QueryError
-        error={issueEvents.error}
+        error={failed.error}
         message="Could not load the issue's events."
-        onRetry={() => (isFetchNextPageError ? fetchNextPage() : issueEvents.refetch())}
-        retrying={issueEvents.isFetching}
+        onRetry={() => failed.refetch()}
+        retrying={failed.isFetching}
       />
     );
   }
-  if (resultKey !== "" && (issueEvents.isPending || !reachedBack)) {
+  if (records.pending || markReads.pending) {
     return <LoadingLine>Loading the events…</LoadingLine>;
   }
   return (
@@ -545,7 +596,7 @@ function SessionBody({
         rows={rows}
         window={{
           amber: facts.open && !facts.atWork,
-          first: Math.max(windowStart, facts.start ?? windowStart),
+          first: Math.max(windowStart, timeOf(detail.started_at) ?? windowStart),
           last: facts.end ?? facts.last ?? now,
           now,
         }}

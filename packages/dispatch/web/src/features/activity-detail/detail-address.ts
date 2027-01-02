@@ -35,17 +35,18 @@ export interface DetailScope {
   readonly to: string;
 }
 
-export function detailWindow(from: string, to: string, readAt: number) {
-  const start = Date.parse(from);
-  const end = Date.parse(to);
-  if (Number.isNaN(start) || Number.isNaN(end) || start >= end) {
-    return {
-      from: new Date(readAt - MAX_WINDOW_MS).toISOString(),
-      to: new Date(readAt).toISOString(),
-    };
-  }
+function timeIn(value: string): number | null {
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+export function detailWindow(from: string, to: string, cut: string, readAt: number) {
+  const end = timeIn(to) ?? timeIn(cut) ?? readAt;
+  const start = timeIn(from);
   return {
-    from: new Date(Math.max(start, end - MAX_WINDOW_MS)).toISOString(),
+    from: new Date(
+      start === null || start >= end ? end - MAX_WINDOW_MS : Math.max(start, end - MAX_WINDOW_MS)
+    ).toISOString(),
     to: new Date(end).toISOString(),
   };
 }
@@ -59,21 +60,23 @@ export function useDetailScope(fallbackProject: string): DetailScope {
   const [fields] = useAddressFields(DETAIL_FIELDS);
   const [readAt] = useState(() => Date.now());
   const { cut, from, project, to } = fields;
-  return useMemo(
-    () => ({
-      cut,
-      pinned: cut !== "" || to !== "",
+  return useMemo(() => {
+    const at = timeIn(cut) === null ? "" : cut;
+    return {
+      cut: at,
+      pinned: at !== "" || timeIn(to) !== null,
       project: project || fallbackProject,
-      ...detailWindow(from, to, readAt),
-    }),
-    [cut, fallbackProject, from, project, readAt, to]
-  );
+      ...detailWindow(from, to, at, readAt),
+    };
+  }, [cut, fallbackProject, from, project, readAt, to]);
 }
 
 function withScope(pathname: string, scope: DetailScope, issue: string): string {
+  const { cut, project } = scope;
+  const window = scope.pinned ? { from: scope.from, to: scope.to } : { from: "", to: "" };
   return addressPath(
     pathname,
-    withAddressFields(copyAddress(), DETAIL_FIELDS, { ...scope, issue })
+    withAddressFields(copyAddress(), DETAIL_FIELDS, { cut, issue, project, ...window })
   );
 }
 

@@ -1,12 +1,12 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import type { DispatchEvent, IssueDetails } from "../../api/types";
+import type { DispatchEvent } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { ActivityIssuePage } from "./ActivityIssuePage";
 import { ActivitySessionPage } from "./ActivitySessionPage";
@@ -101,32 +101,29 @@ function issueEvents(): DispatchEvent[] {
   ];
 }
 
-function stubReads(issue: Partial<IssueDetails> = {}): Mock<typeof api.get> {
-  stubs.push(stubKnownSessions());
-  stubs.push(
-    spyOn(api, "getIssue").mockImplementation(async (key: string) =>
-      key === FIXTURE_ISSUE
-        ? {
-            ...issueDetails(),
-            key: FIXTURE_ISSUE,
-            status: "needs_review",
-            title: FIXTURE_TITLE,
-            ...issue,
-          }
-        : {
-            ...issueDetails(),
-            key,
-            status: "in_progress",
-            title: "Give the grading cluster a second node pool",
-          }
-    )
-  );
-  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue(issueEvents()));
-  const get = spyOn(api, "get").mockImplementation((async (
-    path: string,
-    params: { id?: string }
-  ) => {
+const ISSUE_ROUTE = "/api/v2/issues/{key}";
+
+function issueRead(key: string, given: Partial<IssueReadV2> = {}): IssueReadV2 {
+  const own = key === FIXTURE_ISSUE;
+  return {
+    ...issueDetails(),
+    eligible: true,
+    key,
+    open_asks: [],
+    status: own ? "needs_review" : "in_progress",
+    title: own ? FIXTURE_TITLE : "Give the grading cluster a second node pool",
+    unmet_blockers: [],
+    ...(own ? given : {}),
+  } as unknown as IssueReadV2;
+}
+
+type Read = (path: string, params: { id?: string; key?: string }, query: object) => unknown;
+
+function reads(issue: Partial<IssueReadV2> = {}): Read {
+  return (path, params) => {
     switch (path) {
+      case ISSUE_ROUTE:
+        return issueRead(params.key ?? "", issue);
       case ISSUE_SESSIONS_ROUTE:
         return fixtureIssueSessions(WINDOW, NOW);
       case SESSION_ACTIVITY_ROUTE:
@@ -138,7 +135,18 @@ function stubReads(issue: Partial<IssueDetails> = {}): Mock<typeof api.get> {
       default:
         throw new Error(`unexpected read of ${path}`);
     }
-  }) as unknown as typeof api.get);
+  };
+}
+
+function readWith(read: Read): typeof api.get {
+  return (async (path: string, params: { id?: string; key?: string }, query: object) =>
+    read(path, params, query)) as unknown as typeof api.get;
+}
+
+function stubReads(issue: Partial<IssueReadV2> = {}): Mock<typeof api.get> {
+  stubs.push(stubKnownSessions());
+  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue(issueEvents()));
+  const get = spyOn(api, "get").mockImplementation(readWith(reads(issue)));
   stubs.push(get);
   return get;
 }
@@ -181,6 +189,12 @@ test("the issue page says what the issue waits for and who works on it, then dra
       expect.stringContaining(`/activity/sessions/${REVIEWER?.id}?`)
     );
     expect(within(page).getByText(/^Data to 2 Jan 07:00 UTC$/u)).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_ROUTE,
+      { key: FIXTURE_ISSUE },
+      { as_of: TO, exclude: ["artifacts"], include: ["open_asks", "progress"] },
+      expect.anything()
+    );
 
     await waitFor(() => expect(chartRows(page)).toContain("subagents-parent-unknown"));
     const rows = chartRows(page);
@@ -205,6 +219,31 @@ test("the issue page says what the issue waits for and who works on it, then dra
       expect.objectContaining({ from: FROM, project: "INFRA", to: TO }),
       expect.anything()
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a live issue page reads each record now and its links carry no window", async () => {
+  const get = stubReads();
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?project=INFRA`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    await waitFor(() => expect(chartRows(page)).toContain(IMPLEMENTER?.id));
+    const issueReads = get.mock.calls.filter(([path]) => path === ISSUE_ROUTE);
+    expect(issueReads.length).toBeGreaterThan(0);
+    for (const [, , query] of issueReads) expect(query).not.toHaveProperty("as_of");
+    for (const [, options] of (api.getIssueEvents as Mock<typeof api.getIssueEvents>).mock.calls) {
+      expect(options).not.toHaveProperty("as_of");
+    }
+    const sessionReads = get.mock.calls.filter(([path]) => path === ISSUE_SESSIONS_ROUTE);
+    for (const [, , query] of sessionReads) expect(query).not.toHaveProperty("cut");
+    const observed = fixtureIssueSessions(WINDOW, NOW).observed_at;
+    const link = page.querySelector(`[data-chart-row="${IMPLEMENTER?.id}"] a`);
+    const address = new URL(link?.getAttribute("href") ?? "", "https://dispatch.test");
+    expect(address.searchParams.get("cut")).toBe(observed);
+    expect(address.searchParams.has("from")).toBe(false);
+    expect(address.searchParams.has("to")).toBe(false);
   } finally {
     view.unmount();
   }
@@ -247,7 +286,7 @@ test("an open question outranks every other wait, and names who must answer it",
         question: "Should the **old** queue stay for one day?",
         waiting_on_person: null,
       },
-    ] as unknown as IssueDetails["open_asks"],
+    ] as unknown as IssueReadV2["open_asks"],
   });
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
@@ -262,7 +301,11 @@ test("an open question outranks every other wait, and names who must answer it",
 });
 
 test("an issue blocked by an open issue names the blocker and links its Activity page", async () => {
-  stubReads({ blocked_by: ["INFRA-9000"] });
+  stubReads({
+    blocked_by: ["INFRA-9000", "INFRA-8000"],
+    eligible: false,
+    unmet_blockers: ["INFRA-9000"],
+  });
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const wait = await screen.findByTestId("activity-issue-wait");
@@ -274,6 +317,7 @@ test("an issue blocked by an open issue names the blocker and links its Activity
       "href",
       expect.stringContaining("/activity/issues/INFRA-9000?")
     );
+    expect(wait).not.toHaveTextContent("INFRA-8000");
   } finally {
     view.unmount();
   }
@@ -301,7 +345,7 @@ test("the events read newest first: a person's login in bold, an agent's name li
   }
 });
 
-test("the events page through the issue's whole record when it holds more than one page", async () => {
+test("the events read the issue's whole record at the page's time, page by page, before they show", async () => {
   stubReads();
   const user = userEvent.setup();
   const person = { id: "devon", kind: "user" as const };
@@ -336,12 +380,20 @@ test("the events page through the issue's whole record when it holds more than o
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
-    await waitFor(() => expect(page.querySelectorAll("[data-event-id]")).toHaveLength(200));
-    await user.click(within(page).getByText("170 older events loaded"));
-    await user.click(within(page).getByRole("button", { name: "Show older events" }));
     await waitFor(() => expect(page.querySelectorAll("[data-event-id]")).toHaveLength(201));
+    await user.click(within(page).getByText("171 older events"));
     expect(within(page).getByText("The first note.")).toBeInTheDocument();
     expect(within(page).queryByRole("button", { name: "Show older events" })).toBeNull();
+    expect(read).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      { as_of: TO, limit: 200, order: "desc" },
+      expect.anything()
+    );
+    expect(read).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      { as_of: TO, before: 101, limit: 200 },
+      expect.anything()
+    );
   } finally {
     view.unmount();
   }
@@ -431,7 +483,7 @@ test("an agent whose newest result failed reads Failed, in red, with the failed 
   }
 });
 
-test("the agent page reads the issue's events at its time back to its window, so an older failed result counts", async () => {
+test("the agent page reads the issue's whole record at its time, so an older failed result counts", async () => {
   stubReads();
   const tester = { id: TESTER?.id ?? "", kind: "session" as const };
   const person = { id: "devon", kind: "user" as const };
@@ -471,11 +523,13 @@ test("the agent page reads the issue's events at its time back to its window, so
     const observed = fixtureSessionDetail(TESTER?.id ?? "", WINDOW, NOW)?.observed_at;
     expect(read).toHaveBeenCalledWith(
       FIXTURE_ISSUE,
-      expect.objectContaining({ as_of: observed, order: "desc" })
+      { as_of: observed, limit: 200, order: "desc" },
+      expect.anything()
     );
     expect(read).toHaveBeenCalledWith(
       FIXTURE_ISSUE,
-      expect.objectContaining({ as_of: observed, before: 1_801 })
+      { as_of: observed, before: 1_801, limit: 200 },
+      expect.anything()
     );
   } finally {
     view.unmount();
@@ -536,28 +590,23 @@ test("an ended agent claimed before the window says when it ran, not open since 
 test("a tied agent whose spans could not be read leaves the issue page whole and says no agent data", async () => {
   const get = stubReads();
   const sessions = fixtureIssueSessions(WINDOW, NOW);
-  get.mockImplementation((async (path: string, params: { id?: string }) => {
-    switch (path) {
-      case ISSUE_SESSIONS_ROUTE:
-        return {
-          ...sessions,
-          items: sessions.items.map((agent) => ({
-            ...agent,
-            activity: [],
-            subagents: null,
-            time_by_part: null,
-          })),
-          spans_unknown: { detail: "the read holds too many spans", reason: "too_many_spans" },
-          subagents_parent_unknown: null,
-        };
-      case SESSION_ACTIVITY_ROUTE:
-        return fixtureSessionDetail(params.id ?? "", WINDOW, NOW);
-      case "/api/v2/activity":
-        return fixtureStuckPage(WINDOW, NOW);
-      default:
-        return fixturePulls();
-    }
-  }) as unknown as typeof api.get);
+  get.mockImplementation(
+    readWith((path, params, query) =>
+      path === ISSUE_SESSIONS_ROUTE
+        ? {
+            ...sessions,
+            items: sessions.items.map((agent) => ({
+              ...agent,
+              activity: [],
+              subagents: null,
+              time_by_part: null,
+            })),
+            spans_unknown: { detail: "the read holds too many spans", reason: "too_many_spans" },
+            subagents_parent_unknown: null,
+          }
+        : reads()(path, params, query)
+    )
+  );
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
@@ -576,26 +625,23 @@ test("a tied agent whose spans could not be read leaves the issue page whole and
 test("a tied agent with no spans and no step keeps its last write in view", async () => {
   const get = stubReads();
   const sessions = fixtureIssueSessions(WINDOW, NOW);
-  get.mockImplementation((async (path: string) => {
-    switch (path) {
-      case ISSUE_SESSIONS_ROUTE:
-        return {
-          ...sessions,
-          items: sessions.items.map((agent) => ({
-            ...agent,
-            activity: [],
-            last_step: null,
-            started_at: null,
-            subagents: null,
-            time_by_part: null,
-          })),
-        };
-      case "/api/v2/activity":
-        return fixtureStuckPage(WINDOW, NOW);
-      default:
-        return fixturePulls();
-    }
-  }) as unknown as typeof api.get);
+  get.mockImplementation(
+    readWith((path, params, query) =>
+      path === ISSUE_SESSIONS_ROUTE
+        ? {
+            ...sessions,
+            items: sessions.items.map((agent) => ({
+              ...agent,
+              activity: [],
+              last_step: null,
+              started_at: null,
+              subagents: null,
+              time_by_part: null,
+            })),
+          }
+        : reads()(path, params, query)
+    )
+  );
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
@@ -609,17 +655,17 @@ test("a tied agent with no spans and no step keeps its last write in view", asyn
   }
 });
 
-test("a blocker the reader cannot read still holds the issue, by its key alone", async () => {
-  stubReads({ blocked_by: ["OTHER-7"] });
-  const issueRead = api.getIssue as unknown as Mock<typeof api.getIssue>;
-  const inner = issueRead.getMockImplementation();
-  issueRead.mockImplementation(async (key, query) => {
-    if (key === "OTHER-7") {
-      throw new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" });
-    }
-    if (inner === undefined) throw new Error("the stub reads the issue");
-    return inner(key, query);
-  });
+test("a blocker whose title the reader cannot read still holds the issue, by its key alone", async () => {
+  const blocked = { blocked_by: ["OTHER-7"], eligible: false, unmet_blockers: ["OTHER-7"] };
+  const get = stubReads(blocked);
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === ISSUE_ROUTE && params.key === "OTHER-7") {
+        throw new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" });
+      }
+      return reads(blocked)(path, params, query);
+    })
+  );
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const wait = await screen.findByTestId("activity-issue-wait");
@@ -631,12 +677,42 @@ test("a blocker the reader cannot read still holds the issue, by its key alone",
   }
 });
 
+test("an issue held by a blocker the reader cannot see says so, with no key and no link", async () => {
+  stubReads({ blocked_by: [], eligible: false, unmet_blockers: [] });
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveAttribute("data-wait-rule", "blocker"));
+    expect(wait).toHaveTextContent("Waits for an issue you cannot see");
+    expect(within(wait).queryByRole("link")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an eligible issue whose blockers are all met waits for none of them", async () => {
+  stubReads({ blocked_by: ["INFRA-9000"], eligible: true, unmet_blockers: [] });
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveAttribute("data-wait-rule"));
+    expect(wait).not.toHaveAttribute("data-wait-rule", "blocker");
+    expect(wait).not.toHaveTextContent("INFRA-9000");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the issue read at the page's time refused for access shows only the refusal, not the issue's events", async () => {
-  stubReads();
-  const issueRead = spyOn(api, "getIssue").mockRejectedValue(
-    new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" })
+  const get = stubReads();
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === ISSUE_ROUTE) {
+        throw new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" });
+      }
+      return reads()(path, params, query);
+    })
   );
-  stubs.push(issueRead);
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
@@ -644,7 +720,12 @@ test("the issue read at the page's time refused for access shows only the refusa
     expect(within(page).queryByText(FIXTURE_TITLE)).toBeNull();
     expect(within(page).queryByRole("region", { name: /^What happened/u })).toBeNull();
     expect(page.querySelector("[data-event-id]")).toBeNull();
-    expect(issueRead).toHaveBeenCalledWith(FIXTURE_ISSUE, expect.objectContaining({ as_of: TO }));
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_ROUTE,
+      { key: FIXTURE_ISSUE },
+      expect.objectContaining({ as_of: TO }),
+      expect.anything()
+    );
   } finally {
     view.unmount();
   }
@@ -652,13 +733,14 @@ test("the issue read at the page's time refused for access shows only the refusa
 
 test("a stuck list refused for a child the reader cannot see keeps the page and says no record for holds", async () => {
   const get = stubReads();
-  get.mockImplementation((async (path: string) => {
-    if (path === "/api/v2/activity") {
-      throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
-    }
-    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
-    return fixturePulls();
-  }) as unknown as typeof api.get);
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === "/api/v2/activity") {
+        throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+      }
+      return reads()(path, params, query);
+    })
+  );
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
@@ -685,14 +767,21 @@ test("a pinned page reads the stuck list up to its cut through the window's end,
       expect(query).toMatchObject({ from: FROM, to: cut });
       expect(query).not.toHaveProperty("cut");
     }
-    expect(api.getIssue).toHaveBeenCalledWith(
-      FIXTURE_ISSUE,
-      expect.objectContaining({ as_of: cut })
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_ROUTE,
+      { key: FIXTURE_ISSUE },
+      expect.objectContaining({ as_of: cut }),
+      expect.anything()
     );
     expect(get).toHaveBeenCalledWith(
       ISSUE_SESSIONS_ROUTE,
       { key: FIXTURE_ISSUE },
-      expect.objectContaining({ cut }),
+      { cut, from: FROM, project: "INFRA", to: TO },
+      expect.anything()
+    );
+    expect(api.getIssueEvents).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      expect.objectContaining({ as_of: cut }),
       expect.anything()
     );
   } finally {
@@ -713,22 +802,16 @@ test("the pull list reads every page before it sorts, so an open pull on a later
     total: 2,
   });
   let firstReads = 0;
-  get.mockImplementation((async (path: string, _params: unknown, query: { offset?: number }) => {
-    switch (path) {
-      case ISSUE_SESSIONS_ROUTE:
-        return fixtureIssueSessions(WINDOW, NOW);
-      case "/api/v2/activity":
-        return fixtureStuckPage(WINDOW, NOW);
-      case "/api/v2/issues/{key}/pull-requests":
-        if ((query.offset ?? 0) === 0) {
-          firstReads += 1;
-          return page(0, firstReads === 1 ? "r1" : "r2");
-        }
-        return page(1, "r2");
-      default:
-        throw new Error(`unexpected read of ${path}`);
-    }
-  }) as unknown as typeof api.get);
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path !== "/api/v2/issues/{key}/pull-requests") return reads()(path, params, query);
+      if (((query as { offset?: number }).offset ?? 0) === 0) {
+        firstReads += 1;
+        return page(0, firstReads === 1 ? "r1" : "r2");
+      }
+      return page(1, "r2");
+    })
+  );
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const pulls = await screen.findByRole("region", { name: /^Pull requests/u });
@@ -740,6 +823,76 @@ test("the pull list reads every page before it sorts, so an open pull on a later
     expect(second).toHaveTextContent("merged#90");
     expect(screen.getByTestId("activity-issue-counts")).toHaveTextContent(
       "2 pull requests, 1 open"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a truncated mark whose event the record lacks is read by its id from the issue it names", async () => {
+  const get = stubReads();
+  const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
+  if (detail === undefined) throw new Error("the fixture has the architect");
+  const person = { id: "devon", kind: "user" as const };
+  const late = event(77, 20, {
+    actor: person,
+    payload: {
+      anchor: null,
+      artifact_name: "",
+      ask_id: null,
+      author: person,
+      body: "The second node pool is live in us-central1.",
+      created_at: new Date(NOW - 20 * 60_000).toISOString(),
+      edited_at: null,
+      id: "comment-77",
+      issue_key: "INFRA-9000",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      turn: null,
+    },
+    type: "comment.created",
+  });
+  get.mockImplementation(
+    readWith((path, params, query) =>
+      path === SESSION_ACTIVITY_ROUTE
+        ? {
+            ...detail,
+            events: [
+              {
+                at: late.created_at,
+                author: "devon",
+                author_kind: "person",
+                bucket: 23,
+                href: "dispatch://INFRA-9000/comment/comment-77",
+                id: "dispatch-77",
+                kind: "comment.created",
+                label: "The second node pool",
+                truncated: true,
+              },
+            ],
+          }
+        : reads()(path, params, query)
+    )
+  );
+  const read = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.ids === undefined ? issueEvents() : [late]
+  );
+  stubs.push(read);
+  const view = renderAt(
+    `/activity/sessions/${ARCHITECT?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
+  try {
+    const page = await screen.findByTestId("activity-session");
+    const log = await within(page).findByRole("region", { name: /^What it did/u });
+    await waitFor(() =>
+      expect(log).toHaveTextContent("The second node pool is live in us-central1.")
+    );
+    expect(read).toHaveBeenCalledWith(
+      "INFRA-9000",
+      { as_of: detail.observed_at, ids: "77" },
+      expect.anything()
     );
   } finally {
     view.unmount();

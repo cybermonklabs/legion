@@ -1,10 +1,8 @@
-import { Button, TextButton } from "@legion/design/ui";
-import { type ReactNode, type RefCallback, useMemo, useState } from "react";
+import { TextButton } from "@legion/design/ui";
+import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { focusableIn } from "../../components/focus-place";
 import { TruncatedText } from "../../components/TruncatedText";
-import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { TONE_TEXT, WORK_LINK } from "../activity-strip/design-tone";
 import {
@@ -15,7 +13,7 @@ import {
   utcWeekday,
 } from "../activity-strip/design-words";
 import { useMediaQuery } from "../shell/useDialog";
-import type { LogEntry, LogMore, LogTone } from "./event-log-model";
+import type { LogEntry, LogTone } from "./event-log-model";
 
 const PHONE_QUERY = "(max-width: 719px)";
 const SHOWN_ROWS = 30;
@@ -174,43 +172,12 @@ function LogDays({
   ));
 }
 
-function LoadOlder({
-  controlRef,
-  more,
-  onPress,
-}: {
-  readonly controlRef: RefCallback<HTMLElement>;
-  readonly more: LogMore;
-  readonly onPress: (control: HTMLButtonElement) => void;
-}): ReactNode {
-  return (
-    <p className="m-0 px-3 py-2 text-sm">
-      {more.failed && !more.busy ? (
-        <span className={TONE_TEXT.bad}>Could not load them. </span>
-      ) : null}
-      <Button
-        onClick={(event) => {
-          onPress(event.currentTarget);
-          more.onMore();
-        }}
-        pending={more.busy}
-        ref={controlRef}
-        variant="link"
-      >
-        {more.busy ? "Loading…" : more.failed ? "Try again" : "Show older events"}
-      </Button>
-    </p>
-  );
-}
-
 export function EventLog({
   empty,
   entries,
-  more,
 }: {
   readonly empty: string;
   readonly entries: readonly LogEntry[];
-  readonly more?: LogMore;
 }): ReactNode {
   const phone = useMediaQuery(PHONE_QUERY);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
@@ -221,24 +188,10 @@ export function EventLog({
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  const { onPagePress, pageControlRef, section } = useNextPageFocus({
-    hasMore: more !== undefined,
-    last: rows.at(-1)?.entry.id,
-    rowAttribute: "data-event-id",
-    stopIn: (row) => focusableIn(row).at(-1),
-  });
-  const holder = (node: HTMLDivElement | null) => {
-    section.current = node;
-  };
-  const load =
-    more === undefined ? null : (
-      <LoadOlder controlRef={pageControlRef} more={more} onPress={onPagePress} />
-    );
   if (rows.length === 0) {
     return (
-      <div className="min-w-0" ref={holder}>
+      <div className="min-w-0">
         <p className={`m-0 px-3 pb-3 text-sm ${textMutedOnCanvas}`}>{empty}</p>
-        {load}
       </div>
     );
   }
@@ -251,24 +204,19 @@ export function EventLog({
     "older event"
   );
   return (
-    <div className="min-w-0 pb-2" ref={holder}>
+    <div className="min-w-0 pb-2">
       <LogDays open={open} rows={rows.slice(0, limit)} toggle={toggle} />
-      {oldest === undefined ? (
-        load
-      ) : (
+      {oldest === undefined ? null : (
         <details className="group">
           <summary className="cursor-pointer list-none border-t border-line px-3 py-2 text-sm text-ink-secondary [&::-webkit-details-marker]:hidden">
             <span
               aria-hidden="true"
               className="mr-2 inline-block size-0 border-y-4 border-l-[6px] border-y-transparent border-l-ink-muted align-middle group-open:rotate-90"
             />
-            <b className="font-semibold text-ink-primary">
-              {more === undefined ? count : `${count} loaded`}
-            </b>
+            <b className="font-semibold text-ink-primary">{count}</b>
             {` · to ${utcDayClock(oldest)}`}
           </summary>
           <LogDays open={open} rows={older} toggle={toggle} />
-          {load}
         </details>
       )}
     </div>

@@ -70,16 +70,17 @@ export function checkResults(
       retracted.add(event.payload.result_id);
     }
   }
-  const found: (CheckResult & { readonly key: string })[] = [];
+  const found: (CheckResult & { readonly commit: string | null; readonly key: string })[] = [];
   for (const event of events) {
     if (event.type !== "result.recorded") continue;
     if (event.actor.kind !== "session" || event.actor.id !== session) continue;
-    const { check_block_id, check_issue, result_id, verdict } = event.payload;
+    const { check_block_id, check_issue, commit_sha, result_id, verdict } = event.payload;
     const at = Date.parse(event.created_at);
     if (verdict === undefined || at > until || retracted.has(result_id)) continue;
     found.push({
       at,
       check: checkLabel(check_block_id),
+      commit: commit_sha ?? null,
       key: `${check_issue}/${check_block_id}`,
       passed: verdict === "pass",
     });
@@ -89,7 +90,12 @@ export function checkResults(
   const seen = new Set<string>();
   const failed: string[] = [];
   for (const one of found) {
-    if (newest === undefined || newest.at - one.at >= RESULT_ROUND_MS) break;
+    if (newest === undefined) break;
+    if (
+      newest.commit === null ? newest.at - one.at >= RESULT_ROUND_MS : one.commit !== newest.commit
+    ) {
+      continue;
+    }
     if (seen.has(one.key)) continue;
     seen.add(one.key);
     if (!one.passed && !failed.includes(one.check)) failed.push(one.check);

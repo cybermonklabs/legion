@@ -302,8 +302,9 @@ function PullCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { now, ownPulls, pulls, pullsMixed, pullsWhole, stuck } = useIssueView(issueKey, scope);
-  const holdsRead = stuck.data !== undefined || stuck.isPending;
+  const { now, ownPulls, pullPages, pulls, pullsMixed, pullsWhole, stuck, stuckData } =
+    useIssueView(issueKey, scope);
+  const holdsRead = stuckData !== undefined || stuck.isPending;
   const {
     fetchNextPage,
     hasNextPage,
@@ -317,7 +318,7 @@ function PullCard({
     if (pullsMixed) void refetch();
     else if (hasNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, pullsMixed, refetch]);
-  const views: PullView[] = (pullsMixed ? [] : (pulls.data?.pages ?? []))
+  const views: PullView[] = (pullsMixed ? [] : pullPages)
     .flatMap((page) => page.items ?? [])
     .map((pull) => {
       const id = `${pull.repo}#${pull.number}`;
@@ -340,7 +341,10 @@ function PullCard({
     stopIn: (row) => focusableIn(row).at(-1),
   });
   if (pulls.isPending) return null;
-  if (pulls.isError && (pulls.data === undefined || pulls.isRefetchError)) {
+  if (
+    pulls.isError &&
+    (isReadRefusal(pulls.error) || pulls.data === undefined || pulls.isRefetchError)
+  ) {
     return (
       <DetailCard title="Pull requests">
         <div className="px-3 pb-2">
@@ -364,7 +368,7 @@ function PullCard({
       </DetailCard>
     );
   }
-  const total = pulls.data?.pages.at(-1)?.total ?? views.length;
+  const total = pullPages.at(-1)?.total ?? views.length;
   if (total === 0 && views.length === 0) return null;
   const count = (state: string) => views.filter((view) => view.state === state).length;
   const live = views.filter((view) => LIVE.has(view.state)).length;
@@ -462,7 +466,7 @@ function IssueEventsCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { events, names, ordered, sessions } = useIssueView(issueKey, scope);
+  const { names, ordered, record, sessions } = useIssueView(issueKey, scope);
   const entries = useMemo(
     () =>
       issueLogEntries(
@@ -475,34 +479,22 @@ function IssueEventsCard({
   );
   return (
     <DetailCard sub="newest first" title="What happened">
-      {events.isPending ? (
+      {record.isPending ? (
         <div className="px-3 pb-2">
           <LoadingLine>Loading the events…</LoadingLine>
         </div>
-      ) : events.isError &&
-        (events.data === undefined || (events.isRefetchError && isReadRefusal(events.error))) ? (
+      ) : record.isError &&
+        (record.data === undefined || (record.isRefetchError && isReadRefusal(record.error))) ? (
         <div className="px-3 pb-2">
           <QueryError
-            error={events.error}
+            error={record.error}
             message="Could not load the events."
-            onRetry={() => events.refetch()}
-            retrying={events.fetchStatus !== "idle"}
+            onRetry={() => record.refetch()}
+            retrying={record.fetchStatus !== "idle"}
           />
         </div>
       ) : (
-        <EventLog
-          empty="No events in these days."
-          entries={entries}
-          {...(events.hasNextPage
-            ? {
-                more: {
-                  busy: events.isFetchingNextPage,
-                  failed: events.isFetchNextPageError,
-                  onMore: () => void events.fetchNextPage(),
-                },
-              }
-            : {})}
-        />
+        <EventLog empty="No events in these days." entries={entries} />
       )}
     </DetailCard>
   );

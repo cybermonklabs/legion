@@ -1582,6 +1582,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key] },
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
+    { matchesKey: (read) => read[3] === null, queryKey: ["activity", "issue", key] },
+    { matchesKey: (read) => read[3] === null, queryKey: ["activity", "record", key] },
     {
       ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
       queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],

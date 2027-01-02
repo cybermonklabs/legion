@@ -207,6 +207,77 @@ const issueReadOptions = [
   ["versions", "latest"],
 ] as const;
 
+function cutRefusal(world: World, issue: Issue, ask: Ask): Answer | undefined {
+  const cut = asOfCut(ask);
+  if (typeof cut === "object") return cut;
+  if (cut === undefined) return undefined;
+  if (Date.parse(issueCreatedAt(world, issue.key)) > cut) {
+    return refusal("ISSUE_NOT_FOUND", `issue ${issue.key} not found`, 404);
+  }
+  if (issueEventsOf(world, issue.key).some(({ created_at }) => Date.parse(created_at) > cut)) {
+    throw new UnmodelledQuery(
+      "as_of before the issue's newest event: the fake holds only the present"
+    );
+  }
+  return undefined;
+}
+
+const ISSUE_READ_V2_PARTS = { exclude: "artifacts", include: "open_asks,progress" } as const;
+
+const issueReadV2: Endpoint = {
+  answer: (world, ask) => {
+    for (const [name, expected] of Object.entries(ISSUE_READ_V2_PARTS)) {
+      if (ask.query.getAll(name).sort().join(",") !== expected) {
+        throw new UnmodelledQuery(`expected ${name} to be ${expected.replaceAll(",", " and ")}`);
+      }
+    }
+    const issue = heldIssue(world, named(issueReadV2, ask).key);
+    const refused = cutRefusal(world, issue, ask);
+    if (refused !== undefined) return refused;
+    const state = stateOf(world, issue);
+    const { status } = state;
+    if (!isIssueStatus(status))
+      throw new UnmodelledQuery(`status ${status} is not an issue status`);
+    return answers({
+      ...patchAnswer(world, issue, state),
+      eligible: true,
+      open_asks: openAsksOf(world, issue.key).map((row) => ({
+        anchor: row.anchor,
+        answer: row.answer,
+        artifact_id: row.artifact_id,
+        asked_of: row.asked_of,
+        asked_of_at: row.asked_of_at,
+        asked_of_by: row.asked_of_by,
+        author: row.author,
+        block_id: row.block_id,
+        created_at: row.created_at,
+        document: null,
+        edited_at: row.edited_at,
+        id: row.id,
+        issue: { assignee: world.signedInAs.login, key: issue.key, title: issue.title },
+        issue_key: row.issue_key,
+        kind: row.kind,
+        last_reply: row.last_reply,
+        opened_event_id: 1,
+        priority: null,
+        question: row.question,
+        ref: `/issues/${issue.key}/asks/${row.id}`,
+        state: "open" as const,
+        ...(row.waiting_on === undefined ? {} : { waiting_on: row.waiting_on }),
+        ...(row.waiting_on_person === undefined
+          ? {}
+          : { waiting_on_person: row.waiting_on_person }),
+      })),
+      progress: progressOf(issue),
+      status,
+      unmet_blockers: [],
+    } satisfies Result<"/api/v2/issues/{key}", "get">);
+  },
+  method: "GET",
+  path: "/api/v2/issues/{key}",
+  queries: ["as_of", "exclude", "include"],
+};
+
 const issueRead: Endpoint = {
   answer: (world, ask) => {
     for (const [name, expected] of issueReadOptions) {
@@ -223,18 +294,8 @@ const issueRead: Endpoint = {
       );
     }
     const issue = heldIssue(world, named(issueRead, ask).key);
-    const cut = asOfCut(ask);
-    if (typeof cut === "object") return cut;
-    if (cut !== undefined) {
-      if (Date.parse(issueCreatedAt(world, issue.key)) > cut) {
-        return refusal("ISSUE_NOT_FOUND", `issue ${issue.key} not found`, 404);
-      }
-      if (issueEventsOf(world, issue.key).some(({ created_at }) => Date.parse(created_at) > cut)) {
-        throw new UnmodelledQuery(
-          "as_of before the issue's newest event: the fake holds only the present"
-        );
-      }
-    }
+    const refused = cutRefusal(world, issue, ask);
+    if (refused !== undefined) return refused;
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
     const artifacts = listedSpec(spec, latest);
@@ -568,6 +629,7 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
+  issueReadV2,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,
