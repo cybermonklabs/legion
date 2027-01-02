@@ -13,6 +13,10 @@ const HELD =
 const DIRECTORY_HELD =
   "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does";
 
+const SIGN_IN_HELD =
+  "Your credentials are held by the sign-in service. Sign in to Dispatch again to end the hold. Nothing needs to be issued again.";
+const DELEGATION_HELD = `DELEGATION_SUBJECT_HELD: The subject's person is ada@example.com. ${SIGN_IN_HELD}`;
+
 function gatedSleep() {
   const waiting = Promise.withResolvers<() => void>();
   return {
@@ -220,7 +224,7 @@ test("drop() keeps a live token through a hold: it is served until its expiry, a
 });
 
 test("each wording of membership_held prints whole for the person the trade names", () => {
-  for (const description of [HELD, DIRECTORY_HELD]) {
+  for (const description of [HELD, DIRECTORY_HELD, SIGN_IN_HELD]) {
     const refused = new BrokerRefusedError(
       400,
       "membership_held",
@@ -244,4 +248,11 @@ test("each wording of membership_held prints whole for the person the trade name
     }
   );
   expect(other.said).toBe(REFUSAL_TEXT_WITHHELD);
+});
+
+test("the delegation refusal prints the held subject the caller names", () => {
+  const refusalFor = (person: string) =>
+    new BrokerRefusedError(400, "invalid_grant", DELEGATION_HELD, "a delegation", { person });
+  expect(refusalFor("ada@example.com").said).toBe(DELEGATION_HELD);
+  expect(refusalFor("bob@example.com").said).toBe(REFUSAL_TEXT_WITHHELD);
 });

@@ -32,6 +32,8 @@ const PERSON = "ada@example.com";
 const CLIENT_ID = "example-device-client";
 
 const HELD = `${PERSON}'s credentials are held by Dispatch; they work again when ${PERSON} signs in to Dispatch, or when Dispatch can confirm ${PERSON} with Google again`;
+const BROKER_HELD =
+  "Your credentials are held by the sign-in service. Sign in to Dispatch again to end the hold. Nothing needs to be issued again.";
 
 function holdingBroker(held: { now: boolean }): {
   url: string;
@@ -47,7 +49,7 @@ function holdingBroker(held: { now: boolean }): {
       trades.push(new URLSearchParams(await request.text()));
       if (held.now) {
         return Response.json(
-          { error: "membership_held", error_description: HELD },
+          { error: "membership_held", error_description: BROKER_HELD },
           { status: 400 }
         );
       }
@@ -129,7 +131,7 @@ test("membership_held keeps a sign-in broker credential", async () => {
 
   const during = await failureOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}));
   expect(during).toBeInstanceOf(TradeRetryingError);
-  expect(String(during)).toContain(`HTTP 400 membership_held: ${HELD}`);
+  expect(String(during)).toContain(`HTTP 400 membership_held: ${BROKER_HELD}`);
   expect(
     isFinalRefusal(during),
     "membership_held read as a final refusal of the sign-in (isFinalRefusal)"

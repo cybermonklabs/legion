@@ -351,6 +351,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it\\.",
   "A trade for the approve capability's proxy placeholder asks for the scope read, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof\\.",
   `${PERSON_SLOT}'s credentials are held by Dispatch; they work again when \\k<person> signs in to Dispatch, or when Dispatch can confirm \\k<person> with Google again`,
+  `(?:The subject's person is ${PERSON_SLOT}\\. )?Your credentials are held by the sign-in service\\. Sign in to Dispatch again to end the hold\\. Nothing needs to be issued again\\.`,
   `Google's Workspace Directory no longer confirms ${PERSON_SLOT}; their credentials work again once it does`,
   "The 'as_of' parameter names a cut, and only a trade that asks for the scope read may name one\\.",
   "The 'as_of' parameter is not an RFC 3339 time with at most six fractional digits\\.",
