@@ -981,9 +981,8 @@ const rewind: Case = {
     await stage.wait("the agent writes the long answer", view, works, turnWait);
     const also = await stage.say("also", tell(`${word}also`));
     await stage.wait("the second message is there", view, () => !gone(also)(), quiet);
-    counts("before");
     await stage.takeBack("taken", view, taken);
-    stage.count("all, taken back");
+    counts("taken back");
     await stage.wait("the turn ends", view, () => view.turn?.running === false, quiet);
     await stage.wait("the message leaves the view", view, gone(taken), quiet);
     await Bun.sleep(quiet);
@@ -1144,27 +1143,27 @@ function stillThere(tape: Tape, word: string): string[] {
   const all = ["taken back", "in the quiet time", "after", "after the start"].map(
     (when) => counted(tape, `all, ${when}`) ?? 0
   );
-  const [before, calm, after, started] = all;
+  const [back, calm, after, started] = all;
   const of = (text: string, when: string) => counted(tape, `${text}, ${when}`) ?? 0;
-  const kept = ["before", "after", "after the start"].map((when) => of(`${word}kept`, when));
+  const kept = ["taken back", "after", "after the start"].map((when) => of(`${word}kept`, when));
   const blind =
-    !(before > 0 && after > calm && started > after) ||
+    !(back > 0 && after > calm && started > after) ||
     !(kept[0] > 0 && kept[1] > kept[0] && kept[2] > kept[1]) ||
-    of(`${word}taken`, "before") === 0;
+    of(`${word}taken`, "taken back") === 0;
   if (blind)
     return [
       `UNKNOWN the counter of model requests says ${all.join(", ")}, and ${kept.join(", ")} with the message that stays`,
     ];
   const more = (when: string) =>
     takenWords(word).flatMap((text) => {
-      const many = of(text, when) - of(text, "before");
+      const many = of(text, when) - of(text, "taken back");
       return many > 0 ? [`${when}: ${many} model request that came later contains ${text}`] : [];
     });
   const shown = said(tape, "shown").filter(({ viewer }) => viewer !== "opening");
   const ids = ["taken", "also", "old", "newer"].map((name) => sentAs(tape, name)?.id);
   return [
-    ...(calm > before
-      ? [`the agent made ${calm - before} model request after the message was taken back`]
+    ...(calm > back
+      ? [`the agent made ${calm - back} model request after the message was taken back`]
       : []),
     ...more("after"),
     ...more("after the start"),
@@ -2124,9 +2123,8 @@ function pretend(name: string): Tape {
     on.turn(true);
     on.row("a1", "assistant", [text("one two ".repeat(40))]);
     on.say("also", "And this.");
-    counts("before", 3, 3);
     took("taken", { outcome: "taken_back" });
-    on.count("all, taken back", 3);
+    counts("taken back", 3, 3);
     on.turn(false);
     on.wait(quiet);
     on.count("all, in the quiet time", 3);
