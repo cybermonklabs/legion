@@ -871,6 +871,23 @@ export const UPLOAD_RECOVERY_GLUE = {
   refusal: namedRefusal("upload-recovery glue"),
 } as const satisfies Glue;
 
+export const UNSTORABLE_TEXT_GLUE = {
+  reads: "api/core",
+  placed: "internal/dispatch/api/skill_scenarios_unstorable_text.go",
+  declarations: { UnstorableText: declaredFunction("UnstorableText") },
+  forms: {
+    withInput: {
+      source: "dispatch-blocks-api-with-text-input.go",
+      declares: { UnstorableText: /^func UnstorableText\(\w+, \w+, \w+ string\)/ },
+    },
+    withoutInput: {
+      source: "dispatch-blocks-api-without-text-input.go",
+      declares: { UnstorableText: /^func UnstorableText\(\w+(?: string)?, \w+ string\)/ },
+    },
+  },
+  refusal: namedRefusal("unstorable-text glue"),
+} as const satisfies Glue;
+
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -1020,6 +1037,7 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
 type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
+type UnstorableTextGlue = SourceOf<typeof UNSTORABLE_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -1122,6 +1140,14 @@ export function uploadRecoveryGlue(
   return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
 }
 
+export function unstorableTextGlue(
+  module: string,
+  commit: string,
+  core: readonly GoCode[] = goSources(coreApiPackage(module))
+): UnstorableTextGlue {
+  return formSource(UNSTORABLE_TEXT_GLUE, module, commit, core);
+}
+
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -1181,6 +1207,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
   UPLOAD_RECOVERY_GLUE,
+  UNSTORABLE_TEXT_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -1208,6 +1235,7 @@ export type ParserBuildForms = {
   admittedCallerGlue: AdmittedCallerGlue | null;
   preparedUploadGlue: PreparedUploadGlue | null;
   uploadRecoveryGlue: UploadRecoveryGlue | null;
+  unstorableTextGlue: UnstorableTextGlue | null;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -1265,6 +1293,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
       preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
       uploadRecoveryGlue: split ? uploadRecoveryGlue(module, commit, api) : null,
+      unstorableTextGlue: split ? unstorableTextGlue(module, commit, code["api/core"]) : null,
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -1332,6 +1361,9 @@ export function parserOverlay(
     ...(forms.uploadRecoveryGlue === null
       ? []
       : [placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue)]),
+    ...(forms.unstorableTextGlue === null
+      ? []
+      : [placed(UNSTORABLE_TEXT_GLUE.placed, forms.unstorableTextGlue)]),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),

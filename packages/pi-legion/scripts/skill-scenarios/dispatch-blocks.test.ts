@@ -32,8 +32,10 @@ import {
   readBackGlue,
   removalRuleGlue,
   selectParserBuild,
+  UNSTORABLE_TEXT_GLUE,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   UPLOAD_RECOVERY_GLUE,
+  unstorableTextGlue,
   uploadPreconditionGlue,
   uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
@@ -1179,6 +1181,55 @@ test("the upload-recovery glue selects a buildable form for each signature of th
   const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("not enough arguments in call");
+});
+
+const UNSTORABLE_TEXT_DECLARATIONS = {
+  withInput:
+    'func UnstorableText(input, words, value string) *apicode.Refused { return &apicode.Refused{Message: input + "|" + words + "|" + value} }',
+  withoutInput:
+    'func UnstorableText(field, value string) *apicode.Refused { return &apicode.Refused{Message: field + "|" + value} }',
+  other: "func UnstorableText(value string) *apicode.Refused { return nil }",
+} as const;
+
+function unstorableTextModule(declaration: keyof typeof UNSTORABLE_TEXT_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/apicode/refused.go": [
+      "package apicode",
+      "",
+      "type Refused struct{ Message string }",
+    ],
+    "internal/dispatch/api/core/storable_text.go": [
+      "package core",
+      "",
+      `import "${DISPATCH}/api/apicode"`,
+      "",
+      UNSTORABLE_TEXT_DECLARATIONS[declaration],
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      'func Probe() string { return unstorableText("file Content-Type", "a").Message }',
+    ],
+  });
+}
+
+test("the unstorable-text glue selects a buildable form with and without the input's name, and refuses another", () => {
+  const commit = "7".repeat(40);
+  const { withInput, withoutInput } = UNSTORABLE_TEXT_GLUE.forms;
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.unstorableTextGlue).toBe(withInput.source);
+  expect(() => unstorableTextGlue(unstorableTextModule("other"), commit)).toThrow(
+    `declares of UnstorableText: ${UNSTORABLE_TEXT_DECLARATIONS.other}`
+  );
+  for (const [declaration, source, answered] of [
+    ["withInput", withInput.source, "file|file Content-Type|a"],
+    ["withoutInput", withoutInput.source, "file Content-Type|a"],
+  ] as const) {
+    const module = unstorableTextModule(declaration);
+    expect(unstorableTextGlue(module, commit)).toBe(source);
+    const called = runProbe(probedModule(module, [[UNSTORABLE_TEXT_GLUE.placed, source]], "api"));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
 });
 
 test("the split parser decodes typed request bodies in both API packages", () => {

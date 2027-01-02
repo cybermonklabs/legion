@@ -42,7 +42,6 @@ var (
 	fileUnderRoleNameRefusal        = documentkit.FileUnderRoleNameRefusal
 	parseEventListOptions           = core.ParseEventListOptions
 	replaceFieldsRefusal            = documentkit.ReplaceFieldsRefusal
-	unstorableText                  = core.UnstorableText
 )
 
 func skillScenariosServer() *server {

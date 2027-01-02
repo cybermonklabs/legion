@@ -34,7 +34,6 @@ var (
 	fileUnderRoleNameRefusal        = core.SkillScenariosRoleNameRefusal
 	parseEventListOptions           = core.ParseEventListOptions
 	replaceFieldsRefusal            = core.SkillScenariosReplaceFields
-	unstorableText                  = core.UnstorableText
 )
 
 func skillScenariosServer() *server {
