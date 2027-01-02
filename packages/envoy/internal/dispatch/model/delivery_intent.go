@@ -199,7 +199,7 @@ func (intent DeliveryIntent) HasUnconfirmedFirstTry(attemptCreatedAt time.Time) 
 }
 
 func (intent DeliveryIntent) nativeDeliberate(class string, attemptCreatedAt time.Time) bool {
-	return class == contracts.ControllerDeliveryDeliberate && intent.forController() &&
+	return intent.FirstTriedAt == nil && class == contracts.ControllerDeliveryDeliberate && intent.forController() &&
 		(attemptCreatedAt.IsZero() || !attemptCreatedAt.Before(intent.CreatedAt))
 }
 
