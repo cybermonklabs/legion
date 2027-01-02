@@ -95,7 +95,22 @@ func (s Settings) askedFile() string {
 	return filepath.Join(s.StateDir, "envoy-asked.json")
 }
 
-func (a asked) ending() []string { return without(forms(a.Leaving), forms(a.Topics)) }
+func (a asked) ending() []string {
+	if len(a.Leaving) == 0 {
+		return nil
+	}
+	return without(forms(a.Leaving), forms(a.Topics))
+}
+
+func (a asked) followsIn(registered []string) followSnapshot {
+	followed := without(registered, a.ending())
+	for _, topic := range a.Topics {
+		if !slices.Contains(followed, topic) {
+			followed = append(followed, topic)
+		}
+	}
+	return followSnapshot{topics: followed, local: a.Topics}
+}
 
 func (l *link) wants() asked {
 	l.mu.Lock()
@@ -159,7 +174,11 @@ func forms(topics []string) []string {
 }
 
 func listedAs(topic string, listed []string) bool {
-	return slices.ContainsFunc(forms([]string{topic}), func(form string) bool { return slices.Contains(listed, form) })
+	if slices.Contains(listed, topic) {
+		return true
+	}
+	base, tail := strings.CutSuffix(topic, ".>")
+	return tail && !strings.ContainsAny(base, "*>") && slices.Contains(listed, base)
 }
 
 func (l *link) refusedTopics(why error, asking []string) bool {
@@ -170,7 +189,8 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 	}
 	var gone []string
 	for _, topic := range l.wants().Topics {
-		if listedAs(topic, said.Refused) {
+		base, pull := pullRequestBase(topic)
+		if listedAs(topic, said.Refused) || pull && slices.Contains(said.Refused, base) {
 			gone = append(gone, topic)
 		}
 	}
@@ -184,6 +204,7 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 	}
 	err := l.lose(func(a *asked) {
 		a.Topics = without(a.Topics, gone)
+		a.Leaving = append(a.Leaving, without(gone, a.Leaving)...)
 		for _, topic := range gone {
 			a.Refused = append(a.Refused, TopicRefusal{topic, said.Reason})
 		}
@@ -213,14 +234,20 @@ func (l *link) leave(ctx context.Context) error {
 }
 
 func (l *link) unfollowed(topics []string) {
-	err := l.change(func(a *asked) {
-		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, topics) })
-		a.Leaving = append(a.Leaving, topics...)
-	})
-	if err != nil {
+	if err := l.endFollows(topics); err != nil {
 		l.Log.Error("a removed subscription is not on the disk", "topics", topics, "error", err)
 	}
+}
+
+func (l *link) endFollows(topics []string) error {
+	if err := l.change(func(a *asked) {
+		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, topics) })
+		a.Leaving = append(a.Leaving, without(topics, a.Leaving)...)
+	}); err != nil {
+		return err
+	}
 	l.again()
+	return nil
 }
 
 const (

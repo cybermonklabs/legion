@@ -26,6 +26,7 @@ type dispatchEvent struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
 		Topics      []string `json:"topics"`
+		Reported    bool     `json:"reported"`
 		Body        string   `json:"body"`
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
@@ -152,7 +153,7 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 }
 
 func (e dispatchEvent) removal() bool {
-	return e.Type == "subscription.removed" || e.Type == "subscription.remove_requested"
+	return !e.Payload.Reported && (e.Type == "subscription.removed" || e.Type == "subscription.remove_requested")
 }
 
 // plainWord is a session ID that a shell reads as one word, as it stands.

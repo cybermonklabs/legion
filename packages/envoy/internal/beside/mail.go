@@ -35,15 +35,17 @@ const gapText = "The notification stream no longer holds some messages published
 // message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
 // of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
-	Session    string
-	Names      string
-	Put        func(m Message, settled func(refused string))
-	Refused    func(e listenerwire.Envelope, reason string) bool
-	Reply      func(subject, word string)
-	Pictures   func(text string) []acp.ContentBlock
-	Unfollowed func(topics []string)
-	EveryEvent bool
-	Log        *slog.Logger
+	Session        string
+	Names          string
+	Put            func(m Message, settled func(refused string))
+	Refused        func(e listenerwire.Envelope, reason string) bool
+	Reply          func(subject, word string)
+	Pictures       func(text string) []acp.ContentBlock
+	Unfollowed     func(topics []string)
+	EndFollows     func(topics []string) error
+	CurrentFollows func(registered []string) followSnapshot
+	EveryEvent     bool
+	Log            *slog.Logger
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -103,8 +105,6 @@ func (m *Mail) forget(id string) {
 }
 
 func (m *Mail) settled(id, refused string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if refused != "" && refused != "taken_back" {
 		m.forget(id)
 	}
@@ -116,13 +116,15 @@ func (m *Mail) settled(id, refused string) {
 }
 
 type delivery struct {
-	key      string
-	stream   string
-	seq      uint64
-	topic    string
-	replies  []string
-	envelope listenerwire.Envelope
-	event    dispatchEvent
+	key        string
+	stream     string
+	seq        uint64
+	topic      string
+	replies    []string
+	envelope   listenerwire.Envelope
+	event      dispatchEvent
+	pullView   pullRequestView
+	endPending bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -207,24 +209,30 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
+		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session && m.cfg.Unfollowed != nil {
+			m.cfg.Unfollowed(d.event.Payload.Topics)
+		}
 		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
 			return
-		}
-		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session {
-			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
 			m.fromPerson(d)
 			return
 		}
 	}
-	view := viewPullRequest(&m.pulls, e, d.topic, m.follows, m.cfg.EveryEvent)
-	if view.Skip {
+	if e.Source == "github" {
+		follows := followSnapshot{topics: m.follows}
+		if m.cfg.CurrentFollows != nil {
+			follows = m.cfg.CurrentFollows(follows.topics)
+		}
+		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows, m.cfg.EveryEvent)
+	}
+	if d.pullView.Skip {
 		m.close(d)
 		return
 	}
-	text := view.Text
+	text := d.pullView.Text
 	if text == "" {
 		text = cardText(e, d.topic)
 	}
@@ -236,16 +244,14 @@ func (m *Mail) take(d *delivery, data []byte) {
 		message.Writer = "agent:" + e.SourceSession
 	}
 	m.put(d, message)
-	if len(view.Unfollow) > 0 {
-		m.follows = without(m.follows, view.Unfollow)
-		m.cfg.Unfollowed(view.Unfollow)
-	}
 }
 
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		m.settled(message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
@@ -260,10 +266,30 @@ func (m *Mail) put(d *delivery, message Message) {
 			}
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.close(d)
+		if refused == "" {
+			m.pulls.accepted(d.pullView)
+			d.endPending = len(d.pullView.Unfollow) != 0 && m.cfg.EndFollows != nil
+		}
+		if m.finishUnfollow(d) {
+			m.close(d)
+		}
 	})
+}
+
+func (m *Mail) finishUnfollow(d *delivery) bool {
+	if !d.endPending {
+		return true
+	}
+	view := d.pullView
+	if reopened, known := m.pulls.reopened.get(view.Pull); known && reopened > view.ClosedAt {
+		return true
+	}
+	if err := m.cfg.EndFollows(view.Unfollow); err != nil {
+		m.cfg.Log.Warn("a pull request's follows could not be saved as ended", "topic", d.topic, "error", err)
+		return false
+	}
+	m.follows = without(m.follows, view.Unfollow)
+	return true
 }
 
 func roleOf(e listenerwire.Envelope) string {
@@ -301,6 +327,10 @@ func (m *Mail) holding() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, d := range m.open {
+		if d.endPending && m.finishUnfollow(d) {
+			m.close(d)
+			continue
+		}
 		for _, reply := range d.replies {
 			m.reply(reply, bus.RelayReplyProgress)
 		}

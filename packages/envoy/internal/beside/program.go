@@ -125,8 +125,10 @@ func Run(ctx context.Context, s Settings) error {
 	l.begin()
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
-		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
-		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
+		EndFollows:     l.endFollows,
+		CurrentFollows: func(registered []string) followSnapshot { return l.wants().followsIn(registered) },
+		Pictures:       func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
+		Refused:        func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -142,8 +144,9 @@ func Run(ctx context.Context, s Settings) error {
 	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
 		return err
 	}
-	for _, one := range l.asked.News {
-		if one.ID != l.asked.CutOff {
+	own := l.wants()
+	for _, one := range own.News {
+		if one.ID != own.CutOff {
 			l.say(one)
 		}
 	}
