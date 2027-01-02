@@ -22,9 +22,10 @@ import (
 // A dry run reads each root architect as it stands before any release: working, with a process and no release mark.
 // Its forecast of the next boot reads each one as the release would leave it, queued with the release's mark and no
 // process, on each route a start can take: the boot's restart of a kept session, the task roster where native task
-// custody holds the claim, and a task import still pending, which a claim at a later generation than the process the
-// import captured answers for only once the release has stopped its process. A dry run that read the claims as they
-// stand would say the next boot leaves every running root architect stopped.
+// custody holds the claim, and a task import still pending, which a claim on the captured session at a later
+// generation answers for both while it works that session and once the release has stopped its process
+// (store.CapturedClaim.Answers). A dry run that read the claims as they stand would say the next boot leaves stopped
+// the root architects that the boot restarts and that the roster starts.
 func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -121,8 +122,14 @@ func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt
 				values ($1, 'LEGION', $2::uuid, 1, '[]', $3::jsonb, $4::jsonb)`, row.key, importID, legacy, payload); err != nil {
 				t.Fatalf("stage the task import of %s: %v", row.key, err)
 			}
-			if pending, err := pendingArchitectTaskImport(ctx, rig.st, stored); err != nil || pending {
-				t.Fatalf("the premise: the import of %s waits for %s as it stands, working at generation %d: %t, %v; want it to wait only once the release stopped it",
+			if pending, err := pendingArchitectTaskImport(ctx, rig.st, stored); err != nil || !pending {
+				t.Fatalf("the premise: the import of %s waits for %s as it stands, working the captured session at generation %d: %t, %v; want it to wait, since the claim still works that session",
+					row.key, owner.Token, row.generation, pending, err)
+			}
+			left := stored
+			left.State, left.ProjectReleaseStopped, left.Locator = supervise.StateQueued, true, nil
+			if pending, err := pendingArchitectTaskImport(ctx, rig.st, left); err != nil || !pending {
+				t.Fatalf("the premise: the import of %s waits for %s as the release leaves it, queued with the release's mark and no process at generation %d: %t, %v; want it to wait",
 					row.key, owner.Token, row.generation, pending, err)
 			}
 		}
