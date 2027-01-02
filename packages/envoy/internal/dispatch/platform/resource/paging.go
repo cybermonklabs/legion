@@ -20,10 +20,7 @@ var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.
 var OwnPage routing.OwnPage = func(url.Values) bool { return true }
 
 // ListRefusals are those of every list, for its policy.
-var ListRefusals = []apicode.Refusal{
-	{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
-	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
-}
+var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
 
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
 type Paging struct{ order keyset.Order }
@@ -42,9 +39,10 @@ func PagedBy(order keyset.Order) Paging {
 	return Paging{order: order}
 }
 
-// Refusals are those of a page_token, for the policy of a list beside ListRefusals.
+// Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
+		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 	}
