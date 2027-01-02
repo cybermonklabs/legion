@@ -209,6 +209,7 @@ func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unava
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+			t.Logf("ZZR 404 to %s %s", req.Method, req.URL)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
