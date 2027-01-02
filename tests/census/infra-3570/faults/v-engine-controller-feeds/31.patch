@@ -1,0 +1,14 @@
+Fault: the plugin's tool_call hook no longer returns its deadline for the claimed controller session, so nothing cuts off a stuck controller call at the plugin's limit
+Expect: nothing cut a stuck call that ignores its abort off within 15000 ms
+diff --git a/packages/pi-legion/extensions/legion.ts b/packages/pi-legion/extensions/legion.ts
+index 6240ea9190aa..ba0abd502f39 100644
+--- a/packages/pi-legion/extensions/legion.ts
++++ b/packages/pi-legion/extensions/legion.ts
+@@ -469,7 +469,6 @@ export default function legionExtension(pi: PiApi): void {
+       3_600_000,
+       0
+     );
+-    if (controllerDeadlineMs > 0) return { deadlineMs: controllerDeadlineMs };
+   });
+   pi.on("tool_execution_start", async (event, context) => {
+     stallNoticeFor(context)?.executionStarted(event);

@@ -1,0 +1,13 @@
+Fault: the relay refuses a post addressed to an agent through its role, so the role's holder never receives it (the same hunk as 3.patch; only this header's Expect differs)
+Expect: a person's comment naming the role [0-9a-f-]+: attempt 1 to role:legion-legion-controller failed, session none, error the addressed role refuses the message
+diff --git a/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go b/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+index 0bd0050cd5e6..b2c07aa9dd3a 100644
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+@@ -145,4 +145,6 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState,
+ 	}
+ 	switch {
++	case strings.HasPrefix(intent.Target, "role:"):
++		state.refuseReason = "the addressed role refuses the message"
+ 	case commentDeleted:
+ 		state.refuseReason = deletedPostDeliveryError
