@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token " +
 			"is stored only as a hash. The answer names the email, whether its sessions ended, and the link where one " +
 			"was made. It is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no " +
-			"link. A body that names no change, or both, is 400 MEMBER_INPUT. Needs the person and approve scopes; a box " +
+			"link. A body that names no change, or both, is 400 INVALID_INPUT. Needs the person and approve scopes; a box " +
 			"sign-in cannot make a credential, so this route refuses it.",
 		Handler:  (&Server{Server: s}).patchPerson,
 		Resource: "people", Kind: core.KindItemForAPI, Key: "{email}",
@@ -43,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchPersonInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: patchedPerson{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal, memberInputRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal, core.ValueInvalidRefusal,
 			{Condition: apicode.PasskeyEmailNotInvited, Code: apicode.PasskeyLinkNotInvited},
 			{Condition: apicode.PasskeyEmailOnWorkspace, Code: apicode.PasskeyLinkWorkspaceEmail},
 			restrictedMemberRefusal},
@@ -93,12 +93,12 @@ type passkeyLinkAnswer struct {
 func (s *Server) patchPerson(w http.ResponseWriter, r *http.Request) {
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
-		core.WriteError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.InvalidInput, err.Error())
 		return
 	}
 	endsPasskeys, err := core.V2Body[PatchPersonInput](r).endsPasskeys()
 	if err != nil {
-		core.WriteError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.InvalidInput, err.Error())
 		return
 	}
 	if endsPasskeys {

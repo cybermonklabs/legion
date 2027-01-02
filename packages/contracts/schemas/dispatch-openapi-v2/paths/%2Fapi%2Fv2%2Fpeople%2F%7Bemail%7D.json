@@ -1,6 +1,6 @@
 {
   "patch": {
-    "description": "Change the person {email} as an administrator, one change in each request. passkeys null deletes the email's passkeys and clears its passkey confirmation; when either existed, every browser session of the person ends in the same transaction, and logins_ended is true. Unused enrollment links stay, and an email that holds no passkey answers the same. passkey_link {} makes the email's single-use passkey enrollment link: a project must name the email directly, and a Workspace address signs in through Google alone. Enrollment links are not yet available in this release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token is stored only as a hash. The answer names the email, whether its sessions ended, and the link where one was made. It is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no link. A body that names no change, or both, is 400 MEMBER_INPUT. Needs the person and approve scopes; a box sign-in cannot make a credential, so this route refuses it.",
+    "description": "Change the person {email} as an administrator, one change in each request. passkeys null deletes the email's passkeys and clears its passkey confirmation; when either existed, every browser session of the person ends in the same transaction, and logins_ended is true. Unused enrollment links stay, and an email that holds no passkey answers the same. passkey_link {} makes the email's single-use passkey enrollment link: a project must name the email directly, and a Workspace address signs in through Google alone. Enrollment links are not yet available in this release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token is stored only as a hash. The answer names the email, whether its sessions ended, and the link where one was made. It is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no link. A body that names no change, or both, is 400 INVALID_INPUT. Needs the person and approve scopes; a box sign-in cannot make a credential, so this route refuses it.",
     "operationId": "patchApiV2PeopleByEmail",
     "parameters": [
       {
@@ -156,6 +156,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -166,7 +167,6 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "MEMBERSHIP_UNREADABLE": 503,
-      "MEMBER_INPUT": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,

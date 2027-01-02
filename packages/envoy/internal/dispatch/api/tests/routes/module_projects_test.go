@@ -27,10 +27,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 	"PATCH /api/v2/people/{email}": {
 		{Name: "a link for an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
-		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
-		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.MemberInput},
-		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.MemberInput},
-		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.MemberInput},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.InvalidInput},
+		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.InvalidInput},
+		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.InvalidInput},
+		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.InvalidInput},
 	},
 })
 
