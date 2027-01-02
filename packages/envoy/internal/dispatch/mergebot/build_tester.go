@@ -712,6 +712,11 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 // bot reads never reaches its stall, and a test some bot reads never reaches its test limit.
 const BuildReadStampEvery = time.Minute
 
+// BuildServiceFullMessage is the message of the ERROR line that a bot writes when it ends a staging
+// whose build Job the build service did not admit within its limit (BuildSettings.AdmitLimit): the
+// service is full. The merge bot's alert matches this exact text.
+const BuildServiceFullMessage = "dispatch: merge bot: the build service is full"
+
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	t.forgetEarlierPushes(s)
 	read, err := t.Read(ctx, s, push, dbNow)
