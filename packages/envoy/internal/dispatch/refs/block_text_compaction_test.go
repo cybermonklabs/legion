@@ -48,15 +48,15 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 					markdown.WriteString(b.text + "\n\n")
 				}
 			}
-			whole := markdown.String()
-			for version := 1; version <= 3; version++ {
+			whole, before := markdown.String(), "A line that only version 2 has. é\n\n"
+			for version, content := range []string{whole, before + whole, whole} {
 				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
-					values ($1, $2, $3, '[]', now() - interval '13 hours')`, artifact, version, whole); err != nil {
+					values ($1, $2, $3, '[]', now() - interval '13 hours')`, artifact, version+1, content); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if delta {
-				encoded, _ := json.Marshal([]any{[]int{0, len(whole)}})
+				encoded, _ := json.Marshal([]any{[]int{len(before), len(whole)}})
 				if _, err := tx.Exec(ctx, `with form as (
 					insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
 					select id, 2, 2, $2::jsonb, sha256(convert_to(markdown, 'UTF8')), octet_length(markdown)

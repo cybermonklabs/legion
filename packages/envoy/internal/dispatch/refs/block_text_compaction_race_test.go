@@ -135,9 +135,11 @@ func TestBlockTextCompactionRechecksASaveAfterWaiting(t *testing.T) {
 		batch BlockTextCompactionBatch
 		err   error
 	}
+	limits := blockTextCompactionDefaults
+	limits.rebuild, limits.loneRebuild, limits.update, limits.transaction = 20*time.Second, 20*time.Second, 20*time.Second, 20*time.Second
 	done := make(chan answer, 1)
 	go func() {
-		batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
+		batch, err := compactBlockTextsWithin(ctx, database.Pool, BlockTextCompactionCursor{}, limits)
 		done <- answer{batch, err}
 	}()
 	testwait.Until(t, "the pass to wait for the save's row", func() (bool, bool) {
@@ -154,8 +156,8 @@ func TestBlockTextCompactionRechecksASaveAfterWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := testwait.Receive(t, "the pass after the save", done)
-	if result.err != nil || result.batch.Shortened != 0 {
-		t.Fatalf("pass after save: %+v, %v", result.batch, result.err)
+	if result.err != nil || result.batch.Shortened != 0 || result.batch.Skipped != nil {
+		t.Fatalf("pass after save: %+v, skipped %+v, %v", result.batch, result.batch.Skipped, result.err)
 	}
 	requireCompactionText(t, database, artifact, replacement, false)
 }
