@@ -184,9 +184,9 @@ func (c *loginCopy) awaitSeries(t *testing.T, what, series, label string) {
 }
 
 // requireOut waits until the look has failed twice, and holds that the copy is out of the hub's login.
-func (c *loginCopy) requireOut(t *testing.T, look int) {
+func (c *loginCopy) requireOut(t *testing.T, look string) {
 	t.Helper()
-	c.awaitSeries(t, fmt.Sprintf("look %d to fail twice", look), "envoy_login_look_failed", fmt.Sprintf("look=%q", fmt.Sprint(look)))
+	c.awaitSeries(t, "the look "+look+" to fail twice", "envoy_login_look_failed", fmt.Sprintf("look=%q", look))
 	c.requireAnsweredNobody(t)
 }
 

@@ -21,7 +21,6 @@ import (
 
 const programName = "envoy-login"
 
-// retryBuild is another retryEvery, which a build for tests sets.
 var retryBuild string
 
 var retryEvery = parseRetry(retryBuild)
@@ -89,7 +88,6 @@ func run(ctx context.Context, settings Settings, log *slog.Logger, failed func(e
 	return decides(ctx, login.Deps(identities, introspect(broker, login.Metrics)), failed)
 }
 
-// judging is the program as a judge: it passes looks 3 and 2, and listens until its ctx ends.
 func judging(settings Settings, login *natslogin.Login, sets *natslogin.Sets, health *health, broker *ciphertoken.LoginReader, registry *metrics.Registry, clock clock.Clock, log *slog.Logger) func(context.Context, natscallout.Deps, func(error)) error {
 	looks := []*look{keysLook(settings.HubKeys, settings.Login.NATS), databaseLook(settings.DatabaseID, login.Database.KnownID, func(ctx context.Context) (string, error) {
 		_, id, err := broker.Read(ctx, noToken)
@@ -117,12 +115,10 @@ func loginOptions(settings Settings, registry *metrics.Registry, log *slog.Logge
 	return options
 }
 
-// openIdentities asks for the keys of the platforms until it has them: their outage ends no program, which would only
-// start again. Its error is the end of ctx.
 func openIdentities(ctx context.Context, settings identityboot.Settings, health *health, clock clock.Clock, log *slog.Logger) (identityboot.Boot, error) {
 	said := ""
 	for {
-		identities, err := identityboot.Open(ctx, settings, identityboot.KeysOf(nil))
+		identities, err := tryIdentities(ctx, settings)
 		if err == nil {
 			return identities, nil
 		}
@@ -135,6 +131,16 @@ func openIdentities(ctx context.Context, settings identityboot.Settings, health 
 			return identityboot.Boot{}, err
 		}
 	}
+}
+
+func tryIdentities(ctx context.Context, settings identityboot.Settings) (identities identityboot.Boot, err error) {
+	trying, end := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
+	return identityboot.Open(trying, settings, identityboot.KeysOf(nil))
 }
 
 func serve(address string, routes http.Handler, failed func(error)) (*http.Server, error) {

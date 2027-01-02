@@ -19,12 +19,9 @@ var (
 	errOnlyItOut = errors.New("the hub gives this copy no answer, and another copy stands in the hub's login: check this copy's BROKER_NATS_URLS")
 )
 
-// health is why the program is not ready: what its start waits for, why the judge sees no sign-in, or why today's servers
-// have not taken a copy that answers. Such a copy stays ready once it was.
 type health struct {
-	sets  *natslogin.Sets
-	waits atomic.Pointer[error]
-	// others is whether another copy stands in the login of today's servers. It is nil for a judge.
+	sets   *natslogin.Sets
+	waits  atomic.Pointer[error]
 	others func(context.Context) (bool, error)
 	ready  atomic.Bool
 }
@@ -35,7 +32,6 @@ func newHealth(sets *natslogin.Sets, others func(context.Context) (bool, error))
 	return h
 }
 
-// waitFor is what the start waits for from now on, nil once it waits for nothing.
 func (h *health) waitFor(err error) { h.waits.Store(&err) }
 
 func (h *health) check(ctx context.Context) error {
@@ -65,8 +61,6 @@ func (h *health) check(ctx context.Context) error {
 	return nil
 }
 
-// routes are GET /metrics, GET /livez (natscallout.Livez) and GET /readyz, which is 200 while the program is ready and
-// else 503 with why not, in one line.
 func routes(registry *metrics.Registry, health *health) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())

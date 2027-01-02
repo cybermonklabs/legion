@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -18,9 +17,11 @@ import (
 )
 
 const (
-	lookLimit = 10 * time.Second
-	// noToken is what look 2 asks the broker about: no token is this word, and the answer names the database all the same.
-	noToken = "envoy-login"
+	lookLimit    = 10 * time.Second
+	noToken      = "envoy-login"
+	lookSignIn   = "sign-in"
+	lookDatabase = "database"
+	lookKeys     = "keys"
 )
 
 var (
@@ -31,25 +32,20 @@ var (
 	errOtherKeys            = errors.New("the hub's file has other keys than this program")
 )
 
-// look is one check that has to pass before the program joins the hub's login.
 type look struct {
-	number int
+	name   string
 	check  func(context.Context) error
 	passed atomic.Bool
 	failed bool
-	// lacks is what the look could not see when it last let the program join all the same (incomplete).
-	lacks error
+	lacks  error
 }
 
-// incomplete is the result of a look that lets the program join though it did not pass. It counts as failed until it has.
 type incomplete struct{ cause error }
 
 func (i *incomplete) Error() string { return i.cause.Error() }
 
 func (i *incomplete) Unwrap() error { return i.cause }
 
-// make checks once. A look that has passed counts as failed from its second failure in a row: a read that takes too long
-// once wakes nobody. Its error is why the program stays out.
 func (l *look) make(ctx context.Context, clock clock.Clock) error {
 	looking, cancel := clock.WithTimeout(ctx, lookLimit)
 	defer cancel()
@@ -66,20 +62,17 @@ func (l *look) make(ctx context.Context, clock clock.Clock) error {
 	return err
 }
 
-// lookFailed is why a look did not pass.
 type lookFailed struct {
-	number int
-	cause  error
+	name  string
+	cause error
 }
 
-func (f *lookFailed) Error() string { return fmt.Sprintf("look %d: %v", f.number, f.cause) }
+func (f *lookFailed) Error() string { return fmt.Sprintf("look %s: %v", f.name, f.cause) }
 
 func (f *lookFailed) Unwrap() error { return f.cause }
 
-// databaseLook finds out whether the program, its setting and the broker mean one database. broker asks the broker for its
-// id.
 func databaseLook(want string, own func() string, broker func(context.Context) (string, error)) *look {
-	return &look{number: 2, check: func(ctx context.Context) error {
+	return &look{name: lookDatabase, check: func(ctx context.Context) error {
 		switch id := own(); id {
 		case want:
 		case "":
@@ -99,9 +92,8 @@ func databaseLook(want string, own func() string, broker func(context.Context) (
 	}}
 }
 
-// keysLook finds out whether the hub's file has the keys whose seeds the program reads.
 func keysLook(want HubKeys, files config.NATSCallout) *look {
-	return &look{number: 3, check: func(context.Context) error {
+	return &look{name: lookKeys, check: func(context.Context) error {
 		var others []string
 		for _, key := range []struct {
 			setting, file string
@@ -135,7 +127,7 @@ func watchLooks(registry *metrics.Registry, looks []*look) {
 	registry.NewGaugeSetFunc("envoy_login_look_failed", "1 while a look of envoy-login before it joins the hub's login has not passed, and 0 once it has, by look.", func() []metrics.GaugeSample {
 		var samples []metrics.GaugeSample
 		for _, look := range looks {
-			sample := metrics.GaugeSample{Labels: [][2]string{{"look", strconv.Itoa(look.number)}}, Value: 1}
+			sample := metrics.GaugeSample{Labels: [][2]string{{"look", look.name}}, Value: 1}
 			if look.passed.Load() {
 				sample.Value = 0
 			}
@@ -145,27 +137,25 @@ func watchLooks(registry *metrics.Registry, looks []*look) {
 	})
 }
 
-// lookOnce makes each look once, and answers a *lookFailed for each that keeps the program out.
 func lookOnce(ctx context.Context, looks []*look, clock clock.Clock) []error {
 	var failed []error
 	for _, look := range looks {
 		if cause := look.make(ctx, clock); cause != nil {
-			failed = append(failed, &lookFailed{look.number, cause})
+			failed = append(failed, &lookFailed{look.name, cause})
 		}
 	}
 	return failed
 }
 
-// pass makes looks until all pass at one time, and tells health why they do not. Its error is the end of ctx.
 func pass(ctx context.Context, looks []*look, health *health, clock clock.Clock, log *slog.Logger) error {
-	said := make(map[int]string)
+	said := make(map[string]string)
 	for {
 		failed := lookOnce(ctx, looks, clock)
 		for _, err := range failed {
 			var look *lookFailed
-			if why := err.Error(); errors.As(err, &look) && why != said[look.number] && ctx.Err() == nil {
-				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.number, "error", look.cause)
-				said[look.number] = why
+			if why := err.Error(); errors.As(err, &look) && why != said[look.name] && ctx.Err() == nil {
+				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.name, "error", look.cause)
+				said[look.name] = why
 			}
 		}
 		health.waitFor(errors.Join(failed...))

@@ -8,15 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// fault is whose fault the failure of a look is, as far as the program can tell.
 type fault int
 
 const (
-	// ownFault is one of this copy, or of its settings.
 	ownFault fault = iota
-	// brokersFault is an answer of the broker that it cannot say now.
 	brokersFault
-	// noAnswer is a broker that gives no answer in time. A copy that is slow in asking looks the same to itself.
 	noAnswer
 )
 

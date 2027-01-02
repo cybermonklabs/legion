@@ -46,18 +46,15 @@ import (
 
 const lookToken = "access-token-of-the-look"
 
-// copyStand is a database with the login's tables, and a broker that answers the question of the hub's login alone. The
-// copies of the program that stand on it are in this process.
 type copyStand struct {
 	given    map[string]string
 	database string
 	pool     *pgxpool.Pool
 	keys     testnats.CalloutKeys
-	// told is what the broker's token for the look's session says of its path.
-	told   atomic.Pointer[sessionpath.Told]
-	broker atomic.Pointer[http.HandlerFunc]
-	signed *ecdsa.PrivateKey
-	thumb  string
+	told     atomic.Pointer[sessionpath.Told]
+	broker   atomic.Pointer[http.HandlerFunc]
+	signed   *ecdsa.PrivateKey
+	thumb    string
 }
 
 func newCopyStand(t *testing.T, more map[string]string) *copyStand {
@@ -101,10 +98,8 @@ func newCopyStand(t *testing.T, more map[string]string) *copyStand {
 	return s
 }
 
-// answer has the broker answer each question by handler from now on.
 func (s *copyStand) answer(handler http.HandlerFunc) { s.broker.Store(&handler) }
 
-// naming is a broker that knows the look's token, and names database as the login's.
 func (s *copyStand) naming(database string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := oauthwire.Introspection{}
@@ -140,20 +135,17 @@ func (s *copyStand) introspection(session string) oauthwire.Introspection {
 	}
 }
 
-// trade signs in with the token of the look's session.
 func (s *copyStand) trade(context.Context) (signIn, error) {
 	const nonce = "a-nonce"
 	signature, err := cipherclient.ConnectionProof(s.signed, lookToken, nonce)
 	return signIn{token: lookToken, nonce: nonce, signature: base64.RawURLEncoding.EncodeToString([]byte(signature)), told: *s.told.Load()}, err
 }
 
-// passedBefore stores that a copy with the stand's address of the broker passed every look long ago.
 func (s *copyStand) passedBefore(t *testing.T) {
 	t.Helper()
 	s.exec(t, `insert into login_contacts (broker_url, answered_at, passed_at) values ($1, now() - interval '1 day', now() - interval '1 day')`, s.given["ENVOY_LOGIN_CIPHER_URL"])
 }
 
-// wrote stores that a copy wrote note so long ago.
 func (s *copyStand) wrote(t *testing.T, note string, ago time.Duration) {
 	t.Helper()
 	s.exec(t, `insert into nats_cut_looks (part, done_at) values ($1, clock_timestamp() - $2::interval) on conflict (part) do update set done_at = excluded.done_at`, note, ago)
@@ -165,7 +157,6 @@ func (s *copyStand) exec(t *testing.T, statement string, values ...any) {
 	require.NoError(t, err)
 }
 
-// notes are the notes of the login that stand in the database, without those of the cut.
 func (s *copyStand) notes(t *testing.T) []string {
 	t.Helper()
 	var notes []string
@@ -173,7 +164,6 @@ func (s *copyStand) notes(t *testing.T) []string {
 	return notes
 }
 
-// testCopy is a copy of the program on a copyStand.
 type testCopy struct {
 	*answering
 	registry *metrics.Registry
@@ -234,20 +224,17 @@ func (s *copyStand) copyAt(t *testing.T, clock clock.Clock, changes ...func(map[
 	return c
 }
 
-// looksOnce makes one round of looks, and answers why each that keeps the copy out does.
 func (c *testCopy) looksOnce(ctx context.Context) []error { return lookOnce(ctx, c.looks(), c.clock) }
 
-// requireSeries holds what envoy_login_look_failed shows of looks 1 and 2.
-func (c *testCopy) requireSeries(t *testing.T, look1, look2 int, why string) {
+func (c *testCopy) requireSeries(t *testing.T, signIn, database int, why string) {
 	t.Helper()
 	answer := httptest.NewRecorder()
 	c.registry.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for look, want := range map[string]int{"1": look1, "2": look2} {
+	for look, want := range map[string]int{lookSignIn: signIn, lookDatabase: database} {
 		require.Contains(t, answer.Body.String(), "envoy_login_look_failed{look=\""+look+"\"} "+string(rune('0'+want))+"\n", why)
 	}
 }
 
-// start runs the copy until the test or stop ends it.
 func (c *testCopy) start(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, end := context.WithCancel(t.Context())

@@ -6099,12 +6099,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, so that two programs decide them the same way: the login's database with its pools, the paths and lists of the sessions, the auth services at the sets of servers, and the cut of the connections whose right has ended.
   Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API directly, and `checks/subject-order` refuses such an import.
   The ends that stand in the broker's own database reach the login's through the broker alone, which copies them in a loop of its own (`cmd/cipherd/ended_rights_copy.go`).
+
 - `envoy-login` (`cmd/envoy-login`, `internal/envoylogin`) decides the hub's sign-ins in a process of its own, by the code that the broker decides them with.
   In this release it is a judge: it sees each question beside the broker, in the hub's second queue (`natslevel.JudgeQueue`), logs what it would have answered, and answers nobody.
   So the login stands in two programs, and the broker alone answers.
-  How a `natslogin.Login` is opened says what the program does, and nothing beside it: `Open` is the broker's, which makes the login's tables, stores and answers. `OpenToAnswer` waits for the tables. `OpenToJudge` waits for them too, over pools that only read, and its service has no function that sends an answer.
-  A judge asks for a path and a list by `sessionpath.Store.WouldAdmit` and `sessionlist.Store.WouldHold`. Each has the rules of the function that stores, so a new rule belongs where both read it.
-  Before it joins, the program makes two looks: whether it, its setting and the broker mean one database, and whether the hub's file has the keys whose seeds it reads.
+  How a `natslogin.Login` is opened says what the program does, and nothing beside it: `Open` is the broker's, which makes the login's tables, stores and answers.
+  `OpenToAnswer` waits for the tables.
+  `OpenToJudge` waits for them too, over pools that only read, and its service has no function that sends an answer.
+  A judge asks for a path and a list by `sessionpath.Store.WouldAdmit` and `sessionlist.Store.WouldHold`.
+  Each has the rules of the function that stores, so a new rule belongs where both read it.
+  Before it joins, the program makes two looks: `database`, whether it, its setting and the broker mean one database, and `keys`, whether the hub's file has the keys whose seeds it reads.
+  For the first it asks the broker about a token that is none, since each answer names the broker's database.
+  While an issuer of the services' tokens does not answer, the program asks again and does not end: a new start would only wait for the same issuer.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Five more tables stand with them.

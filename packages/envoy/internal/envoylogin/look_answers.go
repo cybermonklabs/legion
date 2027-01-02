@@ -29,7 +29,6 @@ import (
 )
 
 const (
-	// lookSession is the session of look 1. The program's entry in the broker's BROKER_EXCHANGE_JOB_ACCOUNTS fixes it.
 	lookSession   = "envoy-login-look"
 	tradeLimit    = 5 * time.Second
 	askedAsCut    = "asked as the service connection-cut, the program"
@@ -42,11 +41,9 @@ var (
 	errCutRights      = errors.New(askedAsCut + " gives other rights than those of a connection cut")
 	errNoPathOfItsOwn = errors.New(askedAsItself + " lets it in without a mail path or without a label")
 	errInAtARestore   = errors.New(askedAsItself + " lets it in, while no session gets in during a restore")
-	// errPathNotTold is no reason to stay out: the broker could not say the path, and the program found it itself.
-	errPathNotTold = errors.New("the broker's token names no mail path, and the program has found the path itself")
+	errPathNotTold    = errors.New("the broker's token names no mail path, and the program has found the path itself")
 )
 
-// signIn is what a session's program presents to the hub, and the path that its token names.
 type signIn struct {
 	token, nonce, signature string
 	told                    sessionpath.Told
@@ -56,19 +53,13 @@ func (in signIn) request() natscallout.Request {
 	return natscallout.Request{Received: time.Now(), Nonce: in.nonce, Token: in.token, Sig: in.signature}
 }
 
-// answers finds out whether the program answers as the broker does. It asks itself by the code that decides a question
-// of the hub: once as the service by which it cuts connections, and once as a session of its own.
 type answers struct {
-	nats  config.NATSCallout
-	paths natslogin.Paths
-	// today and native are what the program decides by at the two sets of servers.
+	nats          config.NATSCallout
+	paths         natslogin.Paths
 	today, native natscallout.Deps
-	// trade gets a new token of lookSession, and signs in with it.
-	trade func(context.Context) (signIn, error)
+	trade         func(context.Context) (signIn, error)
 }
 
-// newAnswers takes deps for the questions of a look, which are no sign-ins: they have no line in the log and count as no
-// decision.
 func newAnswers(nats config.NATSCallout, paths natslogin.Paths, deps natscallout.Deps, trade func(context.Context) (signIn, error)) *answers {
 	quiet := func(deps natscallout.Deps) natscallout.Deps {
 		deps.Program, deps.Metrics, deps.Log = "", nil, slog.New(slog.DiscardHandler)
@@ -77,8 +68,6 @@ func newAnswers(nats config.NATSCallout, paths natslogin.Paths, deps natscallout
 	return &answers{nats: nats, paths: paths, today: quiet(deps), native: quiet(natslogin.OnNewServers(deps)), trade: trade}
 }
 
-// asService asks with the token by which the program signs in to cut connections. Where nothing is cut, the list names no
-// such account, and the right answer is that refusal.
 func (a *answers) asService(ctx context.Context) error {
 	option, _ := natscred.ConnectionCut(natscred.ServiceFile(a.nats.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
 	var options nats.Options
@@ -103,9 +92,6 @@ func (a *answers) asService(ctx context.Context) error {
 	return nil
 }
 
-// asSession asks with a new token of lookSession, whose rows it deletes first: a session that the login knows already is
-// only read, and a program that cannot write would pass. errPathNotTold is its answer where all is right but the broker's
-// token names no path.
 func (a *answers) asSession(ctx context.Context) error {
 	if err := errors.Join(a.paths.Lists.Forget(ctx, lookSession), a.paths.Store.Forget(ctx, lookSession)); err != nil {
 		return err
@@ -151,12 +137,10 @@ func (a *answers) asSession(ctx context.Context) error {
 	return nil
 }
 
-// onNewServersAlone is whether a session on path gets in at the new servers and not at today's.
 func (a *answers) onNewServersAlone(path sessionpath.Path) bool {
 	return path == sessionpath.Native && a.nats.NativeURLs != nil && a.nats.PathsLetIn != nil && !slices.Contains(a.nats.PathsLetIn, path)
 }
 
-// findPath asks the login's tables what the broker would have asked them for the token.
 func (a *answers) findPath(ctx context.Context, token string) (sessionpath.Told, error) {
 	answer, err := a.today.Introspect(ctx, token)
 	if err != nil {
@@ -179,8 +163,6 @@ func withPath(introspect func(context.Context, string) (oauthwire.Introspection,
 	}
 }
 
-// brokerTrade trades the program's own token, in file, for one of lookSession, and signs in with it, both by the code of a
-// session's program. The broker holds each proof against its public address, and the program calls it at inner.
 func brokerTrade(public, inner, file string) func(context.Context) (signIn, error) {
 	return func(ctx context.Context) (signIn, error) {
 		address, err := url.Parse(inner)
@@ -208,7 +190,6 @@ func brokerTrade(public, inner, file string) func(context.Context) (signIn, erro
 	}
 }
 
-// signInOf signs as nats.go has a session's program sign: first the nonce, and then the token that was signed for.
 func signInOf(client *cipherclient.Client, token *cipherclient.Token) (signIn, error) {
 	option, _ := natscred.Session(client)
 	var options nats.Options
@@ -224,7 +205,6 @@ func signInOf(client *cipherclient.Client, token *cipherclient.Token) (signIn, e
 	return in, nil
 }
 
-// innerAddress sends each request to the broker's address inside the cluster, whatever address its proof is signed for.
 type innerAddress struct{ broker *url.URL }
 
 func (i innerAddress) RoundTrip(request *http.Request) (*http.Response, error) {

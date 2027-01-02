@@ -31,7 +31,6 @@ const (
 
 var errSessionNotAsked = errors.New("the broker gave no answer, so the program could not ask itself as the session " + lookSession)
 
-// answering is a copy of the program that answers the hub, beside the broker and its other copies.
 type answering struct {
 	settings Settings
 	login    *natslogin.Login
@@ -43,11 +42,9 @@ type answering struct {
 	log      *slog.Logger
 
 	keys, database, session *look
-	// trade gets look 1 a token of lookSession. The answers are there once run knows what the program decides by.
-	trade   func(context.Context) (signIn, error)
-	answers *answers
+	trade                   func(context.Context) (signIn, error)
+	answers                 *answers
 
-	// reached is whether the broker answered the last question about its database.
 	reached     atomic.Bool
 	lastContact atomic.Int64
 }
@@ -63,23 +60,19 @@ func newAnswering(settings Settings, login *natslogin.Login, sets *natslogin.Set
 		id, _, err := a.ask(ctx)
 		return id, err
 	}).check
-	a.database = &look{number: 2, check: func(ctx context.Context) error {
+	a.database = &look{name: lookDatabase, check: func(ctx context.Context) error {
 		a.reached.Store(false)
 		return a.forgive(ctx, right(ctx), a.contacts.answersAny)
 	}}
-	a.session = &look{number: 1, check: a.askItself}
+	a.session = &look{name: lookSignIn, check: a.askItself}
 	watchLooks(registry, a.looks())
 	registry.NewGaugeFunc("envoy_login_cipher_last_contact_timestamp_seconds",
 		"When the broker last answered this copy's question about the login's database, which a copy that answers asks every five seconds; 0 until it has.", a.lastContact.Load)
 	return a
 }
 
-// looks are the looks in their order. The keys need no network. The session of look 1 is asked about only where the
-// broker has answered look 2, since its program waits for a broker that is away.
 func (a *answering) looks() []*look { return []*look{a.keys, a.database, a.session} }
 
-// ask asks the broker for the id of its database, and tells the other copies that it answered. inTime is whether it did so
-// in the time that a sign-in has.
 func (a *answering) ask(ctx context.Context) (id string, inTime bool, err error) {
 	asking, cancel := a.clock.WithTimeout(ctx, askLimit)
 	defer cancel()
@@ -100,7 +93,6 @@ func (a *answering) write(ctx context.Context, write func(context.Context) error
 	return write(writing)
 }
 
-// askItself is look 1.
 func (a *answering) askItself(ctx context.Context) error {
 	if err := a.answers.asService(ctx); err != nil {
 		return err
@@ -115,9 +107,6 @@ func (a *answering) askItself(ctx context.Context) error {
 	return a.forgive(ctx, err, func(ctx context.Context) (bool, error) { return fresh(ctx, a.login.Notes(), ends.NoteInTime) })
 }
 
-// forgive lets this copy join in spite of a fault of the broker's, where a copy that has the same address of the broker
-// passed every look before. A broker that gives no answer can also be a fault of this copy: then it joins only while
-// another, of which others tells, gets none either.
 func (a *answering) forgive(ctx context.Context, err error, others func(context.Context) (bool, error)) error {
 	whose := faultOf(err)
 	if err == nil || whose == ownFault {
@@ -137,14 +126,11 @@ func (a *answering) forgive(ctx context.Context, err error, others func(context.
 	return &incomplete{err}
 }
 
-// fresh is whether a copy has written note in the last freshFor.
 func fresh(ctx context.Context, notes ends.Store, note string) (bool, error) {
 	at, since, err := notes.LastLook(ctx, note)
 	return err == nil && !at.IsZero() && since < freshFor, err
 }
 
-// run joins the hub's login once the looks let it, and answers by deps until ctx ends. Then it leaves the login before
-// anything that an answer needs goes away.
 func (a *answering) run(ctx context.Context, deps natscallout.Deps, failed func(error)) error {
 	a.answers = newAnswers(a.settings.Login.NATS, a.login.Paths, deps, a.trade)
 	if err := pass(ctx, a.looks(), a.health, a.clock, a.log); err != nil {
@@ -184,8 +170,6 @@ func (a *answering) run(ctx context.Context, deps natscallout.Deps, failed func(
 	return nil
 }
 
-// tellPassed says with what the looks let the program join. Look 2 counts as failed until the broker has answered, also
-// where only the session of look 1 had no answer of it.
 func (a *answering) tellPassed(ctx context.Context) {
 	alone := false
 	for _, look := range []*look{a.database, a.session} {
@@ -196,7 +180,7 @@ func (a *answering) tellPassed(ctx context.Context) {
 		default:
 			alone = true
 			a.database.passed.Store(false)
-			a.log.Warn("envoy-login: the program joins the hub's login without the broker: a copy with the same address of it has passed every look before", "look", look.number, "error", look.lacks)
+			a.log.Warn("envoy-login: the program joins the hub's login without the broker: a copy with the same address of it has passed every look before", "look", look.name, "error", look.lacks)
 		}
 	}
 	if alone {
@@ -207,7 +191,6 @@ func (a *answering) tellPassed(ctx context.Context) {
 	}
 }
 
-// notes are what holds of this copy now.
 func (a *answering) notes() []string {
 	holding := []string{ends.NoteProgram}
 	today, native := a.sets.Stands()
@@ -220,8 +203,6 @@ func (a *answering) notes() []string {
 	return holding
 }
 
-// keepAsking asks the broker every askEvery until ctx ends, for the other copies and for who watches this one. Whatever the
-// answer, this copy goes on answering: its own database is the one that its settings name.
 func (a *answering) keepAsking(ctx context.Context) {
 	said := ""
 	for {
@@ -268,8 +249,6 @@ func (a *answering) askAgain(ctx context.Context) error {
 	return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, id)
 }
 
-// lookUntilTold makes look 1 again until a token of the broker's has named a path. Where none ever does, no session gets in,
-// though each copy answers.
 func (a *answering) lookUntilTold(ctx context.Context) {
 	said := ""
 	for a.session.failed {
@@ -281,7 +260,7 @@ func (a *answering) lookUntilTold(ctx context.Context) {
 			why = err.Error()
 		}
 		if why != "" && why != said && ctx.Err() == nil {
-			a.log.Error("envoy-login: a look still fails, and the program goes on answering", "look", a.session.number, "error", why)
+			a.log.Error("envoy-login: a look still fails, and the program goes on answering", "look", a.session.name, "error", why)
 		}
 		said = why
 	}

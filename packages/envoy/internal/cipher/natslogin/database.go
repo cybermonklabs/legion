@@ -204,7 +204,11 @@ func (l *Database) tablesMade(ctx context.Context) error {
 	case len(check.Refusals) > 0:
 		return errors.Join(check.Refusals...)
 	case len(check.Pending)+len(check.Missing) > 0:
-		return fmt.Errorf("%w: %s lacks %s", errTablesMissing, check.Table, strings.Join(check.Pending, ", "))
+		lacks := check.Pending
+		for _, version := range check.Missing {
+			lacks = append(lacks, fmt.Sprintf("version %d", version))
+		}
+		return fmt.Errorf("%w: %s lacks %s", errTablesMissing, check.Table, strings.Join(lacks, ", "))
 	case len(check.NoFile) > 0:
 		l.newer.Do(func() {
 			l.log.Warn("the NATS login's database is newer than this release, which has no file for some of its changes", "table", check.Table, "changes", check.NoFile)

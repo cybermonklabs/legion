@@ -283,16 +283,15 @@ func TestAWrongCopyNeverJoins(t *testing.T) {
 	s.startBroker(t)
 	others := testnats.NewCalloutKeys(t)
 	seeds := seedSettings(t, others)
-	copies := map[int][]*loginCopy{}
+	copies := map[string][]*loginCopy{}
 	for _, wrong := range []struct {
-		look    int
-		setting string
+		look, setting string
 	}{
-		{3, seeds["BROKER_NATS_XKEY_SEED_FILE"]},
-		{3, seeds["BROKER_NATS_ISSUER_SEED_FILE"]},
-		{2, config.NATSLoginDatabaseVariable + "=" + s.anotherDatabase(t)},
-		{2, "ENVOY_LOGIN_CIPHER_URL=http://" + reservedAddress(t)},
-		{1, config.NATSLoginDatabaseVariable + "=" + onlyReading(t, s.loginURL)},
+		{"keys", seeds["BROKER_NATS_XKEY_SEED_FILE"]},
+		{"keys", seeds["BROKER_NATS_ISSUER_SEED_FILE"]},
+		{"database", config.NATSLoginDatabaseVariable + "=" + s.anotherDatabase(t)},
+		{"database", "ENVOY_LOGIN_CIPHER_URL=http://" + reservedAddress(t)},
+		{"sign-in", config.NATSLoginDatabaseVariable + "=" + onlyReading(t, s.loginURL)},
 	} {
 		copies[wrong.look] = append(copies[wrong.look], s.startCopy(t, wrong.setting))
 	}

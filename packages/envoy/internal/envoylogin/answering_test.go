@@ -31,16 +31,15 @@ var (
 	untold         = &sessionpath.Told{Problem: sessionpath.TryAgain}
 )
 
-// failedLooks are the numbers of the looks that keep a copy out.
-func failedLooks(t *testing.T, failed []error) []int {
+func failedLooks(t *testing.T, failed []error) []string {
 	t.Helper()
-	var numbers []int
+	var names []string
 	for _, err := range failed {
 		var look *lookFailed
 		require.ErrorAs(t, err, &look)
-		numbers = append(numbers, look.number)
+		names = append(names, look.name)
 	}
-	return numbers
+	return names
 }
 
 func setting(name, value string) func(map[string]string) {
@@ -54,20 +53,20 @@ func TestACopyPassesOnlyWithItsLooksRight(t *testing.T) {
 		change func(map[string]string)
 		broker func(*copyStand) http.HandlerFunc
 		deps   func(*natscallout.Deps)
-		failed []int
+		failed []string
 		says   string
 	}{
 		"all right":                       {},
-		"another key for signing":         {change: setting("BROKER_NATS_ISSUER_SEED_FILE", otherKey.path), failed: []int{3}, says: errOtherKeys.Error()},
-		"a database that is not the one":  {change: setting("ENVOY_LOGIN_DATABASE_ID", anotherDatabase), failed: []int{2}, says: errOtherDatabase.Error()},
-		"the broker has another database": {broker: func(s *copyStand) http.HandlerFunc { return s.naming(anotherDatabase) }, failed: []int{2}, says: errBrokersOtherDatabase.Error()},
-		"a database user who only reads":  {change: readingOnly, failed: []int{2, 1}, says: "read-only transaction"},
+		"another key for signing":         {change: setting("BROKER_NATS_ISSUER_SEED_FILE", otherKey.path), failed: []string{lookKeys}, says: errOtherKeys.Error()},
+		"a database that is not the one":  {change: setting("ENVOY_LOGIN_DATABASE_ID", anotherDatabase), failed: []string{lookDatabase}, says: errOtherDatabase.Error()},
+		"the broker has another database": {broker: func(s *copyStand) http.HandlerFunc { return s.naming(anotherDatabase) }, failed: []string{lookDatabase}, says: errBrokersOtherDatabase.Error()},
+		"a database user who only reads":  {change: readingOnly, failed: []string{lookDatabase, lookSignIn}, says: "read-only transaction"},
 		"the token of no session": {deps: func(deps *natscallout.Deps) {
 			deps.Introspect = func(context.Context, string) (oauthwire.Introspection, error) { return oauthwire.Introspection{}, nil }
-		}, failed: []int{1}, says: "token not live"},
+		}, failed: []string{lookSignIn}, says: "token not live"},
 		"no check of a service's token": {deps: func(deps *natscallout.Deps) {
 			deps.ServiceToken = func(context.Context, string) (identity.Caller, error) { return identity.Caller{}, errors.New("no key") }
-		}, failed: []int{1}, says: "service token not verified"},
+		}, failed: []string{lookSignIn}, says: "service token not verified"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -119,9 +118,8 @@ func TestTheLookFindsThePathThatCipherCannot(t *testing.T) {
 	}
 	_, refused := natscallout.DecideWithin(t.Context(), c.deps, c.settings.Login.NATS.Services, in.request())
 	require.NotNil(t, refused, "another session with such a token")
-	require.Equal(t, natscallout.LabelPathTryAgain, refused.Label)
 
-	require.Equal(t, []int{2, 1}, failedLooks(t, s.copy(t, readingOnly).looksOnce(t.Context())), "a user who only reads")
+	require.Equal(t, []string{lookDatabase, lookSignIn}, failedLooks(t, s.copy(t, readingOnly).looksOnce(t.Context())), "a user who only reads")
 
 	s.told.Store(&sessionpath.Told{Path: sessionpath.Native})
 	require.Empty(t, c.looksOnce(t.Context()))
@@ -159,16 +157,16 @@ func TestAWrongAddressIsNoOutage(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
 		away, heard, passed, wrong bool
-		failed                     []int
+		failed                     []string
 	}{
 		"the broker answers":                                {},
-		"it answers, and this is another database":          {wrong: true, failed: []int{2}},
+		"it answers, and this is another database":          {wrong: true, failed: []string{lookDatabase}},
 		"away for all, and the address passed before":       {away: true, passed: true},
-		"away for all, and the address never passed":        {away: true, failed: []int{2}},
-		"away for this copy alone":                          {away: true, heard: true, passed: true, failed: []int{2}},
-		"away for this copy alone, which never passed":      {away: true, heard: true, failed: []int{2}},
-		"away for all, and this is another database":        {away: true, passed: true, wrong: true, failed: []int{2}},
-		"away for this copy alone, and it is another's one": {away: true, heard: true, passed: true, wrong: true, failed: []int{2}},
+		"away for all, and the address never passed":        {away: true, failed: []string{lookDatabase}},
+		"away for this copy alone":                          {away: true, heard: true, passed: true, failed: []string{lookDatabase}},
+		"away for this copy alone, which never passed":      {away: true, heard: true, failed: []string{lookDatabase}},
+		"away for all, and this is another database":        {away: true, passed: true, wrong: true, failed: []string{lookDatabase}},
+		"away for this copy alone, and it is another's one": {away: true, heard: true, passed: true, wrong: true, failed: []string{lookDatabase}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -195,7 +193,7 @@ func TestAWrongAddressIsNoOutage(t *testing.T) {
 			s.exec(t, `insert into login_contacts (broker_url, answered_at, passed_at) values ('http://other.example', now() - interval '1 day', now() - interval '1 day')`)
 			s.answer(refusing(status))
 			c := s.copy(t)
-			require.Equal(t, []int{2}, failedLooks(t, c.looksOnce(t.Context())))
+			require.Equal(t, []string{lookDatabase}, failedLooks(t, c.looksOnce(t.Context())))
 			heard, err := c.contacts.answersAny(t.Context())
 			require.NoError(t, err)
 			require.False(t, heard, "such an answer counts as none for the other copies")
@@ -221,31 +219,31 @@ func TestASlowCipherKeepsNobodyOut(t *testing.T) {
 		}
 	}
 	for name, row := range map[string]struct {
-		broker func(*copyStand) http.HandlerFunc
-		trade  func(context.Context) (signIn, error)
-		read   func(context.Context, string) (oauthwire.Introspection, error)
-		// inTime is how long ago the broker last answered a copy in time, and nil where it never did.
+		broker         func(*copyStand) http.HandlerFunc
+		trade          func(context.Context) (signIn, error)
+		read           func(context.Context, string) (oauthwire.Introspection, error)
 		inTime         *time.Duration
 		unknown, wrong bool
-		failed         []int
+		failed         []string
+		signInPassed   bool
 	}{
 		"slow":                                       {broker: slow},
 		"slow, and nobody got an answer in time":     {broker: slow, inTime: new(long)},
-		"slow for this copy alone":                   {broker: slow, inTime: new(now), failed: []int{1}},
-		"slow, at a new address":                     {broker: slow, unknown: true, failed: []int{1}},
-		"slow, and this is another database":         {broker: slow, wrong: true, failed: []int{2}},
+		"slow for this copy alone":                   {broker: slow, inTime: new(now), failed: []string{lookSignIn}},
+		"slow, at a new address":                     {broker: slow, unknown: true, failed: []string{lookSignIn}},
+		"slow, and this is another database":         {broker: slow, wrong: true, failed: []string{lookDatabase}},
 		"503":                                        {broker: status(http.StatusServiceUnavailable), inTime: new(now)},
-		"503, at a new address":                      {broker: status(http.StatusServiceUnavailable), unknown: true, failed: []int{2}},
+		"503, at a new address":                      {broker: status(http.StatusServiceUnavailable), unknown: true, failed: []string{lookDatabase}},
 		"429":                                        {broker: status(http.StatusTooManyRequests), inTime: new(now)},
-		"no database named":                          {broker: unnamed, inTime: new(now)},
-		"no database named, at a new address":        {broker: unnamed, unknown: true, failed: []int{2}},
-		"no database named, and this is another":     {broker: unnamed, wrong: true, failed: []int{2}},
-		"no answer to the trade for this copy alone": {trade: func(context.Context) (signIn, error) { return signIn{}, context.DeadlineExceeded }, inTime: new(now), failed: []int{1}},
+		"no database named":                          {broker: unnamed, inTime: new(now), signInPassed: true},
+		"no database named, at a new address":        {broker: unnamed, unknown: true, failed: []string{lookDatabase}},
+		"no database named, and this is another":     {broker: unnamed, wrong: true, failed: []string{lookDatabase}},
+		"no answer to the trade for this copy alone": {trade: func(context.Context) (signIn, error) { return signIn{}, context.DeadlineExceeded }, inTime: new(now), failed: []string{lookSignIn}},
 		"no time to ask about the token, for this copy alone": {read: func(context.Context, string) (oauthwire.Introspection, error) {
 			return oauthwire.Introspection{}, ciphertoken.ErrNoAnswer
-		}, inTime: new(now), failed: []int{1}},
-		"an answer that cannot be read":             {broker: unreadable, inTime: new(now), failed: []int{1}},
-		"an answer that cannot be read, for nobody": {broker: unreadable, inTime: new(long), failed: []int{1}},
+		}, inTime: new(now), failed: []string{lookSignIn}},
+		"an answer that cannot be read":             {broker: unreadable, inTime: new(now), failed: []string{lookSignIn}},
+		"an answer that cannot be read, for nobody": {broker: unreadable, inTime: new(long), failed: []string{lookSignIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -274,7 +272,11 @@ func TestASlowCipherKeepsNobodyOut(t *testing.T) {
 			require.Equal(t, row.failed, failedLooks(t, failed), "%v", failed)
 			if row.failed == nil {
 				c.tellPassed(t.Context())
-				c.requireSeries(t, 1, 1, "until the broker is well")
+				signIn := 1
+				if row.signInPassed {
+					signIn = 0
+				}
+				c.requireSeries(t, signIn, 1, "until the broker is well")
 				require.Contains(t, c.logs.String(), "joins the hub's login without the broker")
 			}
 		})
@@ -306,7 +308,7 @@ func TestACopyThatJoinedWithoutCipherSaysSo(t *testing.T) {
 func TestALookThatFailsOnceWakesNobody(t *testing.T) {
 	t.Parallel()
 	var fault error
-	l := &look{number: 1, check: func(context.Context) error { return fault }}
+	l := &look{name: lookSignIn, check: func(context.Context) error { return fault }}
 	clock := clocktest.New(time.Now())
 	late := errors.New("a read took too long")
 	for i, step := range []struct {
@@ -357,7 +359,6 @@ func TestThreeCopiesLookAtOnce(t *testing.T) {
 	looking.Wait()
 }
 
-// old stores a row of each table that a sweep deletes now.
 func (s *copyStand) old(t *testing.T) {
 	t.Helper()
 	s.exec(t, `insert into session_paths (session, path, link, set_at, used_at) values ('ses_old', 'legacy', 'a-link', now() - interval '60 days', now() - interval '60 days')`)

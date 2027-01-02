@@ -27,8 +27,8 @@ func TestAFirstCopyNeverJoinsWhileCipherIsAway(t *testing.T) {
 	s.id = s.databaseID(t)
 	s.endBrokers(t)
 	right, wrong := s.startCopy(t), s.startCopy(t, "ENVOY_LOGIN_CIPHER_URL=http://"+reservedAddress(t))
-	right.requireOut(t, 2)
-	wrong.requireOut(t, 2)
+	right.requireOut(t, "database")
+	wrong.requireOut(t, "database")
 }
 
 // stopTogether ends the copies together, as a rollout that replaces all of them at once.
@@ -56,7 +56,7 @@ func TestACopyComesBackWhileCipherIsSlow(t *testing.T) {
 	stopTogether(t, first, second)
 	for _, c := range []*loginCopy{s.startCopy(t), s.startCopy(t)} {
 		c.awaitAnswering(t)
-		c.awaitSeries(t, "a copy that joined while the broker is slow to say so", "envoy_login_look_failed", `look="1"`)
+		c.awaitSeries(t, "a copy that joined while the broker is slow to say so", "envoy_login_look_failed", `look="sign-in"`)
 	}
 	s.awaitIn(t, "a service", service)
 }
@@ -93,5 +93,5 @@ func TestACopyComesBackWhileCipherIsAway(t *testing.T) {
 	again.awaitAnswering(t)
 	s.awaitIn(t, "a service", service)
 	s.try(t, "a session whose token nobody can read", false, session)
-	elsewhere.requireOut(t, 2)
+	elsewhere.requireOut(t, "database")
 }
