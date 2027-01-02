@@ -556,6 +556,7 @@ go_test(
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
+        "//packages/contracts:api_documents",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep

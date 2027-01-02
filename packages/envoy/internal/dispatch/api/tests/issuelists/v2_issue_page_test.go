@@ -223,6 +223,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 				select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`,
 			countArguments: []any{issuelistseed.Login(0)},
 		},
+		{
+			name: "check_in", values: url.Values{"check_in": {corpus.CheckInSession}},
+			count: issues + ` and exists (
+				select 1 from check_ins c where c.issue_key = i.key and c.session_id = $2 and c.state <> 'removed')`,
+			countArguments: []any{corpus.CheckInSession},
+		},
 		{name: "claim=unclaimed", values: url.Values{"claim": {"unclaimed"}}, board: true, count: issues + ` and i.claimed_by is null`},
 		{
 			name: "claim=takeable", values: url.Values{"claim": {"takeable"}}, board: true,
@@ -1199,9 +1205,10 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
-// 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
-// are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
+// 574fc92a hold no check_in and none of the board's filters (q, roots, open_asks, unread and
+// claim), so their forms are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues
+// counts them, and TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds the board's to the
+// access rule. Each corpus's
 // two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
 // GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test and the Job's
 // scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
@@ -1246,7 +1253,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	defer wait()
 	for _, route := range routes(v2PageRoutes(c.corpus)) {
 		for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
-			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board {
+			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board || form.values.Has("check_in") {
 				continue
 			}
 			run(form.name+" on "+route.path, func(t *testing.T) {
