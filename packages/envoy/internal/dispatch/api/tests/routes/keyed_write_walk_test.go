@@ -1351,9 +1351,10 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	defer rows.Close()
 	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
 	serials := map[keyedColumn]keyedColumn{
-		readSeq:                         readSeq,
-		{"workflow_step_order", "edge"}: {"workflow_tuples", "seq"},
-		{"event_delivery_state", "id"}:  {"events", "id"},
+		readSeq:                            readSeq,
+		{"workflow_step_order", "edge"}:    {"workflow_tuples", "seq"},
+		{"event_delivery_state", "id"}:     {"events", "id"},
+		{"text_editions", "correction_id"}: {"post_body_history", "id"},
 	}
 	xids := map[keyedColumn]bool{}
 	for rows.Next() {

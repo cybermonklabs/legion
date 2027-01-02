@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -29,6 +30,8 @@ var (
 	ErrTableCopyGone = errors.New("table_copies holds no row of that copy")
 	// ErrTableCopyHeld says that another transaction holds the row of a copy.
 	ErrTableCopyHeld = errors.New("another process runs a step of that copy")
+	// ErrTableCopyHeldTooLong says that the copy of one text took longer than a save may wait for it.
+	ErrTableCopyHeldTooLong = errors.New("the copy of the text took longer than a save may wait")
 )
 
 // HoldTableCopy locks the row of the copy name until tx ends, so that one process at a time runs a
@@ -71,17 +74,28 @@ func (c TableCopy) Save(ctx context.Context, tx pgx.Tx) error {
 // found different. The table's own check lists the other reasons.
 const TableCopyDiffers = "differs"
 
-// OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyDiffers or another
-// reason of the table's check. Detail names columns or the code of an error, and holds no word
-// of a text.
+// OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyFailed,
+// TableCopyToBuild or TableCopyDiffers. Detail names columns, the code of an error or, for
+// TableCopyToBuild, why the item was left to the job, such as large, locked, moved or slow. It holds no
+// word of a text.
 type OpenTableCopyItem struct {
-	Kind, ID, Why, Detail string
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Why    string `json:"why"`
+	Detail string `json:"detail"`
 }
+
+func (i OpenTableCopyItem) text() string { return i.Kind + " " + i.ID }
 
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
 // PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
-// same reason takes the new detail. One that stands there for another reason stays as it is, so the
-// caller logs the code of an error that it marks.
+// same reason takes the new detail, and one that stands there for another reason stays as it is. Triggers
+// that mark an item write the table themselves.
+//
+// Beside such triggers, a transaction that does not hold the lock that a save of the items takes marks
+// one item, and holds nothing that a save can wait for. An insert waits for the mark that a save has not committed yet, so a
+// transaction that holds another mark by then can deadlock with that save, and PostgreSQL may end the
+// save.
 func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []OpenTableCopyItem) error {
 	kinds, ids := make([]string, len(items)), make([]string, len(items))
 	whys, details := make([]string, len(items)), make([]string, len(items))
@@ -100,12 +114,23 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 }
 
 // ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
-// reason why. Only TableCopyDiffers is safe here, because only the comparison writes it. With another
-// reason this also takes out the mark of a save that committed a moment ago, and no job does that item
-// again.
+// reason why. It is for a copy whose triggers mark no item. Beside triggers that do, no reason is safe: an
+// item that a save could not copy a moment ago then stands nowhere, and no job does it again. That holds
+// for TableCopyDiffers too, since such a save leaves the mark of an item that differs as it is.
 func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {
 	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and why = $2`, name, why); err != nil {
 		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)
 	}
 	return nil
+}
+
+// TableCopyCompared is what one batch of the comparison of a copy found. Next is where the next batch
+// goes on. Differs are the texts that are not the same on both sides. Waits says that the comparison
+// leaves a text out that it has to read again later, so that this pass proves nothing. Counts are added
+// up over a pass. Done says that the batch was the last one of its pass.
+type TableCopyCompared struct {
+	Next        json.RawMessage
+	Differs     []OpenTableCopyItem
+	Waits, Done bool
+	Counts      map[string]int64
 }

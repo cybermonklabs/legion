@@ -314,6 +314,114 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
 
+### Copying old tables into a new one
+
+Where a new table takes the place of old ones, a release first makes both stand side by side.
+Triggers on the old tables copy each new write at its commit.
+They leave a text that could take long to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
+A commit that fills two new tables has that half second once.
+That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
+No answer reads the new table in that release.
+The copy of the priorities and the work records has a job of its own, which the next part describes.
+
+| Copy | Triggers on | Job |
+| --- | --- | --- |
+| `text_links`, each link of a text once | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` | `text links copy` |
+| `text_editions`, each wording of a comment or a question once | `comment_block_state`, `ask_block_state`, `post_body_history`, `comment_block_texts` | `text editions copy` |
+
+Each process with the `worker` role runs the jobs.
+A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
+`DISPATCH_TABLE_COPIES=off` starts none of them.
+The triggers go on then, but each text that they leave to the job waits until a job runs again.
+
+The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one step, and no step holds that lock for 3 seconds.
+Then it compares both places, and once a day again.
+At the end of each comparison it reads every text that stands as `differs` once more, under that same lock, and takes the mark away if both places are equal by now.
+To read where a copy stands, here `text_links`:
+
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
+  `compared_at` is empty from the moment at which a comparison finds a difference or leaves a text out.
+
+- `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
+
+`why` says what happens next:
+
+- `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
+  The job copies the text again each 30 seconds.
+
+- `to_build`: the job still has to copy the text, and `detail` says why.
+  For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
+  `commit` is a text of any size whose commit had used the half second for other texts.
+  The next two parts name the reasons that only one table has.
+  The job tries it again each 30 seconds, but a text that ran into the time limit only after ten minutes and then once an hour.
+
+- `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
+  The job repairs none of these, because a repair would hide the cause.
+  Correct the cause first, in a migration that sets those rows to `to_build` and empties `compared_at`.
+
+The log lines `dispatch: a table copy is filled` and `dispatch: a table copy is compared` report each end.
+These lines report a failure, with the code of a database error and never its message:
+
+- `dispatch: a step of a table copy failed`: the job waits 30 seconds and goes on from the same place.
+
+- `dispatch: a table copy took too long for a text`: `text` names the text, which stays in `table_copy_open`.
+
+- `dispatch: a table copy could not do texts again`: how many texts one round left for each reason, and the last one of them.
+  The reasons `57014` and `held too long` mean a text that takes longer to copy than a save may wait for its lock.
+  It stays `to_build`, and the job goes on with the next text.
+
+- `dispatch: a table copy could not compare a text again`: `text` names a text that stands as `differs` and keeps its mark.
+
+#### What stands open in `text_links`, and its counts
+
+A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 5,000 rows.
+
+The counts also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
+
+#### What stands open in `text_editions`, and its counts
+
+The job builds a comment with earlier wordings before it takes the lock, and writes it under the lock.
+A text is also `to_build` for one of these reasons:
+
+- `revision`: a comment that had more than one edition before the triggers or got two in one save, or a question that lacks more than 20 editions.
+
+- `parts`: a comment with more than 2,000 parts or a question with more than 100, those that are gone among them.
+
+- `part_made`: a comment with a part that went and came back.
+
+- `correction_id`: a comment with more than 20 wordings since its last edition here.
+
+- `words_event`: a question with more than 300 events.
+
+Any other detail names the column, or the old table, that did not fit the rest of the text, such as `text_sha256`, `part_ids` or `comment_block_texts_owed`.
+
+A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
+
+The log line `dispatch: the old tables do not say every edition of a comment` names the id of a comment that the job built:
+`gave_up` counts wordings whose parts it could not place within its limit of steps.
+`inexact` is true for a comment made from a message of which the old tables do not say which wording was the first edition, and for a comment with a wording that no index has read, so that the number of an edition can stand at the wording beside it.
+
+`compared_at` is also set where the comparison left out texts as `behind` only.
+The counts name what is no difference and still worth a look:
+
+- `lost`: editions of a comment whose words nobody kept.
+
+- `here`: editions of a question whose words no event has, so that the row keeps them.
+
+- `earlier_event`: editions of a question whose words only an event from before the edition has.
+
+- `parts_without_places`: the parts of each edition that has a part whose text does not stand in the words of that edition.
+
+- `times_unknown`: earlier editions of whose time the old tables have nothing left.
+
+- `times_of_an_earlier_save`: present wordings whose time is that of an earlier save with the same words.
+
+- `moved_comments`: comments made from a message, whose first edition has no single time.
+
+- `behind` and `open`: texts left out because their index is not up to date, or because they stand in `table_copy_open`.
+  `behind_and_lacking` counts those with an index that is not up to date whose earlier editions the table does not have either.
+  While there is one of them, `compared_at` stays empty.
+
 ### The copy of the priorities and the work records into the graph
 
 The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.

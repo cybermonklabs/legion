@@ -79,7 +79,7 @@ func contentSQLTables() []string {
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || contentMadeLater[name] != ""
 	})
 }
 
