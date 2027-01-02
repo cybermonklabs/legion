@@ -62,20 +62,17 @@ func seedStage3(s *seeding) composition {
 	}
 	s.ranked(cfg.Project, stage3At, "LEGION-209", []string{"LEGION-209"}, []record.RankHolder{{Issue: "LEGION-208"}},
 		record.RankBand{Band: "none", Starting: []string{"LEGION-209"}})
+	s.published(cfg.Project, stage3At)
 	return composition{cfg: cfg, now: time.Date(2126, 9, 22, 17, 30, 30, 0, time.UTC), startedAt: stage3At}
 }
 
 func seedOperatorClaim(s *seeding) composition {
 	const project = "AC91849371"
-	minimal := apifixture.MinimalSettingsFile
-	body, found := strings.CutPrefix(minimal, "project: LEGION\n")
-	if !found {
-		s.t.Fatalf("the smallest settings file %q does not begin with its project", minimal)
-	}
-	cfg := apifixture.LoadSettings(s.t, "project: "+project+"\n"+body)
+	cfg := apifixture.LoadSettings(s.t, strings.ReplaceAll(apifixture.MinimalSettingsFile, "LEGION", project))
 	spawnedAt := time.Date(2026, 9, 25, 5, 50, 0, 0, time.UTC)
 	_, err := s.st.RecordBoot(s.ctx, project, spawnedAt)
 	s.must("the boot", err)
+	s.published(project, spawnedAt)
 	_, err = s.st.OpenOperatorTreeLifecycle(s.ctx, "ac91849371", "AC91849371-900", func(context.Context, pgx.Tx) error { return nil })
 	s.must("the operator's tree", err)
 	token := s.token(project, "AC91849371-900", claim.RoleArchitect)

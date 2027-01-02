@@ -49,6 +49,7 @@ func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
 	cfg := config.Config{
 		Project: "PANE", StateDir: testtmp.Dir(t, ""), OperatorTokenFile: token,
 		PostgresDSN: "postgres://127.0.0.1/fixture", Runtime: config.Runtime{Name: "tmux"},
+		NatsDaemonServiceTokenFile: serviceTokenFile(t),
 	}
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: dir}
 	cfg, host := standInPaneUser(cfg, account, &paneUserSwitch{})

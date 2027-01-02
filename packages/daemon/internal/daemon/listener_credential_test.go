@@ -33,7 +33,7 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
-	publishFrom  string
+	sentFrom     string
 }
 
 type listenerRequestLog struct {
@@ -43,10 +43,10 @@ type listenerRequestLog struct {
 
 func (l *listenerRequestLog) note(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
 	var from string
-	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
-		var request listenerwire.PublishRequest
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+		var request listenerwire.SendRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("read daemon publish: %v", err)
+			t.Errorf("read the daemon's message to a session: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return false
 		}
@@ -56,7 +56,7 @@ func (l *listenerRequestLog) note(t *testing.T, w http.ResponseWriter, r *http.R
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), publishFrom: from})
+	l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), sentFrom: from})
 	return true
 }
 
@@ -113,12 +113,16 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {
 		t.Fatalf("the outbox's read of a registration: %v", err)
 	}
+	if err := publisher.Send(ctx, notify.Message{Target: "ses-role", Text: "a message"}); err != nil {
+		t.Fatalf("a message to a session: %v", err)
+	}
 }
 
 var listenerCalls = []string{
 	"GET /v1/roles/legion-example-controller",
 	"POST /v1/messages/publish",
 	"GET /v1/registry/ses-role",
+	"POST /v1/messages/send",
 }
 
 func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, token string) {
@@ -176,8 +180,8 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		for _, request := range requests {
 			seen = append(seen, request.method+" "+request.path)
 			requireDPoP(t, listener.URL, request, daemonBrokerToken)
-			if request.path == "/v1/messages/publish" && request.publishFrom != wantSource {
-				t.Errorf("the publish named source session %q, want the proved daemon %q", request.publishFrom, wantSource)
+			if request.path == "/v1/messages/send" && request.sentFrom != wantSource {
+				t.Errorf("the message named source session %q, want the proved daemon %q", request.sentFrom, wantSource)
 			}
 		}
 		if !slices.Equal(seen, listenerCalls) {
@@ -206,8 +210,8 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)
 			}
-			if request.publishFrom != "" {
-				t.Errorf("the bearer publish claimed a proved source session %q", request.publishFrom)
+			if request.sentFrom != "" {
+				t.Errorf("the message under the bearer claimed a proved source session %q", request.sentFrom)
 			}
 		}
 		if trades := broker.trades.Load(); trades != 0 {

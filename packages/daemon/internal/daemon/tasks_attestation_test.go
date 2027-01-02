@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/consumernames"
@@ -1544,9 +1543,7 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 
 func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	nats := testnats.InProcessURL(t)
-	testnats.CreateStream(t, workflowJetStream(t, nats), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	return newAttestationRigOn(t, nats, configure, observe, dispatchEnv...)
+	return newAttestationRigOn(t, testnats.InProcessURL(t), configure, observe, dispatchEnv...)
 }
 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
