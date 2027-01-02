@@ -71,6 +71,18 @@ async function ok(argv: string[], token: string, cwd?: string): Promise<string> 
   return out;
 }
 
+let delivered = () => {};
+
+async function ask(token: string, method: string, path: string, body?: Obj) {
+  const answer = await fetch(`${http}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const said = await answer.text();
+  return { status: answer.status, body: (said === "" ? {} : JSON.parse(said)) as Obj };
+}
+
 const gh = (token: string, ...argv: string[]) => ok(["gh", ...argv, "-R", repository], token);
 
 async function installationToken(appId: number): Promise<string> {
@@ -111,6 +123,7 @@ beforeAll(async () => {
           request.headers.get("x-hub-signature-256") ===
           `sha256=${createHmac("sha256", secret).update(raw).digest("hex")}`,
       });
+      delivered();
       return new Response("ok");
     },
   });
@@ -394,9 +407,10 @@ test(
           typeof body.action === "string" ? `${event}.${body.action}` : event
         )
       );
-    for (let tries = 0; tries < 600 && !wanted.every((one) => got().has(one)); tries++)
-      await Bun.sleep(100);
-    expect(wanted.filter((one) => !got().has(one))).toEqual([]);
+    while (!wanted.every((one) => got().has(one)))
+      await new Promise<void>((next) => {
+        delivered = next;
+      });
     expect(deliveries.every((delivery) => delivery.signed)).toBe(true);
     expect(
       deliveries.every(
@@ -459,6 +473,67 @@ test(
     expect(String(missing[2]?.missing)).toContain("contributionsCollection");
     const whole = readFileSync(join(dir, "log.jsonl"), "utf8");
     for (const token of [implement, review]) expect(whole).not.toContain(token);
+  },
+  slow
+);
+
+async function pushed(name: string, file: string, fresh: boolean): Promise<string> {
+  await ok(["git", "fetch", "-q", "origin"], implement, clone);
+  if (fresh) await ok(["git", "switch", "-q", "-c", name, "origin/main"], implement, clone);
+  writeFileSync(join(clone, file), `${file}\n`);
+  await ok(["git", "add", file], implement, clone);
+  await ok(["git", "commit", "-q", "-m", `add ${file}`], implement, clone);
+  await ok(["git", "push", "-q", "origin", name], implement, clone);
+  return (await ok(["git", "rev-parse", "HEAD"], implement, clone)).trim();
+}
+
+const opened = (name: string) =>
+  ask(implement, "POST", `/repos/${repository}/pulls`, { title: name, head: name, base: "main" });
+
+test(
+  "a token that was given back, or that nobody minted, is refused",
+  async () => {
+    const token = await installationToken(1001);
+    expect((await ask(token, "GET", `/repos/${repository}`)).status).toBe(200);
+    expect((await ask(token, "DELETE", "/installation/token")).status).toBe(204);
+    expect((await ask(token, "GET", `/repos/${repository}`)).status).toBe(401);
+    expect((await ask("ghs_nobody", "GET", `/repos/${repository}`)).status).toBe(401);
+  },
+  slow
+);
+
+test(
+  "a pending review is submitted once, by its own writer, and never approves the writer's pull request",
+  async () => {
+    await pushed("pending", "pending.txt", true);
+    const pulls = `/repos/${repository}/pulls/${(await opened("pending")).body.number}`;
+    const started = async (token: string) =>
+      `${pulls}/reviews/${(await ask(token, "POST", `${pulls}/reviews`, { body: "a draft" })).body.id}`;
+    const own = await started(implement);
+    expect((await ask(implement, "POST", `${own}/events`, { event: "APPROVE" })).status).toBe(422);
+    expect((await ask(review, "POST", `${own}/events`, { event: "APPROVE" })).status).toBe(422);
+    expect((await ask(implement, "GET", own)).body.state).toBe("PENDING");
+    const other = await started(review);
+    const approved = await ask(review, "POST", `${other}/events`, { event: "APPROVE" });
+    expect(approved).toMatchObject({ status: 200, body: { state: "APPROVED" } });
+    expect((await ask(review, "POST", `${other}/events`, { event: "COMMENT" })).status).toBe(422);
+  },
+  slow
+);
+
+test(
+  "a pull request that is opened again has the commits that came while it was closed",
+  async () => {
+    await pushed("again", "first.txt", true);
+    const pull = `/repos/${repository}/pulls/${(await opened("again")).body.number}`;
+    await ask(implement, "PATCH", pull, { state: "closed" });
+    const tip = await pushed("again", "second.txt", false);
+    const seen = await ask(implement, "PATCH", pull, { state: "open" });
+    expect(seen).toMatchObject({ status: 200, body: { state: "open", head: { sha: tip } } });
+    expect((await ask(implement, "PUT", `${pull}/merge`, {})).status).toBe(200);
+    expect((await ask(implement, "GET", `/repos/${repository}/contents/second.txt`)).status).toBe(
+      200
+    );
   },
   slow
 );
