@@ -70,19 +70,28 @@ export const REFUSAL_FIELDS = [
   "engine",
 ];
 
-export function createBucketReader({ buckets, endpoint = "https://storage.googleapis.com", tokenSource, engine }) {
+// The chain of a repository and engine, as f3's marks name it: the index object's name without /index.json.
+export function chainKey(repo, repositoryId, engineHash) {
+  return `v1/${repo}/repositories/${repositoryId}/engines/${engineHash}`;
+}
+
+const INDEX_TIMEOUT_MS = 30_000;
+
+// onIndex({ repo, repositoryId, bucket, index }) sees every index read: index is the parsed object, null when the
+// bucket has none (404), undefined when the read failed; the service records its withdrawal marks from it (c-r20).
+export function createBucketReader({ buckets, endpoint = "https://storage.googleapis.com", tokenSource, engine, onIndex = () => {} }) {
   const base = endpoint.replace(/\/$/, "");
-  const prefix = (repo, id) => `v1/${repo}/repositories/${id}/engines/${engine.hash}/`;
+  const prefix = (repo, id) => `${chainKey(repo, id, engine.hash)}/`;
 
   // The answer of a GET (any status), or null with no token.
-  async function get(bucket, name, { generation, sink } = {}) {
+  async function get(bucket, name, { generation, sink, timeoutMs = 30 * 60_000 } = {}) {
     const token = await tokenSource();
     if (!token) return null;
     const query = new URLSearchParams({ alt: "media" });
     if (generation !== undefined) query.set("generation", String(generation));
     const api = generation !== undefined ? "download/storage/v1" : "storage/v1";
     const url = `${base}/${api}/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}?${query}`;
-    return request(url, { headers: { Authorization: `Bearer ${token}` }, sink, timeoutMs: 30 * 60_000 });
+    return request(url, { headers: { Authorization: `Bearer ${token}` }, sink, timeoutMs });
   }
 
   // An object at exactly the generation the entry names: a 404 there, or an answer of another generation, refuses the
@@ -96,21 +105,37 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     return res;
   }
 
-  async function readIndex(bucket, repo, id) {
+  // The bucket's index as read (object, null for none, undefined for a failed read), after onIndex saw it.
+  async function readIndexRaw(bucket, repo, id) {
+    let index;
     try {
-      const res = await get(bucket, `${prefix(repo, id)}index.json`);
-      const index = res?.status === 200 ? json(res) : null;
-      return index && index.engine?.hash === engine.hash ? index : null;
+      const res = await get(bucket, `${prefix(repo, id)}index.json`, { timeoutMs: INDEX_TIMEOUT_MS });
+      if (res?.status === 404) index = null;
+      else if (res?.status === 200) index = json(res) ?? undefined;
     } catch {
-      return null;
+      index = undefined;
     }
+    onIndex({ repo, repositoryId: id, bucket, index });
+    return index;
+  }
+
+  async function readIndex(bucket, repo, id) {
+    const index = await readIndexRaw(bucket, repo, id);
+    return index && index.engine?.hash === engine.hash ? index : null;
+  }
+
+  // Every bucket's index, in order; each read reaches onIndex before any entry is chosen from it.
+  async function readAll(repo, id) {
+    const out = [];
+    for (const bucket of buckets) out.push({ bucket, index: await readIndex(bucket, repo, id) });
+    return out;
   }
 
   // Every usable entry that names commit: the buckets in order, each one's newest entry first.
   async function findEntries({ repo, repositoryId, commit }) {
     const found = [];
-    for (const bucket of buckets) {
-      const entries = usable(await readIndex(bucket, repo, repositoryId)).filter((e) => e.commit === commit);
+    for (const { bucket, index } of await readAll(repo, repositoryId)) {
+      const entries = usable(index).filter((e) => e.commit === commit);
       for (const entry of entries.reverse()) found.push({ bucket, entry });
     }
     return found;
@@ -121,12 +146,23 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     return (await findEntries(query))[0] ?? null;
   }
 
-  async function newestEntry({ repo, repositoryId }) {
-    for (const bucket of buckets) {
-      const entry = usable(await readIndex(bucket, repo, repositoryId)).at(-1);
+  // The newest usable entry of the first bucket that has one, after skip(entry) drops entries (withdrawn by another
+  // bucket's index, say). Both indexes are read, so their marks are recorded before the choice.
+  async function newestEntry({ repo, repositoryId, skip = () => false }) {
+    for (const { bucket, index } of await readAll(repo, repositoryId)) {
+      const entry = usable(index)
+        .filter((e) => !skip(e))
+        .at(-1);
       if (entry) return { bucket, entry };
     }
     return null;
+  }
+
+  // One read of each bucket's index of the chain, for its marks: [{ bucket, ok }].
+  async function readMarks({ repo, repositoryId }) {
+    const out = [];
+    for (const bucket of buckets) out.push({ bucket, ok: (await readIndexRaw(bucket, repo, repositoryId)) !== undefined });
+    return out;
   }
 
   // Downloads entry's database to dest after checking, against the entry, the manifest's object generation, size,
@@ -178,5 +214,5 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     }
   }
 
-  return { findEntries, findEntry, newestEntry, download, engineHash: engine.hash };
+  return { findEntries, findEntry, newestEntry, readMarks, download, engineHash: engine.hash };
 }

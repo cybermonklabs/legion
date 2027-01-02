@@ -16,6 +16,7 @@
 //   CODEGRAPH_QUERY_JOB_POD_SPEC (JSON merged into the build Jobs' pod spec)
 //   CODEGRAPH_QUERY_MAX_BUILDS (2), CODEGRAPH_QUERY_MAX_QUERIES (8), CODEGRAPH_QUERY_JOB_POLL_MS, CODEGRAPH_QUERY_PREFETCH_MS
 //   CODEGRAPH_QUERY_GIT_BASE (https://github.com), CODEGRAPH_QUERY_ENGINE_ROOT (/opt/codegraph), CODEGRAPH_QUERY_CLI
+//   CODEGRAPH_QUERY_INITIAL_BUILD_S (900: the full build time of the default branch's bound before any build is recorded)
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_INSTANCE, INSTANCE_NAME, SA_DIR } from "./kube.mjs";
@@ -99,6 +100,8 @@ export function loadSettings(env = process.env) {
     accessTtlMs: 300_000,
     jobPollMs: int(env.CODEGRAPH_QUERY_JOB_POLL_MS, 15_000),
     prefetchMs: int(env.CODEGRAPH_QUERY_PREFETCH_MS, 60_000),
+    initialBuildSeconds: int(env.CODEGRAPH_QUERY_INITIAL_BUILD_S, 900),
+    marksMs: 30 * 60_000, // both buckets' withdrawal marks are read this often (c-r20: at least every 30 minutes)
     evictMs: 60_000,
     minFreeRatio: 0.2,
   };

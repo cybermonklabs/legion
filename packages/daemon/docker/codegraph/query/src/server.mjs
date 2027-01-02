@@ -12,10 +12,11 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { createAccess, tokenHash } from "./access.mjs";
 import { validateArgv } from "./argv.mjs";
-import { BaseRefused, createBucketReader, readEngine } from "./buckets.mjs";
+import { BaseRefused, chainKey, createBucketReader, readEngine } from "./buckets.mjs";
 import { metadataTokenSource } from "./http.mjs";
 import { createKube, jobManifest, jobName, jobSelector, jobState } from "./kube.mjs";
 import { createLogger } from "./log.mjs";
+import { createMarks } from "./marks.mjs";
 import { runCodegraph } from "./run.mjs";
 import { createStore, sha256File } from "./store.mjs";
 import { createTrees } from "./trees.mjs";
@@ -23,7 +24,6 @@ import { createTrees } from "./trees.mjs";
 const MAX_BODY = 64 << 10;
 const BUILD_ATTEMPTS = 2; // a commit whose build failed this often is refused for an hour
 const FAILED_HOLD_MS = 3_600_000;
-const DEFAULT_BUILD_SECONDS = 900;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const REFUSED_BUILD = { state: "refused", reason: "only the build's pod, with its token, may use this endpoint" };
 
@@ -102,6 +102,8 @@ export function createService(settings, deps = {}) {
     accessTtlMs: settings.accessTtlMs,
   });
   const engine = readEngine(settings.engineRoot);
+  // Withdrawal marks of both buckets' indexes (c-r20), kept on the data root so a restart keeps every mark it read.
+  const marks = createMarks({ file: path.join(settings.dataRoot, "marks.json"), now });
   const kube =
     deps.kube ??
     createKube({
@@ -115,7 +117,7 @@ export function createService(settings, deps = {}) {
   const buckets =
     deps.buckets ??
     (settings.buckets.length
-      ? createBucketReader({ buckets: settings.buckets, endpoint: settings.gcsEndpoint, tokenSource: metadataTokenSource(settings.metadataHost), engine })
+      ? createBucketReader({ buckets: settings.buckets, endpoint: settings.gcsEndpoint, tokenSource: metadataTokenSource(settings.metadataHost), engine, onIndex })
       : null);
   const repos = new Map(settings.repos.map((r) => [r.repo.toLowerCase(), { ...r, name: r.name ?? r.repo.split("/")[2] }]));
   const preps = new Map(); // "<id>/<commit>" -> preparation of a commit that is not ready yet
@@ -174,7 +176,7 @@ export function createService(settings, deps = {}) {
 
   // The queue holds at most one catch-up build per repository: the default branch's current head.
   function enqueue(prep) {
-    if (!prep.explicit && lastDefault.get(prep.info.repositoryId) !== prep.commit) return drop(prep, "superseded");
+    if (!prep.explicit && currentDefault(prep.info.repositoryId) !== prep.commit) return drop(prep, "superseded");
     prep.state = "queued";
     queue.push(prep);
     pump();
@@ -182,8 +184,11 @@ export function createService(settings, deps = {}) {
 
   // A queued catch-up build of a head that is no longer the default branch's leaves the queue. A running build stays.
   function dropSuperseded(id) {
-    for (const prep of [...queue]) if (!prep.explicit && prep.info.repositoryId === id && lastDefault.get(id) !== prep.commit) drop(prep, "superseded");
+    for (const prep of [...queue]) if (!prep.explicit && prep.info.repositoryId === id && currentDefault(id) !== prep.commit) drop(prep, "superseded");
   }
+
+  // The default branch's head at the last ref read that saw it.
+  const currentDefault = (id) => store.defaultHeads(id).at(-1)?.commit;
 
   function drop(prep, reason) {
     const at = queue.indexOf(prep);
@@ -201,11 +206,13 @@ export function createService(settings, deps = {}) {
 
   // A base of exactly this commit from the buckets, used only when its object generations, sizes and digests all match
   // its index entry (a prefetched copy, too, must match the entry the index holds now). Each refusal logs the refused
-  // field's name; the next candidate is tried; with none left the commit is built.
+  // field's name; the next candidate is tried; with none left the commit is built. A generation that either index
+  // withdraws is never chosen, and a commit that a withdrawn generation named is built by the service itself (c-r20).
   async function fromBucket(prep) {
     if (!buckets) return false;
     const { info, commit } = prep;
     const id = info.repositoryId;
+    const key = chainOf(info);
     prep.state = "bucket";
     const dbFile = path.join(prep.staging, "base.db");
     const cachedDir = path.join(store.dirs.bases, String(id), commit);
@@ -216,8 +223,15 @@ export function createService(settings, deps = {}) {
     } catch {
       log({ event: "bucket", repositoryId: id, commit, state: "unreadable" });
     }
+    const refusedByMarks = ({ entry }) => {
+      if (marks.isWithdrawn(key, entry.generation)) log({ event: "bucket", repositoryId: id, commit, state: "withdrawn", generation: entry.generation });
+      else if (marks.commits(key).has(commit)) log({ event: "bucket", repositoryId: id, commit, state: "build-only", generation: entry.generation });
+      else return false;
+      return true;
+    };
     try {
       for (const found of candidates) {
+        if (refusedByMarks(found)) continue;
         try {
           let database;
           if (cached?.key === baseKey(found) && fs.existsSync(path.join(cachedDir, "codegraph.db"))) {
@@ -227,6 +241,11 @@ export function createService(settings, deps = {}) {
             if (database.sha256 !== found.entry.raw?.sha256) throw new BaseRefused("raw.sha256");
           } else {
             database = await buckets.download({ ...found, repo: info.repo, dest: dbFile });
+          }
+          // A marks read during the download may have withdrawn it.
+          if (refusedByMarks(found)) {
+            fs.rmSync(dbFile, { force: true });
+            continue;
           }
           finished(prep, store.install({ repositoryId: id, commit, name: info.name, staging: prep.staging, dbFile, source: "bucket", database, info: { base: baseOf(found) } }));
           return true;
@@ -336,11 +355,14 @@ export function createService(settings, deps = {}) {
   }
 
   // Every prefetchMs: the newest usable base of each listed repository, database only, into bases/<id>/<commit>/ with
-  // base.json naming the entry it matched (fromBucket uses it only while the index still holds that same entry).
+  // base.json naming the entry it matched (fromBucket uses it only while the index still holds that same entry). A
+  // generation withdrawn by either index, or of a commit the service builds itself, is not fetched.
   async function prefetch() {
     for (const info of repos.values()) {
       const id = info.repositoryId;
-      const found = await buckets.newestEntry({ repo: info.repo, repositoryId: id }).catch(() => null);
+      const key = chainOf(info);
+      const skip = (entry) => marks.isWithdrawn(key, entry.generation) || marks.commits(key).has(entry.commit);
+      const found = await buckets.newestEntry({ repo: info.repo, repositoryId: id, skip }).catch(() => null);
       if (!found) continue;
       const { commit } = found.entry;
       const dir = path.join(store.dirs.bases, String(id), commit);
@@ -348,6 +370,10 @@ export function createService(settings, deps = {}) {
       const tmp = fs.mkdtempSync(path.join(store.dirs.tmp, "base-"));
       try {
         await buckets.download({ ...found, repo: info.repo, dest: path.join(tmp, "codegraph.db") });
+        if (skip(found.entry)) {
+          fs.rmSync(tmp, { recursive: true, force: true });
+          continue;
+        }
         fs.writeFileSync(path.join(tmp, "base.json"), JSON.stringify({ key: baseKey(found), ...baseOf(found) }));
         fs.mkdirSync(path.dirname(dir), { recursive: true });
         fs.rmSync(dir, { recursive: true, force: true });
@@ -365,6 +391,90 @@ export function createService(settings, deps = {}) {
     }
   }
 
+  // ---- withdrawal marks (c-r20) ----
+
+  const chainOf = (info) => chainKey(info.repo, info.repositoryId, engine.hash);
+
+  // Every index read of the bucket reader lands here: its marks are merged, each withdrawal this bucket had not shown
+  // is logged by generation and field (never the index's content), and trees and copies of withdrawn generations go.
+  function onIndex({ repo, repositoryId, bucket, index }) {
+    const info = repos.get(repo.toLowerCase());
+    if (!info || info.repositoryId !== repositoryId) return;
+    const news = marks.record(chainOf(info), bucket, index);
+    for (const { generation, field } of news) log({ event: "withdrawn", state: "seen", repositoryId, generation, field, bucket });
+    if (news.length) applyMarks(info);
+  }
+
+  // A tree installed from a withdrawn generation stops answering at once, and a prefetched copy of one is removed.
+  function applyMarks(info) {
+    const key = chainOf(info);
+    const id = info.repositoryId;
+    const gone = marks.withdrawn(key);
+    if (!gone.size) return;
+    for (const { commit, ready } of store.listReady(id)) if (gone.has(ready.base?.generation)) withdrawTree(info, commit, ready.base.generation);
+    const dir = path.join(store.dirs.bases, String(id));
+    let copies = [];
+    try {
+      copies = fs.readdirSync(dir);
+    } catch {}
+    for (const commit of copies) {
+      const generation = readJson(path.join(dir, commit, "base.json"))?.generation;
+      if (!gone.has(generation)) continue;
+      fs.rmSync(path.join(dir, commit), { recursive: true, force: true });
+      log({ event: "withdrawn", state: "copy-removed", repositoryId: id, commit, generation });
+    }
+  }
+
+  function withdrawTree(info, commit, generation) {
+    marks.noteCommit(chainOf(info), generation, commit);
+    try {
+      store.withdraw(info.repositoryId, commit);
+      log({ event: "withdrawn", state: "tree-removed", repositoryId: info.repositoryId, commit, generation });
+    } catch {
+      log({ event: "withdrawn", state: "remove-failed", repositoryId: info.repositoryId, commit, generation });
+    }
+  }
+
+  // One read of both buckets' indexes of the repository's chain.
+  async function readMarks(info) {
+    for (const { bucket, ok } of await buckets.readMarks({ repo: info.repo, repositoryId: info.repositoryId }))
+      log({ event: "marks", state: ok ? "read" : "unreadable", repositoryId: info.repositoryId, bucket });
+    applyMarks(info);
+  }
+
+  async function readAllMarks() {
+    for (const info of repos.values()) await readMarks(info);
+  }
+
+  // Whether the tree's base generation is withdrawn, after a read of both indexes when the chain's last read is over an
+  // hour old (a failed read is retried after a minute; meanwhile the marks held decide). A built tree has no base.
+  async function baseWithdrawn(info, ready) {
+    const generation = ready?.base?.generation;
+    if (!generation || !buckets) return false;
+    const key = chainOf(info);
+    if (marks.stale(key, settings.buckets)) await readMarks(info).catch(() => {});
+    return marks.isWithdrawn(key, generation);
+  }
+
+  // ---- the default branch's bound (spec v45 R35) ----
+
+  // The longest full build of the repository that the service recorded, else the configured initial build time.
+  function fullBuildTime(id) {
+    const recorded = store
+      .fullBuilds(id)
+      .map((b) => b.ms)
+      .filter(Number.isFinite);
+    return recorded.length ? { ms: Math.max(...recorded), source: "recorded" } : { ms: settings.initialBuildSeconds * 1000, source: "initial" };
+  }
+
+  const boundMs = (id) => 2 * fullBuildTime(id).ms;
+
+  // Whether commit was seen as the default branch's head no more than two full build times ago.
+  function withinBound(id, commit) {
+    const seen = store.defaultHeads(id).find((h) => h.commit === commit);
+    return seen !== undefined && now() - seen.seenAt <= boundMs(id);
+  }
+
   function etaSeconds(prep) {
     const elapsed = (now() - prep.since) / 1000;
     const durations = store
@@ -372,7 +482,7 @@ export function createService(settings, deps = {}) {
       .map((r) => r.ready.buildMs)
       .filter(Number.isFinite)
       .sort((a, b) => a - b);
-    const typical = durations.length ? durations[Math.floor(durations.length / 2)] / 1000 : DEFAULT_BUILD_SECONDS;
+    const typical = durations.length ? durations[Math.floor(durations.length / 2)] / 1000 : settings.initialBuildSeconds;
     return Math.max(10, Math.round(typical - elapsed));
   }
 
@@ -403,89 +513,115 @@ export function createService(settings, deps = {}) {
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
     const resolveStarted = now();
-    let commit = store.readReady(id, requested) ? requested : null;
-    if (!commit) {
-      const prepared = await prepare(info, requested, token, checked.refKind);
-      if (store.readReady(id, requested)) commit = requested;
-      // Only a branch other than the default branch may answer from its newest ready ancestor while its head is
-      // prepared (spec v41 R35); the default branch answers only at its head.
-      else if (checked.refKind === "branch") {
-        if (prepared.ok || prepared.status === 500) {
+    let reason; // why the request has no answer yet beyond the head's preparation, for the log
+    // A tree whose base generation is withdrawn before or after its run answers nothing: it is removed and the request
+    // is resolved again, so each pass removes one tree.
+    for (let pass = 0; ; pass++) {
+      if (pass >= 8) {
+        log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: 503, refKind: checked.refKind, reason });
+        return send(res, 503, { state: "busy", retryAfterSeconds: 2 });
+      }
+      let commit = store.readReady(id, requested) ? requested : null;
+      if (!commit) {
+        const prepared = await prepare(info, requested, token, checked.refKind);
+        if (store.readReady(id, requested)) commit = requested;
+        // While its head is prepared, the default branch answers from the newest ready ancestor of its head when that
+        // ancestor was seen as its head no more than two full build times ago (spec v45 R35). Another branch's head, a
+        // pull request head and a commit answer only at the head.
+        else if (checked.refKind === "default" && (prepared.ok || prepared.status === 500)) {
           commit = await trees.newestReadyAncestor(id, requested, store.listReady(id).map((r) => r.commit));
-          // Eviction may have removed it during the search; from here to the in-use mark below nothing waits.
+          // Eviction may have removed it during the search.
           if (commit && !store.readReady(id, commit)) commit = null;
+          if (commit && checked.refKind === "default" && !withinBound(id, commit)) {
+            commit = null;
+            reason ??= "ancestor-outside-bound";
+          }
+        }
+        if (!commit && !prepared.ok) {
+          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind, reason });
+          return send(res, prepared.status, { state: "error", reason: prepared.reason });
+        }
+        if (!commit) {
+          const prep = preps.get(`${id}/${requested}`);
+          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: 202, refKind: checked.refKind, reason });
+          return send(res, 202, {
+            state: "preparing",
+            repo: info.repo,
+            ref,
+            requestedCommit: requested,
+            since: new Date(prep?.since ?? now()).toISOString(),
+            etaSeconds: prep ? etaSeconds(prep) : settings.initialBuildSeconds,
+          });
         }
       }
-      if (!commit && !prepared.ok) {
-        log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind });
-        return send(res, prepared.status, { state: "error", reason: prepared.reason });
+      const ready = store.readReady(id, commit);
+      if (await baseWithdrawn(info, ready)) {
+        if (store.readReady(id, commit)) withdrawTree(info, commit, ready.base.generation);
+        reason = "base-withdrawn";
+        continue;
       }
-      if (!commit) {
-        const prep = preps.get(`${id}/${requested}`);
-        log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: 202, refKind: checked.refKind });
-        return send(res, 202, {
-          state: "preparing",
-          repo: info.repo,
-          ref,
-          requestedCommit: requested,
-          since: new Date(prep?.since ?? now()).toISOString(),
-          etaSeconds: prep ? etaSeconds(prep) : DEFAULT_BUILD_SECONDS,
-        });
+      // The marks read may have waited: eviction may have removed the tree meanwhile. From here to the in-use mark
+      // below nothing waits.
+      if (!store.readReady(id, commit)) continue;
+      const resolveMs = now() - resolveStarted;
+      if (running >= settings.maxQueries) {
+        log({ event: "query", repositoryId: id, commit, action: argv.action, status: 503 });
+        return send(res, 503, { state: "busy", retryAfterSeconds: 2 });
       }
+      const key = `${id}/${commit}`;
+      running++;
+      inUse.set(key, (inUse.get(key) ?? 0) + 1);
+      store.markUsed(id, commit);
+      let result;
+      try {
+        result = await runCodegraph({ cli: settings.cli, argv: argv.argv, tree: store.checkoutPath(id, commit, info.name), tmpRoot: store.dirs.tmp });
+      } finally {
+        running--;
+        inUse.set(key, inUse.get(key) - 1);
+        if (inUse.get(key) <= 0) inUse.delete(key);
+      }
+      const line = { event: "query", repositoryId: id, commit, requestedCommit: requested, action: argv.action, refKind: checked.refKind, ms: result.ms };
+      if (result.timedOut) {
+        log({ ...line, status: 504 });
+        return send(res, 504, { state: "error", reason: "the query ran longer than 60 s" });
+      }
+      if (result.overCap) {
+        log({ ...line, status: 500, reason: "over-cap" });
+        return send(res, 500, { state: "error", reason: "the answer's stdout is over 8 MiB or its stderr over 1 MiB" });
+      }
+      if (result.exitCode === null) {
+        log({ ...line, status: 500, reason: "cli-failed" });
+        return send(res, 500, { state: "error", reason: "CodeGraph did not run" });
+      }
+      // Checked again before the answer leaves: its generation may have been withdrawn while it ran.
+      if (await baseWithdrawn(info, ready)) {
+        if (store.readReady(id, commit)) withdrawTree(info, commit, ready.base.generation);
+        reason = "base-withdrawn";
+        continue;
+      }
+      log({ ...line, status: 200, exitCode: result.exitCode, bytes: result.stdout.length, source: ready.source });
+      return send(res, 200, {
+        state: "answered",
+        repo: info.repo,
+        repositoryId: id,
+        ref,
+        commit,
+        requestedCommit: requested,
+        engine: engine.engine.cli,
+        source: ready.source ?? "build",
+        exitCode: result.exitCode,
+        stdout: result.stdout.toString("utf8"),
+        stderr: result.stderr.toString("utf8"),
+        timings: { authMs, resolveMs, runMs: result.ms, totalMs: now() - started },
+      });
     }
-    const resolveMs = now() - resolveStarted;
-    if (running >= settings.maxQueries) {
-      log({ event: "query", repositoryId: id, commit, action: argv.action, status: 503 });
-      return send(res, 503, { state: "busy", retryAfterSeconds: 2 });
-    }
-    const key = `${id}/${commit}`;
-    running++;
-    inUse.set(key, (inUse.get(key) ?? 0) + 1);
-    store.markUsed(id, commit);
-    let result;
-    try {
-      result = await runCodegraph({ cli: settings.cli, argv: argv.argv, tree: store.checkoutPath(id, commit, info.name), tmpRoot: store.dirs.tmp });
-    } finally {
-      running--;
-      inUse.set(key, inUse.get(key) - 1);
-      if (inUse.get(key) <= 0) inUse.delete(key);
-    }
-    const line = { event: "query", repositoryId: id, commit, requestedCommit: requested, action: argv.action, refKind: checked.refKind, ms: result.ms };
-    if (result.timedOut) {
-      log({ ...line, status: 504 });
-      return send(res, 504, { state: "error", reason: "the query ran longer than 60 s" });
-    }
-    if (result.overCap) {
-      log({ ...line, status: 500, reason: "over-cap" });
-      return send(res, 500, { state: "error", reason: "the answer's stdout is over 8 MiB or its stderr over 1 MiB" });
-    }
-    if (result.exitCode === null) {
-      log({ ...line, status: 500, reason: "cli-failed" });
-      return send(res, 500, { state: "error", reason: "CodeGraph did not run" });
-    }
-    const ready = store.readReady(id, commit);
-    log({ ...line, status: 200, exitCode: result.exitCode, bytes: result.stdout.length, source: ready?.source });
-    send(res, 200, {
-      state: "answered",
-      repo: info.repo,
-      repositoryId: id,
-      ref,
-      commit,
-      requestedCommit: requested,
-      engine: engine.engine.cli,
-      source: ready?.source ?? "build",
-      exitCode: result.exitCode,
-      stdout: result.stdout.toString("utf8"),
-      stderr: result.stderr.toString("utf8"),
-      timings: { authMs, resolveMs, runMs: result.ms, totalMs: now() - started },
-    });
   }
 
-  const lastDefault = new Map();
+  // Each ref read of the default branch records its head with the time (R35's bound); a new head replaces the queued
+  // catch-up build of the one before.
   function noteDefault(id, commit) {
-    if (lastDefault.get(id) === commit) return;
-    lastDefault.set(id, commit);
-    store.noteDefaultHead(id, commit);
+    if (!store.noteDefaultHead(id, commit)) return;
+    log({ event: "default-head", state: "seen", repositoryId: id, commit });
     dropSuperseded(id);
   }
 
@@ -568,6 +704,7 @@ export function createService(settings, deps = {}) {
       return send(res, 422, { state: "refused", reason: "the raw SHA-256 or size differs from the upload's headers" });
     }
     build.state = "installing";
+    const buildMs = now() - build.startedAt; // the full build: from the Job's creation to its verified upload
     let ready;
     try {
       ready = store.install({
@@ -578,14 +715,42 @@ export function createService(settings, deps = {}) {
         dbFile: part,
         source: "build",
         database: { sha256, size },
-        info: { buildMs: now() - build.startedAt, job: build.name },
+        info: { buildMs, job: build.name },
       });
     } catch {
       fail(prep, "install-failed");
       return send(res, 500, { state: "error", reason: "the database could not be installed" });
     }
+    store.noteBuild(id, { commit: prep.commit, ms: buildMs });
+    log({ event: "build", repositoryId: id, commit: prep.commit, job: build.name, state: "built", ms: buildMs });
     finished(prep, ready);
     send(res, 200, { state: "installed", commit: prep.commit });
+  }
+
+  const iso = (ms) => new Date(ms).toISOString();
+
+  // What decides the default branch's answer: when each commit was seen as its head, the full builds recorded, and the
+  // bound in use (two full build times; the configured initial build time until a build is recorded).
+  function defaultBranchStatus(id) {
+    const longest = fullBuildTime(id);
+    return {
+      heads: store.defaultHeads(id).map((h) => ({ commit: h.commit, firstSeenAt: iso(h.firstSeenAt), seenAt: iso(h.seenAt) })),
+      fullBuilds: store.fullBuilds(id).map((b) => ({ commit: b.commit, ms: b.ms, at: iso(b.at) })),
+      longestFullBuildMs: longest.ms,
+      longestFullBuildSource: longest.source,
+      boundMs: 2 * longest.ms,
+    };
+  }
+
+  // The withdrawal marks held for the chain: the withdrawn generations, the commits the service builds itself, and the
+  // last successful read of each bucket's index.
+  function marksStatus(info) {
+    const key = chainOf(info);
+    return {
+      withdrawn: [...marks.withdrawn(key)].sort(),
+      buildOnly: [...marks.commits(key)].sort(),
+      readAt: Object.fromEntries(Object.entries(marks.readAt(key)).map(([bucket, ms]) => [bucket, iso(ms)])),
+    };
   }
 
   function status() {
@@ -608,6 +773,8 @@ export function createService(settings, deps = {}) {
             readyAt: r.readyAt,
             ...(r.base ? { base: r.base } : {}),
           })),
+          defaultBranch: defaultBranchStatus(info.repositoryId),
+          ...(buckets ? { marks: marksStatus(info) } : {}),
         };
       }),
       preparing: [...preps.values()]
@@ -685,7 +852,12 @@ export function createService(settings, deps = {}) {
     if (!selfUrl) selfUrl = `http://127.0.0.1:${port}`;
     every(settings.jobPollMs, watchJobs);
     every(settings.evictMs, evictNow);
-    if (buckets) every(settings.prefetchMs, prefetch)?.();
+    if (buckets) {
+      // Marks held from before a restart apply at once; both indexes are read now and every marksMs (c-r20).
+      for (const info of repos.values()) applyMarks(info);
+      every(settings.marksMs, readAllMarks)?.();
+      every(settings.prefetchMs, prefetch)?.();
+    }
     log({ event: "listening", port });
     return port;
   }

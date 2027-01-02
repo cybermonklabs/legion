@@ -3,7 +3,8 @@
 //   objects/<repo ID>.git          shallow object store: every fetched commit's tree at depth 1
 //   trees/<repo ID>/<commit>/<name>/  a detached checkout of the commit with .codegraph/codegraph.db (sealed, 0444)
 //   trees/<repo ID>/<commit>/ready.json  written last, by rename: the tree is ready only once it exists
-//   trees/<repo ID>/heads.json      commits seen as the default branch's head, for eviction
+//   trees/<repo ID>/heads.json      commits seen as the default branch's head: first and last sight (R35's bound, eviction)
+//   trees/<repo ID>/builds.json     the repository's full builds (build Jobs) with their durations (R35's bound)
 //   staging/, bases/, tmp/, trash/  work in progress, bucket downloads, private homes, trees being removed
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -157,16 +158,29 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     }
   }
 
+  // Sightings of the default branch's head, oldest last sight first: { commit, firstSeenAt, seenAt } (ms). The file is
+  // rewritten when the head changes and at most once a minute while it stays; the memory holds each request's sight.
+  const headCache = new Map();
+  const headWritten = new Map();
   function heads(id) {
-    return readJson(headsFile(id)) ?? [];
+    if (!headCache.has(id)) headCache.set(id, (readJson(headsFile(id)) ?? []).map((h) => ({ ...h, firstSeenAt: h.firstSeenAt ?? h.seenAt })));
+    return headCache.get(id);
   }
 
+  // Records that a ref read saw commit as the default branch's head now; true when it was not the last head seen.
   function noteDefaultHead(id, commit) {
-    const list = heads(id).filter((h) => h.commit !== commit);
-    list.push({ commit, seenAt: now() });
-    list.sort((a, b) => a.seenAt - b.seenAt);
-    fs.mkdirSync(path.dirname(headsFile(id)), { recursive: true });
-    writeJsonAtomic(headsFile(id), list.slice(-100));
+    const t = now();
+    const list = heads(id);
+    const changed = list.at(-1)?.commit !== commit;
+    const held = list.find((h) => h.commit === commit);
+    const next = [...list.filter((h) => h.commit !== commit), { commit, firstSeenAt: held?.firstSeenAt ?? t, seenAt: t }].slice(-100);
+    headCache.set(id, next);
+    if (changed || t - (headWritten.get(id) ?? 0) >= 60_000) {
+      fs.mkdirSync(path.dirname(headsFile(id)), { recursive: true });
+      writeJsonAtomic(headsFile(id), next);
+      headWritten.set(id, t);
+    }
+    return changed;
   }
 
   // The newest ready commit that was seen as the default branch's head, or null.
@@ -174,6 +188,31 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     const ready = new Set(readyCommits);
     const seen = heads(id).filter((h) => ready.has(h.commit));
     return seen.length ? seen.at(-1).commit : null;
+  }
+
+  // The repository's full builds, oldest first: { commit, ms, at } (at: when the build ended, ms).
+  const buildsFile = (id) => path.join(dirs.trees, String(id), "builds.json");
+  function fullBuilds(id) {
+    return readJson(buildsFile(id)) ?? [];
+  }
+
+  function noteBuild(id, { commit, ms }) {
+    const list = [...fullBuilds(id), { commit, ms, at: now() }].slice(-100);
+    fs.mkdirSync(path.dirname(buildsFile(id)), { recursive: true });
+    writeJsonAtomic(buildsFile(id), list);
+  }
+
+  // A tree that must stop answering now (its base's generation was withdrawn): ready.json goes first, so no reader
+  // takes the tree from here on; the tree itself is renamed into trash and removed in the background.
+  function withdraw(id, commit) {
+    if (!COMMIT.test(commit)) return;
+    fs.rmSync(readyFile(id, commit), { force: true });
+    lastUsed.delete(`${id}/${commit}`);
+    const dir = treeBase(id, commit);
+    if (!fs.existsSync(dir)) return;
+    const target = path.join(dirs.trash, `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`);
+    fs.renameSync(dir, target);
+    fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
   }
 
   function repositoryIds() {
@@ -245,7 +284,11 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     install,
     markUsed,
     noteDefaultHead,
+    defaultHeads: (id) => heads(id).map((h) => ({ ...h })),
     protectedCommit,
+    fullBuilds,
+    noteBuild,
+    withdraw,
     evict,
     cleanWork,
   };

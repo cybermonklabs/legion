@@ -2,6 +2,7 @@
 // own shape, so a token, a query text, a symbol, a path or source can never be written (rulings 102, 145).
 import { ACTIONS } from "./argv.mjs";
 import { REFUSAL_FIELDS } from "./buckets.mjs";
+import { WITHDRAWAL_FIELDS } from "./marks.mjs";
 
 const WORD = /^[a-z][a-z0-9-]{0,39}$/;
 const COUNT = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -25,9 +26,12 @@ const FIELDS = {
   port: COUNT,
   compressedBytes: COUNT,
   initMs: COUNT,
-  field: (v) => REFUSAL_FIELDS.includes(v),
+  entries: COUNT,
+  field: (v) => REFUSAL_FIELDS.includes(v) || WITHDRAWAL_FIELDS.includes(v),
   objectGeneration: (v) => (Number.isSafeInteger(v) && v >= 0) || (typeof v === "string" && /^[0-9]{1,20}$/.test(v)),
   sha256: (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v),
+  generation: (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v),
+  bucket: (v) => typeof v === "string" && /^[a-z0-9][a-z0-9._-]{1,221}$/.test(v),
 };
 
 export function createLogger(write = (line) => process.stdout.write(line)) {
