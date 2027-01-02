@@ -1255,13 +1255,6 @@ export function startPendingSync({
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
         }
-        const elsewhere = [...droppedUnstored].flatMap((entry) =>
-          entry.stored === true && entry.seq !== undefined
-            ? [newFormKey(artifactId, doc.clientID, entry.seq)]
-            : []
-        );
-        const parkedElsewhere =
-          elsewhere.length === 0 ? 0 : await edits.parkedOf(elsewhere).catch(() => 0);
         const gone = new Set(park.map(keyText));
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
@@ -1275,7 +1268,7 @@ export function startPendingSync({
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
-          kept: parkedRows.length + unwritten.length + parkedElsewhere,
+          kept: parkedRows.length + unwritten.length,
           keptInTab: unwritten.length + (durable && replaced ? 0 : parkedRows.length),
         };
       } catch (error) {
