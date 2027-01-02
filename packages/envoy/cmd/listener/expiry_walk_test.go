@@ -456,8 +456,6 @@ func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
 	r.resume = answer.start - 1
 }
 
-// awaitStartJudged waits until the judgement beside the start of the session's relay has ended, so that the next write of
-// the record is not its write. The caller has a frame of that relay, which comes after the judgement began.
 func (r *expiryRig) awaitStartJudged(t *testing.T) {
 	t.Helper()
 	r.awaitStartsJudged(t, 1)
@@ -469,9 +467,30 @@ func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
 }
 
 func (r *expiryRig) startsJudged(sessions int) bool {
+	if r.relaysStanding() != sessions {
+		return false
+	}
 	r.relays.runs.mu.Lock()
 	defer r.relays.runs.mu.Unlock()
 	return r.relays.runs.n == sessions
+}
+
+func (r *expiryRig) relaysStanding() int {
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	standing := 0
+	for record := range r.relays.records {
+		if run := record.owner; run != nil && run.stands() {
+			standing++
+		}
+	}
+	return standing
+}
+
+func (r *relayRun) stands() bool {
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	return r.standing != nil
 }
 
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
