@@ -203,6 +203,27 @@ tool_harness_test(
         "bazel",
         "broken_base_test.BaseGraphTest",
         "broken_base_test.TouchedPackagesTest",
+        "broken_base_test.RecoveryWalkTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_dispatch_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredDispatchTest",
     ],
     data = _BROKEN_BASE_TEST_FILES,
     tags = [

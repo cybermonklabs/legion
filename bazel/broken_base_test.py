@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import size_ratchet
-from bazel_patterns import QueryFailed, empty_unloaded, package_probe_flags, touched_packages
+from bazel_patterns import QueryFailed, RuleGraph, empty_unloaded, package_probe_flags, touched_packages
 
 DEFS = '''def _pass(ctx):
     pass
@@ -384,6 +384,26 @@ class RequiredRelatedTest(RequiredSelectorCase):
         self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], f"//{lock_classes}:lockorder_test"])
 
 
+class RequiredDispatchTest(RequiredSelectorCase):
+    def test_required_selector_recovers_a_dispatch_package_that_does_not_load_without_a_kept_graph(self):
+        self.base_with("")
+        dispatch = SELECTOR["DISPATCH_WEB"]
+        base = commit({
+            **self.selector_files(),
+            "shared.bzl": "invalid syntax )\n",
+            f"{dispatch}/BUILD.bazel": 'load("//:shared.bzl", "fixture_test")\n'
+            'fixture_test(name = "web_test", size = "small")\n',
+        })
+        head = commit({"shared.bzl": DEFS})
+        graph = self.work / "dispatch-graph.json"
+        marker = self.work / "required-recovery"
+        selected = self.select(base, head, LEGION_REQUIRED_RECOVERY_FILE=str(marker), LEGION_DISPATCH_GRAPH=str(graph))
+        self.assertEqual(selected, sorted({SELECTOR["GAZELLE_TEST"], f"//{dispatch}:web_test",
+                                           *SELECTOR["ALWAYS_REQUIRED"]}))
+        self.assertEqual(marker.read_text(), f"{base} {head}\n")
+        self.assertFalse(graph.exists())
+
+
 class RequiredHealthyTest(RequiredSelectorCase):
     def test_required_selector_on_a_base_that_loads_is_the_same_with_the_recovery_file(self):
         self.base_with(HEALTHY)
@@ -394,6 +414,34 @@ class RequiredHealthyTest(RequiredSelectorCase):
         self.assertIn(SELECTOR["GAZELLE_TEST"], selected)
         self.assertEqual(self.select(base, head, LEGION_REQUIRED_RECOVERY_FILE=str(marker)), selected)
         self.assertFalse(marker.exists())
+
+
+class RecoveryWalkTest(RepositoryTest):
+    @staticmethod
+    def rule(name, inputs=(), kind="fixture_test"):
+        attributes = [{"name": "size", "stringValue": "small"}]
+        return json.dumps({"type": "RULE", "rule": {"name": name, "ruleClass": kind, "attribute": attributes,
+                                                    "ruleInput": list(inputs)}})
+
+    def test_recovery_takes_a_test_that_reaches_a_repaired_package_through_another_repository(self):
+        base = commit({"BUILD.bazel": ""})
+        head = commit({"broken/BUILD.bazel": ""})
+        rows = [
+            self.rule("//dependent:consumer_test", ["//broken:payload"]),
+            self.rule("//consumer:routed_test", ["@@helper+//:bridge"]),
+            self.rule("//other:tool_test", ["@@other+//:lib"]),
+            self.rule("@@other+//:lib", kind="fixture_library"),
+            self.rule("//healthy:steady_test"),
+        ]
+        previous = RuleGraph([*rows, json.dumps({"type": "UNLOADED", "package": "//broken"})])
+        candidate = RuleGraph([*rows, self.rule("//broken:twice_test")])
+        env = {"GITHUB_WORKSPACE": str(Path(__file__).absolute().parents[1]),
+               "LEGION_REQUIRED_RECOVERY_FILE": str(self.work / "required-recovery")}
+        with (mock.patch.dict(os.environ, env), mock.patch.object(size_ratchet, "base_graph", return_value=previous),
+              mock.patch.object(RuleGraph, "load", return_value=candidate)):
+            _, restored = SELECTOR["recover_required_tests"](
+                base, head, set(), set(), set(), subprocess.CalledProcessError(7, ["bazel", "query"]))
+        self.assertEqual(restored, {"//broken:twice_test", "//dependent:consumer_test", "//consumer:routed_test"})
 
 
 class TouchedPackagesTest(RepositoryTest):
