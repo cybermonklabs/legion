@@ -106,6 +106,7 @@ func (f *runtimeFrame) run(cmd *cobra.Command, args []string, command Command, s
 		runtimeFrame: f, cmd: cmd, args: args, declaration: selected, guards: command.Guards,
 		dryRunReads: command.DryRunReads,
 		sessionless: cmd.CommandPath() == "dispatch result record" && flagValue(cmd, "project") != "",
+		stdout:      stdout,
 	}
 	err := command.Run(cmd.Context(), x, args)
 	var exit ExitCode
@@ -123,6 +124,14 @@ func (f *runtimeFrame) run(cmd *cobra.Command, args []string, command Command, s
 			return &problem
 		}
 		return failure
+	}
+	if x.writtenErr != nil {
+		return x.writtenErr
+	}
+	if bytes.HasPrefix(output.Bytes(), []byte(x.writtenLine)) {
+		output.Next(len(x.writtenLine))
+	} else if x.writtenLine != "" && bytes.Equal(output.Bytes(), []byte(strings.TrimSuffix(x.writtenLine, "\n"))) {
+		output.Reset()
 	}
 	for _, notice := range x.notices {
 		fmt.Fprintln(cmd.ErrOrStderr(), notice)

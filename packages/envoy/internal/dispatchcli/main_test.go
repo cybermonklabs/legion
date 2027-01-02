@@ -194,12 +194,12 @@ func TestProgramWritten(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			group := func(r Registrar) {
-				r.Add(r.Group("sample", "Work with samples"), &cobra.Command{Use: "create", Short: "Create a sample"}, Command{
+				cmd := &cobra.Command{Use: "create", Short: "Create a sample"}
+				clikit.AddOutputFlags(cmd)
+				r.Add(r.Group("sample", "Work with samples"), cmd, Command{
 					Declaration: clikit.Declaration{Kind: clikit.Resource, Right: clikit.NoRight, Fields: []string{"key"}},
 					Run: func(_ context.Context, x Exec, _ []string) error {
-						if writer, ok := x.(interface{ Written(string) }); ok {
-							writer.Written(strings.TrimSuffix(written, "\n"))
-						}
+						x.Written(strings.TrimSuffix(written, "\n"))
 						if stdout.String() != test.early {
 							t.Errorf("Stdout before the advice read = %q, want %q", stdout.String(), test.early)
 						}
