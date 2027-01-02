@@ -29,10 +29,6 @@ var hnswBuildSettings = []string{
 }
 
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
-	copies, err := r.perRowCopyStands(ctx)
-	if err != nil {
-		return err
-	}
 	indexes, err := r.hnswIndexes(ctx)
 	if err != nil {
 		return err
@@ -85,24 +81,19 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				}
 				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
 			}
-			if copies {
-				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`); err != nil {
-					return fmt.Errorf("turn off the per-row copy into meaning_vectors for the batch: %w", err)
-				}
-			}
 			if _, err := tx.Exec(ctx, `
 				insert into embeddings
-				       (kind, id, text_snapshot, content_hash, embedded_hash, covers, project_key, model, embedding, embedded_at, pending_since)
+				       (kind, id, text_snapshot, content_hash, embedded_hash, covers, project_key, model, embedded_at, pending_since)
 				select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash, q.covers,
-				       q.project_key, $1, v.embedding::vector, $2, q.pending_since
-				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
+				       q.project_key, $1, $2, q.pending_since
+				  from unnest($3::text[], $4::text[]) as v (kind, id)
 				  join embedding_queue q using (kind, id)
 				on conflict (kind, id) do update
 				   set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
 				       embedded_hash = excluded.embedded_hash, covers = excluded.covers,
-				       project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
+				       project_key = excluded.project_key, model = excluded.model,
 				       embedded_at = excluded.embedded_at, pending_since = excluded.pending_since
-			`, model, at, kinds[from:to], ids[from:to], literal); err != nil {
+			`, model, at, kinds[from:to], ids[from:to]); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -112,14 +103,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			`, kinds[from:to], ids[from:to]); err != nil {
 				return err
 			}
-			if !copies {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds[from:to], ids[from:to]); err != nil {
-				return fmt.Errorf("copy the batch's vectors into meaning_vectors: %w", err)
-			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`); err != nil {
-				return fmt.Errorf("turn the per-row copy into meaning_vectors on again: %w", err)
+			if _, err := tx.Exec(ctx, meaningVectorsOfBatch, kinds[from:to], ids[from:to], literal, model); err != nil {
+				return fmt.Errorf("write the batch's vectors into meaning_vectors: %w", err)
 			}
 			return nil
 		}); err != nil {
@@ -228,24 +213,11 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 	return indexes, nil
 }
 
-func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
-	var stands bool
-	if err := r.database.Pool.QueryRow(ctx, `select count(*) = 2 from pg_trigger
-		where tgrelid = 'public.embeddings'::regclass and tgenabled = 'O'
-		  and tgname in ('meaning_vectors_insert', 'meaning_vectors_update')`).
-		Scan(&stands); err != nil {
-		return false, fmt.Errorf("read the triggers meaning_vectors_insert and meaning_vectors_update of embeddings: %w", err)
-	}
-	return stands, nil
-}
-
-const meaningVectorCopies = `
+const meaningVectorsOfBatch = `
 	with batch as materialized (
-	  select e.kind, e.id, e.model, e.embedding, o.project_key, o.owner_id, o.author_kind
-	    from unnest($1::text[], $2::text[]) as k (kind, id)
-	    join public.embeddings e on e.kind = k.kind and e.id = k.id
-	    left join lateral public.meaning_vectors_owner(e.kind, e.id) o on true
-	   where e.embedding is not null and e.model is not null
+	  select k.kind, k.id, k.vector, o.project_key, o.owner_id, o.author_kind
+	    from unnest($1::text[], $2::text[], $3::text[]) as k (kind, id, vector)
+	    left join lateral public.meaning_vectors_owner(k.kind, k.id) o on true
 	), repairs as (
 	  insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 	  select b.kind, case when b.kind = 'issue' then b.id else split_part(b.id, '#', 1) end
@@ -254,7 +226,7 @@ const meaningVectorCopies = `
 	     and b.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
 	)
 	insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
-	select b.project_key, b.kind, b.id, b.owner_id, b.author_kind, b.model, b.embedding::public.halfvec(1536)
+	select b.project_key, b.kind, b.id, b.owner_id, b.author_kind, $4, b.vector::public.halfvec(1536)
 	  from batch b
 	 where b.project_key is not null
 	on conflict (project_key, kind, id) do update

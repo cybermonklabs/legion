@@ -117,7 +117,7 @@ func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
 
 const seededEmbeddingItems = `with items as (
 	select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
-	       e.embedding is not null and e.embedded_hash = coalesce(q.content_hash,e.content_hash) as current
+	       coalesce(e.embedded_hash = coalesce(q.content_hash,e.content_hash), false) as current
 	from embeddings e full join embedding_queue q using (kind,id)
 	where coalesce(q.text_snapshot,e.text_snapshot) ~ '[^[:space:]]'
 ) `
@@ -442,7 +442,7 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 	fmt.Fprintf(r.out, "  answers session, fewest      %s\n", answers.Fewest)
 	fmt.Fprintf(r.out, "  embedding model              %s\n", r.subject.Model)
 	fmt.Fprintf(r.out, "  query vector                 the embedding of %s; read it with:\n", r.subject.QueryVectorRow)
-	fmt.Fprintf(r.out, "                               select embedding from embeddings where kind = '%s' and id = '%s'\n",
+	fmt.Fprintf(r.out, "                               select embedding from meaning_vectors where kind = '%s' and id = '%s'\n",
 		strings.Fields(r.subject.QueryVectorRow)[0], strings.Fields(r.subject.QueryVectorRow)[1])
 	if l := r.legion; len(l.issues) > 0 {
 		page := l.page()

@@ -222,7 +222,7 @@ const (
 const meaningVectorCopyOfOwner = `v.kind = $1 and v.owner_id = case when $1 in ('issue', 'document_block') then $2 else split_part($2, '/', 2) end
 	and case when $1 = 'issue' then v.id else split_part(v.id, '#', 1) end = $2`
 
-const meaningVectorSourceHasVector = `e.embedded_hash is not null and e.model is not null`
+const meaningVectorSourceHasVector = `e.embedded_hash is not null`
 
 func inMeaningVectorRepairTx(ctx context.Context, pool *Pool, do func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -324,20 +324,18 @@ func (repairs meaningVectorOwnerRepairs) batch(ctx context.Context, repair *mean
 			}
 		}
 		for until := repairs.clock.Now().Add(repairs.hold); len(stale)+len(differ) != 0; {
-			if len(stale) != 0 {
-				sourced, err := repair.deleteStale(ctx, tx, stale[0])
-				if err != nil {
-					return err
-				}
-				stale, differ = stale[1:], append(slices.Clip(differ), sourced...)
-				if len(stale) == 0 {
-					differ = slices.Compact(slices.Sorted(slices.Values(differ)))
-				}
-			} else {
+			// The copies of a move come first: the vector of a text stands nowhere but in the copy that goes.
+			if len(differ) != 0 {
 				if err := repair.write(ctx, tx, differ[0]); err != nil {
 					return err
 				}
 				differ = differ[1:]
+			} else {
+				sourced, err := repair.deleteStale(ctx, tx, stale[0])
+				if err != nil {
+					return err
+				}
+				stale, differ = stale[1:], sourced
 			}
 			if !repairs.clock.Now().Before(until) {
 				break
@@ -363,7 +361,8 @@ func (repair *meaningVectorOwnerRepair) deleteStale(ctx context.Context, tx pgx.
 		return nil, err
 	}
 	err = tx.QueryRow(ctx, `select coalesce(array_agg(page.id), '{}') from public.meaning_vectors_owner($1, $3) o cross join unnest($2::text[]) page(id)
-		cross join lateral (select from public.embeddings e where e.kind = $1 and e.id = page.id and `+meaningVectorSourceHasVector+` limit 1) e`,
+		cross join lateral (select from public.embeddings e where e.kind = $1 and e.id = page.id and `+meaningVectorSourceHasVector+` limit 1) e
+		where not exists (select from public.meaning_vectors v where v.project_key = o.project_key and v.kind = $1 and v.id = page.id)`,
 		repair.kind, stale.ids, repair.owner).Scan(&sourced)
 	return sourced, err
 }

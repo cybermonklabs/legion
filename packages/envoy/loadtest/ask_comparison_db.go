@@ -70,7 +70,7 @@ const askComparisonUnvectoredStatement = `
 	select count(*) from asks a
 	 where a.kind = 'question' and a.state = 'answered' and not exists (
 	       select 1 from embeddings e
-	        where e.kind = $1 and split_part(e.id, '#', 1) = $2 || a.id::text and e.model = $3 and e.embedding is not null)`
+	        where e.kind = $1 and split_part(e.id, '#', 1) = $2 || a.id::text and e.model = $3 and e.embedded_hash is not null)`
 
 const askComparisonWaitingStatement = `
 	select count(*) from (

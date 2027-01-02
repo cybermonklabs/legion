@@ -117,5 +117,5 @@ func IssueEmbeddingsInsert(keys string) string {
 
 func cutBulkOwnerRepairs(keys string) string {
 	return `select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
-		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedding is not null and e.model is not null`
+		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedded_hash is not null`
 }

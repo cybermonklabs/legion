@@ -36,8 +36,8 @@ var windowCoverageKinds = []string{"document_block", "comment_block", "message_b
 
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
-	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
-	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
+	windowEmbedded   = windowItems + " and embedded_hash = content_hash"
+	windowUnembedded = windowItems + " and embedded_hash is distinct from content_hash"
 )
 
 var issueTextHash = contentHash(issueText)

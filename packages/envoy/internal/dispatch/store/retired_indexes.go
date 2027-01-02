@@ -29,24 +29,6 @@ const graphTuplesRepeatKey = `CREATE UNIQUE INDEX %I ON public.graph_tuples USIN
 
 var retiredIndexes = []retiredIndex{{
 	schema:     "public",
-	table:      "embeddings",
-	name:       "embeddings_cosine",
-	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
-	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
-}, {
-	schema:     "public",
-	table:      "embeddings",
-	name:       "embeddings_window_embedded",
-	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
-	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
-}, {
-	schema:     "public",
-	table:      "embeddings",
-	name:       "embeddings_window_unembedded",
-	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
-	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
-}, {
-	schema:     "public",
 	table:      "delivery_run_jobs",
 	name:       "delivery_run_jobs_failed",
 	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text)",
@@ -108,15 +90,15 @@ var retiredIndexes = []retiredIndex{{
 	schema:      "public",
 	table:       "embeddings",
 	name:        "embeddings_window_unembedded_since",
-	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
-	build:       "(kind, dead, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedded_hash IS DISTINCT FROM content_hash))",
+	build:       "(kind, dead, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedded_hash is distinct from content_hash",
 	olderUpkeep: true,
 }, {
 	schema:      "public",
 	table:       "embeddings",
 	name:        "embeddings_window_embedded_since",
-	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
-	build:       "(kind, dead, model, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedded_hash = content_hash))",
+	build:       "(kind, dead, model, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedded_hash = content_hash",
 	olderUpkeep: true,
 }, {
 	schema:      "public",

@@ -85,9 +85,9 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		t.Fatal("the database holds no event written by a session, so the agents list has no subject")
 	}
 	if err := conn.QueryRow(ctx, `
-		select e.embedding::text, e.model
-		from embeddings e
-		where e.kind = 'issue' and e.id = $1 and e.embedding is not null and e.model is not null`,
+		select v.embedding::text, v.model
+		from meaning_vectors v
+		where v.kind = 'issue' and v.id = $1 limit 1`,
 		subjects.Issue).Scan(&subjects.QueryVector, &subjects.EmbeddingModel); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("%s has no embedding, so no meaning arm has a query vector", subjects.Issue)
