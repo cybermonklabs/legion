@@ -74,7 +74,7 @@ end;
 $$;
 revoke execute on function public.user_threads_of_conversation_dismissal() from public;
 create trigger user_threads_of_conversation_dismissal
-  after insert or update of dismissed_at, uncovered or delete on public.user_agent_comment_thread_dismissed
+  after insert or update or delete on public.user_agent_comment_thread_dismissed
   for each row execute function public.user_threads_of_conversation_dismissal();
 
 create function public.user_threads_to_conversation_dismissal() returns trigger language plpgsql
@@ -93,7 +93,7 @@ end;
 $$;
 revoke execute on function public.user_threads_to_conversation_dismissal() from public;
 create trigger user_threads_to_conversation_dismissal
-  after insert or update of dismissed_at, uncovered on public.user_threads
+  after insert or update on public.user_threads
   for each row when (new.agent_session_id is not null)
   execute function public.user_threads_to_conversation_dismissal();
 
