@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
 import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
+import { draftParties } from "../refs/draft-party-markdown";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { keptRefusal, refusalFrom } from "../writes/write-storage";
@@ -164,16 +165,16 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     );
   try {
     saveCommentBody.mockResolvedValueOnce({ saved: true });
-    const landed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const landed = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockResolvedValueOnce(answer(" Beta "));
-    const lostAnswer = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const lostAnswer = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockResolvedValueOnce(answer("Gamma"));
-    const otherSave = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const otherSave = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockRejectedValueOnce(new Error("down"));
-    const readFailed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const readFailed = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     const request = commentBodyRequest(
       "comment-1",
       { blocks: [{ from: 0, id: "b1" }], body: " Beta " },
@@ -239,7 +240,7 @@ test("a comment on a statement is sent with its quote and no occurrence", async 
       statement: { artifact: "core-1-spec", quote, row: "core-1-spec#b-r1" },
     };
     const bounds = { key: sent.sendKey };
-    await sendAttempt(sent)(bounds);
+    await sendAttempt(sent, null)(bounds);
 
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: { artifact: "core-1-spec", quote }, body: "Even on a phone?" }, bounds],
@@ -253,15 +254,46 @@ test("an explicit comment mode leaves a delivery command in the body", async () 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   try {
     const body = "/btw [@Planner](dispatch://agent/planner-session) Check the cache.";
-    await sendAttempt({
-      ...refused,
-      draft: { body, replacement: "" },
-      owner: { issueKey: "CORE-1", kind: "issue" },
-      pickedDelivery: "aside",
-    })({ key: "send-1" });
+    await sendAttempt(
+      {
+        ...refused,
+        draft: { body, replacement: "" },
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: "aside",
+      },
+      null
+    )({ key: "send-1" });
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: undefined, body, delivery: "aside" }, { key: "send-1" }],
     ]);
+  } finally {
+    createComment.mockRestore();
+  }
+});
+
+test("an address quoted on the line of /btw is no recipient, and the comment asks for a delivery only if its own words name one", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  try {
+    const quote = "> dispatch://agent/quoted-session asked for this.\n\n";
+    const unaddressed = `${quote}Any objection?`;
+    const addressed = `${quote}[@Planner](dispatch://agent/planner-session) any objection?`;
+    for (const body of [unaddressed, addressed]) {
+      await sendAttempt(
+        {
+          ...refused,
+          draft: { body: `/btw ${body}`, replacement: "" },
+          owner: { issueKey: "CORE-1", kind: "issue" },
+          pickedDelivery: undefined,
+        },
+        null
+      )({ key: "send-1" });
+    }
+    expect(createComment.mock.calls.map(([, input]) => input)).toStrictEqual([
+      { anchor: undefined, body: unaddressed },
+      { anchor: undefined, body: addressed, delivery: "btw" },
+    ]);
+    expect(draftParties(`/btw ${unaddressed}`).targets).toEqual([]);
+    expect(draftParties(`/btw ${addressed}`).targets).toEqual(["session:planner-session"]);
   } finally {
     createComment.mockRestore();
   }
@@ -281,8 +313,8 @@ test("a reply under an ask names the ask by ask_id and no reply_to, and a reply 
         parentKind,
       },
     });
-    await sendAttempt(reply("ask"))({ key: "send-ask" });
-    await sendAttempt(reply("comment"))({ key: "send-comment" });
+    await sendAttempt(reply("ask"), null)({ key: "send-ask" });
+    await sendAttempt(reply("comment"), null)({ key: "send-comment" });
     expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toStrictEqual([
       ["CORE-1", { ask_id: "ask-1", body: "Status please" }],
       ["CORE-1", { body: "Status please", reply_to: "comment-1" }],
@@ -299,13 +331,16 @@ test("an ask's question goes as written", async () => {
   const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
   try {
     for (const body of [CODE, LIST]) {
-      await sendAttempt({
-        ...refused,
-        draft: { body, replacement: "" },
-        kind: "ask",
-        owner: { issueKey: "CORE-1", kind: "issue" },
-        pickedDelivery: undefined,
-      })({ key: "send-ask" });
+      await sendAttempt(
+        {
+          ...refused,
+          draft: { body, replacement: "" },
+          kind: "ask",
+          owner: { issueKey: "CORE-1", kind: "issue" },
+          pickedDelivery: undefined,
+        },
+        null
+      )({ key: "send-ask" });
     }
     expect(createAsk.mock.calls.map(([issueKey, input]) => [issueKey, input.question])).toEqual([
       ["CORE-1", CODE],

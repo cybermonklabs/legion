@@ -1,3 +1,4 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type Ref,
   type RefObject,
@@ -8,15 +9,13 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { ArtifactOwner } from "../../api/client";
-import type { AskUrgency } from "../../api/types";
 import {
   type AskOptionDraft,
   type Draft,
+  freshSeededDraft,
   replyPrefill,
   type SeededMention,
-  seededDraft,
   submittedAskOptions,
   withoutOpeningSeeds,
 } from "./composer-draft";
@@ -26,6 +25,7 @@ import {
   hasUnsavedInput,
   type ReplyListing,
   type ReplyTarget,
+  sameAnchor,
 } from "./composer-model";
 import { WRITTEN_ELSEWHERE_WORDS } from "./composer-words";
 import { type HeldSend, heldText } from "./held-sends";
@@ -40,7 +40,6 @@ import {
   type SentDraft,
   type SentRequest,
   sameAddress,
-  sameAnchor,
 } from "./send-request";
 import {
   type AwayAddress,
@@ -143,7 +142,7 @@ export function mountDraft({
   const fresh = {
     ask: undefined,
     away: false,
-    body: edit?.body ?? seededDraft(seedMentions, "", owner),
+    body: edit?.body ?? freshSeededDraft(seedMentions),
     changed: undefined,
     replacement: "",
     taken: false,
@@ -186,10 +185,7 @@ export function mountDraft({
   return fresh;
 }
 
-type KeptForWords = AwayDraft & { readonly anchor: ComposerAnchor };
-
 export interface OfferedDraft extends AwayDraft {
-  readonly anchor: ComposerAnchor;
   readonly drop: () => void;
   readonly note: string | undefined;
   readonly take: (at: Pick<SentRequest, "anchor" | "kind">) => void;
@@ -198,23 +194,18 @@ export interface OfferedDraft extends AwayDraft {
 export function stoppedOfferOf(
   held: HeldSend | undefined
 ): Omit<OfferedDraft, "drop" | "take"> | undefined {
-  if (held?.status !== "refused" || held.request.anchor === undefined) return undefined;
-  return { ...awayDraftOf(held), anchor: held.request.anchor, note: movedSendNote(held.request) };
+  if (held?.status !== "refused") return undefined;
+  return { ...awayDraftOf(held), note: movedSendNote(held.request) };
 }
 
 export function keptForOtherWords(
   kept: readonly AwayDraft[],
   anchor: ComposerAnchor | undefined,
   replyTo: ReplyTarget | null
-): KeptForWords | undefined {
+): AwayDraft | undefined {
   if (anchor === undefined) return undefined;
   return kept
-    .filter(
-      (away): away is KeptForWords =>
-        sameReply(away.replyTo, replyTo) &&
-        away.anchor !== undefined &&
-        !sameAnchor(away.anchor, anchor)
-    )
+    .filter((away) => sameReply(away.replyTo, replyTo) && !sameAnchor(away.anchor, anchor))
     .at(-1);
 }
 
@@ -242,8 +233,6 @@ export interface KeptDrafts {
   readonly takeOffered: () => void;
 }
 
-const KEEP_DRAFT_MS = 300;
-
 export function useKeptDrafts({
   anchor,
   composerName,
@@ -268,6 +257,7 @@ export function useKeptDrafts({
   standing,
   statement,
   stoppedAside,
+  takeSeededDraft,
   unsent,
 }: ShownAddress &
   KeptUnder & {
@@ -291,6 +281,7 @@ export function useKeptDrafts({
     readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
     readonly seeds?: RefObject<readonly SeededMention[]>;
     readonly stoppedAside: OfferedDraft | undefined;
+    readonly takeSeededDraft: (draft: SentDraft) => void;
     readonly unsent: UnsentDrafts;
   }): KeptDrafts {
   const { askOptions, body, multiple, replacement, urgency } = field;
@@ -312,10 +303,10 @@ export function useKeptDrafts({
   const keptOffer =
     stoppedAside === undefined ? keptForOtherWords(keptByAddress, anchor, replyTo) : undefined;
   const offered = useMemo((): OfferedDraft | undefined => {
-    if (anchor === undefined) return undefined;
     if (stoppedAside !== undefined) return stoppedAside;
+    if (anchor === undefined) return undefined;
     if (keptOffer === undefined || awayName === undefined) return undefined;
-    const forget = () => unsent.forgetAway(awayName, keptOffer);
+    const forget = () => unsent.forgetAway(awayName, awayAddressOf(keptOffer));
     return { ...keptOffer, drop: forget, note: undefined, take: forget };
   }, [anchor, awayName, keptOffer, stoppedAside, unsent]);
   const [changed, setChanged] = useState<SentDraft | undefined>(initial.changed);
@@ -333,9 +324,8 @@ export function useKeptDrafts({
   };
   useEffect(() => () => keepDraft.current(), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
-  useEffect(() => {
-    const write = window.setTimeout(() => keepDraft.current(), KEEP_DRAFT_MS);
-    return () => window.clearTimeout(write);
+  useLayoutEffect(() => {
+    keepDraft.current();
   }, [askOptions, body, multiple, replacement, urgency]);
   useEffect(() => {
     const keepNow = () => keepDraft.current();
@@ -348,8 +338,7 @@ export function useKeptDrafts({
     heldRefusal !== undefined &&
     !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo, statement });
   const freshBody =
-    edit?.body ??
-    (replyTo === null ? seededDraft(seedMentions, "", owner) : replyPrefill(replyTo).body);
+    edit?.body ?? (replyTo === null ? freshSeededDraft(seedMentions) : replyPrefill(replyTo).body);
   const wroteOver = (fresh: string): boolean =>
     hasUnsavedInput(body === fresh ? "" : body, replacement, askOptions) &&
     (heldRefusal === undefined ||
@@ -466,7 +455,7 @@ export function useKeptDrafts({
     }
     replaceDraft({ body: editBody });
   }, [editBody]);
-  const keepsUnsent = wroteOver("");
+  const keepsUnsent = wroteOver(replyTo === null ? "" : replyPrefill(replyTo).body);
   useEffect(() => {
     if (unsentName === undefined || (holdsSend && !refusedElsewhere)) return;
     unsent.write(unsentName, keepsUnsent ? { body, replacement } : undefined);
@@ -540,7 +529,7 @@ export function useKeptDrafts({
       ? heldRefusal?.draft.draft
       : (kept?.draft ??
         (offRefusal ? leaving : heldRefusal?.draft.draft) ??
-        (replyTo === null ? { body: seededDraft(seedMentions, "", owner) } : undefined));
+        (replyTo === null ? { body: freshSeededDraft(seedMentions) } : undefined));
     if (seeds !== undefined) {
       seeds.current = refusalHere ? heldSeeds(heldRefusal?.request) : (kept?.seeds ?? []);
     }
@@ -584,10 +573,7 @@ export function useKeptDrafts({
     },
     takeAway: (away) => {
       if (awayTakes !== "here" || awayName === undefined) return;
-      replaceDraft({
-        body: seededDraft(seedMentions, away.draft.body, owner),
-        replacement: away.draft.replacement,
-      });
+      takeSeededDraft(away.draft);
       unsent.forgetAway(awayName, awayAddressOf(away));
     },
     takeChanged: () => {
@@ -597,8 +583,12 @@ export function useKeptDrafts({
       if (awayName !== undefined) unsent.forgetAway(awayName, here);
     },
     takeOffered: () => {
-      if (offered === undefined || anchor === undefined) return;
-      replaceDraft(offered.draft);
+      if (offered === undefined) return;
+      replaceDraft(
+        anchor === undefined && body !== ""
+          ? { ...offered.draft, body: `${offered.draft.body.trimEnd()}\n\n${body}` }
+          : offered.draft
+      );
       if (offered.ask !== undefined) replaceAsk(offered.ask);
       offered.take({ anchor, kind });
     },

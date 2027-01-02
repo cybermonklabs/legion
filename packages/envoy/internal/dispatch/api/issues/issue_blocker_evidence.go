@@ -104,7 +104,7 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
-	if err := core.RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
+	if err := RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
 		return nil, err
 	}
 	plans := make([]issueBlockerPlan, len(versions))
@@ -116,7 +116,7 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		plans[i] = issueBlockerPlan{Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks}
 	}
 
-	steps, err := workflowstore.IssueSteps(ctx, pool, key)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, pool, key, core.RunSeen(ctx), nil)
 	if err != nil {
 		return nil, err
 	}

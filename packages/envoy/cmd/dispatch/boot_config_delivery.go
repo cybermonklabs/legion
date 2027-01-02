@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -15,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type deliveryBootConfig struct {
@@ -30,11 +31,14 @@ type deliveryBootConfig struct {
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
+	DeliveryReconcileInterval      time.Duration
+	ParentPullRequestReadEvery     time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -97,6 +101,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		}
 	}
 	if mergeWindowReposValid {
+		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotProfilesWithoutRepos(env)
+	}
+	problems.invalid(mergeBotProfilesSetting, err)
+	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowCIGateWithoutRepos(env)
@@ -132,7 +142,7 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	for _, value := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(value)
 		value = strings.ToLower(entry)
-		if err := conflicts.CheckRepo(value); err != nil {
+		if err := dispatchsettings.CheckRepo(value); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}
 		if !seen[value] {
@@ -264,7 +274,7 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
 		}
 		repo := strings.ToLower(owner + "/" + name)
-		if err := conflicts.CheckRepo(repo); err != nil {
+		if err := dispatchsettings.CheckRepo(repo); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
 		}
 		if !workflowFile.MatchString(workflow) {

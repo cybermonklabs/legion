@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,9 +38,11 @@ var propagatedKeyRuns = map[string]string{
 	"comments_watermark":                    comparesItsColumns,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
 	"messages_scope_marks":                  comparesItsColumns,
+	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
+	"search_upkeep_has_switched":            "reads for search_coverage_count_embeddings whether search upkeep has switched, and writes nothing",
 	"search_word_counts_add":                getsNoRow,
 }
 
@@ -49,16 +54,17 @@ type keyWork struct{ ran, written, notified []string }
 func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	columns := propagatedColumns(t, database)
 	beginKeyFills(t, database)
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, slices.Sorted(maps.Keys(columns)))
 	contentExec(t, database, `update document_edit_notices set due_at = now()`)
 	changeRow(t, database, `do $$
-declare parent regclass;
+declare passes record;
 begin
-  for parent in select tgrelid::regclass from pg_trigger where tgname = 'zz_row_security_propagate' loop
-    execute format('alter table %s disable trigger zz_row_security_propagate', parent);
+  for passes in select tgrelid::regclass parent, tgname from pg_trigger where tgname like 'zz\_row\_security\_propagate%' loop
+    execute format('alter table %s disable trigger %I', passes.parent, passes.tgname);
   end loop;
 end $$`)
 
@@ -74,8 +80,12 @@ end $$`)
 	changeRow(t, database, `create table planted_rows (id int);
 create function planted_work() returns trigger language plpgsql as $$ begin insert into planted_rows values (1); perform pg_notify('planted_channel', ''); return null; end $$;
 create trigger planted_work after update on comments for each row execute function planted_work()`)
+	var comments int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil {
+		t.Fatal(err)
+	}
 	planted := workOfFirstKeys(t, database, map[string]string{"comments": columns["comments"]})
-	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{"comments: planted_rows 1/0/0"}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
+	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{fmt.Sprintf("comments: planted_rows %d/0/0", comments)}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
 		t.Errorf("control: a trigger that writes a row and sends a notification is found as %+v", planted)
 	}
 }

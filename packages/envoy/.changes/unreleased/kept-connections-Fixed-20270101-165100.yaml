@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch and the Envoy listener keep up to 1,024 open connections to the secrets broker for their
+  questions about tokens. Before, each kept two: under many checks at once, each further question
+  opened a connection of its own and closed it after the answer, which cost a handshake and could hold
+  a port of the host for a minute. A question whose connection the broker closes before it answers, as
+  at a release, is asked once more on another connection.
+time: 2027-01-01T16:51:00Z
+custom:
+    Issue: INFRA-9351

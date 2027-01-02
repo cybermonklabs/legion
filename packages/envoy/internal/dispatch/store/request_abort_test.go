@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -372,8 +374,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		awaitIdle(t, watch, backend)
 		proxy.Forward(t, held)
 		err := request.Answer(t, "the statement's own timeout")
-		pgErr, ok := errors.AsType[*pgconn.PgError](err)
-		if !ok || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		if state := ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Fatalf("the statement answered %v, want statement_timeout's 57014", err)
 		}
 		if next := backendRunning(t, pool.pool); next != backend {
@@ -436,7 +437,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		warmConnections(t, pool.pool, 1)
 		const marker = "abort row e, the cancel caught"
 		request := aborttest.Serve(t, func(ctx context.Context) error {
-			_, err := pool.Exec(ctx, "do $do$ begin perform pg_sleep(30) /* "+marker+" */; exception when query_canceled then perform pg_sleep(30); end $do$")
+			_, err := pool.pool.Exec(ctx, "do $do$ begin perform pg_sleep(30) /* "+marker+" */; exception when query_canceled then perform pg_sleep(30); end $do$")
 			return err
 		})
 		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
@@ -1008,7 +1009,7 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 				defer func() { _ = tx.Rollback(context.Background()) }()
 				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
 				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
-					if _, err := tx.Exec(ctx, statement); err != nil {
+					if _, err := pgxConnOf(tx).Exec(ctx, statement); err != nil {
 						return err
 					}
 				}
@@ -1429,56 +1430,68 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 
 // TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone: a batch's connection meets the bound, pgx
 // closes it and reads it until its backend ends, and only then does the server's own cancel fail.
-// That error must not end pgx's read, which holds the connection's place in the pool.
+// That error must not end pgx's read, which holds the connection's place in the pool. pgx writes
+// the close's Terminate under a 15 ms timer that starts its background reader on the socket
+// (pgconn's flushWithPotentialWriteReadDeadlock). Where the write outlasts the timer, as it can on
+// a busy machine, that reader reads the server first, and the close's own read waits behind it
+// for the socket's read lock. The second case makes the write that slow.
 func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	watch := database.Pool
-	var aborted atomic.Bool
-	terminated := make(chan struct{})
-	pool := abortPool(t, database, func(config *pgxpool.Config) {
-		config.MaxConns = 1
-		dial := config.ConnConfig.DialFunc
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			if _, own := ctx.Value(cancelDeliveryKey{}).(*sentCancel); own {
-				<-ctx.Done()
-				<-terminated
-				return nil, ctx.Err()
+	for _, terminate := range []struct {
+		name string
+		slow time.Duration
+	}{{"a prompt Terminate", 0}, {"a Terminate slower than pgx's timer", 50 * time.Millisecond}} {
+		t.Run(terminate.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			watch := database.Pool
+			var aborted atomic.Bool
+			terminated := make(chan struct{})
+			pool := abortPool(t, database, func(config *pgxpool.Config) {
+				config.MaxConns = 1
+				dial := config.ConnConfig.DialFunc
+				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if _, own := ctx.Value(cancelDeliveryKey{}).(*sentCancel); own {
+						<-ctx.Done()
+						<-terminated
+						return nil, ctx.Err()
+					}
+					if aborted.Load() {
+						return nil, errors.New("pgx's own cancel is refused")
+					}
+					conn, err := dial(ctx, network, address)
+					if err != nil {
+						return nil, err
+					}
+					socket := conn.(*pooledSocket)
+					socket.Conn = &terminateWatch{Conn: socket.Conn, terminated: terminated, slow: terminate.slow}
+					return socket, nil
+				}
+			})
+			warmConnections(t, pool.pool, 1)
+			const marker = "abort, a late error of the server's cancel"
+			var handler uint64
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				handler = goroutinetest.ID()
+				var batch pgx.Batch
+				batch.Queue("select 1")
+				batch.Queue("select pg_sleep($1::float8) /* "+marker+" */", 30)
+				return pool.SendBatch(ctx, &batch).Close()
+			})
+			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+			aborted.Store(true)
+			request.End()
+			if err := request.Answer(t, "the batch whose cancel fails late"); err == nil {
+				t.Fatal("the batch whose cancel fails late answered no error")
 			}
-			if aborted.Load() {
-				return nil, errors.New("pgx's own cancel is refused")
+			requirePlaceHeld(t, pool.pool, handler, readsTheConnection, "while the batch's sleep still runs on its backend")
+			if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
+				t.Fatalf("end the batch's sleep on its backend: %v", err)
 			}
-			conn, err := dial(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			socket := conn.(*pooledSocket)
-			socket.Conn = &terminateWatch{Conn: socket.Conn, terminated: terminated}
-			return socket, nil
-		}
-	})
-	warmConnections(t, pool.pool, 1)
-	const marker = "abort, a late error of the server's cancel"
-	var handler uint64
-	request := aborttest.Serve(t, func(ctx context.Context) error {
-		handler = goroutinetest.ID()
-		var batch pgx.Batch
-		batch.Queue("select 1")
-		batch.Queue("select pg_sleep($1::float8) /* "+marker+" */", 30)
-		return pool.SendBatch(ctx, &batch).Close()
-	})
-	backend := awaitRunning(t, watch, marker, false, 1, request)[0]
-	aborted.Store(true)
-	request.End()
-	if err := request.Answer(t, "the batch whose cancel fails late"); err == nil {
-		t.Fatal("the batch whose cancel fails late answered no error")
+			awaitPlacesFree(t, pool.pool)
+			requireDropped(t, pool, "requests", droppedPastBound)
+		})
 	}
-	requirePlaceHeld(t, pool.pool, handler, readsTheConnection, "while the batch's sleep still runs on its backend")
-	if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
-		t.Fatalf("end the batch's sleep on its backend: %v", err)
-	}
-	awaitPlacesFree(t, pool.pool)
-	requireDropped(t, pool, "requests", droppedPastBound)
 }
 
 // TestAForeignCancelIsCountedOnItsPool: the count takes a statement that another session cancels,
@@ -1582,13 +1595,13 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 }
 
 // TestADroppedStatementCountsOnTheRequestPoolItRanOn: a request pool copies the system pool's
-// configuration, and what became of a statement dropped on it counts under "requests", its name in
-// Pool.Stats, and not under "system".
+// configuration, and what became of a statement dropped on it counts under "request-role", its name in
+// Pool.Stats, and not under "requests".
 func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	system := servingPool(t, database)
-	requests, err := OpenRequestPool(context.Background(), system)
+	requests, err := openRequestPoolAtItsShare(context.Background(), system)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -1602,18 +1615,23 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
 		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
 	}
-	requireDropped(t, system, "requests", droppedKept)
-	requireDropped(t, system, "system")
+	requireDropped(t, system, "request-role", droppedKept)
+	requireDropped(t, system, "requests")
 }
 
 type terminateWatch struct {
 	net.Conn
 	terminated chan struct{}
+	slow       time.Duration
 }
 
 func (w *terminateWatch) Write(b []byte) (int, error) {
+	terminate := len(b) > 0 && b[0] == 'X'
+	if terminate {
+		time.Sleep(w.slow)
+	}
 	n, err := w.Conn.Write(b)
-	if len(b) > 0 && b[0] == 'X' {
+	if terminate {
 		close(w.terminated)
 	}
 	return n, err
@@ -1775,7 +1793,7 @@ var abortInventory = map[string]struct {
 	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch, Acquire and Begin"},
 	"rooms":                   {requestStatements, "a whole document's load for a read or an edit (docs' PgVersioned.loadStoredWithin)"},
 	"document-checks":         {requestStatements, "a document read's stamp and stored head (docs' PgVersioned.DocumentStamp and Head), the ask texts' stamps (PgVersioned.DocumentStamps) and the rows an open document lacks (docs' readBehind)"},
-	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
+	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's EventFeedHead)"},
 	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under its transaction lock, retaining the append pool's close-on-end behavior (docs' appendRoomTx)"},
 	"health":                  {closesOnEveryEnd, "the health probes, short reads under bounds of their own (HealthyOnBy, HealthyWithin, PingHealthWithin)"},
 	"listen":                  {closesOnEveryEnd, "Listener and Dedicated, whose connections leave the pool (Hijack) and never pass its release"},
@@ -1884,9 +1902,13 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	case "requests":
 		opened = pool.pool
 	case "rooms":
-		opened, err = pool.Rooms()
+		var rooms SeparatePool
+		rooms, err = pool.Rooms()
+		opened = rooms.pool
 	case "document-checks":
-		opened, err = pool.DocumentChecks()
+		var checks SeparatePool
+		checks, err = pool.DocumentChecks()
+		opened = checks.pool
 	case "horizon":
 		opened, err = pool.Horizon()
 	case "room-appends":
@@ -2096,23 +2118,21 @@ func requireNotParked(t *testing.T, pool *pgxpool.Pool) {
 const (
 	cancelsAgain       = "pgconn.(*PgConn).CancelRequest("
 	readsTheConnection = "io.Copy("
+	socketReadLock     = "internal/poll.(*fdMutex).rwlock("
 )
 
 func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, while string) {
 	t.Helper()
 	began := fmt.Sprintf("pgconn.(*PgConn).asyncClose in goroutine %d\n", handler)
 	testwait.Until(t, "pgx's close of the connection, at whose end the pool frees the place, to wait on the server "+while, func() (string, bool) {
-		var closing string
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, began) {
-				closing = trace
-			}
-		}
 		if taken := pool.Stat().TotalConns(); taken != 1 {
 			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
 		}
-		header, frames, _ := strings.Cut(closing, "\n")
-		return closing, strings.Contains(header, " [IO wait") && strings.Contains(frames, in)
+		if trace, waits := goroutinetest.AnyWaitsAt(began, "IO wait", in); waits {
+			return trace, true
+		}
+		trace, behind := goroutinetest.AnyWaitsAt(began, "semacquire", socketReadLock)
+		return trace, behind && strings.Contains(trace, in)
 	})
 }
 

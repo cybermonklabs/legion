@@ -1,5 +1,5 @@
 /** @stack real each Dispatch box that is a textarea keeps its own undo history
- *  (`features/conversation/textarea-history.ts`), so one undo takes back a typed run and leaves
+ *  (`hooks/textarea-history.ts`), so one undo takes back a typed run and leaves
  *  the text and caret as they stood before it, alike in Chromium, Firefox and WebKit, whatever the
  *  page changes between two keys: a list beside the box that narrows, closes or opens again, a
  *  refusal line, a reference's answer, a status, a read mark, a turn of the session's, a read that
@@ -26,6 +26,7 @@ import {
   patchIssue,
   publishAgentStreamFrame,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { askCard, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
@@ -681,7 +682,7 @@ test("comment: a typed run while a body's picture fails between two keys is one 
   page,
 }) => {
   const run = await withinRunPause(browser, page, [[0, 2]], acrossFailedPicture);
-  expect(run.readings).toEqual([at("abcde"), at("")]);
+  expect(run.readings).toEqual([at(`abcd${run.landing}e`), at("")]);
 });
 
 for (const box of ["comment", "agent live composer"] as const) {
@@ -1180,7 +1181,8 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   const { undo } = await chords(page);
   const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
   const message = turns.filter({ has: page.getByText("Build is green.", { exact: true }) });
-  await expect(message).toContainText(SESSION.title);
+  await expect(await openedTurnThread(page, message)).toContainText(SESSION.title);
+  await message.getByRole("button", { exact: true, name: "Collapse thread" }).click();
   const source = turns.filter({ has: page.getByText(words, { exact: true }) });
   await source.getByRole("button", { name: "Reply" }).click();
   const prefill = `${SESSION_MENTION} `;

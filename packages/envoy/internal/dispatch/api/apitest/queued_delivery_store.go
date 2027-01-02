@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,7 +15,10 @@ var QueuedModes = []string{"aside", "btw", "steer"}
 
 func RequireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	if _, err := graphcensus.WriteOwedObjectNodes(context.Background(), database, 0); err != nil {
+		t.Fatalf("run the object pass %s: %v", what, err)
+	}
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)
 	}

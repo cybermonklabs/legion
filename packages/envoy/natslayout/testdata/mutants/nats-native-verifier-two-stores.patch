@@ -1,0 +1,14 @@
+# nats-native-verifier-two-stores: who may make a reader on one store may write another of the same account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/two-stores-and-somebody-who-writes-one
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -659,7 +659,7 @@
+ }
+ 
+ func containmentAccount(j *judge) {
+-	if j.l.Step != natslayout.StepContainment && !j.onNewServers() {
++	if j.l.Step != natslayout.StepContainment {
+ 		return
+ 	}
+ 	for _, a := range j.l.Accounts {

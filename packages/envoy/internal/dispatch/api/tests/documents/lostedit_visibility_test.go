@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,7 +23,7 @@ func TestLostEditOnlyNamesVisibleParticipantsToLimitedEditors(t *testing.T) {
 	created := f.Send(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/artifacts",
 		map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create readable draft", created, http.StatusCreated)
-	id := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	silent := apitest.NamedPersonSilent
 	refusal := &docs.ErrEditLost{ArtifactID: id, Ops: []int{0}, Participants: []model.Actor{
 		{Kind: "user", ID: apitest.NamedPersonAuthor},

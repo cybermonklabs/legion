@@ -41,7 +41,7 @@ func TestStoreContract(t *testing.T) {
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream, copyStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {
@@ -49,6 +49,7 @@ func TestStoreContract(t *testing.T) {
 			return storetest.PresenceRig{
 				Store: open(t, presenceStream).Presence,
 				Seen:  func(session, process string) { r.seen(t, session, process) },
+				Takes: func(session, process string, modes ...string) { r.takes(t, session, process, modes...) },
 				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
 				Lose:  func() { r.lose(t, presenceStream) },
 			}

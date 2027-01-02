@@ -1,0 +1,15 @@
+# nats-loss-kept-no-such-project-left: a loss leaves the kept answer that there is no such project, which hides nothing.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALossEndsThatThereIsNoSuchProject/a_person_loses_it_once_that_is_kept
+# must fail: TestALossEndsThatThereIsNoSuchProject/it_becomes_private_once_that_is_kept
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -210,7 +210,7 @@
+ // that there is no such project, which hides nothing. Without the row, an older answer that it outdates
+ // would count again (store.KeptProjectStanding): that the project is public, or that there is none.
+ const hideLostProjects = `with named as materialized (select project, person from project_standing
+-			where (visible or visibility is null) and (project, person) in (
++			where visible and (project, person) in (
+ 				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
+ 					join project_standing kept on kept.project = loss.project and (loss.person in (kept.person, '') or kept.visibility is null)
+ 				union all

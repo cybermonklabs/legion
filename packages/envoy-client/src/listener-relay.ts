@@ -1,3 +1,4 @@
+import { cutText } from "@legion/contracts/text-cut";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { RequestCredential } from "./bearer";
 import { type BrokerSessionName, sessionName } from "./broker-credential";
@@ -674,7 +675,7 @@ export class ListenerRelay implements InboundConnection {
       return;
     }
     const known = ERR_CODES[code] === true;
-    const shown = code.length > 64 ? `${code.slice(0, 64)}…` : code;
+    const shown = code.length > 64 ? `${cutText(code, 64)}…` : code;
     this.#logOnce(
       `${session}\u0000${known ? code : "another code"}`,
       known

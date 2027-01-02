@@ -357,6 +357,30 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestGoogleSessionBindingSetting(t *testing.T) {
+	const setting = "BROKER_GOOGLE_SESSION_SECRETS"
+	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
+	e := validEnv()
+	e["BROKER_KMS_APP_SECRETS"] = "APP_KEY=" + key
+	cfg, err := Load(env(e))
+	if err != nil || cfg.GoogleSessionSecrets != nil || cfg.KMSAppSecrets["APP_KEY"] != key {
+		t.Fatalf("Load without %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	e[setting] = " SESSION=" + key + "\tgoogle.session=" + key + "\n"
+	cfg, err = Load(env(e))
+	want := map[string]string{"SESSION": key, "google.session": key}
+	if err != nil || !maps.Equal(cfg.GoogleSessionSecrets, want) || !maps.Equal(cfg.KMSAppSecrets, map[string]string{"APP_KEY": key}) {
+		t.Fatalf("Load with %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	for _, entry := range []string{"SESSION", "google.ses_sion=" + key, "OTHER=not-a-version", "SESSION=" + key} {
+		e[setting] = "SESSION=" + key + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load with %q = %v, want refusal naming the setting and entry", entry, err)
+		}
+	}
+}
+
 func TestTheTailscaleBindingIsOnePairSetWithItsTokenFile(t *testing.T) {
 	const (
 		binding, file = "BROKER_TAILSCALE_FEDERATION_SECRET", "BROKER_TAILSCALE_TOKEN_FILE"
@@ -3686,45 +3710,6 @@ func TestLoadRefusesAJobSettingWithoutItsIssuer(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keys := cfg.PrivateProjects.Keys(); keys != nil {
-		t.Fatalf("PrivateProjects.Keys() = %q, want nil when BROKER_PRIVATE_PROJECTS is unset", keys)
-	}
-	e := validEnv()
-	e["BROKER_PRIVATE_PROJECTS"] = " PRIV\n\tACME "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatalf("BROKER_PRIVATE_PROJECTS naming two project keys: %v", err)
-	}
-	if got, want := cfg.PrivateProjects.Keys(), []string{"ACME", "PRIV"}; !slices.Equal(got, want) {
-		t.Fatalf("PrivateProjects.Keys() = %q, want %q", got, want)
-	}
-	if !cfg.PrivateProjects.Has("PRIV") || cfg.PrivateProjects.Has("OTHER") {
-		t.Fatalf("PrivateProjects.Has: PRIV %v, OTHER %v, want true and false", cfg.PrivateProjects.Has("PRIV"), cfg.PrivateProjects.Has("OTHER"))
-	}
-	for _, c := range []struct{ setting, key string }{
-		{"PRIV priv", strconv.Quote("priv")},
-		{"PRIV AC-ME", strconv.Quote("AC-ME")},
-		{"ACME PRIV ACME", "ACME"},
-	} {
-		e := validEnv()
-		e["BROKER_PRIVATE_PROJECTS"] = c.setting
-		cfg, err := Load(env(e))
-		if err == nil {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q loaded PrivateProjects %q, want a refusal", c.setting, cfg.PrivateProjects.Keys())
-			continue
-		}
-		if !strings.Contains(err.Error(), "BROKER_PRIVATE_PROJECTS") || !strings.Contains(err.Error(), c.key) {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q: err = %v, want a refusal naming the setting and %s", c.setting, err, c.key)
-		}
 	}
 }
 

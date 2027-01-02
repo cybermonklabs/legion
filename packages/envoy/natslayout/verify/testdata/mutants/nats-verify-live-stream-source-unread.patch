@@ -1,0 +1,15 @@
+# nats-verify-live-stream-source-unread: the live crossing reads only the name a stream import arrives under, so an account that takes the live names under another name passes.
+# package: ./natslayout/verify/
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/stream-into-fanout-under-another-name
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/stream-into-fanout-under-another-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -946,7 +946,7 @@
+ 				continue
+ 			}
+ 			switch {
+-			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
++			case !natsgrant.SubjectsOverlap(local, live):
+ 			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
+ 				crossings[a.Name]++
+ 			default:

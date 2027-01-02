@@ -1,17 +1,17 @@
 package store
 
 import (
+	"cmp"
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-)
 
-const queueTriggerOwners = 20261229080241
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+)
 
 var queueTables = []string{
 	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
@@ -22,9 +22,11 @@ const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry colla
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
 	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
-var queueWrites = []struct {
-	name, function, before, write, stored string
-}{
+type queueWrite struct {
+	name, function, before, write, stored, bridged string
+}
+
+var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored: "forms:comment:c2 grammar:comment:c2"},
@@ -32,8 +34,9 @@ var queueWrites = []struct {
 		write:  `update comments set body = 'See CORE-2' where id = '@c1'`,
 		stored: "forms:comment:c1 grammar:comment:c1"},
 	{name: "a message queues both", function: "refs_forms_owe()",
-		write:  `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
-		stored: "forms:message:e1 grammar:message:e1"},
+		write:   `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
+		stored:  "forms:message:e1 grammar:message:e1",
+		bridged: "forms:comment:e1 forms:message:e1 grammar:comment:e1 grammar:message:e1"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
 		stored: "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1"},
@@ -56,6 +59,20 @@ var queueWrites = []struct {
 	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
 		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
 		stored: "decisions:ask:a1"},
+}
+
+// storedByTheSet is what a write stores in a database of every migration, whose bridge makes a message's comment and
+// copies what its message owes.
+func storedByTheSet(stored, bridged string) string {
+	return cmp.Or(bridged, stored)
+}
+
+var movedAskThread = queueWrite{
+	name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
+	before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
+		('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
+	write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
+	stored: "forms:ask:a1 grammar:ask:a1 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2",
 }
 
 func queueSQL(statement string) string {
@@ -124,10 +141,9 @@ func queueRequest(t *testing.T, tx pgx.Tx) {
 	queueExec(t, tx, "set local role dispatch_app")
 }
 
-func wantQueueRefusal(t *testing.T, what string, err error) {
+func wantInsufficientPrivilege(t *testing.T, what string, err error) {
 	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("%s: %v, want SQLSTATE %s", what, err, pgerrcode.InsufficientPrivilege)
 	}
 }
@@ -135,8 +151,9 @@ func wantQueueRefusal(t *testing.T, what string, err error) {
 func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
-	for _, test := range queueWrites {
+	for _, test := range append(slices.Clone(queueWrites), movedAskThread) {
 		t.Run(test.name, func(t *testing.T) {
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
@@ -146,8 +163,8 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
 				queueExec(t, tx, "reset role")
-				if stored := queueRows(t, tx); stored != test.stored {
-					t.Errorf("the write stores %q, want %q", stored, test.stored)
+				if stored := queueRows(t, tx); stored != storedByTheSet(test.stored, test.bridged) {
+					t.Errorf("the write stores %q, want %q", stored, storedByTheSet(test.stored, test.bridged))
 				}
 			})
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
@@ -155,28 +172,9 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 				queueExec(t, tx, "alter function public."+test.function+" security invoker")
 				queueRequest(t, tx)
 				_, err := tx.Exec(t.Context(), queueSQL(test.write))
-				wantQueueRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
-	}
-}
-
-func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
-	t.Parallel()
-	earlier, current := openMigratedTestStore(t, queueTriggerOwners-1), openTestStore(t)
-	seedQueueRows(t, earlier)
-	seedQueueRows(t, current)
-	for _, test := range queueWrites {
-		stored := map[*Store]string{}
-		for _, database := range []*Store{earlier, current} {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				queueExec(t, tx, test.write)
-				stored[database] = queueRows(t, tx)
-			})
-		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
-		}
 	}
 }
 
@@ -195,21 +193,5 @@ func TestNoLoginCallsTheQueueFunctionsItself(t *testing.T) {
 		if len(callers) != 0 || !ownedWithTheTables {
 			t.Errorf("%s: %v may call it, and its owner owns the tables it writes: %t", test.function, callers, ownedWithTheTables)
 		}
-	}
-}
-
-func TestTheQueueTriggersChangeOwnerBesideHeldTables(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, queueTriggerOwners-1)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
-	migrateThrough(t, database, queueTriggerOwners)
-	var owners int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'refs_forms_owe'`).Scan(&owners); err != nil || owners != 1 {
-		t.Fatalf("after the migration %d functions refs_forms_owe run as their owner: %v, want 1", owners, err)
 	}
 }

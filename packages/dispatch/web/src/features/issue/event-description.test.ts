@@ -3,9 +3,9 @@ import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
-import type { DispatchEvent } from "../../api/types";
 import { activityDescription, buildActivityItems } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -246,6 +246,52 @@ test("both event views explain attribution moves and keep retained events readab
   }
 });
 
+test("both event views say an issue closed as cancelled, with its carrier and reason", () => {
+  const actor = { id: "session-1", kind: "session" } as const;
+  for (const [close, issueView, activityView] of [
+    [
+      {
+        disposition: "cancelled",
+        request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+        actor,
+        reason: "The work was superseded.",
+      },
+      "Issue closed as cancelled: The work was superseded.",
+      "closed the issue as cancelled: The work was superseded.",
+    ],
+    [
+      {
+        disposition: "cancelled",
+        request_id: null,
+        actor,
+        folded_into: "CORE-7",
+        reason: "CORE-7 carries the work.",
+      },
+      "Issue closed as cancelled, folded into CORE-7: CORE-7 carries the work.",
+      "closed the issue as cancelled, folded into CORE-7: CORE-7 carries the work.",
+    ],
+    [
+      { disposition: "verified", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94", actor },
+      "Issue closed",
+      "closed the issue",
+    ],
+    [undefined, "Issue closed", "closed the issue"],
+  ] as const) {
+    const closed = {
+      actor,
+      created_at: "2026-12-31T08:00:00Z",
+      id: 11,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { ...issue, status: "done", ...(close === undefined ? {} : { close }) },
+      seq: 11,
+      type: "issue.closed",
+    } as DispatchEvent;
+    expect(eventDescription(closed)).toEqual([issueView]);
+    expect(activityDescription(closed)).toEqual([activityView]);
+  }
+});
+
 test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
   const closed = {
     ...closedPullRequest,
@@ -310,6 +356,14 @@ test("eventDescription says a session or a person with no role recorded with no 
   ]);
   expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
+  ]);
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, fields: object = check) =>
+    eventDescription({ ...hidden, payload: fields, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["A result was recorded for check k1"]);
+  expect(cut("result.retracted")).toEqual(["A result of check k1 was retracted"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "The result for check k1 was replaced.",
   ]);
 });
 

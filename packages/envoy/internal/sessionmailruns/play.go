@@ -223,7 +223,7 @@ func (w *world) step(s Step) {
 			w.stores.movedIn = slices.DeleteFunc(slices.Clone(w.stores.movedIn), func(x string) bool { return x == topic })
 		}
 	case "unknown":
-		w.unknownUntil = time.Now().Add(s.For.d())
+		w.unknownUntil, w.unknownWait = time.Now().Add(s.For.d()), cmp.Or(s.Within.d(), w.data.World.Unavailable.d())
 	case "changes_find_no_list":
 		w.changesFindNone = time.Now().Add(s.For.d())
 	case "mail_no_list":
@@ -235,7 +235,7 @@ func (w *world) step(s Step) {
 	case "removals_stay":
 		w.stores.removalsStay = time.Now().Add(s.For.d())
 	case "list_waits":
-		w.listWaitsUntil = time.Now().Add(s.For.d())
+		w.listWaitsUntil, w.listWait = time.Now().Add(s.For.d()), cmp.Or(s.Within.d(), 20*time.Second)
 	case "place_stays":
 		w.stores.placeStays = time.Now().Add(s.For.d())
 	case "mail_says_more":
@@ -251,7 +251,7 @@ func (w *world) step(s Step) {
 	case "mail_waits":
 		w.mailWaitsUntil = time.Now().Add(s.For.d())
 	case "long_wait":
-		w.longWait = true
+		w.longWait = cmp.Or(s.Within.d(), 30*longestWait)
 	case "note_gap":
 		w.stores.addGap(s.Name, uint64(time.Now().UnixMilli()), uint64(s.Count), false)
 	case "slow_saves":

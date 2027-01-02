@@ -22,13 +22,43 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+const keptCounts = `select kind, sum(items)::bigint as items from (
+	select kind, items from search_coverage_counts union all select kind, items from search_coverage_deltas
+) full_counts group by kind`
+
 func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
+	f := openBeforeUpkeepSwitch(t)
+	f.writeBesideTheKeptTriggers(t)
+	const source = `select kind, count(*)::bigint as items from embeddings
+		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]' group by kind
+	union all select 'issue', count(*) from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]'
+	union all select 'document_version', count(*) from artifact_versions
+	union all select 'result', count(*) from check_results
+	union all select 'handoff', count(*) from handoffs
+	union all select 'component', count(*) from components`
+	if difference := number(t, f, `select count(*) from (`+keptCounts+`) k full join (`+source+`) s using (kind)
+		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
+		t.Fatalf("kept counts differ from their source in %d kinds", difference)
+	}
+}
+
+func TestOnceSwitchedAWriteMovesTheHeadCountsAlone(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
+	f.writeBesideTheKeptTriggers(t)
+	if n := number(t, f, `select count(*) from (`+keptCounts+`) k where items <> 0`); n != 0 {
+		t.Fatalf("the writes after the switch moved the kept counts of %d kinds, want none", n)
+	}
+}
+
+func (f *fixture) writeBesideTheKeptTriggers(t *testing.T) {
+	t.Helper()
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
@@ -48,25 +78,11 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 	md := "Text in the current window."
 	tx = begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md,
+	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md,
 		[]pmdoc.BlockOffset{{ID: "b1", Type: "paragraph", From: 0, To: len(md)}}))
 	must(t, tx.Commit(t.Context()))
 	drain(t, w, f)
 	requireHeadCounts(t, f)
-	const kept = `select kind, sum(items)::bigint as items from (
-		select kind, items from search_coverage_counts union all select kind, items from search_coverage_deltas
-	) full_counts group by kind`
-	const source = `select kind, count(*)::bigint as items from embeddings
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]' group by kind
-	union all select 'issue', count(*) from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]'
-	union all select 'document_version', count(*) from artifact_versions
-	union all select 'result', count(*) from check_results
-	union all select 'handoff', count(*) from handoffs
-	union all select 'component', count(*) from components`
-	if difference := number(t, f, `select count(*) from (`+kept+`) k full join (`+source+`) s using (kind)
-		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
-		t.Fatalf("kept counts differ from their source in %d kinds", difference)
-	}
 }
 
 func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T) {
@@ -99,59 +115,57 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
 
-	var message model.Message
-	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]string{"body": "A message whose existing window must be removed."}, http.StatusCreated), &message))
-	if message.ID == "" || message.DeletedAt != nil {
-		t.Fatalf("the message was not created live: %+v", message)
+	comment = f.createComment(t, issue.Key)
+	if comment.DeletedAt != nil {
+		t.Fatalf("the comment was not created live: %+v", comment)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemMessage, message.ID)
+	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
 	must(t, err)
 	if !written {
-		t.Fatal("the message's windows were not written")
+		t.Fatal("the comment's windows were not written")
 	}
 	must(t, tx.Commit(t.Context()))
 	drain(t, w, f)
-	windows := number(t, f, `select count(*) from embedding_queue where kind='message_block'
-		and id like $1 and text_snapshot ~ '[^[:space:]]'`, "message/"+message.ID+"#%")
-	const messageCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='message_block'`
-	if counted := number(t, f, messageCount); windows == 0 || counted != windows {
-		t.Fatalf("the live message has %d pending windows and %d counted windows, want the same nonzero count", windows, counted)
+	windows := number(t, f, `select count(*) from embedding_queue where kind='comment_block'
+		and id like $1 and text_snapshot ~ '[^[:space:]]'`, "comment/"+comment.ID+"#%")
+	const commentCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='comment_block'`
+	if counted := number(t, f, commentCount); windows == 0 || counted != windows {
+		t.Fatalf("the live comment has %d pending windows and %d counted windows, want the same nonzero count", windows, counted)
 	}
-	data := f.request(t, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, http.StatusOK)
-	var deleted model.Message
+	data := f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
+	var deleted model.Comment
 	must(t, json.Unmarshal(data, &deleted))
-	if deleted.ID != message.ID || deleted.DeletedAt == nil || deleted.Body != "" {
-		t.Fatalf("the message delete did not tombstone %s: %+v", message.ID, deleted)
+	if deleted.ID != comment.ID || deleted.DeletedAt == nil || deleted.Body != "" {
+		t.Fatalf("the comment delete did not tombstone %s: %+v", comment.ID, deleted)
 	}
 	const eventTransaction = `select xmin::text from events where type=$1 and payload->>'id'=$2`
-	if n := number(t, f, `select count(*) from events where type='message.deleted' and payload->>'id'=$1`, message.ID); n != 1 {
-		t.Fatalf("the message delete wrote %d matching events, want 1", n)
+	if n := number(t, f, `select count(*) from events where type='comment.deleted' and payload->>'id'=$1`, comment.ID); n != 1 {
+		t.Fatalf("the comment delete wrote %d matching events, want 1", n)
 	}
-	deletionXID := textAt(t, f, eventTransaction, "message.deleted", message.ID)
+	deletionXID := textAt(t, f, eventTransaction, "comment.deleted", comment.ID)
 	if n := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_marks
-		where source='window' and kind='message_block' and xid::text=$1`, deletionXID); n != -windows {
-		t.Fatalf("the message delete marked %d removed windows in transaction %s, want %d", n, deletionXID, -windows)
+		where source='window' and kind='comment_block' and xid::text=$1`, deletionXID); n != -windows {
+		t.Fatalf("the comment delete marked %d removed windows in transaction %s, want %d", n, deletionXID, -windows)
 	}
 	if n := number(t, f, `select count(*) from (`+upkeepRows+`) u where u.xmin::text=$1`, deletionXID); n != 0 {
-		t.Fatalf("the message delete wrote %d upkeep rows in its own transaction %s", n, deletionXID)
+		t.Fatalf("the comment delete wrote %d upkeep rows in its own transaction %s", n, deletionXID)
 	}
-	if n := number(t, f, messageCount); n != windows {
-		t.Fatalf("the message delete changed the window count to %d before the worker ran, want %d", n, windows)
+	if n := number(t, f, commentCount); n != windows {
+		t.Fatalf("the comment delete changed the window count to %d before the worker ran, want %d", n, windows)
 	}
 	if n := number(t, f, `select count(*) from (
 		select kind, id from embeddings union all select kind, id from embedding_queue
-	) e where kind='message_block' and id like $1`, "message/"+message.ID+"#%"); n != 0 {
-		t.Fatalf("the message delete left %d windows", n)
+	) e where kind='comment_block' and id like $1`, "comment/"+comment.ID+"#%"); n != 0 {
+		t.Fatalf("the comment delete left %d windows", n)
 	}
 	drain(t, w, f)
-	if n := number(t, f, messageCount); n != 0 {
-		t.Fatalf("the worker left %d counted windows for the deleted message, want 0", n)
+	if n := number(t, f, commentCount); n != 0 {
+		t.Fatalf("the worker left %d counted windows for the deleted comment, want 0", n)
 	}
 	if n := number(t, f, `select count(*) from search_upkeep_counts
-		where kind='message_block' and xmin::text<>$1`, deletionXID); n == 0 {
-		t.Fatal("the worker did not apply the message's window deletion in another transaction")
+		where kind='comment_block' and xmin::text<>$1`, deletionXID); n == 0 {
+		t.Fatal("the worker did not apply the comment's window deletion in another transaction")
 	}
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
@@ -163,10 +177,12 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		t.Helper()
 		versions := number(t, f, versionCount, issue.PrimaryArtifactID)
 		before := currentText(t, f, issue.Key)
+		_, token, err := f.documents.TextWithToken(t.Context(), issue.PrimaryArtifactID)
+		must(t, err)
 		tx := begin(t, f, pgx.ReadCommitted)
 		ctx, ledger := f.documents.Join(t.Context(), tx)
 		defer ledger.Discard()
-		_, err := f.documents.ReplaceText(ctx, issue.PrimaryArtifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, nil)
+		_, err = f.documents.ReplaceText(ctx, issue.PrimaryArtifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, &model.EditPrecondition{Document: token})
 		must(t, err)
 		must(t, ledger.Commit(t.Context()))
 		if got, pending := number(t, f, versionCount, issue.PrimaryArtifactID), number(t, f, pendingCount, issue.PrimaryArtifactID); got != versions || pending != 1 {
@@ -201,13 +217,13 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		if n := number(t, f, documentCount); n != countedBefore {
 			t.Fatalf("%s changed the document count to %d before the worker ran, want %d", label, n, countedBefore)
 		}
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues where write_xid::text=$1`, xid); n != 0 {
+		if n := number(t, f, `select count(*) from enqueues where write_xid::text=$1`, xid); n != 0 {
 			t.Fatalf("%s applied %d enqueues before the worker ran", label, n)
 		}
 		drain(t, w, f)
 		requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues
-			where write_xid::text=$1 and kind='issue' and id=$2 and content_hash=$3
+		if n := number(t, f, `select count(*) from enqueues
+			where write_xid::text=$1 and id=$2 and content_hash=$3
 				and outcome='queued' and xmin::text<>$1`, xid, issue.Key, hash(currentText(t, f, issue.Key))); n != 1 {
 			t.Fatalf("%s applied %d matching enqueues in another transaction, want 1", label, n)
 		}
@@ -392,11 +408,17 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": "fixture-worker"}, "body": `{"what":"A complete handoff"}`,
 	}, http.StatusCreated)
-	source := "/api/v1/projects/UP/architecture-sources/example/repo"
-	f.request(t, http.MethodPut, source, map[string]string{"branch": "main"}, http.StatusOK)
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	f.request(t, http.MethodPut, "/api/v2/projects/UP/architecture-sources/example/repo", map[string]string{"branch": "main"}, http.StatusOK)
+	sync := func() {
+		t.Helper()
+		f.request(t, http.MethodPost, "/api/v2/projects/UP/architecture-syncs", map[string]any{"repos": []string{"example/repo"}}, http.StatusOK)
+	}
+	sync()
+	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Initial'`); n != 1 {
+		t.Fatal("the first architecture sync did not project its component")
+	}
 	reimport()
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	sync()
 	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Reimported'`); n != 1 {
 		t.Fatal("the architecture reimport did not project its new component")
 	}

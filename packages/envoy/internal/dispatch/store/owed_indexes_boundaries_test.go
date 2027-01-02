@@ -61,19 +61,6 @@ func TestOwedMetadataIgnoresShadowTables(t *testing.T) {
 	}
 }
 
-type owedBoundaryGate struct {
-	mu      sync.Mutex
-	match   func(pgx.TraceQueryStartData) bool
-	hit     bool
-	arrived chan struct{}
-	resume  chan struct{}
-	once    sync.Once
-}
-
-func newOwedBoundaryGate(match func(pgx.TraceQueryStartData) bool) *owedBoundaryGate {
-	return &owedBoundaryGate{match: match, arrived: make(chan struct{}), resume: make(chan struct{})}
-}
-
 func owedFinalDropGate() *owedBoundaryGate {
 	reads := 0
 	return newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
@@ -83,36 +70,6 @@ func owedFinalDropGate() *owedBoundaryGate {
 		reads++
 		return reads == 2
 	})
-}
-
-func (g *owedBoundaryGate) open() { g.once.Do(func() { close(g.resume) }) }
-
-func (g *owedBoundaryGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	g.mu.Lock()
-	hit := !g.hit && g.match(data)
-	if hit {
-		g.hit = true
-	}
-	g.mu.Unlock()
-	if hit {
-		close(g.arrived)
-		select {
-		case <-g.resume:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (*owedBoundaryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *Store {
-	t.Helper()
-	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = gate
-	})
-	store.migrations = database.migrations
-	return store
 }
 
 func TestOwedBuildDefersALeftoverThatArrivesAfterItsOuterRead(t *testing.T) {
@@ -256,27 +213,6 @@ func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 	commit, answered := queueTheJobsBuild(t, ctx, database)
 	requireTheSearchBuildDefers(t, ctx, database, "OwedIndexLockKey")
 	requireTheJobBuilt(t, commit, answered)
-	requireTheSearchBuildBuilds(t, ctx, database)
-}
-
-// A search build defers while a session holds deferredIndexKey, under which a runner of the release
-// before this one builds the index migrations it defers: that session's build of a plain index,
-// ib_d_k, queues behind H's SHARE UPDATE EXCLUSIVE on ib_d, holding its snapshot with no progress
-// row; BuildSearchIndexes then answers ErrIndexBuildDeferred naming INBOXIDX and leaves
-// search_items_kind_written_at unbuilt, and once H commits and that build has ended, the next call
-// builds it. The control is a search build that reads no deferred index key: its last wait waits
-// for the queued statement's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
-func TestASearchBuildDefersToAnEarlierReleasesQueuedDeferredBuild(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	if _, err := database.Pool.Exec(ctx, `drop index search_items_kind_written_at;
-		create table ib_d (k integer); insert into ib_d select generate_series(1, 100)`); err != nil {
-		t.Fatal(err)
-	}
-	finish := queueABuildUnderKey(t, ctx, database, deferredIndexKey, "ib_d", "create index concurrently ib_d_k on ib_d (k)")
-	requireTheSearchBuildDefers(t, ctx, database, "INBOXIDX")
-	finish()
 	requireTheSearchBuildBuilds(t, ctx, database)
 }
 
@@ -437,4 +373,13 @@ func TestOwedDropRefusesATableItsLastCheckResolvesElsewhere(t *testing.T) {
 			t.Errorf("no INVALID t_k stands on %s after the call, want it as it was", table)
 		}
 	}
+}
+
+func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *Store {
+	t.Helper()
+	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+	})
+	store.migrations = database.migrations
+	return store
 }

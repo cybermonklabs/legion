@@ -43,14 +43,14 @@ const (
 	giveUp
 )
 
-func (f fate) String() string {
-	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
-}
-
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
-	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errMergedHeadCILost),
-		store.ReadSQLState(f.err).DataException(),
+	case f.part == partAuthority && errors.Is(f.err, errGrantNotMarked):
+		if spent {
+			return giveUp
+		}
+		return handBack
+	case errors.Is(f.err, errMalformedPayload), store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
 	case f.part == partAuthority, errors.Is(f.err, errWindowLegacyUnread):
@@ -139,7 +139,7 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 		keeping = withStreamSeq(keeping, meta.Sequence.Stream)
 	}
 	arrived = !slices.ContainsFunc(failures, func(f partFailure) bool {
-		return !errors.Is(f.err, errWindowMalformed) && !errors.Is(f.err, errMergedHeadCILost)
+		return !errors.Is(f.err, errWindowMalformed)
 	})
 	var givenUp []partFailure
 	for i, f := range failed {
@@ -186,8 +186,11 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	for _, f := range givenUp {
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)
+		if f.part != partAuthority || !errors.Is(f.err, errGrantNotMarked) {
+			end = deliverGiveUp
+		}
 	}
-	return deliverGiveUp, arrived
+	return end, arrived
 }
 
 func failedParts(failures []partFailure, spent bool) (failed []partFailure, fates []fate) {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -20,7 +21,7 @@ var (
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
-func searchAppliedFilters(parameters core.SearchParameters) model.SearchFilters {
+func searchAppliedFilters(parameters searchkit.SearchParameters) model.SearchFilters {
 	filters := model.SearchFilters{Project: parameters.Project, Status: parameters.Status, Author: parameters.Author}
 	if parameters.Since != nil {
 		filters.UpdatedSince = parameters.Since.Format(time.RFC3339Nano)

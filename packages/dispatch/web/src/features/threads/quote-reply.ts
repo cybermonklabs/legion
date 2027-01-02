@@ -8,10 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
-import { placeInView } from "../doc/readers-place";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../../hooks/keymap";
+import { placeInView } from "../../lib/readers-place";
+import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
 import { selectionMarkdown } from "./selection-markdown";
 
 export function quoteBlocks(blocks: readonly string[]): string {
@@ -19,7 +18,7 @@ export function quoteBlocks(blocks: readonly string[]): string {
     .filter((block) => block.trim() !== "")
     .map((block) =>
       block
-        .split("\n")
+        .split(/\r\n|\r|\n/)
         .map((line) => (line === "" ? ">" : `> ${line}`))
         .join("\n")
     )
@@ -45,13 +44,6 @@ export function quoteEdit(current: string, blocks: readonly string[]): QuoteEdit
   const text = `${start === 0 ? "" : "\n\n"}${quote}\n\n`;
   const whole = current.slice(0, start) + text;
   return { end: current.length, quoted: { caret: whole.length, text: whole }, start, text };
-}
-
-export function ownWords(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^ {0,3}>/.test(line))
-    .join("\n");
 }
 
 interface HandedQuote {
@@ -257,20 +249,15 @@ export function defineSelectionKey(
   };
 }
 
-const waiting = new Map<string, readonly string[]>();
+const waiting = new Map<string, (readonly string[])[]>();
 const wakers = new Map<string, Set<() => void>>();
 
 export function quoteInto(mutationKey: MutationKey, blocks: readonly string[]): void {
   const name = hashKey(mutationKey);
-  waiting.set(name, blocks);
+  const quotes = waiting.get(name);
+  if (quotes === undefined) waiting.set(name, [blocks]);
+  else quotes.push(blocks);
   for (const wake of wakers.get(name) ?? []) wake();
-}
-
-function takeQuote(name: string | undefined): readonly string[] | undefined {
-  if (name === undefined) return undefined;
-  const blocks = waiting.get(name);
-  waiting.delete(name);
-  return blocks;
 }
 
 export function quoteWaiting(name: string | undefined): boolean {
@@ -291,20 +278,27 @@ export function onQuote(name: string, wake: () => void): () => void {
   };
 }
 
-export function useQuoteIntake(
-  name: string | undefined,
-  receive: (blocks: readonly string[]) => void
-): void {
-  const intake = useRef(receive);
-  intake.current = receive;
+export function useQuoteWake(name: string | undefined): void {
   const [, setWake] = useState(0);
   useEffect(() => {
     if (name === undefined) return undefined;
     return onQuote(name, () => setWake((count) => count + 1));
   }, [name]);
+}
+
+export function useQuoteIntake(
+  name: string | undefined,
+  receive: (blocks: readonly string[]) => void,
+  ready?: () => boolean
+): void {
+  const intake = useRef({ ready, receive });
+  intake.current = { ready, receive };
+  useQuoteWake(name);
   useEffect(() => {
     if (name === undefined) return;
-    const blocks = takeQuote(name);
-    if (blocks !== undefined) intake.current(blocks);
+    const quotes = waiting.get(name);
+    if (quotes === undefined || intake.current.ready?.() === false) return;
+    waiting.delete(name);
+    for (const blocks of quotes) intake.current.receive(blocks);
   });
 }

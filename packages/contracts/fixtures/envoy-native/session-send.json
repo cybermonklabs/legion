@@ -1,0 +1,3038 @@
+{
+  "description": "The form in which a session sends a message itself: to an agent or a team, which it stores in the log, and to a role, which it asks the role service to store. Go's listenerwire/native and TypeScript's envoy-native-session-send.ts both read it. want.body is the text to an agent or a team, and the request's JSON value to a role.",
+  "senders": {
+    "of one project": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "of no project": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": [],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "of two projects": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "of one project, with an id alone": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      }
+    },
+    "a subagent": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "subagent": "subagent~MDFhMmQwM2UtZjM2ZS03ZGZhLWJkMjMtOTE5ZDVmNDczY2Ey~Scout-1",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "a full member": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "a full member without a project": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": [],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "a subagent of a full member": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "subagent": "subagent~MDFhMmQwM2UtZjM2ZS03ZGZhLWJkMjMtOTE5ZDVmNDczY2Ey~Scout-1",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "a limited member": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "limited"
+      }
+    },
+    "a full member with a token that only reads": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": true,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      }
+    },
+    "with a token that only reads": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": true,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      }
+    },
+    "with the subagent of another session": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "subagent": "subagent~c2VzX290aGVy~Scout-1",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      }
+    },
+    "a full member with a longer id": {
+      "session": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      }
+    },
+    "with an id that is no session's": {
+      "session": "ses a",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
+      }
+    }
+  },
+  "agent": [
+    {
+      "name": "one line",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "The branch is pushed."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"The branch is pushed.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "one line from a sender that says its id alone",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "The branch is pushed."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"The branch is pushed.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "several lines, the first of them blank",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "\n \t\r\n  First line.  \nSecond line.\n"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"First line.  \",\"payload\":\"\\n \\t\\r\\n  First line.  \\nSecond line.\\n\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "160 characters, which are more bytes",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\ud83d\ude00"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\ud83d\ude00\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "161 characters",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\ud83d\ude00x"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u2026\",\"payload\":\"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\ud83d\ude00x\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a blank of another language before the first word",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "\u00a0\n\u3000word"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"\u3000word\",\"payload\":\"\u00a0\\n\u3000word\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "characters that JSON escapes, and some that it does not",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "a \"quote\", a \\, a \u0001, <b> & a \u2028 and \u007f"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"a \\\"quote\\\", a \\\\, a \\u0001, <b> & a \u2028 and \u007f\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "everything that a message can say",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "Which one?",
+        "in_reply_to": "ev-1",
+        "supersedes": "ev-0",
+        "urgency": "high",
+        "expects_reply": "required",
+        "expires_at": 1767322860000
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"expires_at\":1767322860000,\"payload_summary\":\"Which one?\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]},\"in_reply_to\":\"ev-1\",\"supersedes\":\"ev-0\",\"urgency\":\"high\",\"expects_reply\":\"required\"}"
+      }
+    },
+    {
+      "name": "no answer expected",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "Done.",
+        "expects_reply": false
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Done.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]},\"expects_reply\":false}"
+      }
+    },
+    {
+      "name": "an answer is welcome",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "Done?",
+        "expects_reply": "optional"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Done?\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]},\"expects_reply\":\"optional\"}"
+      }
+    },
+    {
+      "name": "outside every project",
+      "sender": "of no project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "outside every project, by name",
+      "sender": "of no project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "_"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "its only project, by name",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "INFRA"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "outside its only project, which the sender's words could name",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "_"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "one of two projects",
+      "sender": "of two projects",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "LEGION"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.LEGION.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.LEGION.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.LEGION.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.LEGION.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "two projects and no choice",
+      "sender": "of two projects",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "a key of the sender's",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "pr\u00fcfung 7: ja",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.pr\u00fcfung 7: ja:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.pr\u00fcfung 7: ja:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.pr\u00fcfung 7: ja\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "the longest key",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "from a subagent",
+      "sender": "a subagent",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"subagent~MDFhMmQwM2UtZjM2ZS03ZGZhLWJkMjMtOTE5ZDVmNDczY2Ey~Scout-1\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "to a subagent",
+      "sender": "of one project",
+      "to": {
+        "session": "subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader\",\"dedupe_key\":\"agent.subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "to an agent whose id is no session id of the native path",
+      "sender": "of one project",
+      "to": {
+        "session": "b\u00fcro@7"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.b\u00fcro@7.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.b\u00fcro@7:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.b\u00fcro@7",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.b\u00fcro@7.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.b\u00fcro@7:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.b\u00fcro@7\",\"dedupe_key\":\"agent.b\u00fcro@7.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a JSON object that says nothing of a delivery",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"item\": \"report\"\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"{\",\"payload\":\"{\\n \\\"item\\\": \\\"report\\\"\\n}\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a JSON object that asks for a delivery mode",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {\n  \"mode\": \"aside\"\n },\n \"item\": \"report\"\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"{\",\"payload\":\"{\\n \\\"delivery\\\": {\\n  \\\"mode\\\": \\\"aside\\\"\\n },\\n \\\"item\\\": \\\"report\\\"\\n}\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a JSON list with a delivery inside",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "[\n {\n  \"delivery\": \"friday\"\n }\n]"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"[\",\"payload\":\"[\\n {\\n  \\\"delivery\\\": \\\"friday\\\"\\n }\\n]\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a text that is almost a JSON object with a delivery",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\"delivery\": \"friday\",\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"{\\\"delivery\\\": \\\"friday\\\",\",\"payload\":\"{\\\"delivery\\\": \\\"friday\\\",\\n}\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "a delivery that is no mode in one line, which has no payload",
+      "sender": "of one project",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\"delivery\": \"friday\"}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.01a2679b-a305-7a62-8f59-b85a66b41e18\",\"dedupe_key\":\"agent.01a2679b-a305-7a62-8f59-b85a66b41e18.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"{\\\"delivery\\\": \\\"friday\\\"}\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "the longest target",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "agent.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.agent.INFRA.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "agent.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt.0123456789abcdef0123456789abcdef:notifications.agent.INFRA.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.agent.INFRA.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"dedupe_key\":\"agent.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "a session id that is none",
+      "sender": "with an id that is no session's",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "sender"
+    },
+    {
+      "name": "the subagent of another session",
+      "sender": "with the subagent of another session",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "sender"
+    },
+    {
+      "name": "a token that only reads",
+      "sender": "with a token that only reads",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "an id in capitals",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789ABCDEF0123456789ABCDEF",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a short id",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "an empty key",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a blank key",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": " \u3000",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a key with a line break",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "a\nb",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a key with a control character of two bytes",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "a\u0085b",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a key that is too long",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a key with too many bytes",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "another project",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "LEGION"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "project"
+    },
+    {
+      "name": "a project in small letters",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "infra"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "project"
+    },
+    {
+      "name": "a project with a wildcard",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18",
+        "project": "*"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "project"
+    },
+    {
+      "name": "no target",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": ""
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a target of two parts",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "a.b"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "every agent",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "*"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "every subject",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": ">"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a target with a blank",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "a b"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "the word that takes a session over",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "takeover"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a subagent's address without a child",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a subagent's address that is not its text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "subagent~YR~x"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "the longest target and one byte",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a subagent of a session that has two parts",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "subagent~YS5i~Reader"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a subagent of a session that is no text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "subagent~_w~Reader"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "no text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": ""
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a blank text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": " \n\t\u3000\n"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a blank in_reply_to",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "a",
+        "in_reply_to": " "
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "an urgency that nobody knows",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "a",
+        "urgency": "soon"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "an expects_reply that nobody knows",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "a",
+        "expects_reply": "maybe"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "an end that is no time",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "a",
+        "expires_at": 9007199254740992
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery that is a text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": \"friday\",\n \"item\": \"report\"\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery mode that nobody knows",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {\n  \"mode\": \"express\"\n }\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery that is null",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": null\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery without a mode",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {}\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery that stands twice, once in a capital",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {\n  \"mode\": \"aside\"\n },\n \"Delivery\": {\n  \"mode\": \"btw\"\n }\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery that is no mode, in one long line",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\"delivery\": \"friday\", \"item\": \"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a start that is no time",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 9007199254740992
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery mode from a subagent",
+      "sender": "a subagent",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {\n  \"mode\": \"aside\"\n }\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    },
+    {
+      "name": "a delivery mode to a subagent",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "session": "subagent~MDFhMjY3OWItYTMwNS03YTYyLThmNTktYjg1YTY2YjQxZTE4~Reader"
+      },
+      "said": {
+        "text": "{\n \"delivery\": {\n  \"mode\": \"aside\"\n }\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    }
+  ],
+  "team": [
+    {
+      "name": "to a team",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "The build is green."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.envoy.all",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.envoy.all\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"The build is green.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "to a team by one name",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy"
+      },
+      "said": {
+        "text": "The build is green."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.envoy",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.envoy\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"The build is green.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "to a team from outside every project",
+      "sender": "a full member without a project",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "The build is green."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.envoy.all",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.envoy.all\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"The build is green.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"machine\":\"devbox-1\",\"cwd\":\"/work/legion\",\"title\":\"Implementer\",\"roles\":[\"legion-infra-infra-1-implementer\"]}}"
+      }
+    },
+    {
+      "name": "to a team under a key of the sender's",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "k-1",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.k-1:notifications.team.envoy.all:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.envoy.all",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.k-1:notifications.team.envoy.all:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.envoy.all\",\"dedupe_key\":\"publish.k-1\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "to a team, everything that a message can say",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "Which one?\nA or B?",
+        "in_reply_to": "ev-1",
+        "supersedes": "ev-0",
+        "urgency": "high",
+        "expects_reply": "required",
+        "expires_at": 1767322860000
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.envoy.all",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.envoy.all:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.envoy.all\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"expires_at\":1767322860000,\"payload_summary\":\"Which one?\",\"payload\":\"Which one?\\nA or B?\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"},\"in_reply_to\":\"ev-1\",\"supersedes\":\"ev-0\",\"urgency\":\"high\",\"expects_reply\":\"required\"}"
+      }
+    },
+    {
+      "name": "to a team whose name only begins as a program's topic",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.programs.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.programs.all:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.programs.all",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.programs.all:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.programs.all\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "to the longest topic",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef:notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0123456789abcdef0123456789abcdef",
+        "subject": "notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "headers": [
+          [
+            "Nats-Msg-Id",
+            "publish.0123456789abcdef0123456789abcdef:notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0123456789abcdef0123456789abcdef"
+          ],
+          ["Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"]
+        ],
+        "body": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"hello\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}"
+      }
+    },
+    {
+      "name": "to a team from a subagent",
+      "sender": "a subagent of a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "sender"
+    },
+    {
+      "name": "a topic for which the line of a longer id has no room",
+      "sender": "a full member with a longer id",
+      "to": {
+        "topic": "notifications.team.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a member who sees only some projects",
+      "sender": "a limited member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "a token that does not say what the member sees",
+      "sender": "of one project",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "a full member whose token only reads",
+      "sender": "a full member with a token that only reads",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "to a team, an empty key",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "a program's topic",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.program.deploys"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "no name of a team",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team."
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "the family alone",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "every team",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.>"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "every part of a team",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.*"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "an empty part",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy..all"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a part with a blank",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.a b"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "another family",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.slack.T1.C1.message"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "an agent",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.agent._.01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a role",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.role.INFRA.reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "no topic",
+      "sender": "a full member",
+      "to": {
+        "topic": ""
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "the longest topic and one byte",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "to a team, a blank text",
+      "sender": "a full member",
+      "to": {
+        "topic": "notifications.team.envoy.all"
+      },
+      "said": {
+        "text": " "
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    }
+  ],
+  "role": [
+    {
+      "name": "to a role of its project",
+      "sender": "of one project",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.1c09061f59f96c69171e7626d8099e1e171e738a238b3f74b36dd1c4c143de06",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "INFRA",
+          "projects": ["INFRA"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.INFRA.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "to a role outside every project",
+      "sender": "of no project",
+      "to": {
+        "project": "_",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.9cfe0b9b101120f931f95b6ae96da5139957ac28948844aac43f5aecd8571e73",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "_",
+          "projects": [],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role._.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": [],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "to a role of another project, which the role service judges",
+      "sender": "of one project",
+      "to": {
+        "project": "LEGION",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.1c09061f59f96c69171e7626d8099e1e171e738a238b3f74b36dd1c4c143de06",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "LEGION",
+          "projects": ["LEGION"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.LEGION.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "to a role whose holder has to be connected",
+      "sender": "of one project",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer",
+        "delivery_mode": "connected_only"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.1c09061f59f96c69171e7626d8099e1e171e738a238b3f74b36dd1c4c143de06",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "INFRA",
+          "projects": ["INFRA"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.INFRA.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "connected_only",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "under a key of the sender's",
+      "sender": "of one project",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "review-7",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.review-7",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.1c09061f59f96c69171e7626d8099e1e171e738a238b3f74b36dd1c4c143de06",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.review-7",
+          "role": "reviewer",
+          "project": "INFRA",
+          "projects": ["INFRA"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.INFRA.reviewer\",\"dedupe_key\":\"publish.review-7\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "everything that a message can say",
+      "sender": "of two projects",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Which one?\nA or B?",
+        "in_reply_to": "ev-1",
+        "supersedes": "ev-0",
+        "urgency": "high",
+        "expects_reply": "required",
+        "expires_at": 1767322860000
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.adc66cf210be2e6ae556b192329368e3dbc25ff2e3dbc835a2f08490717bfc1a",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "INFRA",
+          "projects": ["INFRA"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.INFRA.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"expires_at\":1767322860000,\"payload_summary\":\"Which one?\",\"payload\":\"Which one?\\nA or B?\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"},\"in_reply_to\":\"ev-1\",\"supersedes\":\"ev-0\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA", "LEGION"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "from a subagent",
+      "sender": "a subagent",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "sender"
+    },
+    {
+      "name": "a token that only reads",
+      "sender": "with a token that only reads",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "an empty key",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "key": "",
+        "at": 1767322800000
+      },
+      "refused": "id"
+    },
+    {
+      "name": "no role",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "INFRA",
+        "role": ""
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a role of two parts",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "INFRA",
+        "role": "a.b"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a project in small letters",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "infra",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "no project",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "target"
+    },
+    {
+      "name": "a blank text",
+      "sender": "of one project, with an id alone",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": " "
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
+    }
+  ],
+  "sizes": [
+    {
+      "kind": "agent",
+      "unit": "a",
+      "most": 999286,
+      "bytes": 1000000
+    },
+    {
+      "kind": "agent",
+      "unit": "\"",
+      "most": 249702,
+      "bytes": 999999
+    },
+    {
+      "kind": "agent",
+      "unit": "\u00e9",
+      "most": 499563,
+      "bytes": 999999
+    },
+    {
+      "kind": "role",
+      "unit": "a",
+      "most": 1047605,
+      "bytes": 1048576
+    },
+    {
+      "kind": "role",
+      "unit": "\"",
+      "most": 261782,
+      "bytes": 1048576
+    },
+    {
+      "kind": "role",
+      "unit": "\u00e9",
+      "most": 523723,
+      "bytes": 1048576
+    }
+  ],
+  "agent_replies": [
+    {
+      "name": "stored",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":42}"
+      },
+      "want": {
+        "outcome": "stored",
+        "sequence": 42
+      }
+    },
+    {
+      "name": "stored by an earlier try",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":42,\"duplicate\":true}"
+      },
+      "want": {
+        "outcome": "stored",
+        "sequence": 42,
+        "repeat": true
+      }
+    },
+    {
+      "name": "stored, with a member of a later server",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":42,\"domain\":\"hub\",\"later\":1}"
+      },
+      "want": {
+        "outcome": "stored",
+        "sequence": 42
+      }
+    },
+    {
+      "name": "nobody answers",
+      "reply": {
+        "status": "503",
+        "body": ""
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "unconfirmed",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "another stream",
+      "reply": {
+        "body": "{\"stream\":\"OTHER\",\"seq\":42}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "no stream",
+      "reply": {
+        "body": "{\"seq\":42}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "sequence 0",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":0}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "a sequence that is a text",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":\"42\"}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "a whole sequence with a fraction of 0",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":7.0}"
+      },
+      "want": {
+        "outcome": "stored",
+        "sequence": 7
+      }
+    },
+    {
+      "name": "a sequence with a fraction",
+      "reply": {
+        "body": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":7.5}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "no JSON",
+      "reply": {
+        "body": "+OK"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "an empty answer",
+      "reply": {
+        "body": ""
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "null",
+      "reply": {
+        "body": "null"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "a list",
+      "reply": {
+        "body": "[]"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "message size exceeds maximum allowed",
+      "reply": {
+        "body": "{\"error\":{\"code\":400,\"err_code\":10054,\"description\":\"message size exceeds maximum allowed\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "too_large"
+      }
+    },
+    {
+      "name": "header size exceeds maximum allowed of 64k",
+      "reply": {
+        "body": "{\"error\":{\"code\":400,\"err_code\":10097,\"description\":\"header size exceeds maximum allowed of 64k\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "too_large"
+      }
+    },
+    {
+      "name": "the store finds it too large",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":10077,\"description\":\"message too large\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "too_large"
+      }
+    },
+    {
+      "name": "expected stream does not match",
+      "reply": {
+        "body": "{\"error\":{\"code\":400,\"err_code\":10060,\"description\":\"expected stream does not match\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "uncaptured"
+      }
+    },
+    {
+      "name": "the stream is full by messages",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":10077,\"description\":\"maximum messages exceeded\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_full",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "the stream is full by bytes",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":10077,\"description\":\"maximum bytes exceeded\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_full",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "the subject is full",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":10077,\"description\":\"maximum messages per subject exceeded\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_full",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "the store fails otherwise",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":10077,\"description\":\"no space left on device\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_error",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "the id is in process",
+      "reply": {
+        "body": "{\"error\":{\"code\":409,\"err_code\":10158,\"description\":\"duplicate message id is in process\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "in_process",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "an error that nobody knows",
+      "reply": {
+        "body": "{\"error\":{\"code\":503,\"err_code\":19999,\"description\":\"later\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_error",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "a whole code with a fraction of 0",
+      "reply": {
+        "body": "{\"error\":{\"code\":400,\"err_code\":10060.0,\"description\":\"expected stream does not match\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "uncaptured"
+      }
+    },
+    {
+      "name": "a code with a fraction",
+      "reply": {
+        "body": "{\"error\":{\"code\":400,\"err_code\":10060.5,\"description\":\"expected stream does not match\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_error",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "an error without a code",
+      "reply": {
+        "body": "{\"error\":{\"description\":\"maximum bytes exceeded\"}}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_error",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "an error that is null",
+      "reply": {
+        "body": "{\"error\":null}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "stream_error",
+        "after_ms": 0
+      }
+    }
+  ],
+  "role_replies": [
+    {
+      "name": "delivered",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"delivered\",\"event_id\":\"ev-9\",\"holder\":{\"session\":\"ses_h\",\"holder_epoch\":3}}"
+      },
+      "want": {
+        "outcome": "stored",
+        "event_id": "ev-9",
+        "holder": {
+          "session": "ses_h",
+          "holder_epoch": 3
+        }
+      }
+    },
+    {
+      "name": "delivered to a holder that is not named",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"delivered\",\"event_id\":\"ev-9\"}"
+      },
+      "want": {
+        "outcome": "stored",
+        "event_id": "ev-9"
+      }
+    },
+    {
+      "name": "stored",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"stored\",\"event_id\":\"ev-9\"}"
+      },
+      "want": {
+        "outcome": "stored",
+        "event_id": "ev-9"
+      }
+    },
+    {
+      "name": "refused, with the holder",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"refused\",\"reason\":\"session_stopped\",\"holder\":{\"session\":\"ses_h\"}}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "session_stopped",
+        "holder": {
+          "session": "ses_h"
+        }
+      }
+    },
+    {
+      "name": "refused for a reason of a later service",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"refused\",\"reason\":\"later_reason\"}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "later_reason"
+      }
+    },
+    {
+      "name": "ended unread",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"ended\",\"reason\":\"expired\"}"
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "expired"
+      }
+    },
+    {
+      "name": "unavailable",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"unavailable\",\"retry_after_ms\":1000}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "unavailable",
+        "after_ms": 1000
+      }
+    },
+    {
+      "name": "unavailable, and it may be stored",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"unavailable\",\"reason\":\"maybe_stored\",\"retry_after_ms\":1000}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "maybe_stored",
+        "after_ms": 1000
+      }
+    },
+    {
+      "name": "too many messages of one sender",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"unavailable\",\"reason\":\"sender_rate_limited\",\"retry_after_ms\":45000}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "sender_rate_limited",
+        "after_ms": 45000
+      }
+    },
+    {
+      "name": "an answer about another message",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "{\"publication_id\":\"publish.other\",\"outcome\":\"stored\",\"event_id\":\"ev-9\"}"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "no JSON",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "body": "+OK"
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "no_acknowledgement",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "nobody answers",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "status": "503",
+        "body": ""
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "unconfirmed",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "stored, with an error code that is empty",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "",
+        "body": "{\"publication_id\":\"publish.0123456789abcdef0123456789abcdef\",\"outcome\":\"stored\",\"event_id\":\"ev-9\"}"
+      },
+      "want": {
+        "outcome": "stored",
+        "event_id": "ev-9"
+      }
+    },
+    {
+      "name": "the request is bad",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "400",
+        "body": ""
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "role_service"
+      }
+    },
+    {
+      "name": "the caller is not the session",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "403",
+        "body": ""
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "role_service"
+      }
+    },
+    {
+      "name": "the request conflicts",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "409",
+        "body": ""
+      },
+      "want": {
+        "outcome": "refused",
+        "reason": "role_service"
+      }
+    },
+    {
+      "name": "the service fails",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "500",
+        "body": ""
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "service_error",
+        "after_ms": 0
+      }
+    },
+    {
+      "name": "the service is busy",
+      "publication_id": "publish.0123456789abcdef0123456789abcdef",
+      "reply": {
+        "error_code": "503",
+        "body": ""
+      },
+      "want": {
+        "outcome": "again",
+        "reason": "service_error",
+        "after_ms": 0
+      }
+    }
+  ],
+  "pauses": [
+    {
+      "tries": 0,
+      "after_ms": 0,
+      "pause_ms": 1000
+    },
+    {
+      "tries": 1,
+      "after_ms": 0,
+      "pause_ms": 1000
+    },
+    {
+      "tries": 2,
+      "after_ms": 0,
+      "pause_ms": 2000
+    },
+    {
+      "tries": 3,
+      "after_ms": 0,
+      "pause_ms": 4000
+    },
+    {
+      "tries": 5,
+      "after_ms": 0,
+      "pause_ms": 16000
+    },
+    {
+      "tries": 6,
+      "after_ms": 0,
+      "pause_ms": 30000
+    },
+    {
+      "tries": 2000,
+      "after_ms": 0,
+      "pause_ms": 30000
+    },
+    {
+      "tries": 1,
+      "after_ms": 1000,
+      "pause_ms": 1000
+    },
+    {
+      "tries": 1,
+      "after_ms": 5000,
+      "pause_ms": 5000
+    },
+    {
+      "tries": 3,
+      "after_ms": 1000,
+      "pause_ms": 4000
+    },
+    {
+      "tries": 6,
+      "after_ms": 45000,
+      "pause_ms": 45000
+    }
+  ],
+  "fits": [
+    {
+      "kept": 0,
+      "kept_bytes": 0,
+      "bytes": 16777216,
+      "fits": true
+    },
+    {
+      "kept": 0,
+      "kept_bytes": 0,
+      "bytes": 16777217,
+      "fits": false
+    },
+    {
+      "kept": 999,
+      "kept_bytes": 0,
+      "bytes": 1,
+      "fits": true
+    },
+    {
+      "kept": 1000,
+      "kept_bytes": 0,
+      "bytes": 1,
+      "fits": false
+    },
+    {
+      "kept": 1,
+      "kept_bytes": 16777215,
+      "bytes": 1,
+      "fits": true
+    },
+    {
+      "kept": 1,
+      "kept_bytes": 16777216,
+      "bytes": 1,
+      "fits": false
+    }
+  ],
+  "lines": [
+    {
+      "state": "kept",
+      "id": "0123456789abcdef0123456789abcdef",
+      "line": "Envoy send kept: 0123456789abcdef0123456789abcdef"
+    },
+    {
+      "state": "stored",
+      "id": "0123456789abcdef0123456789abcdef",
+      "line": "Envoy send stored: 0123456789abcdef0123456789abcdef"
+    }
+  ]
+}

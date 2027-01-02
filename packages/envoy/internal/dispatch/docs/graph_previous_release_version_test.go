@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,6 +67,7 @@ const (
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -212,6 +214,7 @@ func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore
 
 func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testing.T, started string) {
 	database, stopped := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -474,6 +477,7 @@ func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule i
 func backfilledDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
@@ -530,7 +534,7 @@ func oweTheNewerRule(t *testing.T, database *store.Store, document string) {
 	}
 }
 
-func tickStart(t *testing.T, database *store.Store, tick BlockIndexTick) int64 {
+func tickStart(t *testing.T, database *store.Store, tick rollTick) int64 {
 	t.Helper()
 	var start int64
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -577,7 +581,7 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 // the document from the version's event by the two versions its row records - version, which that
 // release moved, against store_version, which only this build's index pass writes
 // (readEventsAfterCursor) - and by no row naming no node, of which there is none here. Its drain
-// then reads what the store still asserts of the document beside the rows (refs.IndexBlocks) and
+// then reads what the store still asserts of the document beside the rows (refs.PlanBlocks) and
 // states the dropped block gone and its link retracted.
 //
 // The release before takes every period of the lease while it serves, as in
@@ -586,6 +590,7 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -857,12 +862,32 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
+type rollTick struct {
+	BlockIndexTick
+	ObjectNodesTick
+}
+
+func awaitedBlockIndexTick(t *testing.T, service *Service) rollTick {
 	t.Helper()
 	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
-	return reconcileBlockIndex(t, service, "")
+	return tickWithObjectPass(t, service)
+}
+
+func tickWithObjectPass(t *testing.T, service *Service) rollTick {
+	t.Helper()
+	tick := reconcileBlockIndex(t, service, "")
+	return rollTick{tick, reconcileObjectNodes(t, service)}
+}
+
+func reconcileObjectNodes(t *testing.T, service *Service) ObjectNodesTick {
+	t.Helper()
+	tick, err := service.ReconcileObjectNodes(context.Background())
+	if err != nil {
+		t.Fatalf("object pass: %v", err)
+	}
+	return tick
 }
 
 func blockIndexEventCursor(t *testing.T, database *store.Store, commit string) int64 {

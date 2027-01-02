@@ -11,6 +11,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
@@ -33,7 +34,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 		}},
 		"this build opened it: its node holds no answer state": {behind: func(*testing.T, *Service, string) {}},
 		"the backfill stated it open on its node": {behind: func(t *testing.T, service *Service, askID string) {
-			change := asks.Recorded(asks.StateOpen, nil, nil)
+			change := asks.Change{State: asks.StateOpen}
 			change.Who, change.At = model.Actor{Kind: "user", ID: "seed"}, time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 			settleAskOnItsNode(t, service, askID, change)
 		}},
@@ -48,6 +49,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			ask := blockAskOn(t, service, artifactID, "ship")
+			facts.LetRowsDiffer(t, service.store.Pool)
 			test.behind(t, service, ask.ID)
 
 			stored, err := json.Marshal(answer)

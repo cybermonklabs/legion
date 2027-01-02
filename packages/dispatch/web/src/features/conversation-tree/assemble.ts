@@ -1,5 +1,11 @@
-import type { Actor, Ask, DisplayTree } from "../../api/types";
+import type { Actor, Ask, DisplayTree } from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+import { storedReading } from "../decision-card/stored-reading";
+import { firstSentenceOf } from "../issue-page/first-line";
+import { chipWords } from "../issue-page/node-row-chip";
+import { parseDispatchReference } from "../refs/routes";
+import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
   type ConversationNode,
   type NodeResolution,
@@ -7,6 +13,7 @@ import {
   nodeAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
+import { rowIdOf } from "./row-id";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -23,6 +30,7 @@ export interface TreeRow {
   readonly at: string | null;
   readonly person: boolean;
   readonly chosen: readonly string[];
+  readonly chosenTrees: readonly DisplayTree[] | undefined;
   readonly state: NodeState;
   readonly address: string | undefined;
 }
@@ -51,10 +59,6 @@ export interface AssembledTree {
 }
 
 const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
-
-export function rowIdOf(kind: string, id: string): string {
-  return `${kind}/${id}`;
-}
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -107,6 +111,7 @@ function finish(draft: Draft, depth: number): TreeRow {
       by: answer?.by,
       children: draft.children,
       chosen: answer?.selected ?? [],
+      chosenTrees: answer?.selected_trees,
       depth,
       id: draft.id,
       kind: "answer",
@@ -125,6 +130,7 @@ function finish(draft: Draft, depth: number): TreeRow {
     by,
     children: draft.children,
     chosen: [],
+    chosenTrees: undefined,
     depth,
     id: draft.id,
     kind: draft.kind,
@@ -244,40 +250,51 @@ export function checksServingOnly(tree: AssembledTree, requirement: string): rea
   return only;
 }
 
-export function firstLine(text: string, limit = 80): string {
-  const line =
-    text
-      .split("\n")
-      .map((each) =>
-        each
-          .replace(/^\s*(?:[#>*+-]|\d+[.)])+\s*/, "")
-          .replace(/[*_`]/g, "")
-          .trim()
-      )
-      .find((each) => each !== "") ?? "";
-  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+type WordedRow = Pick<TreeRow, "chosen" | "chosenTrees" | "text" | "tree">;
+
+function firstWordsOf(tree: DisplayTree): string {
+  const block = firstWordedBlock(tree);
+  return block === undefined ? "" : linkedWordsOf(block);
 }
 
-const LINK_TO_ADDRESS = /\[([^\]\n]*)\]\(\s*<?(dispatch:\/\/[^)\s>]+)>?\s*\)/g;
-
-const NODE_ADDRESS = /dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([\w-]+)/g;
-
-export function firstLineIn(tree: AssembledTree, text: string, limit = 80): string {
-  const wordsOf = (address: string, kind: string, id: string): string => {
-    const found = tree.byAddress.get(`dispatch://${kind}/${id}`);
-    const row = found === undefined ? undefined : tree.rows.get(found);
-    const words =
-      row === undefined
-        ? ""
-        : firstLine(row.text || row.chosen.join(", "), Number.POSITIVE_INFINITY);
-    return words === "" ? address : words;
-  };
-  const read = text
-    .replace(LINK_TO_ADDRESS, (_, label: string, address: string) =>
-      label.trim() === "" ? address : label
+export function chosenWords({ chosen, chosenTrees }: WordedRow): string {
+  return chosen
+    .map(
+      (label, index) => firstWordsOf(chosenTrees?.[index] ?? storedReading(label)).trim() || label
     )
-    .replace(NODE_ADDRESS, wordsOf);
-  return firstLine(read, limit);
+    .join(", ");
+}
+
+function firstLineOfRow(row: WordedRow): string {
+  const words = firstWordsOf(row.tree ?? storedReading(row.text, row));
+  return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
+}
+
+function citedWords(tree: AssembledTree, address: string): string {
+  const cited = tree.rows.get(tree.byAddress.get(address) ?? "");
+  if (cited !== undefined) return firstLineOfRow(cited);
+  const route = parseDispatchReference(address);
+  return route?.kind === "issue" ? route.key : "";
+}
+
+export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
+  const line = firstLineOfRow(row);
+  const citedLines = new Map<string, string>();
+  let named = "";
+  let at = 0;
+  for (const { start, value } of referenceSpans(line, "dispatch://")) {
+    if (named.length > limit) break;
+    let words = citedLines.get(value);
+    if (words === undefined) {
+      words = citedWords(tree, value);
+      citedLines.set(value, words);
+    }
+    if (words === "") continue;
+    named += `${line.slice(at, start)}${words}`;
+    at = start + value.length;
+  }
+  named += line.slice(at);
+  return chipWords(named, limit);
 }
 
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
@@ -320,7 +337,7 @@ export function treeMap(
         state: row.state,
         sub: depth > 0,
         waiting: waitsBelow || ((depth === 0 || question) && waits),
-        words: firstLineIn(tree, row.text || row.chosen.join(", "), depth === 0 ? 80 : 60),
+        words: firstLineIn(tree, row, depth === 0 ? 80 : 60),
       };
     }
     return { requirements, waits: waits || waitsBelow };

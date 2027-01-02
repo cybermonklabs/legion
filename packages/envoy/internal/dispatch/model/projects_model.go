@@ -61,8 +61,9 @@ type ProjectRankOrder struct {
 }
 
 // ProjectUpdatedEventPayload is `project.updated`: the project as the write left it. The write of a
-// project's rank order alone names that field in Changed and carries the order; every other write
-// leaves both out.
+// project's rank order alone names that field in Changed and carries the order. One that names the
+// field and carries no order asks the project's Legion daemon to read its issues and its order again.
+// Every other write leaves both out.
 type ProjectUpdatedEventPayload struct {
 	Project
 	Changed   []string          `json:"changed,omitempty"`
@@ -102,7 +103,7 @@ type ProjectAccess struct {
 }
 
 // AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
-// /api/v1/projects/{key}/membership): one project's owner and visibility, the person's member kind
+// /api/v2/projects/{key}/membership): one project's owner and visibility, the person's member kind
 // (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
 // person see the project at a browser, and the project's Slack channels. It names no
 // repositories: GitHub events carry no project, so no reader needs a project's repositories.
@@ -119,7 +120,7 @@ type AccessAnswer struct {
 }
 
 // PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
+// served by GET /api/v2/access/person), with Holder as AccessAnswer carries it. AsOf is the
 // database time of the read the answer rests on. Held is whether Dispatch holds the person's
 // personal tokens and broker credentials until they sign in again: the route answers false, since
 // this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being

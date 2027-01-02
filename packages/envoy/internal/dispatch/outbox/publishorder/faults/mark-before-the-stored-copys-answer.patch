@@ -1,0 +1,12 @@
+# mark-before-the-stored-copys-answer: an event marked while a copy of it is stored and has no answer violates settledWhole.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery.qnt
+@@ -202,7 +202,7 @@
+   /// Each copy that the last pass chose for e reached its destination or was refused for good.
+   def canMark(e: int): bool = {
+     val chosen = readCopies.filter(c => c.event == e)
+-    not(marked.contains(e)) and chosen != Set() and chosen.subseteq(settled)
++    not(marked.contains(e)) and chosen != Set() and chosen.forall(c => settled.contains(c) or delivered(c))
+   }
+ 
+   action mark(e: int): bool = all {

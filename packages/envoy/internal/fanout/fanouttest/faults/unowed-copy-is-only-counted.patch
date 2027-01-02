@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -848,7 +848,7 @@
+ 			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, held.Owed, missed.what))
+ 		}
+ 	}
+-	if held.Unowed > 0 {
++	if held.Unowed < 0 {
+ 		j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d stored copies are owed to nobody", held.Unowed, held.Stored+held.Doubled+held.Unowed))
+ 	}
+ }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,15 +20,14 @@ import (
 // History refuses the read-only credential the general drive traces. Trace a person-scoped
 // request too, so the successful path that receives the host's page cannot write to Postgres.
 // The server's identity cache runs on a clock each version's request moves past the entry the
-// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
-// personal pairs do (startPersonalPair).
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up.
 // If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + apitest.PlannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
 	source := agentstream.NewMemory()
 	source.SetHistory(apitest.PlannerSessionID, "cursor", agentstream.Frame(page))
-	world := &testserver.DriveWorld{Raw: storetest.Open(t), Tracer: &apitest.PoolStatements{}, Entries: clocktest.New(time.Now())}
+	world := &routedrives.DriveWorld{Raw: storetest.Open(t), Tracer: &apitest.PoolStatements{}, Entries: clocktest.New(time.Now())}
 	world.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: world.Raw, Tracer: world.Tracer, AgentStream: source, IdentityCache: identity.NewCache(world.Entries)})
 	world.Tracer.WaitWork = world.WaitReadWork
 	viewer := testserver.PersonalSend("a person-scoped token", testserver.PersonalTokenHolding(t, world.Raw, model.ScopePerson))

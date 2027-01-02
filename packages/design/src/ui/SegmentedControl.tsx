@@ -1,5 +1,13 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CHOSEN_EDGE } from "./control-size";
+import {
+  APP_HEIGHT_FLOOR_OFF,
+  BAR_FACE,
+  type BarSize,
+  CHOSEN_EDGE,
+  CONTROL_FACE,
+  JOINED_TARGET,
+} from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 
 export interface Segment<Value extends string = string> {
@@ -10,11 +18,9 @@ export interface Segment<Value extends string = string> {
   readonly value: Value;
 }
 
-const TARGET =
-  "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
-
 const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
+const PAGE_FACE = `${CONTROL_FACE} ${APP_HEIGHT_FLOOR_OFF}`;
 
 export type SegmentedControlProps<Value extends string = string> = Omit<
   ComponentPropsWithRef<"fieldset">,
@@ -33,7 +39,7 @@ export type SegmentedControlProps<Value extends string = string> = Omit<
   readonly narrow?: boolean;
   readonly onChange: (value: NoInfer<Value>) => void;
   readonly parts: readonly [Segment<Value>, Segment<Value>, ...Segment<Value>[]];
-  readonly size?: BarSize;
+  readonly size?: BarSize | "page";
   readonly value: NoInfer<Value>;
 };
 
@@ -47,9 +53,11 @@ export function SegmentedControl<Value extends string>({
   value,
   ...props
 }: SegmentedControlProps<Value>) {
+  const palette = usePaletteMark();
   return (
     <fieldset
       {...props}
+      {...palette}
       aria-label={label}
       className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
       onKeyDown={pressOnce(onKeyDown)}
@@ -63,9 +71,10 @@ export function SegmentedControl<Value extends string>({
           (short === undefined ? undefined : counted ? `${part.label} ${part.count}` : part.label);
         return (
           <button
+            {...palette}
             aria-label={name}
             aria-pressed={chosen}
-            className={`${TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${size === "page" ? `${PAGE_FACE} ${narrow ? "px-2" : "px-3"}` : BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}
@@ -78,7 +87,10 @@ export function SegmentedControl<Value extends string>({
                 {counted ? (
                   <>
                     {" "}
-                    <span className="rounded-full bg-surface-muted-strong px-1 text-xs font-semibold tabular-nums">
+                    <span
+                      {...palette}
+                      className="rounded-full bg-surface-muted-strong px-1 text-xs font-semibold tabular-nums"
+                    >
                       {part.count}
                     </span>
                   </>

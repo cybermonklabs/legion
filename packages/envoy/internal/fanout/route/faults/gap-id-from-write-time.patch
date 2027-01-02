@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -1,6 +1,8 @@
+ package route
+ 
+ import (
++	"time"
++
+ 	"github.com/sjawhar/envoy/internal/copyform"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -15,6 +17,7 @@
+ 	w.Number(gap.Since)
+ 	w.Text(logID)
+ 	w.Number(change)
++	w.Number(uint64(time.Now().UnixNano()))
+ 	if gap.LastLostLogSeq != 0 {
+ 		w.Number(gap.LastLostLogSeq)
+ 	}

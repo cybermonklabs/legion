@@ -21,6 +21,7 @@ filegroup(
         "src/bun-child-environment.ts",
         "src/deadline.ts",
         "src/environment.ts",
+        "src/memory-root.ts",
         "src/mise-environment.ts",
         "src/remove-trees.ts",
         "src/row-clock.ts",

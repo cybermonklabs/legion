@@ -1,13 +1,14 @@
-import type { DispatchEvent } from "../../api/types";
+import type { DispatchEvent } from "@legion/contracts";
 import type { SentencePart } from "../activity/SentenceParts";
 import { sessionPart } from "../refs/AgentName";
 import {
   endedWithoutVerdict,
   type RetryWords,
+  retryCanHelp,
   retryNote,
   SendInterruptedError,
 } from "../writes/keyed-write";
-import { DEFAULT_MADE, notSentSendNote } from "../writes/write-words";
+import { DEFAULT_MADE, lastAnswerText, notSentSendNote } from "../writes/write-words";
 
 export const UNSUBSCRIBE = "Unsubscribe";
 
@@ -64,9 +65,11 @@ export function unsubscribeFailure(error: unknown): string {
   if (error instanceof SendInterruptedError) {
     return notSentSendNote({ made: DEFAULT_MADE, what: "your unsubscribe request" });
   }
-  return error instanceof Error && endedWithoutVerdict(error)
-    ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)}`
-    : UNSUBSCRIBE_NOT_TAKEN;
+  if (!(error instanceof Error) || !endedWithoutVerdict(error)) return UNSUBSCRIBE_NOT_TAKEN;
+  const next = retryCanHelp(error)
+    ? retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)
+    : lastAnswerText(error.message);
+  return `Your unsubscribe request may have been saved. ${next}`;
 }
 
 type SubscriptionEvent = Extract<

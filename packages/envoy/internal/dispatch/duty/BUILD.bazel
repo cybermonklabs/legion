@@ -11,8 +11,12 @@ ALONE = [
 go_library(
     name = "duty",
     srcs = [
+        "claim.go",
+        "each.go",
         "exclusive.go",
         "fence.go",
+        "fill_pacing.go",
+        "group.go",
         "hold.go",
         "session_lock.go",
         "ticker.go",
@@ -39,11 +43,15 @@ go_test(
     name = "duty_test",
     srcs = [
         "detached_hold_test.go",
+        "each_test.go",
         "exclusive_bounds_test.go",
         "exclusive_latency_test.go",
         "exclusive_test.go",
         "export_test.go",
         "fence_test.go",
+        "fill_pacing_test.go",
+        "group_test.go",
+        "hold_take_answer_test.go",
         "hold_test.go",
         "hold_token_test.go",
         "marked_log_helpers_test.go",
@@ -64,12 +72,15 @@ go_test(
         anchored(ALONE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
+    data = [
+        "//docs/site:src/content/docs/dispatch/server/ci-repair.md",  # keep
+    ],
     embed = [":duty"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/store",
@@ -77,6 +88,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

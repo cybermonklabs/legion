@@ -32,15 +32,20 @@ async function settledBoxes(page: Page): Promise<Box[]> {
     const painted = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
     await painted.promise;
-    return Array.from(margin.querySelectorAll("article[data-margin-item]"), (card) => {
-      const { bottom, top } = card.getBoundingClientRect();
-      return {
-        bottom,
-        id: card.getAttribute("data-margin-item") ?? "",
-        region: card.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
-        top,
-      };
+    const boxes = Promise.withResolvers<Box[]>();
+    const paint = new IntersectionObserver((cards) => {
+      paint.disconnect();
+      boxes.resolve(
+        cards.map(({ boundingClientRect: { bottom, top }, target }) => ({
+          bottom,
+          id: target.getAttribute("data-margin-item") ?? "",
+          region: target.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
+          top,
+        }))
+      );
     });
+    for (const card of margin.querySelectorAll("article[data-margin-item]")) paint.observe(card);
+    return boxes.promise;
   });
 }
 
@@ -114,7 +119,8 @@ async function expectReachableControls(page: Page, commentCount: number): Promis
   const controls = [...(await keep.all()), ...(await change.all())];
   for (const comment of await comments.all()) {
     const reply = comment
-      .locator(':scope > button[aria-expanded="false"]')
+      .and(page.locator('[aria-expanded="false"]'))
+      .getByRole("button", { expanded: false })
       .or(comment.getByRole("textbox", { name: "Reply" }));
     await expect(reply).toHaveCount(1);
     controls.push(reply);

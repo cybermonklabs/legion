@@ -16,8 +16,8 @@ import {
 import type { SessionEvent } from "../native/session";
 import { named, idle as rest, sent } from "../native/session-waits";
 
-const silences = (rig: Rig) =>
-  rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
+const silences = (rig: Rig, silent: "mail-silent" | "receipts-silent" = "mail-silent") =>
+  rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === silent);
 
 function answerFirst(
   rig: Rig,
@@ -52,14 +52,14 @@ test("rule 12: a repeat whose answer is lost is no standstill while nothing is l
   rig.word("m1", "handled");
   answerFirst(rig, "receipt", acknowledged(1n));
   rig.advance(rig.now + 600_000);
-  expect(silences(rig)).toEqual([]);
+  expect(silences(rig, "receipts-silent")).toEqual([]);
 });
 
 test("rule 12: the silence of a new sign-in does not begin with a pause that an answered list left behind", () => {
   const rig = idle();
   rig.event({ kind: "changes", changes: [{ id: "f", topic: "T", kind: "follow" }] }).run();
   const older = rig.last("list").call;
-  rig.advance(rig.now + 5_000);
+  rig.advance(rig.now + 10_000);
   const newer = rig.last("list").call;
   expect(newer).toBeGreaterThan(older);
   const refusal = { code: "unavailable", retry_after_ms: 60_000 } as const;
@@ -119,7 +119,7 @@ test("rule 12: a place that is answered lower again and again is no standstill",
     .word("m1", "handled");
   lower(rig, 600_000);
   expect(rig.calls("receipt").length).toBeGreaterThan(15);
-  expect(silences(rig)).toEqual([]);
+  expect(silences(rig, "receipts-silent")).toEqual([]);
 });
 
 test("rule 12: nor is it where each lower answer belongs to a try before the last", () => {
@@ -128,7 +128,7 @@ test("rule 12: nor is it where each lower answer belongs to a try before the las
     .answer("mail", page([copy(1)]))
     .word("m1", "handled");
   for (let n = 0; n < 20; n++) answerFirst(rig, "receipt", acknowledged(0n), 30_000);
-  expect(silences(rig)).toEqual([]);
+  expect(silences(rig, "receipts-silent")).toEqual([]);
 });
 
 test.each([
@@ -145,9 +145,12 @@ test.each([
     while (rig.now < from + 119_000) rig.advance(rig.now + 1_000);
     rig.advance(from + 119_999);
     expect(rig.calls(verb).length).toBeGreaterThan(3);
-    expect(silences(rig)).toEqual([]);
+    expect(silences(rig, "receipts-silent")).toEqual([]);
     rig.advance(from + 120_000);
-    expect(silences(rig)).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: from } }]);
+    expect(silences(rig, "receipts-silent")).toEqual([
+      { kind: "tell", notice: { kind: "receipts-silent", since: from } },
+    ]);
+    expect(silences(rig)).toEqual([]);
   }
 );
 

@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -195,7 +198,7 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 			plantEntries(t, database, "placed", "BETA")
 			plantEntries(t, database, "unplaced", "")
 
-			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatal(err)
 			}
 			requireSearchKeys(t, database, searches["placed"], `{"maker_key":"session:placed", "maker_project_key":`+stamp.placed+`}`)
@@ -214,8 +217,6 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from search_records t where id = $1`, late), `{"maker_key":"session:never recorded", "maker_project_key":"*"}`)
 			changeRow(t, database, `delete from search_records where id = $1`, late)
 
-			changeRow(t, database, `create function public.dispatch_projects_cover_all(projects text[]) returns boolean language sql stable
-				as $$ select not exists (select p.key from public.projects p except select unnest($1)) $$`)
 			for _, reader := range []struct{ name, projects, session, want string }{
 				{"a full member outside BETA", "{ALPHA}", "null::text", "unplaced"},
 				{"a full member who sees every project", "{ALPHA,BETA}", "null::text", "placed unknown unplaced"},
@@ -234,10 +235,85 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 	}
 }
 
+// TestASearchWithoutAProjectFilterStaysWithItsMaker: such a search can show words and items of every project that its maker
+// sees. A number that was looked up in one project is no filter. A search that an agent made for a person is the agent's too,
+// but while a project is private a person's own search without a project filter is not its agents', and a limited person's
+// agent keeps the searches of that person that name projects, and while nothing is private its number alone too. A limited
+// reader keeps its own search without a project filter, the person's where it names no session, the agent's own and the one
+// that the agent made for the person, as the server's rule of a hit it opened has it. Another agent of the limited person
+// reads neither of the first agent's, and no agent of the limited person reads the person's own.
+func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
+	t.Parallel()
+	database := openSearchingSessionStore(t)
+	names := map[string]string{}
+	for i, search := range []struct{ name, kind, caller, filters, acting string }{
+		{"an agent's", "session", searchingSession, `{}`, ""},
+		{"filtered", "user", "carol", `{"projects":["ALPHA"],"project_count":1}`, ""},
+		{"filtered to BETA", "user", "carol", `{"projects":["BETA"],"project_count":1}`, ""},
+		{"number alone", "user", "carol", `{"number_project":"ALPHA"}`, ""},
+		{"unfiltered", "user", "carol", `{}`, ""},
+		{"by the agent for her", "user", "carol", `{}`, searchingSession},
+	} {
+		id := fmt.Sprintf("96000000-0000-4000-8000-0000000001%02d", i)
+		names[id] = search.name
+		changeRow(t, database, insertSessionSearch, id)
+		changeRow(t, database, insertOpenedHit, id)
+		changeRow(t, database, `update search_records set caller_kind = $2, caller_id = $3, filters = $4::jsonb, acting_session = nullif($5, '') where id = $1`, id, search.kind, search.caller, search.filters, search.acting)
+	}
+	every := []string{"an agent's", "by the agent for her", "filtered", "filtered to BETA", "number alone", "unfiltered"}
+	for _, state := range []struct {
+		visibility string
+		readers    map[string]Viewer
+		want       map[string][]string
+	}{
+		{"private", map[string]Viewer{
+			"a full member outside BETA":         {Person: "dave", Open: true, Sees: []string{"ALPHA"}},
+			"a reader of every project":          {Person: "erin", Open: true, Sees: []string{"ALPHA", "BETA"}},
+			"the maker":                          {Person: "carol", Open: true, Sees: []string{"ALPHA"}},
+			"the maker as a limited member":      {Person: "carol", Sees: []string{"ALPHA"}},
+			"the agent itself":                   {Session: searchingSession, Open: true, Sees: []string{"ALPHA"}},
+			"an agent of the maker":              {Person: "carol", Session: searchingSession, Open: true, Sees: []string{"ALPHA"}},
+			"a limited maker's agent":            {Person: "carol", Session: searchingSession, Sees: []string{"ALPHA"}},
+			"another agent of the limited maker": {Person: "carol", Session: "another-session", Sees: []string{"ALPHA"}},
+		}, map[string][]string{
+			"a full member outside BETA":         {"filtered"},
+			"a reader of every project":          every,
+			"the maker":                          {"by the agent for her", "filtered", "number alone", "unfiltered"},
+			"the maker as a limited member":      {"by the agent for her", "filtered", "number alone", "unfiltered"},
+			"the agent itself":                   {"an agent's", "by the agent for her", "filtered"},
+			"an agent of the maker":              {"an agent's", "by the agent for her", "filtered"},
+			"a limited maker's agent":            {"an agent's", "by the agent for her", "filtered"},
+			"another agent of the limited maker": {"filtered"},
+		}},
+		{"public", map[string]Viewer{
+			"a full member":                      {Person: "dave", Open: true},
+			"a limited member":                   {Person: "dave", Sees: []string{"ALPHA"}},
+			"a limited maker's agent":            {Person: "carol", Session: searchingSession, Sees: []string{"ALPHA"}},
+			"another agent of the limited maker": {Person: "carol", Session: "another-session", Sees: []string{"ALPHA"}},
+		}, map[string][]string{"a full member": every, "a limited member": {}, "a limited maker's agent": {"an agent's", "by the agent for her", "filtered", "number alone"},
+			"another agent of the limited maker": {"filtered", "number alone"}}},
+	} {
+		changeRow(t, database, `update projects set visibility = $1 where key = 'BETA'`, state.visibility)
+		for reader, viewer := range state.readers {
+			readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+				for table, key := range map[string]string{"search_records": "id", "search_opened_hits": "search_id"} {
+					got := []string{}
+					for _, id := range readNames(t, tx, `select `+key+`::text from public.`+table) {
+						got = append(got, names[id])
+					}
+					if slices.Sort(got); !slices.Equal(got, state.want[reader]) {
+						t.Errorf("with BETA %s, %s reads %q of %s, want %q", state.visibility, reader, got, table, state.want[reader])
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestTheKeyFillIsNotDoneBeforeBothSearchTables(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update key_fills set done_at = null where table_name in ('search_records', 'search_opened_hits')`)
@@ -343,7 +419,7 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 		t.Run("a record, "+stamp.name, func(t *testing.T) {
 			database := open(t)
 			writeWhileItsSourceMoves(t, database, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, recordSessionUse, searchingSession, "carol", "BETA", []string{"BETA"}, true, false)
+				_, err := tx.Exec(ctx, recordSessionUse, searchingSession, "carol", "BETA", []string{"BETA"}, true, []string{})
 				return err
 			}, insertSessionSearch)
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from search_records t`), stamp.maker)

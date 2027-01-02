@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -255,6 +255,9 @@
+ 		before = s.older
+ 	}
+ 	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
++	if s.missing && s.older.Loss != "" {
++		next.Value = s.older.Loss
++	}
+ 	if s == l.log && l.renewed {
+ 		next.Value = l.renewal(next.Before)
+ 	}

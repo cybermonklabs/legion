@@ -3,11 +3,9 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,11 +82,8 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	lane := func(args ...string) (string, error) {
 		t.Helper()
-		home := t.TempDir()
-		cmd := exec.CommandContext(testwait.Context(t), s.binary, append([]string{"ci-lane"}, args...)...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-		out, err := cmd.CombinedOutput()
+		out, err := dispatchCommand(t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+			append([]string{"ci-lane"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
 	passes := func() int {
@@ -101,7 +96,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	reconciling := func() []string {
 		t.Helper()
-		return process.goroutinesIn(t, functionName((*startupState).runLegacyCIPolling), functionName(duty.RunLeasedFenced))
+		return process.goroutinesIn(t, functionName((*startupState).runCIPolling), functionName(duty.RunLeasedFenced))
 	}
 	waitPass := func(before int) {
 		t.Helper()
@@ -112,22 +107,23 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	wantVerify := func(want bool) {
+	newVerifyWatch := func(before string) (name string) {
 		t.Helper()
 		const stream = "KV_" + cievidence.BucketName
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
-		testwait.Until(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
+		return testwait.Until(t, fmt.Sprintf("a watch of the listener's verify requests other than %q", before), func() (string, bool) {
 			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
 			}
-			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*")
+				if strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") && info.Name != before {
+					return info.Name, true
+				}
 			}
-			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
+			return "no such consumer", false
 		})
 	}
 	wantWindow := func(passed bool) {
@@ -155,7 +151,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 
 	wantResults("success")
 	waitPass(0)
-	wantVerify(true)
+	legacyWatch := newVerifyWatch("")
 	wantWindow(true)
 	if len(reconciling()) == 0 {
 		t.Fatalf("no goroutine of the server runs the legacy CI reconcile before activation:\n%s", strings.Join(process.goroutines(t), "\n\n"))
@@ -180,18 +176,21 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("failure")
 	wantWindow(false)
-	wantVerify(false)
+	servingWatch := newVerifyWatch(legacyWatch)
+	before := passes()
 	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
 		running := reconciling()
 		return running, len(running) == 0
 	})
-	before := passes()
+	if n := passes(); n != before {
+		t.Fatalf("the legacy CI reconcile recorded %d passes, %d of them once the server served events, want none then", n, n-before)
+	}
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}
 	wantResults("success")
 	waitPass(before)
-	wantVerify(true)
+	newVerifyWatch(servingWatch)
 	wantWindow(true)
 }
 
@@ -304,28 +303,4 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
 		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
 	}
-}
-
-func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head string, started time.Time) error {
-	suite := strconv.FormatInt(bootReadsSuiteU, 10)
-	observed := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, SuiteID: suite, Event: "pull_request",
-		Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(bootReadsWorkflowU, 10), Attempt: 1,
-		RunStartedAt: started.Add(-time.Second).Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
-	if _, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: "success",
-		ObservedAt: observed, StartedAt: started.Format(time.RFC3339), CompletedAt: started.Add(time.Minute).Format(time.RFC3339), RunAttempt: 1,
-	}); err != nil {
-		return err
-	}
-	_, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
-	})
-	return err
 }

@@ -13,12 +13,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { MODIFIER_KEYS } from "../features/shell/keymap";
-import { focusOnDocument } from "../features/shell/roving";
-import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
+import { useMediaQuery } from "../hooks/useDialog";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
+import { focusOnDocument } from "../lib/roving";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
@@ -705,7 +705,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
 
 const BAR_LINE: Record<ControlSize, string> = {
   comfortable: "flex-nowrap overflow-x-auto",
-  compact: "flex-wrap [&>*]:max-w-full xl:any-pointer-coarse:gap-y-4",
+  compact: "flex-wrap [&>*]:max-w-full",
   toolbar: "flex-nowrap overflow-x-auto",
 };
 

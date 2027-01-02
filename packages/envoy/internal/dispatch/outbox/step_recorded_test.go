@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes with -tags testhooks, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
+var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes with -tags testhooks, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes, or packages/envoy/cmd/listener/testdata/dispatch-outbox-frames.json, with -tags testhooks, and the files of dispatch-kept-copies")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -97,7 +97,7 @@ func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(recordFixtures, "task-dependency-wake.json")
-	if *updateRecordFixtures {
+	if *update {
 		if err := os.WriteFile(path, append(published, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			id := recorded[0].id
 			if tc.backedOff {
 				if _, err := database.Pool.Exec(ctx,
-					`update events set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
+					`update event_delivery_state set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
 					t.Fatalf("back off record event %d: %v", id, err)
 				}
 			}

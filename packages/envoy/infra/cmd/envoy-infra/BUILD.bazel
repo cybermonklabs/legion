@@ -2,19 +2,35 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "envoy-infra_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "intake.go",
+        "main.go",
+        "role_token.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/awsbody",
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/fanoutcmd",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/infra/waitingmetrics",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/redact",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_credentials//endpointcreds",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
+        "@com_github_aws_smithy_go//:smithy-go",
     ],
 )
 
@@ -36,8 +52,11 @@ go_test(
     size = "small",  # keep
     srcs = [
         "census_test.go",
+        "intake_publish_test.go",
+        "intake_test.go",
         "main_test.go",
         "reads_test.go",
+        "role_token_test.go",
     ],
     data = [
         ":envoy-infra",  # keep
@@ -72,6 +91,7 @@ go_test(
         },
     ])},  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -79,10 +99,20 @@ go_test(
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/queue/queuetest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//types",
         "@com_github_stretchr_testify//require",
+        "@io_k8s_client_go//kubernetes",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )

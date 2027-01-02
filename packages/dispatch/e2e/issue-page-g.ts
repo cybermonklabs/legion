@@ -1,3 +1,4 @@
+import type { Actor, ArtifactUploadResponse } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -5,8 +6,6 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-
-import type { Actor, ArtifactUploadResponse } from "../web/src/api/types";
 import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
@@ -762,7 +761,7 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
             lineBox === undefined || lineBox.height === 0
               ? null
               : {
-                  lines: Math.round(lineBox.height / (Number.isFinite(pitch) ? pitch : 24)),
+                  lines: Math.round(lineBox.height / (Number.isFinite(pitch) ? pitch : 16)),
                   top: lineBox.top,
                 },
           id: row.getAttribute("data-node-id") ?? "",
@@ -1003,7 +1002,6 @@ export async function seedRows(): Promise<RowSeed> {
       commit: "a".repeat(40),
       negative_control: "Drew one node as two rows and the run failed.",
       observed: "One row per node.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }

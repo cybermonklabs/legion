@@ -1,8 +1,7 @@
-import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import type { Ask, Comment } from "@legion/contracts";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
-
-import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { addressBlock, addressPreset } from "./address-preset";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -27,16 +26,6 @@ export interface IssueAddress {
   readonly task?: string | undefined;
   readonly version: number | undefined;
 }
-
-const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
-  conversation: "conversation",
-  dashboard: "dashboard",
-  decisions: "decisions",
-  plan: "plan",
-  spec: "spec",
-  threads: "threads",
-  verification: "verification",
-};
 
 export function presetPath(key: string, preset: Preset): string {
   return buildIssuePath({ key, kind: preset });
@@ -85,8 +74,7 @@ export function issueAddress(
 ): IssueAddress {
   const query = new URLSearchParams(search);
   const item = itemFromSearch(search);
-  const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
-  const block = hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
+  const block = addressBlock(route, hash);
   const named: AddressTarget | undefined =
     block === undefined
       ? routeTarget(route, specSlug)
@@ -105,11 +93,6 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  const preset =
-    ROUTE_PRESETS[route.kind] ??
-    (route.kind === "issue" && target === undefined && filter === ""
-      ? "dashboard"
-      : "conversation");
   return {
     document: outlineItem
       ? undefined
@@ -119,7 +102,7 @@ export function issueAddress(
     documentItem,
     filter,
     nodeMenu: route.kind === "artifacts",
-    preset,
+    preset: addressPreset(route, search, hash),
     record: route.kind === "threads" ? route.record : undefined,
     target: task === undefined ? target : undefined,
     ...(task === undefined ? {} : { task }),
@@ -132,20 +115,21 @@ export function historyItem(
   comments:
     | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
     | undefined,
-  messages: readonly MessageRead[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): string | undefined {
   if (target?.kind !== "item") return undefined;
-  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
+  return historyIds(comments, asks).has(target.id) ? target.id : undefined;
 }
 
 function pathToNode(
   root: TreeNode,
-  wanted: (node: TreeNode) => boolean
+  wanted: (node: TreeNode) => boolean,
+  canonicalOnly = false
 ): readonly TreeNode[] | undefined {
+  if (canonicalOnly && root.transcluded) return undefined;
   if (wanted(root)) return [root];
   for (const child of root.children) {
-    const below = pathToNode(child, wanted);
+    const below = pathToNode(child, wanted, canonicalOnly);
     if (below !== undefined) return [root, ...below];
   }
   return undefined;
@@ -153,20 +137,23 @@ function pathToNode(
 
 export function pathToTarget(
   root: TreeNode,
-  target: AddressTarget | undefined
+  target: AddressTarget | undefined,
+  canonicalOnly = false
 ): readonly TreeNode[] | undefined {
   if (target === undefined) return undefined;
-  if (target.kind === "children") return pathToNode(root, (node) => node.type === "child_issue");
+  if (target.kind === "children") {
+    return pathToNode(root, (node) => node.type === "child_issue", canonicalOnly);
+  }
   if (target.kind === "block") {
     if (target.document !== undefined) {
       const id = blockNodeId(target.document, target.id);
-      return pathToNode(root, (node) => node.id === id);
+      return pathToNode(root, (node) => node.id === id, canonicalOnly);
     }
     const suffix = `#b-${target.id}`;
-    return pathToNode(root, (node) => node.id.endsWith(suffix));
+    return pathToNode(root, (node) => node.id.endsWith(suffix), canonicalOnly);
   }
-  const byId = pathToNode(root, (node) => node.id === target.id);
+  const byId = pathToNode(root, (node) => node.id === target.id, canonicalOnly);
   if (byId !== undefined) return byId;
   const address = `/${target.id}`;
-  return pathToNode(root, (node) => node.reference?.endsWith(address) === true);
+  return pathToNode(root, (node) => node.reference?.endsWith(address) === true, canonicalOnly);
 }

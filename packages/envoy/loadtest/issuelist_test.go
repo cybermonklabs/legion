@@ -25,13 +25,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -327,6 +330,7 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"changed-after", "changed_after={il_page_cursor}"},
 	{"keys", "{il_keys_100}"},
 	{"ref", "ref={il_leaf}"},
+	{"check-in", "check_in={il_check_in_session}"},
 	{"in-project", "project={il_big_project}"},
 	{"q", "q=Cursor"},
 	{"q-key", "q=P01-75580"},
@@ -396,8 +400,8 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		want["v2-"+v2WalkReader.mark+name] = line{"/api/v2/issues?" + query, v2WalkReader}
 		want["v2-project-"+v2WalkReader.mark+name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, v2WalkReader}
 	}
-	if len(want) != 102 {
-		t.Fatalf("c-v2-tenfold names %d forms, want 50 token/pinned forms, 24 of each other reader and 4 walk-reader forms", len(want))
+	if len(want) != 104 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 52 token/pinned forms, 24 of each other reader and 4 walk-reader forms", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
@@ -432,26 +436,68 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	}
 }
 
+// TestTheV2TenfoldMixSendsEachFilterTheListsTake holds routes-INFRA-7548-v2-tenfold.txt to the
+// filters of the two /api/v2 issue lists: each query key that a list's route declares is on a line
+// of that route, but for those named here, which are no filters: continuation, limit, offset and
+// page_token place a page, as_of reads a past cut, include adds to a row, and sort orders. So the
+// test goes red when a list gains a filter, until the load sends it.
+func TestTheV2TenfoldMixSendsEachFilterTheListsTake(t *testing.T) {
+	t.Parallel()
+	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
+	sent := map[string][]string{}
+	for _, rt := range mix.Routes {
+		lines := []route{rt}
+		if rt.cycle != nil {
+			lines = rt.cycle.routes
+		}
+		for _, line := range lines {
+			list := templateForm(line.Template).route
+			_, query, _ := strings.Cut(line.Template, "?")
+			for pair := range strings.SplitSeq(query, "&") {
+				key, _, _ := strings.Cut(pair, "=")
+				if named, ok := queryHoleKeys[key]; ok {
+					key = named
+				}
+				sent[list] = append(sent[list], key)
+			}
+		}
+	}
+	noFilters := []string{"as_of", "continuation", "include", "limit", "offset", "page_token", "sort"}
+	for list, path := range map[string]string{issueListV2Route: "/api/v2/issues", issueListProjectRoute: "/api/v2/projects/{key}/issues"} {
+		declared := declaredListKeys(t, 2, path)
+		for _, key := range declared {
+			if !slices.Contains(noFilters, key) && !slices.Contains(sent[list], key) {
+				t.Errorf("%s takes %s=, and no line of %s sends it there: add one, and its count to %s, or name it here if it is no filter", list, key, issueListV2TenfoldMixName, v2TenfoldCountsName)
+			}
+		}
+		for _, key := range noFilters {
+			if !slices.Contains(declared, key) {
+				t.Errorf("%s takes no %s=, which this test names as no filter", list, key)
+			}
+		}
+	}
+}
+
 // TestTheV2TenfoldMixRunsTheThroughoutFormsAndThreeGroupsOfTheRest holds
 // routes-INFRA-7548-v2-tenfold.txt to c-v2-tenfold's schedule: the plain forms and the ancestor=,
-// changed_after= and key= forms, each reader's among them, carry no group marker and run
+// changed_after=, key= and check_in= forms, each reader's among them, carry no group marker and run
 // throughout the measured window, and every other form is in one of three groups, which run one
 // after another and whose sizes differ by at most one form; each reader's form (named with its
 // listed-, restricted- or walk- mark) is in the group of the form it repeats.
 func TestTheV2TenfoldMixRunsTheThroughoutFormsAndThreeGroupsOfTheRest(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
-	throughout := regexp.MustCompile(`^v2-(project-)?((listed|restricted)-)?(plain|ancestor|changed-after|keys)$`)
+	throughout := regexp.MustCompile(`^v2-(project-)?((listed|restricted)-)?(plain|ancestor|changed-after|keys|check-in)$`)
 	group := map[string]int{}
 	sizes := map[int]int{}
 	for _, rt := range mix.Routes {
 		group[rt.Caller] = rt.Group
 		sizes[rt.Group]++
 		if throughout.MatchString(rt.Caller) != (rt.Group == 0) {
-			t.Errorf("%s is in group %d, want the plain, ancestor=, changed_after= and key= forms throughout (no group) and every other form in a group", rt.Caller, rt.Group)
+			t.Errorf("%s is in group %d, want the plain, ancestor=, changed_after=, key= and check_in= forms throughout (no group) and every other form in a group", rt.Caller, rt.Group)
 		}
 	}
-	if mix.groupCount() != 3 || sizes[0] != 12 {
-		t.Fatalf("the mix runs %d groups beside %d forms throughout, want 3 beside the 12 plain, ancestor=, changed_after= and key= forms", mix.groupCount(), sizes[0])
+	if mix.groupCount() != 3 || sizes[0] != 14 {
+		t.Fatalf("the mix runs %d groups beside %d forms throughout, want 3 beside the 14 plain, ancestor=, changed_after=, key= and check_in= forms", mix.groupCount(), sizes[0])
 	}
 	if least, most := min(sizes[1], sizes[2], sizes[3]), max(sizes[1], sizes[2], sizes[3]); most-least > 1 {
 		t.Errorf("the groups hold %d, %d and %d forms, want sizes within one form of each other", sizes[1], sizes[2], sizes[3])
@@ -742,7 +788,7 @@ const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
 
 var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
 	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "private_project", "keys", "reached_sessions", "held_roles",
-	"blocking_sessions"}
+	"blocking_sessions", "check_in_session"}
 
 type countStatement struct{ name, text string }
 
@@ -828,7 +874,7 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 	for name, hole := range map[string]string{
 		"big_project": "il_big_project", "parent_20": "il_parent_20", "leaf": "il_leaf", "largest_subtree": "il_largest_subtree",
 		"largest_priority": largestPriorityHole, "updated_from": "il_updated_from", "updated_to": "il_updated_to",
-		"closed_from": "il_closed_from", "closed_to": "il_closed_to",
+		"closed_from": "il_closed_from", "closed_to": "il_closed_to", "check_in_session": "il_check_in_session",
 	} {
 		value, err := url.QueryUnescape(rendered[hole])
 		if err != nil || value == "" {
@@ -840,6 +886,80 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 		t.Fatalf("the counts' variables are %v, want each of %v", slices.Sorted(maps.Keys(values)), v2TenfoldCountVariables)
 	}
 	return values
+}
+
+// TestTheV2CountsTakeAValueForEachVariable runs the Job's v2_count_vars on a corpus and a roster: it
+// gives psql, each behind a -v of its own, every variable of the counts' statements
+// (v2TenfoldCountVariables) with its value: a filter's as the load client renders it in a request,
+// the pinner and the private project from the corpus, and the sessions and roles from the roster. A
+// corpus that lacks one is refused, naming how many it gave. Otherwise a variable that the script
+// lacks would fail the run only after its whole load.
+func TestTheV2CountsTakeAValueForEachVariable(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	given := func(corpus issuelistseed.Corpus) (string, error) {
+		work := t.TempDir()
+		if err := writeIssueListCorpus(filepath.Join(work, "issue-list-corpus.json"), corpus); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(work, "totals"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"totals/roster-before.json": `{"reached":["s-1","s-2"],"held":["role-1"],"blocking":["s-3"]}`,
+			"run.sh": definitions + `
+mode=v2-tenfold out=$LOADTEST_ROOT
+stop_test_pg() { :; }
+copy_logs() { :; }
+v2_count_vars
+printf '%s\n' "${count_vars[@]}"
+`,
+		} {
+			if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
+		cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+	corpus := testIssueListCorpus()
+	corpus.PrivateProject, corpus.CheckInSession = "P24", issuelistseed.CheckInSession
+	output, err := given(corpus)
+	if err != nil {
+		t.Fatalf("v2_count_vars: %v\n%s", err, output)
+	}
+	got := map[string]string{}
+	for pair := range slices.Chunk(strings.Split(strings.TrimSuffix(output, "\n"), "\n"), 2) {
+		if len(pair) != 2 || pair[0] != "-v" {
+			t.Fatalf("v2_count_vars gives psql %q, want each variable behind a -v of its own:\n%s", pair, output)
+		}
+		name, value, _ := strings.Cut(pair[1], "=")
+		got[name] = value
+	}
+	want := v2TenfoldCountValues(t, corpus)
+	want["reached_sessions"], want["held_roles"], want["blocking_sessions"] = `{"s-1","s-2"}`, `{"role-1"}`, `{"s-3"}`
+	for name, value := range want {
+		if set, ok := got[name]; !ok || set != value {
+			t.Errorf("v2_count_vars gives the counts' %s as %q (given: %t), want %q", name, set, ok, value)
+		}
+	}
+	if len(got) > len(want) {
+		t.Errorf("v2_count_vars gives %v, more than the counts' variables %v", slices.Sorted(maps.Keys(got)), v2TenfoldCountVariables)
+	}
+	corpus.CheckInSession = ""
+	output, err = given(corpus)
+	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 4 || !strings.Contains(output, "gave 30 of the counts' 32") {
+		t.Errorf("a corpus with no check-in session ended with %v, want exit 4 naming the count of the arguments:\n%s", err, output)
+	}
 }
 
 var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-readers-see-all-but-the-private-project",
@@ -977,7 +1097,7 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 // row, every check of the readers 0, the changed_after forms null and every other form a count;
 // and no statement reads its walk in a subplan that scans it again for each issue it tests
 // (countWalkRescans), which at ten times the data would keep v2_totals from ending.
-// Thirteen forms' counts equal a count made another way: the plain list's and the project's, the
+// Fifteen forms' counts equal a count made another way: the plain list's and the project's, the
 // corpus's own sizes as its layout counted them in Go, the private project's issues left out of
 // the list's, and so the every priority level forms' of the token reader on both routes and of
 // person-7 on the list, which keep every issue they may read; status=in_progress's, the public
@@ -986,7 +1106,9 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 // climbs to the anchor within 32 links through public projects' issues alone, a walk up from each
 // issue in place of the statement's walk down; open= (the corpus's open issues of each route, the
 // private project's left out of the list's); advances= as person-7 (its largest priority's list);
-// pinned= as person-0 (its pins); and key= (its 100 keys less the private project's). The walk
+// pinned= as person-0 (its pins); key= (its 100 keys less the private project's); and check_in= on
+// both routes, the busiest session's active and paused check-ins, the private project's left out of
+// the list's, where the same statement without its rule for a removed check-in counts more. The walk
 // reader's priority=none counts the same on both routes, since it reads the largest project
 // alone, and on each route its four levels without none and its priority=none add up to that
 // project's issues, each of which resolves to a level or to none. route_status=no_holder's
@@ -1005,10 +1127,10 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 // Then a Dispatch built from this tree, started on the database, answers the first page of each
 // form of the mix but the changed_after, route_status and claim=takeable forms, sent as the load
 // client sends it as its reader (a token line with person-0's own token, as v2_totals reads it),
-// with a total equal to the form's count; the board's asks and read marks are written as on
-// Tenfold's (issuelistseed.WriteBoard), so its open_asks= and unread= forms count some issues and
-// leave others out. The Job's v2-tenfold run proves the route_status and claim=takeable forms
-// first-hand, since they read the listener's roster. It is a scale test, which the Job's
+// with a total equal to the form's count; the board's asks, read marks and check-ins are written as
+// on Tenfold's (issuelistseed.WriteBoard), so its open_asks=, unread= and check_in= forms count some
+// issues and leave others out. The Job's v2-tenfold run proves the route_status and claim=takeable
+// forms first-hand, since they read the listener's roster. It is a scale test, which the Job's
 // scale-tests mode runs and CI skips (requireScaleTests); TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth
 // holds the same counts on Tenth's corpus, Production's shape at a tenth of its size.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
@@ -1046,7 +1168,7 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 	if corpus, err = issuelistseed.WriteBoard(ctx, db.Pool, corpus); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("the private project: %s, %d issues (%d open); the board: %d open asks, %d read marks", private.Key, private.Issues, private.Open, corpus.OpenAsks, corpus.ReadMarks)
+	t.Logf("the private project: %s, %d issues (%d open); the board: %d open asks, %d read marks, %d check-ins of %s", private.Key, private.Issues, private.Open, corpus.OpenAsks, corpus.ReadMarks, corpus.CheckIns, corpus.CheckInSession)
 	values := v2TenfoldCountValues(t, corpus)
 	type rowQuerier interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
@@ -1122,6 +1244,12 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			keysRead++
 		}
 	}
+	const liveCheckIn = " and c.state <> 'removed'"
+	liveCheckIns := func(which string, args ...any) int64 {
+		return other("the busiest session's active and paused check-ins", `
+			select count(*) from check_ins c join projects p on p.key = c.project_key
+			where c.session_id = $1 and c.state = any('{active,paused}') and `+which, append([]any{corpus.CheckInSession}, args...)...)
+	}
 	count := func(row string) int64 {
 		if got[row] == nil {
 			t.Fatalf("the counts answered no count of %s", row)
@@ -1145,9 +1273,20 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 		{"v2-listed-advances", int64(corpus.Priorities[0].Issues)},
 		{"v2-pinned", int64(corpus.Pinned)},
 		{"v2-keys", int64(keysRead)},
+		{"v2-check-in", liveCheckIns("p.visibility = 'public'")},
+		{"v2-project-check-in", liveCheckIns("p.key = $2", corpus.LargestProject)},
 	} {
 		if n := count(c.row); n != c.want || n == 0 {
 			t.Errorf("%s counts %d, and another way counts %d", c.row, n, c.want)
+		}
+	}
+	for _, row := range []string{"v2-check-in", "v2-project-check-in"} {
+		removed := statements[row]
+		if removed.text = strings.Replace(removed.text, liveCheckIn, "", 1); removed.text == statements[row].text {
+			t.Fatalf("%s's statement holds no rule %q", row, liveCheckIn)
+		}
+		if _, n := run(db.Pool, removed, values); n == nil || *n <= count(row) {
+			t.Errorf("%s counts %d, and no more with the removed check-ins, so its count does not show that it leaves them out", row, count(row))
 		}
 	}
 	if list, project := count("v2-walk-priority-none"), count("v2-project-walk-priority-none"); list != project || list == 0 {
@@ -1278,11 +1417,15 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 	if err := bindIssueList(corpus, "the test's corpus", mix); err != nil {
 		t.Fatal(err)
 	}
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	const readers = 4
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, readers)
 	tokens, err := mintTokens(ctx, a)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reads errgroup.Group
+	reads.SetLimit(readers)
+	defer func() { _ = reads.Wait() }()
 	for _, aggregate := range mix.Routes {
 		requests := []route{aggregate}
 		if aggregate.cycle != nil {
@@ -1296,18 +1439,19 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", nil, "")
-			res := rt.call(ctx, a, path, as, "")
-			var page struct {
-				Total *int64 `json:"total"`
-			}
-			if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
-				t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
-				continue
-			}
-			if want := count(rt.Caller); *page.Total != want {
-				t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
-			}
+			path, want := rt.render(seedIssue{}, "", nil, ""), count(rt.Caller)
+			reads.Go(func() error {
+				res := rt.call(ctx, a, path, as, "")
+				var page struct {
+					Total *int64 `json:"total"`
+				}
+				if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+					t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+				} else if *page.Total != want {
+					t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+				}
+				return nil
+			})
 		}
 	}
 }
@@ -1527,7 +1671,7 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 // as that one person in the identity header, with no bearer; each reads its body to the last byte,
 // as the bytes came over the wire, and keeps none of a 2xx listing; a body that ends early is
 // counted apart from a transport error and from a status, each of which the route's summary counts
-// on its own; the forms' client waits above the stream's bound (api.DefaultIssueStreamBound, read
+// on its own; the forms' client waits above the stream's bound (issues.DefaultIssueStreamBound, read
 // from its source), while every other route is sent as it always was: Go's own Accept-Encoding and
 // User-Agent, its answer decoded, under 30 s.
 func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
@@ -1677,7 +1821,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiissues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }
@@ -1826,58 +1970,51 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 				at = append(at, next.Sub(st.start))
 				return true
 			})
-			apart := len(at) >= 6
-			for k := 1; k < len(at) && apart; k++ {
-				apart = at[k]-at[k-1] >= 300*time.Millisecond
-			}
-			if apart {
+			if len(at) >= 6 {
 				cfg, slots = c, at
 			}
 		}
 		if slots == nil {
-			t.Fatal("no rng seed of 1 to 1000 gives six requests 300 ms apart in 7 s at 1 a second")
+			t.Fatal("no rng seed of 1 to 1000 gives six requests in 7 s at 1 a second")
 		}
 		t.Logf("rng seed %d: %d slots in 7 s at 1 a second, at %v", cfg.rngSeed, len(slots), slots)
-		server := &pageServer{pages: pages}
-		srv := httptest.NewServer(server)
-		defer srv.Close()
-		st := newStep(cfg, sf, lg, 0)
-		p := st.pops[0]
-		st.openWindow(time.Now())
-		var done <-chan struct{}
-		p.reqs, done = st.runRequests(ctx, newAPI(srv.URL, "token", 4), p)
-		<-done
+		synctest.Test(t, func(t *testing.T) {
+			server := &pageServer{pages: pages}
+			st := newStep(cfg, sf, lg, 0)
+			p := st.pops[0]
+			st.openWindow(time.Now())
+			var done <-chan struct{}
+			client := &http.Client{Transport: roundtrip.Handler(server)}
+			p.reqs, done = st.runRequests(ctx, &api{base: "http://dispatch.example", client: client, forms: client}, p)
+			<-done
 
-		sent, at := server.sent()
-		if len(sent) != len(slots) {
-			t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
-		}
-		want := []string{seed}
-		for k := 1; k < len(slots); k++ {
-			want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
-		}
-		if !slices.Equal(sent, want) {
-			t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
-		}
-		for k, offset := range slots {
-			slot := st.start.Add(offset)
-			if at[k].Before(slot) {
-				t.Errorf("request %d came %v before its slot", k, slot.Sub(at[k]))
+			sent, at := server.sent()
+			if len(sent) != len(slots) {
+				t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
 			}
-			if k+1 < len(slots) && !at[k].Before(st.start.Add(slots[k+1])) {
-				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
+			want := []string{seed}
+			for k := 1; k < len(slots); k++ {
+				want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
 			}
-		}
-		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
-		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
-			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
-		}
+			if !slices.Equal(sent, want) {
+				t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
+			}
+			for k, offset := range slots {
+				if came := at[k].Sub(st.start); came != offset {
+					t.Errorf("request %d came %v after the start, want it at its slot, %v", k, came, offset)
+				}
+			}
+			rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
+			if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
+				t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
+			}
+		})
 	})
 }
 
 const issueListAgentToken = "issue-list-agent-token-not-a-secret"
 
-func startIssueListDispatch(t *testing.T, databaseURL string) string {
+func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
 	home := t.TempDir()
@@ -1898,6 +2035,7 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 		"DISPATCH_WEB_DIST=" + home,
 		"DISPATCH_NATS_DISABLED=1",
 	}
+	cmd.Env = append(cmd.Env, env...)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "Dispatch", cmd)
 	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
@@ -2100,8 +2238,9 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 // its size, as `loadgen seed-issue-lists` seeds a profile (seedIssueLists) and reads its counts
 // back as the command does: each project's issues and open issues, every issue, the events and
 // the priorities' lists equal the corpus's, and the corpus file it writes reads back with the
-// corpus's values and changed_after cursor. The /api/v1 list of its largest project answers that
-// project's issues at production's bytes an issue (holdV1BigProjectBytes).
+// corpus's values and changed_after cursor. The mix of c-v2-tenfold starts on it, so the harness can
+// be tried at a tenth, where no board is written. The /api/v1 list of its largest project answers
+// that project's issues at production's bytes an issue (holdV1BigProjectBytes).
 func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
@@ -2126,6 +2265,13 @@ func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	values, wantValues := issueListValues(read), issueListValues(corpus)
 	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
 		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
+	}
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindIssueList(read, out, mix); err != nil {
+		t.Errorf("the mix does not start on the small seed: %v", err)
 	}
 	largest := slices.IndexFunc(counts.Projects, func(p issuelistseed.ProjectSize) bool { return p.Key == corpus.LargestProject })
 	if largest < 0 {
@@ -2587,8 +2733,8 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 		total += form.Rate
 	}
 	concrete := concreteIssueListForms(forms)
-	if len(forms) != 102 || total != 102 || len(concrete) != 142 {
-		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 102 at 102/s and 142 paths", len(forms), total, len(concrete))
+	if len(forms) != 104 || total != 104 || len(concrete) != 144 {
+		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 104 at 104/s and 144 paths", len(forms), total, len(concrete))
 	}
 	paths := map[string]string{}
 	for _, f := range concrete {
@@ -2621,9 +2767,12 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
 		status       int
+		refused, why string
 	}{
-		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0},
-		{"step command failed", "probe: PASS\nruntime failed", 1},
+		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, "", "the step was set aside"},
+		{"step command failed", "probe: PASS\nruntime failed", 1, "", "run-step.sh failed (step.log)"},
+		{"step command failed and the bucket refused its log", "probe: PASS\nruntime failed", 1, "dispatch.log.gz", "run-step.sh failed (step.log)"},
+		{"step command failed and its start state did not copy", "probe: PASS\nruntime failed", 1, "start-state.json", "run-step.sh failed (step.log)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2638,10 +2787,12 @@ events=1 sessions=1 requests=1 warmup=0 duration=0 mix=fixture
 mkdir -p "$out" "$lt" "$LOADTEST_ROOT/runs/issue-lists" "$work/upload/visibility"
 gcloud() {
   local destination=${@: -1} source=${@: -2:1}
+  [ "$(basename "$source")" != "$TEST_REFUSED" ] || return 1
   destination=${destination#gs://fixture/run/}
   mkdir -p "$work/upload/$(dirname "$destination")"
   cp "$source" "$work/upload/$destination"
 }
+cp() { [[ " $* " != *"/$TEST_REFUSED "* ]] && command cp "$@"; }
 disk_watch_start() { :; }
 disk_watch_stop() { :; }
 cgroup_reading() { echo fixture; }
@@ -2650,6 +2801,7 @@ cat >"$lt/run-step.sh" <<'RUNTIME'
 dir=$LOADTEST_ROOT/runs/issue-lists
 printf '%s\n' '{"skipped":false,"reading":{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}}' >"$dir/start-state.json"
 printf '%s\n' '{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}' >"$dir/visibility-start.jsonl"
+for f in dispatch.log TABLES.md summary.json meta.json run.log; do echo "$f" >"$dir/$f"; done
 mkdir -p "$TEST_WORK/out/visibility"
 printf '%s\n' '{"reading":"window start","at":"2026-12-20T12:05:00Z","relpages":1000,"relallvisible":388,"autovacuum_count":3}' '{"reading":"window end","at":"2026-12-20T12:35:00Z","relpages":1000,"relallvisible":500,"autovacuum_count":3}' >"$TEST_WORK/out/visibility/window.jsonl"
 printf '%s\n' "$TEST_OUTPUT"
@@ -2664,13 +2816,24 @@ load_step
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status), "TEST_REFUSED="+tc.refused)
 			output, runErr := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(runErr, &exit) || exit.ExitCode() != 4 {
 				t.Fatalf("harness status %v, want infrastructure refusal 4:\n%s", runErr, output)
 			}
-			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
+			if !strings.Contains(string(output), "\nissue-list-run: v2-tenfold fail: "+tc.why) {
+				t.Errorf("a load that is %s does not end with %q:\n%s", tc.name, tc.why, output)
+			}
+			for _, name := range []string{"dispatch.log.gz", "step.tgz"} {
+				if name == tc.refused {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
+					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil && tc.refused != "start-state.json" {
 				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
 			var rep issueListReport
@@ -2811,7 +2974,7 @@ func TestTheV2CycleWindowResetIsolatesWarmupResponses(t *testing.T) {
 // warm-up and each group's warm-up are 5 s and whose window is 100 s runs its three groups one
 // after another, each for 35 s, the first's warm-up the step's: each group judged over its last
 // 30 s. Its request plan sends each row at its rate while the row runs, so each group's 35 s
-// offers about the 12 throughout rows' and its own 30 rows' requests a second, not the mix's 102;
+// offers about the 14 throughout rows' and its own 30 rows' requests a second, not the mix's 104;
 // a row of a group is drawn only inside its group's span, a throughout row inside every group's;
 // and a request is judged (recorded) only inside a group's judged span, never in a warm-up. A
 // group's row restarts its value cycle at its group's judged start, its original value first and
@@ -2819,7 +2982,7 @@ func TestTheV2CycleWindowResetIsolatesWarmupResponses(t *testing.T) {
 // the window's start.
 func TestTheStepRunsAGroupRowOnlyInItsGroupsSpan(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
-	cfg := runConfig{sessions: 1, requests: 102, warmup: 5 * time.Second, groupWarmup: 5 * time.Second, duration: 100 * time.Second, routes: mix, rngSeed: 7}
+	cfg := runConfig{sessions: 1, requests: 104, warmup: 5 * time.Second, groupWarmup: 5 * time.Second, duration: 100 * time.Second, routes: mix, rngSeed: 7}
 	st := newStep(cfg, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
 	st.openWindow(time.Time{})
 	if len(st.groups) != 3 {
@@ -2875,11 +3038,11 @@ func TestTheStepRunsAGroupRowOnlyInItsGroupsSpan(t *testing.T) {
 		return true
 	})
 	for k, n := range drawn {
-		if n < 1300 || n > 1650 {
-			t.Errorf("group %d's 35 s drew %d requests, want about 42 a second (1,470), each row at its own rate", k+1, n)
+		if n < 1370 || n > 1710 {
+			t.Errorf("group %d's 35 s drew %d requests, want about 44 a second (1,540), each row at its own rate", k+1, n)
 		}
 		if share := float64(throughout[k]) / float64(n); share < 0.2 || share > 0.37 {
-			t.Errorf("group %d's 35 s drew %d of its %d requests on throughout rows, want about 12 in 42", k+1, throughout[k], n)
+			t.Errorf("group %d's 35 s drew %d of its %d requests on throughout rows, want about 14 in 44", k+1, throughout[k], n)
 		}
 	}
 	later := 0

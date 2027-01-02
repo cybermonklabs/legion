@@ -106,6 +106,8 @@ const (
 	// secret to one account email, and a mint for any other account is refused, so a value
 	// rewritten to name another account releases no token.
 	TypeGoogleServiceAccount = "google-service-account"
+	// TypeGoogleSession signs a Google Workload Identity Federation assertion for one session.
+	TypeGoogleSession = "google-session"
 	// TypeAnthropicFederation mints an Anthropic organization's token by Workload Identity
 	// Federation: the Google identity token of the one service account the stored value names,
 	// {"organization_id", "federation_rule_id", "service_account_id", "service_account" and,
@@ -306,7 +308,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeTailscaleFederation, TypeSlackLogin, TypeUserData}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeTailscaleFederation, TypeSlackLogin, TypeUserData}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -581,10 +583,9 @@ type TagSet struct {
 //     administrator's credential is named, never left to owner and tier alone.
 //   - ReasonTypeHumanTier: an anthropic-federation secret is not human tier. Its token can be an
 //     organization administrator's, which a person approves each release of.
-//   - ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-//     anthropic-federation one sets no max-grant or one longer than an hour. Such a grant is
-//     reviewed while it is live, so it lasts an hour at most. A secret that merely lists its
-//     requesters keeps its own cap, or none.
+//   - ReasonTypeAgentTier: a google-session secret is not agent tier.
+//   - ReasonMaxGrantRequired: an admin, google-service-account, google-session or
+//     anthropic-federation secret lacks a max-grant of one hour or less.
 //   - ReasonRequestersNotOwner: a condition of RequesterRule refuses the secret's requesters —
 //     a google-service-account or anthropic-federation secret whose owner is neither a person
 //     nor a group, one whose list names a service below human tier, or one whose list does not
@@ -611,7 +612,10 @@ func TagRules(t TagSet) string {
 	if t.Type == TypeAnthropicFederation && t.Tier != TierHuman {
 		return ReasonTypeHumanTier
 	}
-	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
+	if t.Type == TypeGoogleSession && t.Tier != TierAgent {
+		return ReasonTypeAgentTier
+	}
+	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeGoogleSession || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
 		return ReasonMaxGrantRequired
 	}
 	if RequesterRule(t) != RequesterFaultNone {
@@ -644,7 +648,7 @@ func ActsAsGitHubApp(secretType string) bool {
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
 // github-app, github-app-kms, github-installations, google-login, google-service-account,
-// anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
+// google-session, anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
 // tokens, and swapped in (proxyrules.WayMint), and an azure-login secret's is exchanged at
 // Microsoft's token endpoint
 // (proxyrules.WayExchange). A tailscale-federation secret takes no way, nor does a type it does
@@ -658,7 +662,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin, TypeUserData:
+	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeSlackLogin, TypeUserData:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange
@@ -879,12 +883,9 @@ func (secret Secret) Type() string {
 	return secretType
 }
 
-// PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
-// the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), a secret tagged one-live-token (TagOneLiveToken), and an anthropic-federation secret
-// (TypeAnthropicFederation, read from its Source with ParseTypeSource), whose token can be an
-// organization administrator's whether or not the tag says so. Each of the judge's gates reads it
-// (requests' judgeKey, judgeStillDecides, currentPolicyAdmits and JudgePolicy).
+// PersonApprovesEveryRelease reports whether only a person can give any approval the policy
+// requires. The model judge cannot approve secrets tagged admin or one-live-token, or secrets
+// of type anthropic-federation.
 func (secret Secret) PersonApprovesEveryRelease() bool {
 	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
 }

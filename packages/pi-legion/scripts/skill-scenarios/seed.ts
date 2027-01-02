@@ -4,6 +4,7 @@ import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createHandoff,
   createIssue,
   createIssueArtifact,
@@ -17,7 +18,6 @@ import {
   getMessage,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
 import { until } from "@legion/test-fixtures/wait";
@@ -104,9 +104,10 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const blocks = (
-    await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
-  ).filter((block) => block.type === "ask");
+  const document = await agentGet<{ blocks: ArtifactBlock[] }>(
+    `/api/v2/artifacts/${encodeURIComponent(spec)}?include=blocks`
+  );
+  const blocks = document.blocks.filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
   const ids = blocks.map((block) => block.id).join(", ");
   return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
@@ -130,7 +131,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const steps: Step[] = entries.map((entry) => ({
     at: entry.at,
     write: async () => {
-      await createMessage(issue.key, { body: entry.body }, person);
+      await createComment(issue.key, { body: entry.body }, person);
     },
   }));
   const seeded: string[] = [];
@@ -315,7 +316,7 @@ export async function approve(file: string): Promise<void> {
 
 interface AgentText {
   id: string;
-  kind: "message" | "comment" | "ask";
+  kind: "comment" | "ask";
   body: string;
   origin_session_title: string | null;
   created_at: string;
@@ -391,18 +392,6 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
       if (option.description) lines.push(option.description);
     }
     add(ask.id, "ask", ask.author, lines.join("\n"), ask.created_at, null);
-  }
-  for (const thread of await listIssueMessages(fixture.issue, reader)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(
-        message.id,
-        "message",
-        message.author,
-        message.body,
-        message.created_at,
-        message.deleted_at
-      );
-    }
   }
   for (const comment of await listComments(fixture.issue, undefined, reader)) {
     add(
@@ -501,9 +490,8 @@ export async function implementHandoff(
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v1/issues/${encodeURIComponent(issue)}/results`, {
+  await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit,
     surface: "cli",

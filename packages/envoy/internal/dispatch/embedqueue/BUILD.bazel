@@ -1,4 +1,3 @@
-load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
@@ -25,14 +24,6 @@ REPORT = [
     "TestTwoWorkersWriteEachRoundOnce",
 ]
 
-# The coverage scale measurement creates and drops databases, so it needs a dedicated
-# PostgreSQL server. packages/envoy/scripts/coverage-scale.sh starts that server and
-# passes its URL in DISPATCH_COVERAGE_SCALE_URL.
-# keep
-MEASUREMENTS = [
-    "TestCoverageStatementScale",
-]
-
 go_library(
     name = "embedqueue",
     srcs = [
@@ -47,6 +38,7 @@ go_library(
         "run.go",
         "store.go",
         "testhooks.go",
+        "unrecorded.go",
         "upkeep_recount.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
@@ -56,13 +48,13 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/serverlog",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
-        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -81,20 +73,18 @@ go_test(
         "commit_chunks_test.go",
         "coverage_ages_index_test.go",
         "coverage_counts_test.go",
-        "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
         "coverage_head_test.go",
+        "coverage_kept_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
+        "coverage_report_hooks_test.go",
         "coverage_rollback_test.go",
         "coverage_rows_test.go",
-        "coverage_scale_test.go",
-        "coverage_sources_hooks_test.go",
-        "coverage_sources_test.go",
-        "coverage_stale_statistics_test.go",
         "coverage_test.go",
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
+        "gate_answer_test.go",
         "held_fixture_test.go",
         "hold_renewal_test.go",
         "hold_test.go",
@@ -108,6 +98,7 @@ go_test(
         "queue_hooks_test.go",
         "queue_nohooks_test.go",
         "queue_test.go",
+        "removal_fence_test.go",
         "report_hooks_test.go",
         "report_test.go",
         "settled_row_versions_test.go",
@@ -121,14 +112,11 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + MEASUREMENTS + REPORT),
+        anchored(ALONE + REPORT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
     data = glob(["testdata/**"]) + [
-        "//:files_docs_all",  # keep
-        "//docs/site:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//skills:tree",  # keep
     ],
     embed = [":embedqueue"],
     embedsrcs = [
@@ -139,6 +127,7 @@ go_test(
     ],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -151,6 +140,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -204,7 +194,7 @@ go_test_part(
     of = "embedqueue_test",
     args = [
         "-test.run",
-        anchored(["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"]),
+        anchored(["TestTheUpkeepWorkerFoldsKeptCountsOnlyUntilTheSwitch"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
@@ -224,13 +214,6 @@ go_test_part(
     ],
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,
-)
-
-# keep
-go_test_by_hand(
-    name = "embedqueue_measurements",
-    of = "embedqueue_test",
-    tests = MEASUREMENTS,
 )
 
 # Files the tests of other packages read, each named in the data of that test.

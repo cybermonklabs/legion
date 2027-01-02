@@ -47,7 +47,7 @@ const rulesNegativeControlEvent = "Broke the check's command and watched its run
 const rulesEmptyTreeEvent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeasesEvent = []string{
-	"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 type rulesServerEvent struct {
@@ -82,7 +82,7 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

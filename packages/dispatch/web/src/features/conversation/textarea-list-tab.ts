@@ -4,8 +4,8 @@ import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { moveTheBox } from "../doc/readers-place";
-import { refusesTyping, replaceNatively, revealCaret, selectionOf } from "./textarea-edit";
+import { moveTheBox } from "../../lib/readers-place";
+import { refusesTyping, replaceNatively, revealCaret, selectionOf } from "../../lib/textarea-edit";
 
 boundBlockNesting();
 

@@ -32,6 +32,7 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 	f := newProjectReleaseCustodyFixture(t, false, false)
 	ctx := t.Context()
 	finder := &countedProcessFinder{Runtime: f.rig.rt}
+	f.launch.SandboxWorktree = claim.TaskBranch(custodyTestIssue, "assigned")
 	var mu sync.Mutex
 	var ends []supervise.RequestEnd
 	f.rig.sup.deps.Runtime = finder
@@ -40,11 +41,10 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 		defer mu.Unlock()
 		ends = append(ends, request)
 	}
-	life, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := f.store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -61,13 +61,13 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 	}
 	started := make(chan error, 1)
 	go func() {
-		started <- m.StartTaskProcess(ctx, "", func(ctx context.Context, generation uint64, _ string) error {
+		started <- m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, func(ctx context.Context, generation uint64, _ string) error {
 			return f.store.BindTaskProcess(ctx, f.launch, generation)
 		})
 	}()
 	testwait.Receive(t, "the task start to reach the runtime", entered)
 	bound, err := f.store.ReadTaskLaunch(ctx, f.launch.TaskLaunch, f.launch.TeamRun)
-	if err != nil || bound.ProcessGeneration != 1 || bound.ProcessLocator != nil {
+	if err != nil || bound.ProcessGeneration != 1 || bound.ProcessLocator != nil || bound.SandboxWorktree != f.launch.SandboxWorktree {
 		t.Fatalf("the start in flight left its launch at %+v, %v, want it bound to generation 1 with no locator", bound, err)
 	}
 
@@ -88,8 +88,9 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 		t.Errorf("the project release's ends of %s = %+v, want each to name the start attempt the release cut", c.Token, released)
 	}
 	saved, err := f.store.ReadTaskLaunch(ctx, f.launch.TaskLaunch, f.launch.TeamRun)
-	if err != nil || !f.opened.Load() || saved.EndedAt == nil || saved.ProcessGeneration != 0 || saved.BindingID != f.launch.BindingID {
-		t.Fatalf("the cut launch reads %+v, %v, task opened %t; want its binding kept, its process generation cleared and its end recorded before the task opened",
+	if err != nil || !f.opened.Load() || saved.EndedAt == nil || saved.ProcessGeneration != 0 ||
+		saved.BindingID != f.launch.BindingID || saved.SandboxWorktree != f.launch.SandboxWorktree {
+		t.Fatalf("the cut launch reads %+v, %v, task opened %t; want its binding and worktree kept, its process generation cleared and its end recorded before the task opened",
 			saved, err, f.opened.Load())
 	}
 	after, found, err := f.store.ReadClaim(ctx, c.Token)

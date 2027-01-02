@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -29,9 +30,11 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	f.MakePrivate(t, "FALLBACK")
 	setDefault := func(login string) {
 		t.Helper()
-		apitest.NamedPersonStatus(t, "set project default", f.Send(t, http.MethodPut, "/api/v1/projects/FALLBACK/default-assignee",
-			map[string]string{"assignee": login}, apitest.AccessOwner), http.StatusOK)
+		apitest.NamedPersonStatus(t, "set project default", f.Send(t, http.MethodPatch, "/api/v2/projects/FALLBACK",
+			map[string]string{"default_assignee": login}, apitest.AccessOwner), http.StatusOK)
 	}
+	listed := "/api/v2/projects/FALLBACK/access/persons/" + previous
+	apitest.NamedPersonStatus(t, "list the former default", f.Send(t, http.MethodPut, listed, nil, apitest.AccessOwner), http.StatusOK)
 	setDefault(previous)
 	issue := apitest.CreatedIssue(t, "create unassigned issue", f.Send(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "FALLBACK", "title": "Unassigned work", "spec": "# Unassigned work", "unassigned": true}, apitest.AccessOwner))
@@ -42,7 +45,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	document := f.Send(t, http.MethodPost, "/api/v1/projects/FALLBACK/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Review notes"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a standalone document", document, http.StatusCreated)
-	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
+	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
 	documentAskResponse := f.Send(t, http.MethodPost, documentAsks, map[string]string{"question": "Who can review this document?"}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "create a document ask with the fallback", documentAskResponse, http.StatusCreated)
 	documentAsk := apitest.DecodeBody[model.Ask](t, documentAskResponse)
@@ -62,6 +65,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitTextVersionsPast(t, database, cut)
 	setDefault(apitest.AccessOwner)
+	apitest.NamedPersonStatus(t, "take the former default off the list", f.Send(t, http.MethodDelete, listed, nil, apitest.AccessOwner), http.StatusOK)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)
 	read := func(login string, want string) {

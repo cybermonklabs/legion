@@ -21,7 +21,7 @@ type NoAttributes struct{}
 func (NoAttributes) HasSupertag(name string) bool {
 	switch name {
 	case SupertagIssue, SupertagDocument, "document version", "block", "callout", SupertagAsk,
-		"requirement", "plan_task", "check", "result", "decision", "reading",
+		"requirement", KindSupersession, "plan_task", "check", "result", "decision", "reading",
 		"criterion", KindComment, SupertagMessage, KindPerson,
 		KindSession, KindRole, KindPage, "delivery_attempt", "component", "conclusion", "plan_role":
 		return true
@@ -31,7 +31,7 @@ func (NoAttributes) HasSupertag(name string) bool {
 }
 
 // LensAttributes is what a lens's row carries, as migration 20261123174710 declares both on the
-// lens type: its verdict, where the write that invoked it names one (api's newLens), and the
+// lens type: its verdict, where the write that invoked it names one (api's NewLens), and the
 // artifacts.id of the row of the document it stands on, which the store's write of its part_of
 // records on a lens placed on a document or on a block of one and drops where a write moves it
 // off one (queueLensArtifactIDs). A lens carrying neither holds the empty object.
@@ -44,7 +44,7 @@ func (LensAttributes) HasSupertag(name string) bool { return name == KindLens }
 
 // RiskAttributes is what a risk's row carries, as migration 20261123174710 declares the three on
 // the risk type: the failure it names, the sign it is seen coming by and what keeps it from
-// happening. Every write of a risk (api's newRisk) carries all three.
+// happening. Every write of a risk (api's NewRisk) carries all three.
 type RiskAttributes struct {
 	Heading      string `json:"heading"`
 	EarlyWarning string `json:"early_warning"`
@@ -117,6 +117,8 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+	attributeShapeOf[PriorityAttributes]{}, attributeShapeOf[StepAttributes]{}, attributeShapeOf[PlanAttributes]{},
+	attributeShapeOf[MilestoneAttributes]{}, attributeShapeOf[AttestationAttributes]{},
 }
 
 // shapePick answers the shape a read decodes the attributes of a node of supertag through, or

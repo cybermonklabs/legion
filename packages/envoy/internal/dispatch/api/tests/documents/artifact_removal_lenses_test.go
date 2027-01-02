@@ -5,13 +5,16 @@ package documents_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -80,30 +83,35 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 	return nodes, tuples
 }
 
-// an ask on it is, and writes nothing (refuseDeletedDocumentParents). On reasoningRig's issue alice
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn)
+}
+
+func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug
 	ld := rig.Invoke(address, graphstore.LensKindPreMortem, "alice", nil)
 	lb := rig.Invoke(refs.BlockRef(address, testserver.FirstBlockOf(t, rig.Handler, d.ID)), "trade-off", "alice", nil)
 	writes := []struct {
-		name, path string
-		body       map[string]any
+		name, target string
+		body         map[string]any
 	}{
-		{"a lens on D", "/lenses", map[string]any{"on": address, "kind": "trade-off"}},
-		{"a finding under LD", apitest.NodePath(ld.Address, "findings"), map[string]any{"text": "The import holds a lock."}},
-		{"a risk under LD", "/risks", map[string]any{
+		{"a lens on D", routes.Lenses(rig.Issue), map[string]any{"on": address, "kind": "trade-off"}},
+		{"a finding under LD", routes.Under(rig.Issue, apitest.NodePath(ld.Address, "findings")), map[string]any{"text": "The import holds a lock."}},
+		{"a risk under LD", routes.Under(rig.Issue, "/risks"), map[string]any{
 			"lens": ld.Address, "heading": "The import stalls.", "early_warning": "Rows stop.", "prevention": "Batch it.",
 		}},
-		{"a finding under LB, on D's block", apitest.NodePath(lb.Address, "findings"), map[string]any{"text": "The paragraph says too little."}},
+		{"a finding under LB, on D's block", routes.Under(rig.Issue, apitest.NodePath(lb.Address, "findings")), map[string]any{"text": "The paragraph says too little."}},
 	}
 
 	apitest.MarkDeleted(t, rig.Database, d.ID, 1)
 	for _, write := range writes {
 		nodes, tuples := reasoningWrites(t, rig.Database)
-		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 		if afterNodes, afterTuples := reasoningWrites(t, rig.Database); afterNodes != nodes || afterTuples != tuples {
 			t.Errorf("while D is deleted, the refused %s moved the lenses, findings and risks from %d to %d and the tuples out of them from %d to %d",
 				write.name, nodes, afterNodes, tuples, afterTuples)
@@ -117,14 +125,19 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 
 	apitest.UnmarkDeleted(t, rig.Database, d.ID)
 	for _, write := range writes {
-		apitest.Created(t, "once D is restored, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.Created(t, "once D is restored, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 	}
 }
 
-// (refuseDeletedStandingDocument). On reasoningRig's issue alice uploads a document D, invokes a
 func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn)
+}
+
+func aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	testserver.AwaitSettled(t, rig.Database, d.ID)
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug
@@ -135,35 +148,43 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	}
 	tuplesOut := func(address string) int64 {
 		t.Helper()
-		kind, id, _ := core.DecodeNodeAddressForTest(address)
+		kind, id, _ := graphkit.DecodeNodeAddressForTest(address)
 		return apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
 	}
 	type write struct {
-		body   map[string]any
+		send   func(address string) *httptest.ResponseRecorder
 		status int
 		code   string
 	}
-	routes := []struct {
-		route string
-		on    [2]write
+	settle := write{func(address string) *httptest.ResponseRecorder {
+		return routes.SettleAs(t, rig.Handler, rig.Issue, address, "alice")
+	}, http.StatusOK, ""}
+	overtaken := write{func(address string) *httptest.ResponseRecorder {
+		return routes.WriteStateAs(t, rig.Handler, rig.Issue, address, graphstore.StateOvertaken, "alice")
+	}, http.StatusOK, ""}
+	point := func(body map[string]any, status int, code string) write {
+		return write{func(address string) *httptest.ResponseRecorder {
+			return rig.Post(apitest.NodePath(address, "pointers"), body, "alice")
+		}, status, code}
+	}
+	writes := []struct {
+		name string
+		on   [2]write
 	}{
-		{"settle", [2]write{{map[string]any{}, http.StatusOK, ""}, {map[string]any{}, http.StatusOK, ""}}},
-		{"state", [2]write{
-			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
-			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
-		}},
-		{"pointers", [2]write{
-			{map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"},
-			{map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""},
+		{"the settle", [2]write{settle, settle}},
+		{"overtaken", [2]write{overtaken, overtaken}},
+		{"a pointer", [2]write{
+			point(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"),
+			point(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""),
 		}},
 	}
 
 	apitest.MarkDeleted(t, rig.Database, d.ID, 1)
-	for _, route := range routes {
+	for _, write := range writes {
 		for index, node := range nodes {
-			what := "while D is deleted, POST .../nodes/{id}/" + route.route + " on " + node.name
+			what := "while D is deleted, " + write.name + " on " + node.name
 			before := tuplesOut(node.address)
-			apitest.RequireDeletedAnswer(t, what, rig.Post(apitest.NodePath(node.address, route.route), route.on[index].body, "alice"))
+			apitest.RequireDeletedAnswer(t, what, write.on[index].send(node.address))
 			if after := tuplesOut(node.address); after != before {
 				t.Errorf("%s moved the tuples out of it from %d to %d", what, before, after)
 			}
@@ -174,13 +195,13 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	}
 
 	apitest.UnmarkDeleted(t, rig.Database, d.ID)
-	for _, route := range routes {
+	for _, write := range writes {
 		for index, node := range nodes {
-			want := route.on[index]
-			response := rig.Post(apitest.NodePath(node.address, route.route), want.body, "alice")
+			want := write.on[index]
+			response := want.send(node.address)
 			if response.Code != want.status || (want.code != "" && apitest.ResponseCode(t, response) != want.code) {
-				t.Errorf("once D is restored, POST .../nodes/{id}/%s on %s: status=%d body=%s, want %d %s",
-					route.route, node.name, response.Code, response.Body.String(), want.status, want.code)
+				t.Errorf("once D is restored, %s on %s: status=%d body=%s, want %d %s",
+					write.name, node.name, response.Code, response.Body.String(), want.status, want.code)
 			}
 		}
 	}

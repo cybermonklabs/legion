@@ -3,11 +3,10 @@
 The action lays out the declared sources in a new directory and runs the tool in packages/envoy,
 offline: its modules come from @go_module_proxy. The tool prints one finding a line on standard
 output, `<file>:<line>:<column>: <what>`, with the file's path from packages/envoy. The action
-prints each finding, with the time that the run took and the largest of the samples of its memory,
-one a second, and fails on a finding or where the tool itself fails. So a flag that lets the tool
-pass over a finding, such as golangci-lint's --issues-exit-code=0, hides none, and a file that does
-not compile fails the action: deadcode exits 1 on it, and golangci-lint prints it as a finding of
-`typecheck`.
+prints each finding, with the time that the run took, and fails on a finding or where the tool
+itself fails. So a flag that lets the tool pass over a finding, such as golangci-lint's
+--issues-exit-code=0, hides none, and a file that does not compile fails the action: deadcode exits
+1 on it, and golangci-lint prints it as a finding of `typecheck`.
 
 The output holds the tool's whole report, also the findings of the directories of `pending`, which
 fail nothing. A finding of `typecheck` fails the action in those directories too.
@@ -15,6 +14,10 @@ fail nothing. A finding of `typecheck` fails the action in those directories too
 A build_test over the target gives it a label that `ci` runs. The work is in the action, so the
 limit on the time of a small test does not hold for it, and Bazel keeps its result until a declared
 source changes.
+
+A tool that reads compiled packages, as golangci-lint does, takes those of the standard library and of
+other modules from `seed`, a go_module_seed, and compiles this repository's packages alone. go takes an
+entry of the seed only for the same files, flags and imports, so the findings are those of a run without it.
 """
 
 load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT")
@@ -28,33 +31,28 @@ sources=$4
 pending=$PWD/$5
 report=$PWD/$6
 label=$7
-shift 7
-sampler=
+seedcache=$PWD/$8
+seed=${9:+$PWD/$9}
+shift 9
 work=$(mktemp -d "$PWD/dead-code.XXXXXX")
-trap '[ -z "$sampler" ] || kill "$sampler" || :; chmod -R u+w -- "$work" 2>/dev/null || :; rm -rf -- "$work"' EXIT
+trap 'chmod -R u+w -- "$work" 2>/dev/null || :; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/tmp" "$work/ws"
 tar -c -h -T "$sources" -f - | tar -x -C "$work/ws" -f -
 """ + GO_ENVIRONMENT + """
 export PATH="${go%/go}:$PATH" GOLANGCI_LINT_CACHE="$work/lint"
+if [ -n "$seed" ]; then
+  # A seed's flags: without -trimpath, go keys a package by its directory, which is new in each run.
+  export GOFLAGS="$GOFLAGS -trimpath"
+  set -- "$seedcache" exec "$seed" "$tool" "$@"
+else
+  set -- "$tool" "$@"
+fi
 cd "$work/ws/packages/envoy"
 
-while sleep 1; do
-  ps -eo pid=,ppid=,rss= | awk -v root="$$" '
-    { parent[$1] = $2; rss[$1] = $3 }
-    END {
-      for (pid in rss) {
-        for (up = pid; up != root && up in parent; up = parent[up]) { }
-        if (up == root) kb += rss[pid]
-      }
-      print int(kb / 1024)
-    }
-  '
-done >"$work/memory" &
-sampler=$!
-
 status=0
-"$tool" "$@" >"$report" || status=$?
-echo "$label: ${SECONDS} s, largest sample $(sort -n "$work/memory" | tail -n 1) MB in all its processes" >&2
+"$@" >"$report" || status=$?
+sed -i "s#^[^: ]*/ws/dispatch/#../../dispatch/#" "$report"
+echo "$label: ${SECONDS} s" >&2
 
 found=$(awk '
   FILENAME == ARGV[1] { pending[$0]; next }
@@ -98,12 +96,14 @@ def _dead_code_report_impl(ctx):
             pending.path,
             report.path,
             "//%s:%s" % (ctx.label.package, ctx.label.name),
+            ctx.executable._seedcache.path,
+            ctx.file.seed.path if ctx.file.seed else "",
         ] + ctx.attr.flags,
         inputs = depset(
-            [sources, pending, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files.srcs,
+            [sources, pending, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files.srcs + ctx.files.seed,
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
-        tools = [ctx.executable.tool],
+        tools = [ctx.executable.tool, ctx.executable._seedcache],
         outputs = [report],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
@@ -123,6 +123,7 @@ dead_code_report = rule(
             doc = "The MB reserved from Bazel's local resources: more than the run holds at its peak on 4 CPUs.",
         ),
         "pending": attr.string_list(doc = "The directories, from packages/envoy, whose own findings fail nothing. A subdirectory needs a line of its own."),
+        "seed": attr.label(allow_single_file = True, doc = "A go_module_seed built with -trimpath, for a tool that reads compiled packages."),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
@@ -130,7 +131,12 @@ dead_code_report = rule(
         ),
         "tool": attr.label(allow_files = True, cfg = "exec", executable = True, mandatory = True),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The report of a tool that names dead code, over sources of packages/envoy. Its build fails on a finding outside pending.",
+    doc = """The report of a tool that names dead code, over sources of packages/envoy. Its build fails on a finding outside pending.
+
+A go_tree leaves out each library that is testonly. A run over a tree that imports one also takes a
+go_srcs over that library, as `unused` takes `testonly_srcs`, or the tree does not compile.
+""",
 )

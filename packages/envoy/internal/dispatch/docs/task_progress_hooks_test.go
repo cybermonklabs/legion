@@ -210,7 +210,7 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	counter := &storetest.StatementCounter{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 
-	if conn, err := traced.Pool.Acquire(context.Background()); err != nil {
+	if conn, err := traced.Pool.AcquireJudged(context.Background()); err != nil {
 		t.Fatalf("open the traced connection: %v", err)
 	} else {
 		conn.Release()
@@ -444,7 +444,8 @@ func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 		t.Fatalf("hold %s: %v", held, err)
 	}
 	fake := clocktest.New(time.Now())
-	service, _ := hookedTaskProgressService(t, database, Deps{Clock: fake, NoCompactionQueue: true})
+	service, _ := hookedTaskProgressService(t, database, Deps{Clock: fake})
+	service.ShutCompactionQueueForTest()
 
 	loop := runTaskProgressLoop(t, service)
 	stepPassRetries(t, fake)

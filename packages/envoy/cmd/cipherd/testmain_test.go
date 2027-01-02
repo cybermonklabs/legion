@@ -19,11 +19,13 @@ var (
 	brokerHTTP      = &http.Client{Transport: brokerTransport}
 )
 
+var runCases = testwait.Run
+
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := cmdtest.Main(m)
+	code := cmdtest.Run(func() int { return runCases(m) })
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
 }

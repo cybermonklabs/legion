@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +30,7 @@ type projectionCensus interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqual[P projectionCensus](table string, census func(context.Context, Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
+func requireCensusEqual[P projectionCensus](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
 	return func(t *testing.T, database *store.Store, stage string) P {
 		t.Helper()
 		report, err := census(context.Background(), database.Pool)
@@ -394,44 +392,6 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	}
 }
 
-func versionBefore(t *testing.T, first int) int {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number < first && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		t.Fatalf("no migration sorts before %d", first)
-	}
-	return before
-}
-
-func openBefore(t *testing.T, first int) *store.Store {
-	t.Helper()
-	before := versionBefore(t, first)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
-	})
-}
-
 func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -573,9 +533,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				errs := make(chan error, len(txs))
 				commitTx := func(name string, tx pgx.Tx, delay time.Duration) {
 					<-start
-					if delay > 0 {
-						time.Sleep(delay)
-					}
+					testwait.Span(t, delay, "the span is the race's own stagger: it puts the commits in the order's sequence while the ones before still run their deferred triggers")
 					if err := tx.Commit(ctx); err != nil {
 						errs <- fmt.Errorf("%s commit: %w", name, err)
 						return

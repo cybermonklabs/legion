@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -31,7 +32,7 @@ const FirstLockTimeout = 2 * time.Second
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
 // Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
-// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
+// internal/dispatch/api/search/searchkit/search_bounds.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -56,8 +57,10 @@ const FirstLockTimeout = 2 * time.Second
 // declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
 // (indexBuildSettings). Where that is longer than what is left of the app container's startup
 // probe of 30 minutes (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: pgx's cancel
-// request can then end the statement and leave the index INVALID, or the backend runs it on.
+// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first. pgx's
+// error-close path sends a CancelRequest before closing the connection, which can end the
+// statement and leave the index INVALID; abrupt process termination cannot run that path, so the
+// backend may run the statement on until it detects the lost connection.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
@@ -102,33 +105,45 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 
 const diagnosisCleanupTimeout = 1 * time.Second
 
-const (
-	lockNotAvailable     = "55P03"
-	deadlockDetected     = "40P01"
-	serializationFailure = "40001"
-)
-
-const queryCanceled = "57014"
-
-// Locking.GiveWayTo and Locking.GiveWayKey name the sessions the lock watch cancels: a session of
-// the current database whose application_name is GiveWayTo and that holds GiveWayKey, a
-// session-level advisory key taken with pg_advisory_lock(bigint), granted in that database.
+// Locking.GiveWayTo and Locking.GiveWayKeys name the sessions the lock watch cancels: a session of
+// the current database whose application_name is GiveWayTo and that holds a key of GiveWayKeys, an
+// advisory key taken as one bigint or as its two halves, granted in that database.
 // GiveWayTo "" cancels none, as cipherd's runner does, which sets neither. The name alone does not
 // make a session give way, since a role's or a database's default application_name gives it to
 // every session of that role or database. Under GiveWayTo, each reading of the watch, from its
 // first tick, calls pg_cancel_backend on each such session that pg_blocking_pids names for the
 // runner's backend's wait for a relation lock and that holds or waits for a lock on that relation,
-// whether that session builds an index or drops one, and logs each such session once at WARN with
-// the migration, the index, the table, its pid and the mode waited for. A wait of any other
-// locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
-// that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
-// the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
-// not and its first lock's included, while a session of GiveWayTo stands in the current database,
-// holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
-// which names those sessions; RetryLockTimeouts tries every attempt that lost a deadlock again, by
-// one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
-// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
-// cancels whatever such a session runs.
+// whether that session builds an index, drops one or vacuums the table, and logs each such session
+// once at WARN with the migration, the index, the table, its pid and the mode waited for. The watch
+// logs that cancel from the reading's answer. So when the statement returns, the watch lets a
+// reading in flight finish within its bound. A wait of any other locktype cancels nobody. The watch
+// signs in as the runner does, so the runner's login must be that session's role or a member of
+// pg_signal_backend; where it may not cancel, Postgres refuses the reading and the wait keeps its
+// own bound.
+// RetryLockTimeouts tries every attempt that lost a deadlock again, with whatever session it was
+// (lostDeadlock). Only the session that runs a runner's background builds, drops and vacuums may hold
+// a key of GiveWayKeys under that application_name: the watch cancels whatever such a session runs.
+//
+// Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
+// its row within deadlineCancelTimeout, or within the bound a test sets in its place, so that it
+// logs each session it cancelled, so no verdict puts an upper bound on the wall-clock span around a
+// cut of the run's budget.
+//
+// The watch reads 25 times in the statement's lock_timeout, and at least once each WatchInterval
+// where that is set, so a statement that may wait for days is still read. OnWait, where it is set,
+// takes each wait the watch reads, on the watch's goroutine and before the statement returns.
+//
+// HoldLimit is how long a read or a save may wait for the statements of a transactional migration,
+// and zero sets no bound. A read or a save is a session that pg_blocking_pids shows behind the
+// runner's backend for a table in a mode of a read or a write, for a row, or for an advisory lock.
+// Past the limit the watch cancels the migration: one at work ends as a *HeldSavesError, and one
+// that itself waited for a lock ends as a *LockTimeoutError whose Held is set. The limit leaves
+// alone the migration's first lock, a baseline and a concurrent index build or drop. The watch
+// cancels only a statement that its reading before saw too, by its query_start, since a cancel that
+// arrives late would end the runner's next statement or its commit. A reading that the stop finds
+// in flight runs to its answer within deadlineCancelTimeout, so that the error can name its reason.
+// With a HoldLimit, the watch logs for each migration whose statements ran how long they took and
+// the longest such wait it saw.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -137,10 +152,13 @@ type Locking struct {
 	Deadline          clock.Deadline
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
+	WatchInterval     time.Duration
+	OnWait            func(LockWait)
 	GiveWayTo         string
-	GiveWayKey        int64
-	watchOptions      []watchOption
-	run               *runBudget
+	GiveWayKeys       []int64
+	HoldLimit         time.Duration
+	lockingHooks
+	run *runBudget
 }
 
 type runBudget struct {
@@ -264,6 +282,24 @@ func setConfig(local bool, settings []setting) (string, []any) {
 	return query.String(), args
 }
 
+func setConfigText(local bool, settings []setting) string {
+	var query strings.Builder
+	query.WriteString("select ")
+	for i, s := range settings {
+		if i > 0 {
+			query.WriteString(", ")
+		}
+		fmt.Fprintf(&query, "set_config(%s, %s, %t)", settingLiteral(s.name), settingLiteral(s.value), local)
+	}
+	return query.String()
+}
+
+var settingEscapes = strings.NewReplacer(`\`, `\\`, `'`, `''`)
+
+func settingLiteral(text string) string {
+	return "E'" + settingEscapes.Replace(text) + "'"
+}
+
 func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]setting, error) {
 	reads := make([]string, len(names))
 	args := make([]any, len(names))
@@ -297,6 +333,9 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 	return available, nil
 }
 
+// The pause after an attempt whose NOWAIT was refused and that the lock watch saw wait, after a
+// wait that timed out or after a lost deadlock starts at 2 s (LockTimeoutRetryPause) and doubles up
+// to 10 s (LockTimeoutRetryPauseMax).
 const (
 	LockTimeoutRetryPause    = 2 * time.Second
 	LockTimeoutRetryPauseMax = 10 * time.Second
@@ -312,8 +351,6 @@ const LockRefusedRetryPause = 200 * time.Millisecond
 const deadlineCancelTimeout = 1 * time.Second
 
 const deadlineInterval = 100 * time.Millisecond
-
-const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
@@ -386,22 +423,22 @@ func lockTimedOut(err error) bool {
 
 func isLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable
 }
 
 func lostDeadlock(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected
 }
 
 func lostSerialization(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.SerializationFailure
 }
 
 func refusedAtOnce(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
 }
 
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -425,19 +462,15 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		spent := run.spend(c.Now().Sub(began))
 		bound, waited := l.timeoutSetting(), !refusedAtOnce(err) && !lostSerialization(err)
 		var lockTimeout *LockTimeoutError
-		var deadlock *GiveWayDeadlockError
-		switch {
-		case errors.As(err, &lockTimeout):
+		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
 			waited = waited || lockTimeout.Wait != nil
-		case errors.As(err, &deadlock):
-			bound = millisecondsSetting(deadlock.Timeout)
 		}
 		pause := LockRefusedRetryPause
 		if waited {
 			pause, waitedPause = waitedPause, nextPause(waitedPause)
 		}
-		lost := what + " gave up waiting for a lock"
+		lost, reachedBound := what+" gave up waiting for a lock", false
 		switch {
 		case lostDeadlock(err):
 			lost = what + " lost a deadlock"
@@ -445,15 +478,26 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " was refused a lock"
 		case lostSerialization(err):
 			lost = what + " could not serialize"
+		case lockTimeout != nil && lockTimeout.Held != nil:
+			lost = what + " stepped aside for a read or a save that waited behind it"
+		default:
+			reachedBound = true
+		}
+		attempted := func(more ...any) []any {
+			fields := []any{key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget}
+			if reachedBound {
+				fields = append(fields, "lock_timeout", bound)
+			}
+			return append(append(fields, more...), "reason", err.Error())
 		}
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", attempted()...)
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+lost+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+lost+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", attempted("pause", pause)...)
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
@@ -510,12 +554,8 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 	} else {
 		settings = l.pinSettings()
 	}
-	if _, err := db.Exec(ctx, reset); err != nil {
-		return fmt.Errorf("set session_authorization, role and search_path to their reset values: %w", err)
-	}
-	set, args := setConfig(local, settings)
-	if _, err := db.Exec(ctx, set, args...); err != nil {
-		return fmt.Errorf("set migration settings: %w", err)
+	if _, err := db.Exec(ctx, reset+setConfigText(local, settings)); err != nil {
+		return fmt.Errorf("set session_authorization, role and search_path to their reset values and set migration settings: %w", err)
 	}
 	return nil
 }
@@ -541,8 +581,9 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // on the connection and sets nothing on the server. The connection's connect hook
 // (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
 // statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
-// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
-// lock waits.
+// placeholder, so the store records it again before the connection serves its pool (resetLent in
+// internal/dispatch/store). While nothing has, LiftDefaultStatementTimeout reads pg_settings for
+// that connection's lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
@@ -604,13 +645,19 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
 // RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back. Any other error comes back prefixed with the migration's file
-// name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
-// before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
-// (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
-// the migration and starts no watch under either. It refuses a baseline, as it refuses a
-// non-transactional file, before it sends a statement: a runner that plans baselines runs one with
-// ExecBaseline, and one that plans none, the broker's, applies none.
+// rolled back. A migration that the watch broke off at its work, because a read or a save had
+// waited for it past l's HoldLimit, comes back as a *HeldSavesError. Any other error comes back
+// prefixed with the migration's file name, the refusal of a Timeout that Postgres cannot take among
+// them: the first Pin returns it before it sets anything, and a Migration.StatementTimeout that
+// Postgres cannot take (statementTimeoutRefusal) is refused before the first Pin as well, so Exec
+// runs no statement of the migration and starts no watch under either. It refuses a baseline, as it
+// refuses a non-transactional file, before it sends a statement: a runner that plans baselines runs
+// one with ExecBaseline, and one that plans none, the broker's, applies none.
+//
+// cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
+// own wait only where that wait began before the watch's last reading that answered with a row
+// ($2), or before the watch's own connection, because a reading that the watch gave up on can still
+// run in PostgreSQL and would otherwise cancel a later statement's wait.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
@@ -630,7 +677,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 		}
 		fence := migration
 		fence.SQL = migration.SQL[:end]
-		if err := l.execWatched(ctx, tx.Conn(), fence, signIn, nil, nil); err != nil {
+		unheld := l
+		unheld.HoldLimit = 0
+		if err := unheld.execWatched(ctx, tx.Conn(), fence, signIn, nil, nil); err != nil {
 			return err
 		}
 		if migration.StatementTimeout > 0 {
@@ -659,8 +708,7 @@ func setDeclaredStatementTimeout(ctx context.Context, tx pgx.Tx, migration Migra
 	if migration.StatementTimeout == 0 {
 		return nil
 	}
-	declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
-	if _, err := tx.Exec(ctx, declared, args...); err != nil {
+	if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})); err != nil {
 		return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
 	}
 	return nil
@@ -709,8 +757,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	firstTimeout := l.firstLockTimeout()
 	changedTimeout := firstTimeout != l.timeout()
 	if changedTimeout {
-		set, args := setConfig(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})
-		if _, err := tx.Exec(ctx, set, args...); err != nil {
+		if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})); err != nil {
 			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
 		}
 	}
@@ -728,24 +775,26 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		return err
 	})
 	if err != nil {
-		return l.dialedGiveWayDeadlock(ctx, tx.Conn(), signIn, bound, err)
+		return err
 	}
 	if changedTimeout {
-		restore, args := setConfig(true, []setting{{"lock_timeout", l.timeoutSetting()}})
-		if _, err := tx.Exec(ctx, restore, args...); err != nil {
+		if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"lock_timeout", l.timeoutSetting()}})); err != nil {
 			return fmt.Errorf("migration %s: restore lock_timeout after first lock: %w", migration.Name, err)
 		}
 	}
 	return nil
 }
 
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent, answered func(), opts ...watchOption) error {
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), answered func(error), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
 	}
 	bound := LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}
-	err := l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
+	if held := l.heldSavesOf(migration); held != nil {
+		opts = append(slices.Clip(opts), withHeldSaves(held))
+	}
+	return l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
 		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
 		if migration.NonTransactional {
@@ -754,22 +803,27 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				if err := ctx.Err(); err != nil {
 					return err
 				}
+			}
+			var statementTimeout int64
+			if err := conn.QueryRow(ctx, "select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout'").Scan(&statementTimeout); err != nil {
+				return fmt.Errorf("read the statement's effective statement_timeout: %w", statementCancellation(err, false))
+			}
+			if sent != nil {
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
 			}
+			started := time.Now()
 			_, err = conn.Exec(statementCtx, migration.SQL)
+			elapsed := time.Since(started)
+			err = statementCancellation(err, statementTimeout == 0 || elapsed < time.Duration(statementTimeout)*time.Millisecond)
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
-				answered()
+				answered(err)
 			}
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}
 		return err
 	}, opts...)
-	if migration.NonTransactional {
-		return l.giveWayDeadlock(ctx, conn, conn.PgConn().PID(), bound, err)
-	}
-	return l.dialedGiveWayDeadlock(ctx, conn, signIn, bound, err)
 }
 
 func (l Locking) watchDial(conn *pgx.Conn, signIn func(context.Context, *pgx.ConnConfig) error) func(context.Context) (*pgx.Conn, func(), error) {
@@ -796,21 +850,35 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	opts = slices.Clip(opts)
 	if l.GiveWayTo != "" {
-		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
+		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKeys))
 	}
-	opts = append(opts, l.watchOptions...)
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
+	if l.OnWait != nil {
+		opts = append(opts, func(w *watch) { w.onWait = l.OnWait })
+	}
+	l.runBeforeStartWatch(&opts)
+	interval := watchInterval(bound.Timeout)
+	if l.WatchInterval > 0 {
+		interval = min(interval, l.WatchInterval)
+	}
+	watch := startWatch(ctx, l.clock(), interval, dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
+	began := l.clock().Now()
 	err := fn(ctx)
+	ran := l.clock().Now().Sub(began)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
+		watch.held.logRan(bound.Migration, ran)
 		return nil
 	}
-	deadlineCut := cancelled && mayBeTheCutsCancel(err)
-	if !isLockNotAvailable(err) && !deadlineCut {
+	held := watch.held.cutOf(err)
+	if held != nil && !watch.held.queued {
+		return &HeldSavesError{Migration: bound.Migration, Ran: ran, Held: *held, Err: err}
+	}
+	deadlineCut := cancelled && held == nil && mayBeTheCutsCancel(err)
+	if !isLockNotAvailable(err) && !deadlineCut && held == nil {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	timedOut := &bound
-	timedOut.Wait, timedOut.WatchErr, timedOut.Err = wait, watchErr, err
+	timedOut.Wait, timedOut.Held, timedOut.WatchErr, timedOut.Err = wait, held, watchErr, err
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
@@ -827,8 +895,11 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 }
 
 func mayBeTheCutsCancel(err error) bool {
+	if canceled, ok := errors.AsType[*statementCanceledError](err); ok {
+		return canceled.beforeBound
+	}
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
 }
 
 func DiagnoseLockTimeout(ctx context.Context, err error) {
@@ -1050,6 +1121,7 @@ type LockTimeoutError struct {
 	RunDeadline      bool
 	RetryBudget      time.Duration
 	Wait             *LockWait
+	Held             *HeldSave
 	WatchErr         error
 	Diagnoses        []string
 	Err              error
@@ -1085,6 +1157,9 @@ func (e *LockTimeoutError) Error() string {
 	ended := fmt.Sprintf("when its lock_timeout ran out (%s)", bound)
 	if e.RunDeadline {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
+	}
+	if e.Held != nil {
+		ended = fmt.Sprintf("when the lock watch ended the wait under its lock_timeout (%s), because %s behind it on %s,", bound, e.Held.waited(), e.Held.Object)
 	}
 	if refusedAtOnce(e.Err) {
 		fmt.Fprintf(&b, "%s was refused a lock that it asks for with NOWAIT%s", subject, effect)
@@ -1182,32 +1257,15 @@ type watch struct {
 	heldBack  bool
 
 	cuttingBound func() time.Duration
-	stopDecided  func()
 	giveWay      *giveWay
+	held         *heldSaves
+	onWait       func(LockWait)
+	watchHooks
 }
 
 type watchOption func(*watch)
 
-func withCuttingBound(reason string, bound func() time.Duration) watchOption {
-	if strings.TrimSpace(reason) == "" {
-		panic("pgmigrate: withCuttingBound needs the reason this test's cutting readings take its bound in place of the test's give-up")
-	}
-	return func(w *watch) { w.cuttingBound = bound }
-}
-
-func withStopDecided(decided func()) watchOption {
-	return func(w *watch) { w.stopDecided = decided }
-}
-
-const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking (a store's through its SetLockingDeadlineForTest), or its startWatch, the test's give-up, the end testwait.GiveUpAt(t) reports, or, in pgmigrate's own tests, state the reason for another bound with withCuttingBound"
-
-const guardAndDefault = "pgmigrate: PanicOnZeroDeadlineCutsForTest and DefaultDeadlineForTest exclude each other in one binary, since the default fills every zero Deadline the guard looks for"
-
-var (
-	guardCalled, defaultCalled bool
-	zeroDeadlineCutsPanic      bool
-	defaultDeadline            clock.Deadline
-)
+var defaultDeadline clock.Deadline
 
 // DeadlineForTest is the Deadline of a test's give-up, as testwait answers it (GiveUpAt,
 // MainGiveUpAt): that end where it reports one, and otherwise the zero Deadline, which keeps
@@ -1219,19 +1277,6 @@ func DeadlineForTest(end time.Time, bounded bool) clock.Deadline {
 	return clock.DeadlineAt(end, true)
 }
 
-// PanicOnZeroDeadlineCutsForTest takes testwait.MainGiveUpAt's answer. Where the binary has a
-// deadline, startWatch then panics at a watch armed to cut with a zero Deadline and no stated
-// reason. Where it has none (bounded false, as under -timeout 0), no store has a give-up to take,
-// so the guard stays off. A test binary's TestMain calls it before any test runs, so startWatch
-// reads the switch without a lock; production never calls it.
-func PanicOnZeroDeadlineCutsForTest(_ time.Time, bounded bool) {
-	if defaultCalled {
-		panic(guardAndDefault)
-	}
-	guardCalled = true
-	zeroDeadlineCutsPanic = bounded
-}
-
 // DefaultDeadlineForTest takes testwait.MainGiveUpAt's answer and gives each Locking whose Deadline
 // is zero that end, for a test binary whose code under test builds a Locking the test cannot reach,
 // as a command's run does. Where the binary has no deadline (bounded false, as under -timeout 0 or
@@ -1239,10 +1284,7 @@ func PanicOnZeroDeadlineCutsForTest(_ time.Time, bounded bool) {
 // than none. A test binary's TestMain calls it before any test runs, so a Locking reads the default
 // without a lock; production never calls it, so a deploy's zero Deadline keeps production's bounds.
 func DefaultDeadlineForTest(end time.Time, bounded bool) {
-	if guardCalled {
-		panic(guardAndDefault)
-	}
-	defaultCalled = true
+	watchHooks{}.runBeforeDefaultDeadline()
 	defaultDeadline = DeadlineForTest(end, bounded)
 }
 
@@ -1260,9 +1302,7 @@ func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial
 	for _, opt := range opts {
 		opt(w)
 	}
-	if zeroDeadlineCutsPanic && cuts && deadline.IsZero() && w.cuttingBound == nil {
-		panic(zeroDeadlineCut)
-	}
+	w.runBeforeWatch(cuts, deadline, w.cuttingBound)
 	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts, deadline)
 	return w
 }
@@ -1339,6 +1379,9 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		case err == nil:
 			pin = &answeredAt
 			w.observe(&wait)
+			if w.onWait != nil {
+				w.onWait(wait)
+			}
 			w.cancelled = w.cancelled || signals
 			if signals {
 				w.signalled.Store(true)
@@ -1403,6 +1446,13 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 				read(ctx, false)
 			}
 		}
+		if w.held != nil && conn != nil && !w.signalled.Load() && ctx.Err() == nil {
+			readCtx, endBound := deadline.WithTimeout(clock.Real(), context.WithoutCancel(ctx), deadlineCancelTimeout)
+			if w.held.read(readCtx, conn, pid) != nil {
+				closeConn()
+			}
+			endBound()
+		}
 		ticks.Next()
 	}
 }
@@ -1414,9 +1464,9 @@ func (w *watch) reading(pid uint32, pin *time.Time, cancels bool) (string, []any
 	case w.giveWay == nil:
 		return lockWaitQuery, []any{pid}
 	case cancels:
-		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application, w.giveWay.key}
+		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application, w.giveWay.keys}
 	default:
-		return giveWayLockWaitQuery, []any{pid, w.giveWay.application, w.giveWay.key}
+		return giveWayLockWaitQuery, []any{pid, w.giveWay.application, w.giveWay.keys}
 	}
 }
 
@@ -1437,9 +1487,7 @@ func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error)
 	if w.giveWay == nil && !isLockNotAvailable(err) && (!mayBeTheCutsCancel(err) || w.signalled.Load()) {
 		w.abandon()
 	}
-	if w.stopDecided != nil {
-		w.stopDecided()
-	}
+	w.runWhenStopDecided()
 	<-w.done
 	w.abandon()
 	return w.wait, w.cancelled, w.err

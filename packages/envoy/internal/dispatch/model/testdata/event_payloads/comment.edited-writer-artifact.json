@@ -4,6 +4,8 @@
     "id": "66666666-6666-4666-8666-666666666666",
     "issue_key": null,
     "artifact_id": "44444444-4444-4444-8444-444444444444",
+    "direct_session_id": null,
+    "broadcast_id": null,
     "author": {
       "kind": "session",
       "id": "session-example",
@@ -61,9 +63,7 @@
     "suppress_route": false,
     "project_key": "ACME",
     "artifact_slug": "widget-notes",
-    "reply_block_projects": [
-      "ACME"
-    ],
+    "reply_block_projects": ["ACME"],
     "thread_root_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
     "thread_logins": [],
     "references_changed": [
@@ -83,8 +83,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }

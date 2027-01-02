@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -23,9 +24,10 @@ import (
 )
 
 var openAPIMembersOfOtherSets = map[string]string{
-	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
-	"AcceptedMessageDelivery.state":   "a delivery attempt's state",
-	"Agent.state":                     "an agent session's state",
+	"AcceptDeliveryStateInput.state":  "the state that a write asks for a post's delivery",
+	"AcceptedCommentDelivery.state":   "a delivery attempt's state",
+	"AcceptedMessageDeliveryV2.state": "a delivery attempt's state",
+	"AgentRow.state":                  "an agent session's state",
 	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
 	"ArtifactApproval.state":          "a document's approval state",
 	"ArtifactApprovalWithTrees.state": "a document's approval state",
@@ -50,7 +52,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"LegionRoleClaim.state":           "a role claim's state",
 	"MergeBotRunV2.status":            "a workflow run's status",
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
-	"MergeBotTreeCheckV2.state":       "a tree check's state",
 	"MessageDelivery.state":           "a delivery attempt's state",
 	"MyReviewRow.state":               "a review's verdict",
 	"PassRecord.state":                "a reconcile pass's state",
@@ -95,7 +96,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 			return new(asks.NodeAnswer).Read(graphstore.TupleAnswerState, value) == nil
 		}}}},
 		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
-			{name: "a message's urgency", takes: core.ValidMessageUrgencyForTest},
+			{name: "a message's urgency", takes: conversationkit.ValidMessageUrgencyForTest},
 			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
 				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
 				return err == nil
@@ -107,10 +108,14 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		}},
 	}
 	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
-	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true}
+	listsOfTheirOwn := map[string]bool{
+		"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true,
+		"TimelineOutput/oneOf/0.state": true, "TimelineChildStatusSpan.status": true,
+	}
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,
 		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,

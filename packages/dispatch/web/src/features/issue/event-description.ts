@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
@@ -9,7 +10,6 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -19,6 +19,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
@@ -110,15 +111,14 @@ type ChangedNodeLine = {
 
 const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
   ask: "question",
+  check: "check",
   comment: "post",
+  requirement: "requirement",
 };
 
 function nodeKind(node: ChangedNodeLine): string {
-  const kind =
-    node.kind ??
-    /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1] ??
-    /^dispatch:\/\/[^/]+\/(ask|comment)\/[^/]+$/u.exec(node.address)?.[1];
-  return kind === undefined ? "node" : (NODE_KIND_WORDS[kind] ?? kind);
+  if (node.kind !== undefined) return NODE_KIND_WORDS[node.kind] ?? node.kind;
+  return NODE_KIND_WORDS[parseDispatchReference(node.address)?.kind ?? ""] ?? "node";
 }
 
 function nodeVerb(act: string): string {
@@ -200,6 +200,16 @@ export function pullRequestCloseLine(
     { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
     `: ${reason}`,
   ];
+}
+
+export function closedAs(
+  close:
+    | { readonly disposition: string; readonly folded_into?: string; readonly reason?: string }
+    | undefined
+): string {
+  if (close?.disposition !== "cancelled") return "";
+  const carrier = close.folded_into === undefined ? "" : `, folded into ${close.folded_into}`;
+  return ` as cancelled${carrier}${close.reason === undefined ? "" : `: ${close.reason}`}`;
 }
 
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
@@ -336,6 +346,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message taken as the session's own turn";
     case "message.withdrawn":
       return "Message withdrawn from the session's queue";
+    case "comment.accepted":
+      return "Post taken as the session's own turn";
+    case "comment.withdrawn":
+      return "Post withdrawn from the session's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -350,7 +364,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "comment",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );
@@ -365,7 +385,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.updated":
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
-      return "Issue closed";
+      return `Issue closed${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"
@@ -387,7 +407,14 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
-        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? role : `${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
+        : `Agent process lost: ${of}, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"
@@ -447,16 +474,22 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
       const { issue, role } = event.payload;
+      if (event.payload.verdict === undefined) {
+        return `A result was recorded for check ${event.payload.check_block_id}`;
+      }
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
-      if (role !== "") {
+      if (role) {
         return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
+      if (event.payload.reason === undefined) {
+        return `A result of check ${event.payload.check_block_id} was retracted`;
+      }
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
-      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
+      return `The result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
@@ -491,8 +524,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":
       return "Workflow wait declared.";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

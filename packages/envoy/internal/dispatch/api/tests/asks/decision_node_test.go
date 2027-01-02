@@ -62,13 +62,13 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	} {
 		t.Run(tie.attribute, func(t *testing.T) {
 			names := []string{`"` + tie.attribute + `"`, tie.value, other.Key, issue.Key}
-			apitest.ExpectRefusal(t, "an upload", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "ties-" + tie.attribute + ".md", "content": tie.markdown,
 			}, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", names...)
-			apitest.ExpectRefusal(t, "an editor operation", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": tie.markdown}},
 			}, "alice"), http.StatusBadRequest, "INVALID_OP", names[:2]...)
-			apitest.ExpectRefusal(t, "the issue's first document", apitest.CreateIssueRequest(t, handler, map[string]any{
+			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CORE", "title": "Quarterly hiring plan " + tie.attribute, "spec": tie.markdown,
 			}), http.StatusBadRequest, "INVALID_MARKDOWN", names[:3]...)
 		})
@@ -91,10 +91,10 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 		t.Fatalf("settlement refused the browser's write, want it stored")
 	}
 	address := browser.Address("b1")
-	if held := apitest.CurrentTies(t, database, address, refs.TupleShaped); len(held) != 1 || held[0].ToID != issue.Key+"/spec#r1" {
+	if held := apitest.CurrentTies(t, database, address, graphstore.TupleShaped); len(held) != 1 || held[0].ToID != issue.Key+"/spec#r1" {
 		t.Errorf("the browser's decision states the shaped %+v, want its tie inside %s alone", held, issue.Key)
 	}
-	if held := apitest.CurrentTies(t, database, address, refs.TupleFromAsk); len(held) != 0 {
+	if held := apitest.CurrentTies(t, database, address, graphstore.TupleFromAsk); len(held) != 0 {
 		t.Errorf("the browser's decision states the from_ask %+v, want none to an ask of %s", held, other.Key)
 	}
 	var rows int

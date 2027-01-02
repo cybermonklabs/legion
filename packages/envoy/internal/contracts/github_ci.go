@@ -49,6 +49,8 @@ type GitHubCIReceipt struct {
 	RawStream    string                    `json:"raw_stream,omitempty"`
 	RawSequence  uint64                    `json:"raw_sequence"`
 	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
+	ReceiptSequence uint64 `json:"receipt_sequence,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
@@ -137,7 +139,7 @@ func githubCIReceiptSubject(owner, repo string) string {
 
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
-	_, kind := githubCICopyActions[r.Kind]
+	_, kind := githubCICopyOf(r.Kind)
 	matchesTopic := strings.EqualFold(subject, githubCIReceiptSubject(owner, repo))
 	if r.RawStream == cievidence.CopiesStream {
 		matchesTopic = matchesTopic || IsGitHubCIReceiptSubject(subject) &&
@@ -179,14 +181,46 @@ const (
 	GithubWorkflowRun = "workflow_run"
 )
 
-var githubCICopyActions = map[string][]string{
-	GithubWorkflowJob: nil,
-	GithubWorkflowRun: nil,
-	"check_run":       nil,
-	"check_suite":     nil,
-	"status":          nil,
-	"merge_group":     nil,
-	"pull_request":    {"enqueued", "dequeued"},
+// GitHubCICopyKind is a GitHub event the listener copies, and who reads its copies.
+type GitHubCICopyKind struct {
+	Event string
+	// Actions are the actions copied, nil where every one is.
+	Actions []string
+	// Recorded is set where Dispatch's CI record applies the copy. Only the sessions that follow the copy's subject
+	// read the others: Dispatch takes those events from their envelopes outside the CI kind.
+	Recorded bool
+}
+
+// The recorded events come in the order of DispatchCIFilterSubjects.
+var githubCICopyKinds = []GitHubCICopyKind{
+	{Event: GithubWorkflowJob, Recorded: true},
+	{Event: GithubWorkflowRun, Recorded: true},
+	{Event: GithubCheckRun, Recorded: true},
+	{Event: GithubCheckSuite, Recorded: true},
+	{Event: GithubStatusKind, Recorded: true},
+	{Event: "merge_group"},
+	{Event: "pull_request", Actions: []string{"enqueued", "dequeued"}},
+}
+
+// GitHubCICopyKinds are the events the listener copies. Each call returns a fresh slice.
+func GitHubCICopyKinds() []GitHubCICopyKind { return slices.Clone(githubCICopyKinds) }
+
+func githubCICopyOf(event string) (GitHubCICopyKind, bool) {
+	i := slices.IndexFunc(githubCICopyKinds, func(kind GitHubCICopyKind) bool { return kind.Event == event })
+	if i < 0 {
+		return GitHubCICopyKind{}, false
+	}
+	return githubCICopyKinds[i], true
+}
+
+// GitHubCICopyRecorded reports whether the listener copies event with token, its action or a status's state, and
+// whether Dispatch's CI record applies that copy.
+func GitHubCICopyRecorded(event, token string) (recorded, copied bool) {
+	kind, ok := githubCICopyOf(event)
+	if !ok || token == "" || kind.Actions != nil && !slices.Contains(kind.Actions, token) {
+		return false, false
+	}
+	return kind.Recorded, true
 }
 
 // GithubCICopySubject is the subject of the copy of a delivery of event from owner/repo:
@@ -197,12 +231,24 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-func GitHubCICopyReference(copy, receipt Envelope) Envelope {
+// GitHubCICopyReference is what the notification stream holds for copy: the content of receipt, which the stream holds
+// at receiptSequence, and that place. A reference with a receiptSequence of 0 names no place.
+func GitHubCICopyReference(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	var named GitHubCIReceipt
+	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
+		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
+	}
+	named.ReceiptSequence = receiptSequence
+	payload, err := json.Marshal(named)
+	if err != nil {
+		return Envelope{}, err
+	}
 	receipt.Topic = copy.Topic
 	receipt.EventID = copy.EventID
 	receipt.DedupeKey = copy.DedupeKey
 	receipt.PayloadSummary = "CI copy reference"
-	return receipt
+	receipt.Payload = string(payload)
+	return receipt, nil
 }
 
 func githubCICopySubjectParts(subject string) (owner, repo, delivery string, ok bool) {
@@ -223,8 +269,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject, stored right behind that reference. subject has the repository's current
-// name, since no receipt is stored under a former one. A subject that is no copy's has none.
+// reference is on subject. subject has the name that the reference gives its repository, since no
+// receipt is stored under another one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {
@@ -291,12 +337,21 @@ func githubIDText(id uint64) string {
 const GithubReadinessKind = "readiness"
 
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
-// listener publishes one copy of each delivery's envelope that carries GitHub's body
-// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
-// topic takes it.
+// listener publishes one copy of each pull request's, review's and push's envelope that carries
+// GitHub's body (GithubEnvelopes), for the readers of the whole body. An issue, a comment and a
+// sub-issue change carry their whole body on their own envelopes and have no copy. Like every
+// named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
+// GithubPullRequestWorkflowKind is the kind of the subjects
+// notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>
+// (GithubPullRequestWorkflowSubject), on which the listener publishes each workflow run that
+// GitHub associates with pull request <n>, for at most the first two pull requests the run lists
+// (GithubEnvelopes). Like every named-only kind, no wildcard topic takes it, so a topic on a pull
+// request or on a whole repository does not receive these runs.
+const GithubPullRequestWorkflowKind = "pr_workflow"
+
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind, GithubPullRequestWorkflowKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -324,8 +379,9 @@ func IsGithubBodySubject(subject string) bool {
 	return ok && !more && kind == GithubBodyKind
 }
 
-// NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
-// kind literally instead of matching it through a wildcard.
+// NamesGithubNamedOnlyKind reports whether a topic names a named-only kind (the CI, Event Streams,
+// readiness, body or pull request workflow kind) literally instead of matching it through a
+// wildcard.
 func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && GithubKindNamedOnly(kind)
@@ -405,21 +461,16 @@ func githubWildcardFilters(topic string, namedOnly bool) []string {
 }
 
 func githubCICopyToken(event string, body map[string]any) string {
-	actions, carried := githubCICopyActions[event]
-	if !carried {
+	token := stringValue(body["action"])
+	if event == GithubStatusKind {
+		token = stringValue(body["state"])
+	} else if _, ok := body[event].(map[string]any); !ok {
 		return ""
 	}
-	if event == "status" {
-		return stringValue(body["state"])
-	}
-	if _, ok := body[event].(map[string]any); !ok {
+	if _, copied := GitHubCICopyRecorded(event, token); !copied {
 		return ""
 	}
-	action := stringValue(body["action"])
-	if actions != nil && !slices.Contains(actions, action) {
-		return ""
-	}
-	return action
+	return token
 }
 
 // GithubCICopyDedupeKey distinguishes a raw CI copy from the normalized envelope of the same
@@ -429,9 +480,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is the signed body as GitHub sent it. Its
-// dedupe key distinguishes it from the normalized envelope of the same delivery.
-func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
+// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
+// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {
 		return Envelope{}, false
@@ -439,7 +491,7 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	owner, repo := githubRepo(input.Body)
 	item := githubCIEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), githubCISummary(input.Event, token, input.Body))
 	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
-	item.Payload = string(raw)
+	item.Payload = string(body)
 	return item, true
 }
 

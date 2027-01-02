@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
@@ -20,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
@@ -32,14 +36,21 @@ const (
 	lookLate   = 4 * time.Second
 	rowOverdue = 8 * time.Second
 
+	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
+	lostNamesLate = time.Second
+
 	hubPart = "hub"
 
 	kindUnknown = "kind_unknown"
 
-	endsPoolSize = 3
+	endsPoolSize       = 3
+	connectionsOfALook = 1
 
 	cutSignedIn = "broker: the login that cuts NATS connections signed in"
+	cutUnnamed  = "broker: the login that cuts NATS connections signed in at a server that the setting does not name, so no connection is cut there and no end counts as done"
 	cutOfOne    = "broker: cut a NATS connection"
+
+	cutAsksTodaysAlone = "broker: the login that cuts NATS connections asks today's servers alone, so each ended right stays open until no login from before its end can be left on the new ones"
 )
 
 type cutMetrics struct {
@@ -51,8 +62,8 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 	m := &cutMetrics{
 		overdue: registry.NewCounter("broker_nats_cut_overdue_total",
 			"Ended rights whose connections at the hub were not known to be gone 8 seconds after a look first found the end, each counted once by each auth "+
-				"process, by reason: server_silent (a server of BROKER_NATS_SERVER_NAMES gave no whole list of its connections in time), "+
-				"server_unnamed (a server answered that the setting does not name), connection_stays (a connection was still listed) and "+
+				"process, by reason: server_silent (a server of BROKER_NATS_SERVER_NAMES or BROKER_NATIVE_NATS_SERVER_NAMES gave no whole list of its connections in time), "+
+				"server_unnamed (a server answered that its set's setting does not name), connection_stays (a connection was still listed) and "+
 				"kind_unknown (a newer release wrote the end, and this one does not know what it ends)."),
 		late: registry.NewCounter("broker_nats_cut_looks_late_total",
 			"Looks for the connections of ended rights that began more than 4 seconds after any auth process was last done with one, by part: hub (the ends are read, and the hub's servers are asked)."),
@@ -74,18 +85,25 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 	return m
 }
 
+// cutSet is one set of servers that share their routes: the name of each, and the question to all of them.
+type cutSet struct {
+	servers []string
+	ask     func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
+}
+
 type cutLooks struct {
+	rights       *oauthstore.Store
 	ends         ends.Store
 	lists        sessionlist.Store
-	servers      []string
+	sets         []cutSet
 	label        func(kind, id string) string
-	ask          func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
 	clock        clock.Clock
 	metrics      *cutMetrics
 	overdue      map[int64]bool
 	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
+	endsFailing  bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -99,6 +117,8 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if since > lookLate {
 		l.metrics.late.Inc([2]string{"part", hubPart})
 	}
+	endsErr := l.writeEnded(ctx)
+	l.logEnded(endsErr)
 	open, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
@@ -115,7 +135,56 @@ func (l *cutLooks) look(ctx context.Context) error {
 		}
 	}
 	l.logLists(listsErr)
+	if endsErr != nil {
+		return nil
+	}
 	return l.ends.Looked(ctx, hubPart)
+}
+
+// writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
+// It forgets them only after that, so a process that stops in between leaves them to the next look, and a
+// row that stands two times does no harm.
+func (l *cutLooks) writeEnded(ctx context.Context) error {
+	ctx, cancel := l.clock.WithTimeout(ctx, lostNamesLate)
+	defer cancel()
+	lost, err := l.rights.UnwrittenEnds(ctx)
+	if err != nil {
+		return err
+	}
+	revoked, err := l.rights.EndedRights(ctx)
+	if err != nil || len(lost)+len(revoked) == 0 {
+		return err
+	}
+	losses := make([]string, len(lost))
+	var ended []ends.End
+	for i, loss := range lost {
+		losses[i] = loss.Loss
+		for _, token := range loss.Tokens {
+			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
+		}
+	}
+	numbers := make([]int64, len(revoked))
+	for i, right := range revoked {
+		numbers[i] = right.Number
+		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
+	}
+	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		return true, l.ends.WriteAll(ctx, tx, ended)
+	})
+	if err != nil {
+		return err
+	}
+	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
+}
+
+func (l *cutLooks) logEnded(err error) {
+	switch {
+	case err != nil && !l.endsFailing:
+		slog.Error("broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, so those connections stay until that succeeds", "error", err)
+	case err == nil && l.endsFailing:
+		slog.Info("broker: the NATS connections of tokens, credentials and bindings that end are cut again")
+	}
+	l.endsFailing = err != nil
 }
 
 func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
@@ -141,10 +210,18 @@ func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
 	return known
 }
 
+func (l *cutLooks) servers() []string {
+	var servers []string
+	for _, set := range l.sets {
+		servers = append(servers, set.servers...)
+	}
+	return servers
+}
+
 func (l *cutLooks) inquiries(looks []sessionlist.Look) []closer.Inquiry {
 	var inquiries []closer.Inquiry
 	for _, look := range looks {
-		first, second := look.Owed(l.servers)
+		first, second := look.Owed(l.servers())
 		inquiries = append(inquiries, closer.Inquiry{Look: look.Generation, Question: int(sessionlist.First), Session: look.Session, Servers: first})
 		if len(second) > 0 {
 			inquiries = append(inquiries, closer.Inquiry{Look: look.Generation, Question: int(sessionlist.Second), Session: look.Session, Servers: second})
@@ -177,10 +254,16 @@ func (l *cutLooks) answerLooks(ctx context.Context, report closer.Report) error 
 			return err
 		}
 	}
-	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
+	if l.ends.OtherServers || len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
 		return nil
 	}
-	return l.lists.FinishLooks(ctx, l.servers)
+	return l.lists.FinishLooks(ctx, l.servers())
+}
+
+// unasked is whether the login had no connection to any server of the set, so that nobody there could say
+// that it is not named.
+func (s cutSet) unasked(report closer.Report) bool {
+	return !slices.ContainsFunc(s.servers, func(server string) bool { return !slices.Contains(report.Unheld, server) })
 }
 
 func (l *cutLooks) logLists(err error) {
@@ -199,7 +282,7 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 		rows[i] = closer.Row{Number: row.Number, Label: l.label(row.Kind, row.Record), Cause: row.Cause, Age: row.Age}
 	}
 	asked := l.clock.Now()
-	report, err := l.ask(ctx, rows, inquiries...)
+	report, err := l.askSets(ctx, rows, inquiries)
 	if err != nil {
 		return closer.Report{}, err
 	}
@@ -211,6 +294,9 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 		switch {
 		case state == closer.Finished:
 			finished = append(finished, row.Number)
+		case open[i].Answered:
+			// The servers that the settings named before have answered for it, so it is asked about again only
+			// because the settings have changed, and a server that says nothing yet is no fault.
 		case l.overdue[row.Number]:
 			counted[row.Number] = true
 		case state != closer.Waiting && row.Age+took >= rowOverdue:
@@ -227,6 +313,41 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 	return report, l.ends.Finish(ctx, finished)
 }
 
+// askSets asks the sets at the same time, so that one that is away holds up no cut on another.
+func (l *cutLooks) askSets(ctx context.Context, rows []closer.Row, inquiries []closer.Inquiry) (closer.Report, error) {
+	reports, errs := make([]closer.Report, len(l.sets)), make([]error, len(l.sets))
+	var asking sync.WaitGroup
+	for i, set := range l.sets {
+		asking.Go(func() { reports[i], errs[i] = set.ask(ctx, rows, inquiries...) })
+	}
+	asking.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return closer.Report{}, err
+	}
+	return joinReports(reports), nil
+}
+
+// statesInOrder is the order in which the closer decides on the state of a row. Of the states that several sets
+// give a row the first stands, so it is finished only where each set says so.
+var statesInOrder = []closer.State{closer.ServerSilent, closer.ServerUnnamed, closer.ConnectionStays, closer.Waiting, closer.Finished}
+
+func joinReports(reports []closer.Report) closer.Report {
+	joined := reports[0]
+	for _, report := range reports[1:] {
+		for row, state := range report.States {
+			if slices.Index(statesInOrder, state) < slices.Index(statesInOrder, joined.States[row]) {
+				joined.States[row] = state
+			}
+		}
+		joined.Silent = slices.Concat(joined.Silent, report.Silent)
+		joined.Unnamed = slices.Concat(joined.Unnamed, report.Unnamed)
+		joined.Unheld = slices.Concat(joined.Unheld, report.Unheld)
+		joined.Replies = slices.Concat(joined.Replies, report.Replies)
+		joined.DialErr = errors.Join(joined.DialErr, report.DialErr)
+	}
+	return joined
+}
+
 func (l *cutLooks) log(report closer.Report, overdue map[closer.State][]int64) {
 	for state, numbers := range overdue {
 		slog.Warn("broker: the NATS connections of ended rights are not known to be gone 8 seconds after the find", "reason", string(state), "ends", len(numbers), "first", numbers[0],
@@ -238,7 +359,7 @@ func (l *cutLooks) log(report closer.Report, overdue map[closer.State][]int64) {
 	case unheld == "":
 		slog.Info("broker: the login that cuts NATS connections has a connection to each server of the hub")
 	default:
-		slog.Warn("broker: the login that cuts NATS connections has no connection to some servers of the hub, and asks them over the others", "servers", unheld, "dial_error", report.DialErr)
+		slog.Warn("broker: the login that cuts NATS connections has no connection to some servers of the hub, and asks each over the others of its set, where it has one there", "servers", unheld, "dial_error", report.DialErr)
 	}
 	l.unheld = unheld
 }
@@ -265,38 +386,53 @@ func (l *cutLooks) tell(cut closer.Cut) {
 }
 
 type connectionCut struct {
-	looks  *cutLooks
-	closer *closer.Closer
-	login  *loginDatabase
+	looks   *cutLooks
+	closers []*closer.Closer
+	login   *loginDatabase
 }
 
-func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, registry *metrics.Registry) (*connectionCut, error) {
+func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
-		ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
-		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
+		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
+	cut := &connectionCut{looks: looks, login: login}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
 	services := make([]string, len(cfg.Services))
 	for i, entry := range cfg.Services {
 		services[i] = entry.Name()
 	}
-	hub, err := closer.New(closer.Options{
-		URL: strings.Join(cfg.URLs, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name("envoy-broker-connection-cut")},
-		Servers: cfg.ServerNames, Services: services, Clock: clock.Real(),
-		SignedIn: func(server string) { slog.Info(cutSignedIn, "server", server) },
-		Cut:      looks.tell,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("the cut of NATS connections: %w", err)
+	for _, set := range []struct {
+		urls, servers []string
+		setting       string
+	}{{cfg.URLs, cfg.ServerNames, config.NATSServerNamesVariable}, {cfg.NativeURLs, cfg.NativeServerNames, config.NativeNATSServerNamesVariable}} {
+		if set.servers == nil {
+			continue
+		}
+		hub, err := closer.New(closer.Options{
+			URL: strings.Join(set.urls, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name("envoy-broker-connection-cut")},
+			Servers: set.servers, Services: services, Clock: clock.Real(),
+			SignedIn: func(server string) { slog.Info(cutSignedIn, "server", server) },
+			Unnamed:  func(server string) { slog.Warn(cutUnnamed, "setting", set.setting, "server", server) },
+			Cut:      looks.tell,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("the cut of NATS connections: %w", err)
+		}
+		cut.closers, looks.sets = append(cut.closers, hub), append(looks.sets, cutSet{servers: set.servers, ask: hub.Look})
 	}
-	looks.ask = hub.Look
-	return &connectionCut{looks: looks, closer: hub, login: login}, nil
+	if looks.ends.OtherServers {
+		slog.Info(cutAsksTodaysAlone, "unset", config.NativeNATSServerNamesVariable, "open_for", ends.LastsElsewhere.String())
+	}
+	return cut, nil
 }
 
 func (c *connectionCut) run(ctx context.Context) {
 	var holding sync.WaitGroup
 	defer holding.Wait()
-	holding.Go(func() { c.closer.Run(ctx) })
+	for _, hub := range c.closers {
+		holding.Go(func() { hub.Run(ctx) })
+	}
 	select {
 	case <-c.login.ready:
 	case <-ctx.Done():
@@ -324,11 +460,11 @@ func (c *connectionCut) run(ctx context.Context) {
 	}
 }
 
-func endRoutes(cfg config.NATSCallout, login *loginDatabase) api.NATSEnds {
+func endRoutes(cfg config.NATSCallout, identities identityboot.Settings, login *loginDatabase) api.NATSEnds {
 	return api.NATSEnds{
 		Store: ends.Store{Pool: login.Pool, Schema: login.Schema}, On: cfg.ServerNames != nil,
 		Account: func(text string) (identity.Account, bool, error) {
-			account, err := identityboot.ParseAccount("account", text, text)
+			account, err := identities.ParseNATSAccount("account", text, text)
 			return account, identityboot.IsPodKind(account.Kind), err
 		},
 	}

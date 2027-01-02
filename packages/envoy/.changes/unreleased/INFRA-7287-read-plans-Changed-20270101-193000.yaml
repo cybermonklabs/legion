@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Four reads of Dispatch take less work in PostgreSQL. Their answers stay the same.
+  The read of an issue finds the issues whose plans wait on it with one search by key. Before, once Dispatch held many plans, PostgreSQL started two parallel workers for that search, even when it found nothing.
+  PostgreSQL now keeps one plan on each connection for this statement and for three others: what links to an issue, what a document links to, and the deliveries and mentions of a list of comments that is read with the document or issue that each comment belongs to. Before, it often planned them anew at each call.
+time: 2027-01-01T19:30:00Z
+custom:
+  Issue: INFRA-7287

@@ -32,10 +32,34 @@ func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 	if !sent || content.deletes == deletes || !content.switches.GenerationCheckOn() {
 		return nil
 	}
-	if webcaps.EarlierPage(ctx) {
+	earlier, above := webcaps.EarlierPage(ctx), content.deletes > deletes
+	switch {
+	case earlier && above:
+		return ErrEarlierPageCountNotRead
+	case earlier:
 		return ErrEarlierPageRefused
+	case above:
+		return DeleteCountNotReadError{Sent: content.deletes, Document: deletes}
 	}
 	return ErrDocumentDeletedSinceRead
+}
+
+// DeleteCountNotReadError refuses a write of caller content, from any caller but an earlier page,
+// that names a count of deletes (Sent) above the document's own (Document). A document's count
+// only grows (a restore keeps it), so no read of this document printed that count: the caller sent
+// some other number, most often how many deletes its own change makes. That number says nothing of
+// when the caller read the document, so the refusal does not say the document was deleted since
+// the read (ErrDocumentDeletedSinceRead). Nothing is written. Its Error is what the caller reads
+// beside DELETE_COUNT_NOT_READ.
+type DeleteCountNotReadError struct {
+	Sent, Document int64
+}
+
+func (e DeleteCountNotReadError) Error() string {
+	return fmt.Sprintf("This change names delete_count %d, but the document's count of deletes is %d, "+
+		"and no read of a document gives a count above its own: nothing was written. "+
+		"delete_count (--delete-count on the command line) is the count a read of the document prints as `Delete count:`, "+
+		"not the number of deletes in this change. Read the document again, make the change on that read, and send the count it prints.", e.Sent, e.Document)
 }
 
 func refuseStaleContent(ctx context.Context, tx pgx.Tx, room string) error {

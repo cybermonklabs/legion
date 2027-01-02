@@ -954,7 +954,7 @@ case $verb in
           done
         fi
         ;;
-      'sh -c seconds=$1; shift'*)
+      'sh -c seconds=$1; '*)
         PATH="$FAKE_DIR/pod-bin:$PATH" "${cmd[@]}"
         exit $?
         ;;
@@ -1199,20 +1199,27 @@ EOF
 cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # The fake curl: a registry manifest read answers 200 with a digest; a token read answers a token;
-# a Dispatch artifact version download (-o OUT) writes FAKE_DIR/parts/<slug>, after it reads the
-# bearer header from its standard input; the metadata server's project id answers example-project
+# a Dispatch artifact list by slug answers the slug's artifact beside another; a version download
+# of that artifact (-o OUT) writes FAKE_DIR/parts/<slug>; each reads the bearer header from its
+# standard input; the metadata server's project id answers example-project
 # to a read that sends Metadata-Flavor: Google.
 url=${*: -1}
 case $url in
   */token\?*) echo '{"token": "anonymous"}' ;;
-  */api/v1/issues/*/artifacts/*/versions/*)
+  */api/v2/issues/*/artifacts\?slug=*)
+    cat >/dev/null
+    slug=${url##*slug=}
+    [ -f "$FAKE_DIR/parts/$slug" ] || exit 22
+    printf '{"items":[{"id":"id-of-other","slug":"other"},{"id":"id-of-%s","slug":"%s"}],"total":2,"limit":50,"offset":0}\n' "$slug" "$slug"
+    ;;
+  */api/v2/artifacts/id-of-*/versions/*)
     cat >/dev/null
     out="" prev=""
     for a in "$@"; do
       [ "$prev" = -o ] && out=$a
       prev=$a
     done
-    slug=${url#*/artifacts/}
+    slug=${url#*/artifacts/id-of-}
     cp "$FAKE_DIR/parts/${slug%%/versions/*}" "$out" || exit 22
     ;;
   */manifests/*)
@@ -1602,6 +1609,12 @@ told=""
 while IFS= read -r line; do
   case $line in
     'listen "'*) printf '%s\n' "$line" >>"$FAKE_DIR/listens" ;;
+    'notify "'*)
+      line=${line#*'"'}
+      line=${line%'";'}
+      [ -n "${FAKE_PSQL_DEAF:-}" ] || ! grep -qF "\"$line\"" "$FAKE_DIR/listens" ||
+        printf 'Asynchronous notification "%s" received from server process with PID 9.\n' "$line"
+      ;;
     *began*) echo "began ${FAKE_COUNT_BEGAN:-$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)}" ;;
     *ended*)
       : >"$FAKE_DIR/count-ended"
@@ -1610,8 +1623,8 @@ while IFS= read -r line; do
     'select 1;')
       echo 1
       [ -z "${FAKE_PSQL_LOST:-}" ] || { : >"$FAKE_DIR/count-ended"; exit 2; }
-      [ -n "$told" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
-        dispatch_doc_head dispatch_doc_query dispatch_doc_head
+      [ -n "$told${FAKE_PSQL_QUIET:-}" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
+        dispatch_doc_awareness dispatch_doc_awareness dispatch_doc_awareness
       told=1
       ;;
   esac
@@ -1664,7 +1677,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
+  FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_PSQL_QUIET FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
   FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK FAKE_RECOUNT_FAIL \
   FAKE_AWARENESS_READ_FAIL \
   FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK
@@ -2987,6 +3000,24 @@ run_cluster down --namespace "$ns"
 unset FAKE_FAST_SLEEP
 pass "the heartbeat stops once no command of its run is alive, so an abandoned run's lock goes stale"
 
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  key_cases=$here/../../internal/dispatch/text/testdata/cases/keys.json
+  key_rows=$(jq -r '.[] | "\(.issue_key)\t\(.project_key)\t\(.input)"' "$key_cases") ||
+    fail "jq could not read the key cases $key_cases"
+  [ -n "$key_rows" ] || fail "the key cases $key_cases hold no row"
+  while IFS=$'\t' read -r want_issue want_project input; do
+    got=false
+    if valid issue "$input"; then got=true; fi
+    [ "$got" = "$want_issue" ] || fail "valid issue '$input' answers $got, want the key cases' issue_key $want_issue"
+    got=false
+    if valid project "$input"; then got=true; fi
+    [ "$got" = "$want_project" ] || fail "valid project '$input' answers $got, want the key cases' project_key $want_project"
+  done <<<"$key_rows"
+)
+pass "valid issue and valid project take each input of the shared key cases as its issue_key and project_key columns do"
+
 }
 
 part_daemons() {
@@ -4202,18 +4233,17 @@ odir=$run_dir/steps/od-count
 FAKE_DEALLOC=5 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count --multiple 1 --warmup 0 --duration 4s --count-notifications
 ((RC == 0)) || fail "open-docs --count-notifications exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "the count failed its step: $(<"$odir/step-failed.json")"
-[ "$(wc -l <"$fake/listens")" = 7 ] || fail "the session did not listen on seven channels: $(<"$fake/listens")"
-jq -e '.channels == {dispatch_doc_head: 2, dispatch_doc_changed: 0, dispatch_doc_awareness: 0, dispatch_issue_open_changed: 0,
-    dispatch_doc_removed: 0, dispatch_doc_query: 1, dispatch_doc_answer: 0}
+[ "$(grep -c '"dispatch_' "$fake/listens")" = 1 ] || fail "the session did not listen on the one channel: $(<"$fake/listens")"
+jq -e '.channels == {dispatch_doc_awareness: 3}
   and .total == 3 and .seconds >= 1 and .seconds < 60 and .seconds != 2 and .pg_stat_statements_dealloc == 5 and .pg_stat_activity_calls == 11
   and .pg_stat_activity_statements == [
     {database: "dispatch", calls: 4, query: "select count(*) from pg_stat_activity"},
     {database: "dispatch", calls: 7, query: "select min(backend_xmin) from pg_stat_activity"}]
   and (.began | length) > 0 and (.ended | length) > 0' "$odir/notifications.json" >/dev/null ||
-  fail "notifications.json does not count each channel: $(cat "$odir/notifications.json" 2>/dev/null)"
+  fail "notifications.json does not count the channel: $(cat "$odir/notifications.json" 2>/dev/null)"
 (($(line_of 'pg_stat_statements_reset()') < $(line_of 'sh -c seconds='))) || fail "the statements were not reset before the count"
 jq -e 'length == 3' "$odir/pg-stat-statements.json" >/dev/null || fail "open-docs kept no pg_stat_statements"
-pass "open-docs --count-notifications listens on the seven channels in the Postgres pod and writes a count for each, zeros too, with the statements of that time"
+pass "open-docs --count-notifications listens on the channel in the Postgres pod and writes its count, with the statements of that time"
 
 rm -f -- "$fake/count-ended"
 odir=$run_dir/steps/od-count-late
@@ -4228,12 +4258,14 @@ pass "a count outside the drive's measured window fails the run, and REPORT.md s
 
 rm -f -- "$fake/count-ended" "$fake/listens"
 odir=$run_dir/steps/od-count-handover
-FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count-handover --multiple 1 --warmup 0 --duration 4s \
+FAKE_PSQL_QUIET=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count-handover --multiple 1 --warmup 0 --duration 4s \
   --count-notifications --markers --qualify-handover
 ((RC == 0)) || fail "a count beside a handover exited $RC: $(cat "$tmp/out")"
 [ -e "$fake/owners-read-in-count" ] || fail "nothing read the documents' owners while the notifications were counted"
 jq -e '(.owners | length) > 0 and .owners_unread == 0' "$odir/handover.json" >/dev/null || fail "handover.json holds no owner of the count's time"
-pass "the documents' owners are read while the notifications are counted"
+jq -e '.channels == {dispatch_doc_awareness: 0} and .total == 0' "$odir/notifications.json" >/dev/null ||
+  fail "a channel that stayed quiet is not counted as 0: $(cat "$odir/notifications.json" 2>/dev/null)"
+pass "the documents' owners are read while the notifications are counted, and a quiet channel counts 0"
 
 rm -f -- "$fake/count-ended"
 FAKE_PSQL_LOST=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-lost --multiple 1 --warmup 0 --duration 4s --count-notifications
@@ -4242,6 +4274,13 @@ jq -e '.reasons | map(select(.kind == "open_docs" and (.detail | contains("notif
 [ ! -e "$run_dir/steps/od-lost/notifications.json" ] || fail "a session that ended before its time left a count"
 [[ $RC == 1 ]] || fail "open-docs exited $RC for a count that failed"
 pass "a count whose session ended early is a failure of the step and no count"
+
+rm -f -- "$fake/count-ended"
+FAKE_PSQL_DEAF=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-deaf --multiple 1 --warmup 0 --duration 4s --count-notifications
+((RC == 1)) || fail "open-docs exited $RC for a count that heard nothing it sent"
+[ ! -e "$run_dir/steps/od-deaf/notifications.json" ] || fail "a session that heard none of its own notifications left a count"
+grep -qF 'heard 0 of the 2 notifications it sent itself' "$tmp/out" || fail "the count does not say what it did not hear: $(cat "$tmp/out")"
+pass "a count that does not hear its own notifications is a failure of the step and no count"
 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the count's run exited $RC"

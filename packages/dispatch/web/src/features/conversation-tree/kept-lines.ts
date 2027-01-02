@@ -1,16 +1,9 @@
 import type { UnsentChange } from "../shell/sign-in-channel";
 import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
-import type { Line } from "./tree-lines";
+import type { Line, StoredNode } from "./tree-lines";
+import { holdsUnsaved, keptLinesEntry, prefixOf, trimmed } from "./unsaved-line";
 
-const KEPT_PREFIX = "dispatch.tree-lines.v2:";
-
-function prefixOf(login: string): string {
-  return `${KEPT_PREFIX}${encodeURIComponent(login)}:`;
-}
-
-export function keptLinesEntry(login: string, issueKey: string): string {
-  return `${prefixOf(login)}${issueKey}`;
-}
+export { keptLinesEntry } from "./unsaved-line";
 
 export const LINE_PREFIX = "line:";
 
@@ -20,7 +13,81 @@ export function rowLineKey(row: string): string {
   return `${ROW_LINE_PREFIX}${row}`;
 }
 
-const trimmed = (words: string | undefined) => (words ?? "").trim();
+const MADE_KEPT = 50;
+
+type MadeRow = readonly [key: string, stored: StoredNode];
+
+const MADE_ENDING = ":made";
+
+function madeRowsEntry(login: string, issueKey: string): string {
+  return `${keptLinesEntry(login, issueKey)}${MADE_ENDING}`;
+}
+
+function madeRows(login: string, issueKey: string): readonly MadeRow[] {
+  const held = readEntry(window.localStorage, madeRowsEntry(login, issueKey));
+  return Array.isArray(held) ? (held as readonly MadeRow[]) : [];
+}
+
+export function keepMadeRow(login: string, issueKey: string, key: string, made: StoredNode): void {
+  try {
+    const others = madeRows(login, issueKey).filter(([row]) => row !== key);
+    const rows = [...others, [key, { id: made.id, kind: made.kind }]];
+    const entry = madeRowsEntry(login, issueKey);
+    window.localStorage.setItem(entry, JSON.stringify(rows.slice(-MADE_KEPT)));
+  } catch {
+    return;
+  }
+}
+
+export function madeRowOf(login: string, issueKey: string, key: string): StoredNode | undefined {
+  try {
+    return madeRows(login, issueKey).find(([made]) => made === key)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+const ANSWERED_ENDING = ":answered";
+
+export interface AnsweredWords {
+  readonly revision: string;
+  readonly text: string;
+  readonly negative?: string;
+}
+
+type AnsweredRow = readonly [row: string, words: AnsweredWords];
+
+export function answeredEntry(login: string, issueKey: string): string {
+  return `${keptLinesEntry(login, issueKey)}${ANSWERED_ENDING}`;
+}
+
+export function answeredIn(raw: string | null): ReadonlyMap<string, AnsweredWords> {
+  try {
+    const held: unknown = JSON.parse(raw ?? "[]");
+    return new Map(Array.isArray(held) ? (held as readonly AnsweredRow[]) : []);
+  } catch {
+    return new Map();
+  }
+}
+
+export function keepAnswered(login: string, issueKey: string, row: string, words: AnsweredWords) {
+  try {
+    const entry = answeredEntry(login, issueKey);
+    const others = [...answeredIn(window.localStorage.getItem(entry))].filter(
+      ([each]) => each !== row
+    );
+    window.localStorage.setItem(entry, JSON.stringify([...others, [row, words]].slice(-MADE_KEPT)));
+  } catch {
+    return;
+  }
+}
+
+export function dropRowRecords(login: string): void {
+  const storage = window.localStorage;
+  for (const entry of entryNames(storage, prefixOf(login))) {
+    if (entry.endsWith(MADE_ENDING) || entry.endsWith(ANSWERED_ENDING)) removeEntry(storage, entry);
+  }
+}
 
 export type EarlierEditPlace = "row" | "saved" | "none";
 
@@ -47,11 +114,6 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   const out = stored === undefined ? create : edit;
   if (failed !== undefined || out === undefined) return false;
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
-}
-
-function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
-  if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
 }
 
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {

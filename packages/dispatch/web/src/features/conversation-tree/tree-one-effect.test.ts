@@ -1,0 +1,451 @@
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+
+import { ApiError, api, type WriteRequest } from "../../api/client";
+import { SendStoppedError } from "../writes/keyed-write";
+import { assembleTree } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
+import { keptLinesEntry } from "./kept-lines";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
+import {
+  forgetTreeLineStores,
+  type LinesPage,
+  RETRY_MS,
+  resetTreeLineStores,
+  treeLineStore,
+} from "./tree-line-store";
+import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
+
+const STORED = {
+  check: "check",
+  post: "comment",
+  question: "ask",
+  requirement: "requirement",
+} as const satisfies Record<LineKind, StoredNode["kind"]>;
+const KINDS = Object.keys(STORED) as LineKind[];
+const FIRST_ROW = nodeId(0);
+
+type Outcome = "answer" | "committed" | "cut" | "lose";
+
+interface Op {
+  readonly node?: string;
+  readonly op: string;
+  readonly revision?: string;
+  readonly text?: string;
+}
+
+interface SentBody {
+  readonly body?: string;
+  readonly ops?: readonly Op[];
+  readonly question?: string;
+}
+
+interface Flight {
+  readonly key: string;
+  readonly request: WriteRequest;
+  readonly settle: {
+    readonly reject: (error: Error) => void;
+    readonly resolve: (answer: unknown) => void;
+  };
+}
+
+interface Effect {
+  readonly key: string;
+  readonly revision: number;
+  readonly target: string;
+  readonly words: string;
+}
+
+interface Sent {
+  readonly body: string;
+  readonly key: string;
+  readonly target: string;
+}
+
+afterEach(() => {
+  resetTreeLineStores();
+  window.localStorage.clear();
+});
+
+async function turns(): Promise<void> {
+  for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+}
+
+async function pass(ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 500) {
+    jest.advanceTimersByTime(Math.min(500, left));
+    await turns();
+  }
+}
+
+function heardBy<Made>(make: () => Made): { readonly hear: () => void; readonly made: Made } {
+  const heard: ((event: StorageEvent) => void)[] = [];
+  const listen = spyOn(window, "addEventListener").mockImplementation(((
+    type: string,
+    listener: (event: StorageEvent) => void
+  ) => {
+    if (type === "storage") heard.push(listener);
+  }) as never);
+  const made = make();
+  listen.mockRestore();
+  const event = () => new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) });
+  return { hear: () => heard[0]?.(event()), made };
+}
+
+function wordsOf({ body, ops = [], question }: SentBody): string {
+  return body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
+}
+
+function dispatchOf(kind: LineKind) {
+  const isNode = kind === "check" || kind === "requirement";
+  const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
+  const rows = new Map([[FIRST_ROW, { revision: 1, text: "Stored" }]]);
+  const kept = new Map<string, { readonly answer: unknown; readonly body: string }>();
+  const effects: Effect[] = [];
+  const sent: Sent[] = [];
+  const flights: Flight[] = [];
+
+  const targetOf = (request: WriteRequest): string => {
+    const { ops = [] } = request.body as SentBody;
+    if (request.method.toUpperCase() === "POST" && (ops[0]?.op ?? "create") === "create") {
+      return "new";
+    }
+    const node = ops[0]?.node?.split("/").pop();
+    return node ?? /\/([^/]+)$/u.exec(request.path)?.[1] ?? "";
+  };
+
+  const send = spyOn(api, "send").mockImplementation(((
+    request: WriteRequest,
+    { key }: { readonly key: string }
+  ) => {
+    const settle = Promise.withResolvers<unknown>();
+    sent.push({ body: JSON.stringify(request.body), key, target: targetOf(request) });
+    flights.push({ key, request, settle });
+    return settle.promise;
+  }) as never);
+
+  const apply = ({ key, request }: Flight): unknown => {
+    const body = JSON.stringify(request.body);
+    const held = kept.get(key);
+    if (held !== undefined) {
+      if (held.body !== body) throw new ApiError(422, { code: "IDEMPOTENCY_KEY_REUSED" } as never);
+      return held.answer;
+    }
+    const target = targetOf(request);
+    const id = target === "new" ? nodeId(rows.size) : target;
+    const row = rows.get(id);
+    const ops = (request.body as SentBody).ops ?? [];
+    if (target !== "new" && ops.some((op) => op.revision !== String(row?.revision))) {
+      throw new ApiError(409, {
+        code: "NODE_CHANGED",
+        current_revision: String(row?.revision),
+        error: "It changed.",
+      } as never);
+    }
+    const words = wordsOf(request.body as SentBody);
+    const revision = (row?.revision ?? 0) + 1;
+    rows.set(id, { revision, text: words });
+    effects.push({ key, revision, target: id, words });
+    const address = `dispatch://${STORED[kind]}/${id}`;
+    const answer = isNode ? { nodes: [{ address, revision: String(revision) }] } : { id };
+    kept.set(key, { answer, body });
+    return answer;
+  };
+
+  const settle = async (outcome: Outcome) => {
+    const flight = flights.shift();
+    if (flight === undefined) throw new Error("no request waits for an answer");
+    if (outcome === "cut") flight.settle.reject(new SendStoppedError());
+    else {
+      try {
+        const answer = apply(flight);
+        if (outcome === "lose") flight.settle.reject(new SendStoppedError());
+        else if (outcome === "committed") {
+          flight.settle.reject(
+            new ApiError(409, {
+              code: IDEMPOTENCY_KEY_COMMITTED,
+              error: "the first request was saved",
+            } as never)
+          );
+        } else flight.settle.resolve(answer);
+      } catch (error) {
+        flight.settle.reject(error as Error);
+      }
+    }
+    await turns();
+  };
+
+  const tree = () =>
+    assembleTree([
+      parent,
+      ...[...rows].map(([id, { revision, text }]) =>
+        treeNode(
+          {
+            attributes: kind === "check" ? { negative_control: "N0" } : {},
+            id,
+            kind: STORED[kind],
+            text,
+            ...(isNode ? { revision: String(revision) } : {}),
+          },
+          parent
+        )
+      ),
+    ]);
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const treeKey = conversationTreeKey(KEY);
+  const watched = new QueryObserver(client, {
+    queryFn: () => Promise.resolve(rows.size),
+    queryKey: treeKey,
+  }).subscribe(() => undefined);
+
+  const savedRow = storedRowId({ id: FIRST_ROW, kind: STORED[kind] });
+  const begun: Line = {
+    after: null,
+    key: "line:begun",
+    kind,
+    parent: `requirement/${IDS.r1}`,
+    text: "",
+    ...(kind === "check" ? { negative: "N0" } : {}),
+  };
+
+  const openTab = () => {
+    const page: { current: LinesPage } = {
+      current: {
+        client,
+        datePicker: { current: null },
+        live: null,
+        readAgain: () => undefined,
+        readAt: 1,
+        treeNow: { current: tree() },
+      },
+    };
+    const { hear, made: lines } = heardBy(() => treeLineStore("alice", KEY));
+    forgetTreeLineStores();
+    const close = lines.attach(page);
+    const show = (live: string | null) => {
+      page.current = { ...page.current, live };
+    };
+    const lineOf = (key: string) => lines.snapshot().lines.find((line) => line.key === key);
+    return {
+      close,
+      hear,
+      lines,
+      read: async () => {
+        await client.refetchQueries({ queryKey: treeKey });
+        await pass(1);
+        const answeredAt = client.getQueryState(treeKey)?.dataUpdatedAt ?? 0;
+        const readAt = Math.max(page.current.readAt + 1, answeredAt);
+        page.current = { ...page.current, readAt, treeNow: { current: tree() } };
+        lines.treeRead(readAt);
+        const isDrawn = ({ key, stored }: Line) =>
+          stored !== undefined && key !== page.current.live && rows.has(stored.id);
+        lines.drop(
+          lines
+            .snapshot()
+            .lines.filter(isDrawn)
+            .map((line) => line.key)
+        );
+        await turns();
+      },
+      write: (isNew: boolean, words: string) => {
+        const drawn = page.current.treeNow.current.rows.get(savedRow);
+        const line = isNew ? begun : drawn === undefined ? undefined : rowLine(drawn);
+        if (line === undefined) throw new Error("the tree draws no row to write over");
+        if (lineOf(line.key) === undefined) lines.open(line);
+        show(line.key);
+        lines.type(line.key, words);
+        show(null);
+        lines.leave(line.key);
+      },
+    };
+  };
+
+  const settleAll = async (tabs: readonly { readonly read: () => Promise<void> }[]) => {
+    for (let round = 0; round < 4; round += 1) {
+      while (flights.length > 0) await settle("answer");
+      await pass(31_000);
+      while (flights.length > 0) await settle("answer");
+      for (const tab of tabs) await tab.read();
+    }
+  };
+
+  const end = () => {
+    watched();
+    send.mockRestore();
+  };
+
+  return { effects, end, flights, openTab, sent, settle, settleAll };
+}
+
+function writtenOnce(effects: readonly Effect[], sent: readonly Sent[]): readonly string[] {
+  const faults: string[] = [];
+  const keysOf = new Map<string, Set<string>>();
+  for (const { body, key, target } of sent) {
+    const each = `${target} ${body}`;
+    keysOf.set(each, new Set([...(keysOf.get(each) ?? []), key]));
+  }
+  for (const [each, keys] of keysOf) {
+    if (keys.size > 1) faults.push(`${each} went out under ${keys.size} keys`);
+  }
+  const stored = effects.map(({ target, words }) => `${target === "new" ? "" : target} ${words}`);
+  for (const each of new Set(stored)) {
+    const times = stored.filter((one) => one === each).length;
+    if (times > 1) faults.push(`${each} was stored ${times} times`);
+  }
+  return faults;
+}
+
+const SHAPES = KINDS.flatMap((kind) =>
+  [true, false].map((isNew) => ({ isNew, kind, shape: `${isNew ? "new" : "saved"} ${kind}` }))
+);
+
+for (const { isNew, kind, shape } of SHAPES) {
+  test(`a ${shape} whose answer is lost goes out again at the retry with its first key and words, and Dispatch stores it once`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(isNew, "Written once.");
+      expect(dispatch.flights).toHaveLength(1);
+      await dispatch.settle("lose");
+      await pass((RETRY_MS[0] ?? 0) + 500);
+      expect(dispatch.flights).toHaveLength(1);
+      await dispatch.settle("answer");
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent.length).toBeGreaterThanOrEqual(2);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a ${shape} that got no answer goes out again with its first key and words, and Dispatch stores it once`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(isNew, "Written once.");
+      await dispatch.settle("cut");
+      await pass((RETRY_MS[0] ?? 0) + 500);
+      expect(dispatch.flights).toHaveLength(1);
+      await dispatch.settle("lose");
+      await pass((RETRY_MS[1] ?? 0) + 500);
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent.length).toBeGreaterThanOrEqual(3);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a ${shape} whose key Dispatch holds as stored without its answer is taken from the next read and not sent under a new key`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(isNew, "Written once.");
+      await dispatch.settle("committed");
+      await tab.read();
+      await dispatch.settleAll([tab]);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a ${shape} whose answer is lost and whose page is loaded again goes out with its first key and words, or not at all`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const first = dispatch.openTab();
+      first.write(isNew, "Written once.");
+      await dispatch.settle("lose");
+      first.close();
+      const again = dispatch.openTab();
+      await again.read();
+      await dispatch.settleAll([again]);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a ${shape} changed again and left with Enter while its first answer is lost stores each of its words once`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(isNew, "Written once.");
+      await dispatch.settle("lose");
+      tab.write(isNew, "Written twice.");
+      await dispatch.settleAll([tab]);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.at(-1)?.words).toBe("Written twice.");
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+}
+
+for (const kind of KINDS) {
+  test(`a saved ${kind} whose answer is lost is not sent again once a fresh read shows its words stored`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(false, "Written once.");
+      await dispatch.settle("lose");
+      await tab.read();
+      await pass(31_000);
+      expect(dispatch.flights).toHaveLength(0);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+}
+
+for (const kind of KINDS) {
+  test(`a saved ${kind} changed in a second tab while the first tab's change waits for its answer goes out from either tab under one key per change, and Dispatch stores each change once`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const a = dispatch.openTab();
+      const b = dispatch.openTab();
+      a.write(false, "Written in A.");
+      b.hear();
+      b.write(false, "Written in B.");
+      expect(dispatch.flights).toHaveLength(2);
+      await dispatch.settle("answer");
+      await dispatch.settle("cut");
+      a.hear();
+      await a.read();
+      await pass(WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS);
+      const sentAgain = dispatch.sent.length;
+      await dispatch.settleAll([a, b]);
+      expect(sentAgain).toBeGreaterThanOrEqual(3);
+      expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual([
+        "Written in A.",
+        "Written in B.",
+      ]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+}

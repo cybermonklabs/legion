@@ -8,10 +8,12 @@ TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback	unrun	no script or
 TestCommittedFoldLeavesTheChecksAndTheParentLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestCommittedFoldRecoversAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
 TestCommittedFoldRecoversHeldRetroAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
-TestComposedBlockerDeliveryCutover	unrun	it skips without isolated PostgreSQL and JetStream, and no script selects it
+TestComposedBlockerDeliveryCutover	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test
+TestComposedCancelLastTaskLive	bazel	//packages/daemon/internal/daemon:composed_cancel_last_task_test
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestComposedWorkflowReturnLifecycleLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkflowsLive	bazel	//scripts:composed_workflows_test
 TestComposedWorkflowsLive/child-wait-defaults	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test
 TestComposedWorkflowsLive/nested-join	bazel	//packages/daemon/internal/daemon:composed_nested_join_test
@@ -20,15 +22,52 @@ TestComposedWorkflowsLive/subset	bazel	//packages/daemon/internal/daemon:compose
 TestComposedWorkflowsLive/unplanned-takeover	bazel	//packages/daemon/internal/daemon:composed_unplanned_takeover_test
 TestDeliveryRankLive	bazel	//scripts:delivery_rank_test
 TestDescendantCarryingReadsEachProcessOnce	unrun	a check of a helper of TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive, the one test scripts/e2e/role-prompt-rule.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestDirectRigScratchCleanupBoundsTheRemover	unrun	a check of removeRigScratch, the bounded scratch removal of a live rig proof run without its script; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	bazel	//scripts:sub_architect_test
 TestFrozenApprovedVersionAuthoredSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestFrozenApprovedVersionRequestedSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
+TestGoalLiveChangeOutputRequiresMatchingArtifactPreview	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveChangeReadCountsInACallWhoseOtherCommandsFailed	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveChangeReadThroughHeadCountsOnlyWhenComplete	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveChangeReadsInAnOmp19Trace	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveChecksStateOnSavedRecordAndMutation	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveCouncilEvidenceOnSavedRuns	unrun	it skips unless GOAL_CHECK_COUNCIL_SAVED_RUNS and GOAL_CHECK_COUNCIL_SAVED_REFUSED name saved arms of scripts/e2e/goal-check-live.sh, which no script sets; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand with both set
+TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults	unrun	it skips unless GOAL_CHECK_SAVED_RUN names a saved arm of scripts/e2e/goal-check-live.sh, which no script sets; scripts/e2e/docs/goal-check-live.md runs it by hand
+TestGoalLiveDocumentCheckRefusesEachPlantedFault	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveEvalAndDocumentCorrectionControls	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveEvalReadsUseExecutedOperations	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveFindingsReaderOnSavedRun	unrun	it skips unless GOAL_CHECK_SAVED_RUN names a saved arm of scripts/e2e/goal-check-live.sh, which no script sets; scripts/e2e/docs/goal-check-live.md runs it by hand
+TestGoalLiveFindingsVerdictRequiresQuotesFromTheNamedReport	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveHoldStartsAtTheLastEventThatAddedTheBlocker	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveKnownHoldsReachTheLiveStateCheck	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveLiteralWordTakesOnlyTextTheShellDoesNotExpand	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveMemberEvidenceRequiresCompletePinnedChange	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveOrdinaryNoticesCannotBlockTheGoalFixture	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLivePlanChangesOfTheRevisedFixturePlan	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLivePlanReadsSurviveLaterShellFailure	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveReaderVerdictRequiresExactQuotes	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveReceiptMatchesTheUploadToolCall	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveRereadRuleOnRecordedRuns	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveRoundTraceRecognizesHandedEvalAgents	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveRoundTraceRequiresCompletedRounds	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveSelectsPlanAfterGenerationCarry	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveStateComparesTheSeededStartTimeAndOwner	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveStateHoldsMatchTheRecordedHolds	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveSuppressionHoldsOnlyTheRootsGoalNotice	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveWaitProvesPinnedPullRequest	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestGoalLiveWaitReadsOnlyCompletedBashJobs	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestHandoffRecordIdentityControls	unrun	a check of a helper of TestHandoffRecordsLive, the one test scripts/e2e/handoff-records.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestIssueBranchAfterMergeLive	missing	scripts/e2e/issue-branch-after-merge.sh selects it, and packages/daemon/internal/daemon/issue_branch_after_merge_live_test.go holds its helpers but no such test
 TestIssueCreateClientsLive	bazel	//packages/envoy/cmd/dispatch:issue_create_clients_test
 TestIssueCreateReceiverLive	bazel	//packages/envoy/cmd/dispatch:issue_create_receiver_test
 TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand
 TestLateCompletionsThroughTheRealClaudeLegionToolLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
+TestLiveRigCleanupKeepsTheProofVerdict	unrun	a check of live_rig_cleanup in scripts/e2e/lib/live-rig.sh, the teardown every live rig proof runs; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestLiveRigScratchOwnership	unrun	a check of newRigWork, the scratch directory of each live rig proof; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestParentWaitsLive	bazel	//scripts:parent_waits_released_and_closed_test
 TestParentWaitsTemplate	bazel	//scripts:parent_waits_released_and_closed_test
 TestPlanGuidanceControlLive	missing	scripts/e2e/plan-guidance.sh selects it, and packages/daemon/internal/daemon/plan_guidance_live_test.go holds its helpers but no such test
@@ -47,13 +86,17 @@ TestRoleClaimSurvivesLostAnswers	unrun	no script or Bazel target selects it; go 
 TestScriptedStandinIdentifiesOnlyIssuedSystemContexts	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestScriptedStandinRetainsEachIssuedSubagentContext	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStage4aSandboxRuntimeLive	unrun	no script or Bazel target selects it: go test -tags e2e ./internal/runtime/sandbox -run in packages/daemon runs it by hand
-TestStaleTaskReleaseLeavesTheReplacementProcessAlive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestStaleTaskReleaseLeavesTheReplacementProcessAlive	bazel	//packages/daemon/internal/daemon:stale_task_release_live_test
 TestStepModelsLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStepRecordsReadLive	bazel	//packages/daemon/internal/daemon:step_records_read_live_test
 TestStepRecordsWriterLive	bazel	//packages/daemon/internal/daemon:step_records_writer_live_test
+TestTaskWorkflowImportContinuesAReleasedWriterLive	bazel	//scripts:composed_workflows_test
+TestTaskWorkflowImportContinuesAnIdleImplementerLive	bazel	//scripts:composed_workflows_test
+TestTaskWorkflowImportContinuesAnOpenTurnLive	bazel	//scripts:composed_workflows_test
 TestTheDaemonWritesAsItselfOnlyInItsProject	bazel	//scripts:dispatch_broker_daemon_test
 TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestTheLocalRuntimeGivesAStandInNoStopGrace	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
+TestTheLocalRuntimeGivesAnAgentItsStopGrace	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheRoleHolderProofReadsTheHeadsRequestLine	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
-TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached	unrun	it waits more than ten minutes on the real clock, so bazel/test-inventory.sh leaves its file to a developer's go test -tags e2e,testhooks
 TestV34LegacyHandoffWorksAgainstNewDispatchLive	unrun	scripts/e2e/docs/handoff-report-v34.md names its entry script, handoff-report-v34.sh, which the tree does not hold

@@ -1,5 +1,6 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
+import { CHOICE_LOOK } from "./choice-look";
 import { CHOICE, CONTROL_TARGET } from "./control-size";
 import { isHeld } from "./held";
 import { usePaletteMark } from "./PaletteScope";
@@ -35,9 +36,9 @@ export function Checkbox({
       {...props}
       {...palette}
       aria-label={labelHidden ? label : props["aria-label"]}
-      className={`${pressSquare ? CONTROL_TARGET : "relative"} inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
+      className={`${CHOICE_LOOK.checkbox} ${pressSquare ? CONTROL_TARGET : "relative"} inline-flex size-4 items-center justify-center text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:opacity-60 data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
       data-checkbox-alone={labelHidden ? "" : undefined}
-      data-design-checkbox=""
+      data-design-choice=""
       data-design-focus=""
       id={controlId}
       nativeButton

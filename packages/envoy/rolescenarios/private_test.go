@@ -3,6 +3,7 @@ package rolescenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -23,15 +23,24 @@ import (
 
 func issueEvent(t *testing.T, project, title string, blockedBy ...string) string {
 	t.Helper()
-	key := project + "-1"
-	event := model.Event{
-		ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: time.Now().UTC(),
-		Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title, Status: "todo", BlockedBy: blockedBy}},
+	data, err := os.ReadFile("../cmd/listener/testdata/dispatch-frames.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	payload, err := json.Marshal(struct {
-		model.Event
-		Quiet bool `json:"quiet"`
-	}{Event: event})
+	var written struct {
+		Events map[string]string `json:"events"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal([]byte(written.Events["an issue's change, as the outbox publishes it"]), &event); err != nil {
+		t.Fatal(err)
+	}
+	key, issue := project+"-1", event["payload"].(map[string]any)
+	event["project"], event["issue_key"] = project, key
+	issue["key"], issue["title"], issue["blocked_by"] = key, title, blockedBy
+	payload, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +118,14 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.PublicationID, event, role)
 		}
 	}
-	for id, role := range map[string]string{
-		"the lane is public and the mark is not": `,"role":"PRIV.reviewer"`,
-		"nobody can say":                         `,"role":"ACME.reviewer","role":"PRIV.reviewer"`,
+	for _, row := range []struct{ id, marks, hears string }{
+		{"the lane is public and the mark is not", `,"role":"PRIV.reviewer"`, "the envelope's role is not role"},
+		{"the mark stands twice, the private one last", `,"role":"ACME.reviewer","role":"PRIV.reviewer"`, "the envelope's role is not role"},
+		{"the mark stands twice, the private one first", `,"role":"PRIV.reviewer","role":"ACME.reviewer"`, "the envelope states a field in two ways"},
 	} {
-		if refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, id, id, marked(role))); refused.Header.Get(micro.ErrorCodeHeader) != "400" || r.inMailbox() != 2 {
-			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 and 2", id, refused.Header, refused.Data, r.inMailbox())
+		refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, row.id, row.id, marked(row.marks)))
+		if refused.Header.Get(micro.ErrorCodeHeader) != "400" || !strings.HasPrefix(refused.Header.Get(micro.ErrorHeader), row.hears) || r.inMailbox() != 2 {
+			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 with %q and 2", row.id, refused.Header, refused.Data, r.inMailbox(), row.hears)
 		}
 	}
 

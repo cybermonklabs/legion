@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes `GET /api/v1/broadcasts` and
+  `GET /api/v1/broadcasts/{id}`, which answer `410 API_V1_ENDED`, nor the schemas `BroadcastRead`,
+  `BroadcastRecipient` and `BroadcastSummary`, which only they used. Import the three types from `@legion/contracts/dispatch-api-v2`, where
+  they describe `GET /api/v2/broadcasts` and `GET /api/v2/broadcasts/{id}`: the main export no longer has them.
+time: 2026-12-31T12:10:00Z
+custom:
+  Issue: INFRA-10465

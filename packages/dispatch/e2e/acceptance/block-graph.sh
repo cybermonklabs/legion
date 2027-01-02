@@ -54,7 +54,6 @@ readonly session
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 closed=0
@@ -109,11 +108,11 @@ request() {
   if [[ "$1" == person ]]; then
     auth=(-b "$work/jar" -H "Origin: $origin")
   else
-    auth=(-H "@$work/auth")
+    auth=(-H @-)
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
-    "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base$3" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 send() { request agent "$@"; }
@@ -148,7 +147,10 @@ expect() {
 block_ref() { printf '%s#b-%s' "$1" "${2//_/%5F}"; }
 
 doc_edit() {
-  run "$1" "$2" doc-edit --issue "$key" --artifact "$3" --ops-json "$4"
+  local doc_token
+  read_token "$1" "$key" "$3"
+  run "$1" "$2" doc-edit --issue "$key" --artifact "$3" --ops-json "$4" \
+    --precondition-json "$(jq -cn --arg t "$doc_token" '{document: $t}')"
   [[ "$(<"$work/out")" =~ Applied\ [0-9]+\ ops\ \(version\ ([0-9]+)\) ]] ||
     fail "$1" "$2" "no version in: $(<"$work/out")"
   version="${BASH_REMATCH[1]}"
@@ -438,9 +440,8 @@ readonly defs='
 me="$(jq -cn --arg s "$session" '[{kind: "session", id: $s}]')"
 
 parent_of() {
-  jq -cn --arg kind "$1" --arg id "$2" --arg ref "$3" --arg document "${4-}" \
-    '{kind: $kind, id: $id, ref: $ref,
-      question_document: (if $document == "" then null else $document end)}'
+  jq -cn --arg kind "$1" --arg id "$2" --arg ref "${3-}" \
+    '{kind: $kind, id: $id} + (if $ref == "" then {} else {ref: $ref} end)'
 }
 
 wanted() {
@@ -541,21 +542,21 @@ node_facts "the picture" "$image_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the ask" "$ask_ref" "$(wanted "$me" "$me" "$of_child" null)"
 changed_later "the ask's last change, its rewording,"
 node_facts "the anchored comment" "$head_ref" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec" "$child_spec_id")" "$anchored_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec")" "$anchored_version")"
 node_facts "the reply" "$reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref" "$child_spec_id")" null)"
+  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref")" null)"
 node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the reply message" "$reply_message_ref" \
-  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref" "$child_spec_id")" null)"
+  "$(wanted "$me" "$me" "$(parent_of comment "$message" "$child_ref/comment/$message")" null)"
 
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$p_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
 node_facts "paragraph R of changes.md" "$(block_ref "$changes" "$r")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$first")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$first")"
 expect R12 "paragraph R, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "the removed pin $pin" "$pin" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec" "$spec_id")" "$((removed_in - 1))")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec")" "$((removed_in - 1))")"
 
 node_of R12 "$head_ref"
 get "/api/v1/references?from=$(q "$reply_ref")"
@@ -772,6 +773,7 @@ posted A7 "message M of two paragraphs" message
 mx="$posted"
 mx_ref="dispatch://$key/message/$mx"
 mx_b2="$mx_ref#b-b2"
+mx_comment_ref="dispatch://$key/comment/$mx"
 run A7 "message reply to M's block b2" message --issue "$key" --in-reply-to "$mx_b2" \
   --body "On Delta alone."
 posted A7 "message reply to M's block b2" message
@@ -790,12 +792,12 @@ get "/api/v1/references?to=$(q "$mx_ref")&kind=replies_to"
 want_status 200 A7 "?to=M&kind=replies_to answers"
 expect A7 "?to=M&kind=replies_to lists the reply naming b2 once, under b2, and the plain reply" \
   "$(jq -cn --arg b "$message_block_reply" --arg p "$message_plain_reply" \
-    '[[$b, "b2", "block"], [$p, null, "message"]] | sort')" \
+    '[[$b, "b2", "block"], [$p, null, "comment"]] | sort')" \
   '[.edges[] | [.node.id, .block.block_id, .node.parent.kind]] | sort'
 get "/api/v1/messages/$mx"
 want_status 200 A7 "read M's thread"
 expect A7 "the message reply naming b2 carries reply_block b2, the plain one none" \
-  "$(jq -cn --arg r "$mx_b2" '[["b2", $r, "Delta.", false], null]')" \
+  "$(jq -cn --arg r "$mx_comment_ref#b-b2" '[["b2", $r, "Delta.", false], null]')" \
   --arg b "$message_block_reply" --arg p "$message_plain_reply" \
   '[(.replies[] | select(.id == $b) | .reply_block | [.block_id, .ref, .text, .removed]),
     (.replies[] | select(.id == $p) | .reply_block)]'
@@ -833,15 +835,15 @@ expect "A10 comment" "?to=<spec> lists block b2 of the comment, part of the comm
   '[.edges[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
 
 node_facts "block b2 of comment X" "$cx_b2" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref" "$spec_id")" 1)" A11
+  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "block b1 of message M" "$mx_ref#b-b1" \
-  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of comment "$mx" "$mx_comment_ref")" 1)" A11
 node_facts "the reply naming b2 of X" "$block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2")" null)" A11
 node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "comment/$mx#b2" "$mx_comment_ref#b-b2")" null)" A11
 
 node_of A11 "$cx_b2"
 get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
@@ -866,7 +868,7 @@ node_line A11 "dispatch read --ref <X#b-b2> prints its facts" \
   "Node: block $cx_b2 · made by session $session" " at " " · part of $cx_ref (revision 1)"
 run A11 "dispatch read --ref <M#b-b1>" read --ref "$mx_ref#b-b1"
 node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
-  "Node: block $mx_ref#b-b1 · made by session $session" " at " " · part of $mx_ref"
+  "Node: block $mx_comment_ref#b-b1 · made by session $session" " at " " · part of $mx_comment_ref (revision 1)"
 
 if [[ -n "$dev_login" ]]; then
   dev_signin A13
@@ -1167,7 +1169,7 @@ grep -qxF "Question $question_part of ask $parts_ask (changed in revision 1):" "
   fail A6 "dispatch read --ref <question> names it as the ask's question" "$(<"$work/out")"
 pass A6 "dispatch read --ref <question> names it as the ask's question"
 
-of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref" "$child_spec_id")"
+of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref")"
 asked_facts="$(wanted "$me" "$me" "$of_parts_ask" 1)"
 node_facts "the first option" "$monday_ref" "$asked_facts" A11
 node_facts "the question" "$question_ref" "$asked_facts" A11
@@ -1247,7 +1249,7 @@ else
   node_facts "the answer part" "$(block_ref "$r7_ref" "$answer_part")" \
     "$(wanted "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
-      "$(parent_of ask "$r7_ask" "$r7_ref" "$child_spec_id")" "$parts_revision")" A11
+      "$(parent_of ask "$r7_ask" "$r7_ref")" "$parts_revision")" A11
   get "/api/v1/references?from=$(q "$r7_ref")&kind=mentions"
   want_status 200 "R7 ask" "?from=<answered ask>&kind=mentions answers"
   expect "R7 ask" "the three links start at the question, the option and the answer" \

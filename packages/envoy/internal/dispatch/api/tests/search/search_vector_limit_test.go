@@ -9,20 +9,38 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
 func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	markdown := searchtest.DistinctWords(100_000, "\n\n")
+	// A vector holds each word of 100 bytes in 104, so these pass its limit in a text under the
+	// limit of a document.
+	word := func(n int) string { return fmt.Sprintf("w%099d", n) }
+	var text strings.Builder
+	for n := range 10_200 {
+		text.WriteString(word(n))
+		if n%100 == 99 {
+			text.WriteString("\n\n")
+		} else {
+			text.WriteString(" ")
+		}
+	}
+	markdown := text.String()
+	if _, err := database.Pool.Exec(t.Context(), "select to_tsvector('english', $1::text)", markdown); !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("the vector of the words answers %v, want the refusal %s: the text must pass the limit of a vector", err, pgerrcode.ProgramLimitExceeded)
+	}
 
 	before := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	}, "alice")
 	if edited.Code != http.StatusOK {
@@ -45,7 +63,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	}](t, uploaded)
 
 	found := map[string]bool{}
-	for _, result := range apitest.SearchResponse(t, handler, "q=w000001").Results {
+	for _, result := range apitest.SearchResponse(t, handler, "q="+word(1)).Results {
 		if result.Kind == "document" {
 			found[result.ID] = true
 		}

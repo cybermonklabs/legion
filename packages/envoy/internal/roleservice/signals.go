@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 )
 
 const (
@@ -19,7 +20,7 @@ type Signals struct {
 	wholePass, marksRead    *metrics.FloatGauge
 	unreadable              *metrics.FloatGauge
 	oldest, suspended, live *metrics.FloatGauge
-	clock                   *metrics.FloatGauge
+	clock, groupStores      *metrics.FloatGauge
 	side                    *metrics.FixedGauge
 	passedOver, ended       *metrics.FixedCounter
 	unreadableRecords       *metrics.FixedCounter
@@ -43,19 +44,21 @@ func NewSignals(registry *metrics.Registry) *Signals {
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
 			"How far this replica's clock and the store's were apart in the last minute pass"),
+		groupStores: registry.NewFloatGauge("envoy_role_service_group_stores_differ",
+			"1 while the two stores of the groups' records do not hold the same good record of each group, or nobody serves a group"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",
-			"1 for the side that the record of a group names in the last minute pass, missing for no record",
+			"1 for the side that the record of a group names in the last minute pass, missing for no record that counts",
 			metrics.Label{Name: "group", Values: []string{"small", "rest"}}, metrics.Label{Name: "side", Values: sideNames}),
 		passedOver: registry.NewFixedCounter("envoy_role_service_copies_passed_over_total",
 			"Copies that a page left out because they could not be read, counted again at each page"),
 		ended: registry.NewFixedCounter("envoy_role_service_messages_ended_total",
-			"Role messages that ended, by receipt, by refusal of the holder, or by age", metrics.Label{
+			"Role messages that ended, by receipt, by refusal of the holder, or by age, each counted by the call that deleted it", metrics.Label{
 				Name: "how", Values: []string{endedByReceipt, endedByRefusal, endedByAge},
 			}),
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a group's record with a lower number than one that was read"),
 	}
 }
 
@@ -68,12 +71,40 @@ func (s *Signals) Foreign() {
 	}
 }
 
-// UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left,
-// or that this release cannot decode. The log names the record. Without Signals it counts nothing.
+// UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left, or
+// that this release cannot decode, and one of a group's record with a lower number than one that was read. The log
+// names the record. Without Signals it counts nothing.
 func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()
 	}
+}
+
+// GroupStoresDiffer notes whether the two stores of the groups' records say the same. The log names the store,
+// the record and why. Without Signals it notes nothing.
+func (s *Signals) GroupStoresDiffer(differ bool) {
+	if s == nil {
+		return
+	}
+	value := 0.0
+	if differ {
+		value = 1
+	}
+	s.groupStores.Set(value)
+}
+
+func (s *Signals) endedBy(end rolemailbox.End) {
+	if s == nil {
+		return
+	}
+	how := endedByRefusal
+	switch {
+	case end.Confirmed:
+		how = endedByReceipt
+	case end.Expired:
+		how = endedByAge
+	}
+	s.ended.Inc(how)
 }
 
 func (s *Signals) sideOf(group string, side Side) {

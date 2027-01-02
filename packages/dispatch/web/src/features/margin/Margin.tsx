@@ -5,7 +5,11 @@ import { useLocation } from "react-router-dom";
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
+import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { useColumnSide } from "../../hooks/useColumnEdges";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../../hooks/useDialog";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -18,9 +22,6 @@ import {
   railText,
 } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -132,7 +133,7 @@ export function Margin({
             onClick={(event) => {
               armOnPress(event);
               if (model.composer !== undefined) {
-                grantComposeFocus(model.composer.anchor.artifact);
+                grantComposeFocus(model.composer.artifact);
               }
               onCollapsedChange?.(false);
             }}
@@ -154,6 +155,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
+          // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the handle lies over the edge of the margin's content
           className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
@@ -215,8 +217,6 @@ export function Margin({
     </>
   );
 }
-
-export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
 function DetailsDrawer({
   drawer,
@@ -306,30 +306,14 @@ function DetailsDrawer({
       }
     };
   }, [isPhoneViewport, open]);
-  useEffect(() => {
-    const drawerBox = box.current;
-    if (drawerBox === null || !open || !isPhoneViewport) return;
-    const closeOnLink = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest("a[href]");
-      if (
-        link !== null &&
-        !link.hasAttribute("download") &&
-        link.getAttribute("target") === null &&
-        link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
-      ) {
-        setOpenNow.current(false, "reader");
-      }
-    };
-    drawerBox.addEventListener("click", closeOnLink, true);
-    return () => drawerBox.removeEventListener("click", closeOnLink, true);
-  }, [isPhoneViewport, open]);
+  useCloseOnLink(box, phoneOpen, () => setOpen(false, "reader"));
 
   return (
     <>
       {open ? (
         <div
           aria-hidden="true"
+          // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the shade lies over the page and under the Details panel
           className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
           onClick={() => setOpen(false, "reader")}
@@ -339,7 +323,8 @@ function DetailsDrawer({
       <aside
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
+        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"
@@ -357,9 +342,7 @@ function DetailsDrawer({
           <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
         )}
         {page === undefined ? null : (
-          <div
-            className={`flex shrink-0 items-center gap-2 border-b px-4 pt-3.5 pb-2.5 ${pageLineBorder}`}
-          >
+          <div className={`flex shrink-0 items-center gap-2 border-b px-4 py-3 ${pageLineBorder}`}>
             <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
@@ -399,7 +382,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`fixed inset-y-0 h-auto w-2 border-0 border-l cursor-col-resize min-[768px]:top-[var(--issue-identity-height,0px)] focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={{ right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi-go-provider/integration/fake"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -23,6 +24,19 @@ func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun b
 	m := newMocks()
 	resp, err := pulumitest.Construct(t, m, clusteredHubType, "example-clustered-hub", inputs, dryRun, nil)
 	return m, resp, err
+}
+
+// A Pulumi CLI that cannot say its version is older than the first one that the hub takes. Some of those run no hook
+// that a transform sets, so the hub refuses them all, and before it registers anything.
+func TestConstructRefusesAPulumiCLIThatCannotSayItsVersion(t *testing.T) {
+	t.Parallel()
+	m, inputs := newMocks(), clusteredPlainInputs()
+	for _, name := range clusteredResolvedSeedInputs {
+		inputs[name] = property.New("example")
+	}
+	_, err := pulumitest.ConstructOn(t, fake.NewEngineServer(), fake.NewResourceMonitorServer(m), clusteredHubType, "example-clustered-hub", inputs, false, nil)
+	require.ErrorContains(t, err, "needs version 3.217.0 or later of the Pulumi CLI")
+	require.Empty(t, m.Types())
 }
 
 func stringArray(values ...string) property.Value {
@@ -63,8 +77,10 @@ func clusteredPlainInputs() map[string]property.Value {
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{
-		"serviceUrl":      "nats://example-nats.envoy.svc.cluster.local:4222",
-		"statefulSetName": "envoy-nats",
+		"serviceUrl":        "nats://example-nats.envoy.svc.cluster.local:4222",
+		"statefulSetName":   "envoy-nats",
+		"accounts":          "none",
+		"fileConfigMapName": "envoy-nats-config",
 	}
 	if tailnet {
 		want["tailnetNatsUrl"] = "nats://envoy-hub.example-tailnet.ts.net:4222"

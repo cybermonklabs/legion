@@ -19,27 +19,24 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
 import {
   refusesTyping,
   replaceInTextarea,
   replaceInTextareaOrNote,
   type TextareaEditor,
-} from "../conversation/textarea-edit";
+} from "../../lib/textarea-edit";
 import { dateInsertion } from "../refs/date-mention";
-import { RefKindIcon } from "../refs/kind-icons";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
-import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
+import { RefPickerNotes, RefRowBody } from "../refs/RefPickerList";
 import {
   insertionText,
-  REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_TRIGGERS,
   type RefPickerDoor,
   type RefPickerRow,
   readTrigger,
 } from "../refs/ref-picker";
 import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
+import { TriggerList, TriggerRow } from "./TriggerList";
 
 export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 
@@ -57,7 +54,7 @@ export function writeTriggerPick(
   return replaceInTextareaOrNote(box, start, end, text, settled, edit) !== "unavailable";
 }
 
-const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
+const WRITING = dispatchWritingBox("agent-live-composer", "direct-post");
 
 function doorChars(door: RefPickerDoor): string {
   const trigger = REF_PICKER_TRIGGERS.find((candidate) => candidate.door === door);
@@ -111,37 +108,15 @@ function RefRow({
   picker: RefPicker;
   row: RefPickerRow;
 }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
-  const element = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    // that box, and moves no box the page's place-keeping watches.
-    if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
-  }, [highlighted]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
-      <div
-        aria-selected={highlighted}
-        className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-          highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-        }`}
-        data-ref-kind={row.kind}
-        onMouseDown={(event) => event.preventDefault()}
-        ref={element}
-        role="option"
-        tabIndex={-1}
-        title={row.kind === "agent" ? row.agent?.sessionId : undefined}
-      >
-        <RefKindIcon kind={row.kind} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel row={row} />
-          <RefRowDetail className="self-stretch" row={row} />
-        </span>
-        <RefPartsControl picker={picker} row={row} />
-        {row.kind === "date" ? null : (
-          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-        )}
-      </div>
-    </ComposerPrimitive.Unstable_TriggerPopoverItem>
+    <TriggerRow
+      data-ref-kind={row.kind}
+      index={index}
+      item={item}
+      title={row.kind === "agent" ? row.agent?.sessionId : undefined}
+    >
+      <RefRowBody picker={picker} row={row} />
+    </TriggerRow>
   );
 }
 
@@ -383,11 +358,10 @@ export function ReferenceTriggers({
   return (
     <>
       {REF_PICKER_TRIGGERS.map(({ chars, door }) => (
-        <ComposerPrimitive.Unstable_TriggerPopover
+        <TriggerList
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
@@ -405,7 +379,7 @@ export function ReferenceTriggers({
             picker={picker}
             pickerQuery={opened?.door === door ? opened.query : undefined}
           />
-        </ComposerPrimitive.Unstable_TriggerPopover>
+        </TriggerList>
       ))}
       {dateRequest === undefined ? null : (
         <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />

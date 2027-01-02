@@ -135,6 +135,63 @@ func TestKubernetesCodexRequiresKeepVolume(t *testing.T) {
 	}
 }
 
+func TestKubernetesCodexRefusesAKeptVolumeLimit(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+
+		"    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 5}}\n"+
+		"    pod: {env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}}\n"+
+		"worker_backends: {implementer: codex}\n")
+	if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), "keep_volume_limit would make some issue Sandboxes without one") {
+		t.Fatalf("Codex for every issue beside a kept volume limit: %v", err)
+	}
+}
+
+func TestTheKeepVolumeLimitKey(t *testing.T) {
+	const key = "runtime.kubernetes.sandbox.microvm.keep_volume_limit"
+	var row *ConfigNestedKey
+	for _, entry := range ConfigReference() {
+		for i, nested := range entry.Nested {
+			if nested.Path+"."+nested.Name == key {
+				row = &entry.Nested[i]
+			}
+		}
+	}
+	if row == nil || row.Default != "no limit" {
+		t.Errorf("the config reference row of %s = %+v, want one whose default is no limit", key, row)
+	}
+	for _, tc := range []struct {
+		name, microVM string
+		want          *int
+		refusal       string
+	}{
+		{name: "absent: no limit", microVM: "keep_volume: true"},
+		{name: "0", microVM: "keep_volume: true, keep_volume_limit: 0", want: new(0)},
+		{name: "585", microVM: "keep_volume: true, keep_volume_limit: 585", want: new(585)},
+		{name: "negative", microVM: "keep_volume: true, keep_volume_limit: -1", refusal: key + " must be a non-negative integer"},
+		{name: "not an integer", microVM: "keep_volume: true, keep_volume_limit: some", refusal: key + " must be an integer"},
+		{name: "without keep_volume", microVM: "keep_volume_limit: 3", refusal: key + " limits kept volumes and needs runtime.kubernetes.sandbox.microvm.keep_volume: true"},
+		{name: "with keep_volume false", microVM: "keep_volume: false, keep_volume_limit: 0", refusal: key + " limits kept volumes and needs runtime.kubernetes.sandbox.microvm.keep_volume: true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, kubernetesFile+
+				"    sandbox: {type: microvm, microvm: {compute_class: example-microvm, "+tc.microVM+"}}\n")
+			cfg, err := LoadForValidation(path, noEnv)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("LoadForValidation = %v, want the refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.KeepVolumeLimit
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Errorf("%s settled %v, want %v", key, got, tc.want)
+			}
+		})
+	}
+}
+
 const scopedCodexMicroVM = `    sandbox:
       type: microvm
       microvm: {compute_class: example-microvm, keep_volume: false}
@@ -338,17 +395,21 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		name, line, want string
 	}{
 		{"a list", "worker_backends: [implementer]",
-			"worker_backends must be a mapping of an issue role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
+			"worker_backends must be a mapping of a Legion role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
-		{"the controller", "worker_backends: {controller: omp}",
-			`worker_backends names "controller", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
+		{"the controller on claude", "worker_backends: {controller: claude}",
+			"worker_backends.controller is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"the sub-owner", "worker_backends: {sub-owner: omp}",
-			`worker_backends names "sub-owner", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+			`worker_backends names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"an unknown role on claude", "worker_backends: {coder: claude}",
 			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"an unknown backend", "worker_backends: {implementer: unknown}",
 			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",

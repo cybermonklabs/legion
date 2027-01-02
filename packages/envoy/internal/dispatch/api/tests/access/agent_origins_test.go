@@ -21,7 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -71,11 +71,11 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 		apitest.SeedExec(t, rig.Database, "the projects "+session+" worked in",
 			`insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`, session, projects)
 	}
-	rig.says(agentNamingPrivate, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.PrivateTestProject)
-	rig.says(agentOnceInPrivate, apitest.ListedPerson, ciphertoken.ProjectScopePerson)
-	rig.says(agentThatReads, apitest.ListedPerson, ciphertoken.ProjectScopePerson, apitest.BrokerTestProject)
-	rig.says(agentOfOpen, apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
-	rig.says(agentOfBoth, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentNamingPrivate, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.PrivateTestProject)
+	rig.says(agentOnceInPrivate, apitest.ListedPerson, cipheroauth.ProjectScopePerson)
+	rig.says(agentThatReads, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject)
+	rig.says(agentOfOpen, apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentOfBoth, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
 	rig.write(t)
 	return rig
 }
@@ -102,7 +102,7 @@ func (rig *originRig) as(t *testing.T, session, method, path string, body map[st
 func (rig *originRig) write(t *testing.T) {
 	t.Helper()
 	rig.issue = rig.Issue(t, apitest.BrokerTestProject, "Rebuild the quay", nil)
-	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "mend-the-harbour", "title": "Mend the harbour"}), http.StatusCreated)
 	parked := rig.Issue(t, apitest.BrokerTestProject, "Dredge the basin", map[string]any{"advances": []string{"mend-the-harbour"}})
 	apitest.RequireTaken(t, "park an issue", rig.as(t, agentOnceInPrivate, http.MethodPatch, "/api/v1/issues/"+parked, map[string]any{"status": "backlog"}), http.StatusOK)
@@ -205,6 +205,9 @@ func (rig *originRig) reads() []originRead {
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
+		{path: "/api/v2/artifacts/" + rig.document, names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?include=text", names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?version=1&include=text,blocks", names: []string{agentOfBoth}},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads,
@@ -239,6 +242,13 @@ func withoutOriginsOf(value any, hidden []string) any {
 		if value["kind"] == "session" && slices.Contains(hidden, id) {
 			delete(value, "origin")
 			delete(value, "project")
+		}
+		if act, acts := value["act"].(map[string]any); acts {
+			if session, _ := act["session"].(string); slices.Contains(hidden, session) {
+				delete(act, "token_id")
+				delete(act, "token_name")
+				delete(act, "scopes")
+			}
 		}
 		if value["kind"] == "session" && slices.Contains(hidden, collaborator) {
 			delete(value, "title")
@@ -425,6 +435,66 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 }
 
+func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	outsider, tags := rig.readers()[0], map[string]string{}
+	for _, read := range rig.reads() {
+		if !slices.Contains(read.names, agentOfOpen) {
+			continue
+		}
+		what := outsider.name + " reads " + read.path + " while the open project's agent works there alone"
+		open := outsider.send(t, read.path, "")
+		apitest.RequireTaken(t, what, open, http.StatusOK)
+		requireOrigins(t, what, open, []string{agentOfOpen}, nil)
+		if tag := open.Header().Get("ETag"); tag != "" {
+			tags[read.path] = tag
+			apitest.RequireTaken(t, what+" by its tag", outsider.send(t, read.path, tag), http.StatusNotModified)
+		}
+	}
+	if len(tags) == 0 {
+		t.Fatal("no read that names the open project's agent has a tag, so none can be asked by it")
+	}
+	apitest.SeedExec(t, rig.Database, "the open project's agent begins to work in the private one",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		what := outsider.name + " reads " + path + " by the tag of the answer that held the origin"
+		hidden := outsider.send(t, path, tag)
+		if hidden.Code != http.StatusOK {
+			t.Errorf("%s: status=%d, want 200", what, hidden.Code)
+			continue
+		}
+		requireOrigins(t, what, hidden, []string{agentOfOpen}, []string{agentOfOpen})
+		apitest.RequireTaken(t, what+", then by the cut answer's", outsider.send(t, path, hidden.Header().Get("ETag")), http.StatusNotModified)
+	}
+	apitest.SeedExec(t, rig.Database, "the agent is of the open project alone again",
+		`delete from session_projects where session_id = $1 and project_key = $2`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		apitest.RequireTaken(t, outsider.name+" reads "+path+" by its first tag once the agent is shown again", outsider.send(t, path, tag), http.StatusNotModified)
+	}
+}
+
+func TestAFileIsAnsweredByItsTagWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]string{"name": "quay.png"},
+		"quay.png", "image/png", apitest.PngBytes("the quay"), apitest.BrokerTestPerson)
+	apitest.RequireTaken(t, "upload an image", uploaded, http.StatusCreated)
+	image := "/api/v2/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, uploaded).Artifact.ID + "/versions/1"
+	rig.MakePrivate(t)
+	outsider := rig.readers()[0]
+	for name, path := range map[string]string{
+		"an image": image, "an image as a download": image + "?download=true",
+		"a document as a download": "/api/v2/artifacts/" + rig.document + "/versions/1?download=true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tag := apitest.ListETagOf(t, outsider.send(t, path, ""), outsider.name+" reads "+path)
+			apitest.RequireNotModified(t, outsider.send(t, path, tag), tag, outsider.name+" reads "+path+" by its tag")
+		})
+	}
+}
+
 func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without *httptest.ResponseRecorder) {
 	t.Helper()
 	hides := reflect.ValueOf(api.ServerHideAgentOriginsForTest).Pointer()
@@ -439,7 +509,7 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
+		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 			if route.Method != http.MethodGet {
 				continue
 			}
@@ -508,8 +578,7 @@ func TestTheWorkflowAndTheStatusEventNameOneActor(t *testing.T) {
 
 	rig.MakePrivate(t)
 	for _, before := range public {
-		delete(before.event, "origin")
-		delete(before.event, "project")
+		withoutOriginsOf(before.event, []string{agentNamingPrivate, agentOnceInPrivate})
 		if got := rig.statusActors(t, before.child); !reflect.DeepEqual(got, before) {
 			t.Errorf("the daemon of the open project reads that %v set the status of %s, and in the event %v, want %v and %v",
 				got.workflow, before.child, got.event, before.workflow, before.event)

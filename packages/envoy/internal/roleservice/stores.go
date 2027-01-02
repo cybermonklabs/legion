@@ -34,9 +34,10 @@ type Stores struct {
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
-// error. Write lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false
-// if there is one. Their error says nothing about whether they landed. Keys can name a key under which Read
-// finds no record.
+// error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
+// lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false if there is
+// one. Their error says nothing about whether they landed. Keys can name a key under which Read finds no
+// record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
@@ -58,8 +59,8 @@ type HeldLeases interface {
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
-// nobody knows which roles are in it, so the rest is SideMissing too.
+// GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
+// rest is SideMissing too.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
 }
@@ -68,7 +69,8 @@ type GroupRecords interface {
 type Side uint8
 
 const (
-	// SideMissing is a group without a record. Nobody serves it.
+	// SideMissing is a group without a record that counts, so nobody serves it: it has none, it is older than one that
+	// was read, another one contradicts it, or a later release wrote it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving
@@ -84,12 +86,13 @@ type Groups struct {
 }
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move.
+// group that does not move. Number is higher at each write of the record.
 type Group struct {
 	Side         Side
 	From         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	Number       uint64
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and
@@ -108,9 +111,11 @@ type Marks interface {
 	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
 }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
+// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
+	Named(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

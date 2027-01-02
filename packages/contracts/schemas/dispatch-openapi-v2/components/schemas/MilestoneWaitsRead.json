@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "asks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "milestones": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "omitted_asks": {
+      "type": "integer"
+    },
+    "omitted_issues": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "milestones",
+    "issues",
+    "asks",
+    "omitted_issues",
+    "omitted_asks"
+  ],
+  "type": "object"
+}

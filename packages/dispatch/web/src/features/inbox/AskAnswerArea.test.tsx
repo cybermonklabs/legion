@@ -1,22 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Ctrl/Cmd+Enter pairs and presses on controls a refusal already holds
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
 const planner: Agent = {
   capabilities: ["steer"],
@@ -33,6 +33,8 @@ const planner: Agent = {
 };
 
 const PLANNER_MENTION = "[@Planner](dispatch://agent/A)";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -64,7 +66,7 @@ beforeEach(() => {
     legion_registry: "ok",
     people: [],
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
 });
 
@@ -288,7 +290,9 @@ test("the reply box under an answered ask posts the picked session as a mention"
     expect(posted).toEqual([]);
 
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(send);
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Over to ${PLANNER_MENTION}` }])

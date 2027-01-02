@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch issues`, `dispatch priorities` and `dispatch read` ask for the state of the sessions that
+  they show, by name, and no longer for the list of every agent. They read
+  `GET /api/v2/agents/states`, which takes the place of `GET /api/v1/agents` here. What they print
+  stays the same.
+time: 2027-01-01T18:20:00Z
+custom:
+  Issue: INFRA-10471

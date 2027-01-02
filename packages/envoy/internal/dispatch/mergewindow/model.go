@@ -52,10 +52,9 @@ const GitHubCaller = "merge_window"
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (events.EventsChannel, on which the insert triggers' notifications and the
-// process's own read of the log wake it; cmd/dispatch passes both): every write that can move an
-// issue's delivery rank, a move of its board rank, a
-// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// commit of any event (events.EventsChannel, on which the process's own read of the log wakes it;
+// cmd/dispatch passes both): every write that can move an issue's delivery rank, a move of its board
+// rank, a status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
 // fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
@@ -130,8 +129,9 @@ type StackPlace struct {
 //
 // ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
 // the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
-// last one counts until a newer read replaces it. It is false for a member of a staging that passed
-// and lands: what is about to land counts only at the head it lands on.
+// last one counts until a newer read replaces it. The same holds for an answer at an older commit of
+// the default branch than the read saw (GitHubReadiness.BaseBehindRead). It is false for a member
+// of a staging that passed and lands: what is about to land counts only at the head it lands on.
 //
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
 // set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
@@ -164,6 +164,7 @@ type PullRequest struct {
 	ReadOwedSince                     *time.Time `json:",omitempty"`
 	RequiredCheckStart                time.Time  `json:",omitzero"`
 	RunningHolderEnded                bool       `json:",omitempty"`
+	StackUnreadEnded                  bool       `json:",omitempty"`
 }
 
 type CommitStatus struct {

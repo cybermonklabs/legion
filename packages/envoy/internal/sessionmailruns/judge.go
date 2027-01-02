@@ -14,6 +14,7 @@ const (
 	atOnce       = time.Second
 	offFor       = 5 * time.Second
 	givenUpAfter = 5 * time.Second
+	listGivenUp  = 10 * time.Second
 	beatGivenUp  = 10 * time.Second
 	longestWait  = 24 * time.Hour
 	mostOpen     = 16
@@ -25,7 +26,10 @@ const (
 	regularSlack = 2 * time.Second
 )
 
-var ownPauses = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+var (
+	ownPauses     = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	unheardPauses = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
+)
 
 func aQuarterMore(d time.Duration) time.Duration { return min(d+d/4, longestWait) }
 
@@ -50,6 +54,8 @@ type known struct {
 }
 
 type pacing struct {
+	// ofMail says that only the mail part of a heartbeat has named the wait: the regular heartbeat goes on, since it keeps the presence.
+	ofMail              bool
 	open                *call
 	tries, before       int
 	from, until         time.Time
@@ -66,6 +72,18 @@ type pacing struct {
 	goes                int
 	// late is 1 while an answer is taken in that came after its try was given up: a library may count that try or not.
 	late int
+	// unread says that the last answer could not be read, and mayHold is until when a library may keep a wait that the service has named in a
+	// late answer to an older try.
+	unread  bool
+	mayHold time.Time
+	// replaced is when the named wait of a list is over that a sign-in may replace, and own is the pause that the call had before that wait.
+	replaced time.Time
+	own      ownPause
+}
+
+type ownPause struct {
+	from, until time.Time
+	named       bool
 }
 
 type debt struct {
@@ -106,12 +124,40 @@ func (c call) key() string {
 	return c.verb
 }
 
-func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < givenUpAfter }
+func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < p.open.givenUpAfter() }
 
-func (p *pacing) fails(now time.Time) {
-	pause := ownPauses[min(max(p.tries, p.goes-1)+p.late, len(ownPauses)-1)]
-	p.late = 0
-	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[max(min(p.least, len(ownPauses)-1), 0)])
+func (c call) givenUpAfter() time.Duration {
+	switch {
+	case c.verb == callHeartbeat:
+		return beatGivenUp
+	case c.list != nil && !c.isEnd():
+		return listGivenUp
+	}
+	return givenUpAfter
+}
+
+// mayWaitUntil is when the next call has to go at the latest.
+func (p *pacing) mayWaitUntil() time.Time { return latest(p.until, p.mayHold) }
+
+// mayKeep lets a library hold the next call for a wait that the service has named in a late answer to an older try (rule 13).
+func (p *pacing) mayKeep(now time.Time, wait time.Duration) {
+	p.mayHold = latest(p.mayHold, now.Add(aQuarterMore(min(max(wait, time.Second), longestWait))))
+}
+
+func (p *pacing) fails(now time.Time) { p.failsBetween(now, ownPauses, ownPauses) }
+
+func (p *pacing) failsUseless(now time.Time, c call) {
+	if c.list != nil && !c.isEnd() {
+		p.failsBetween(now, ownPauses, unheardPauses)
+		return
+	}
+	p.fails(now)
+}
+
+func (p *pacing) failsBetween(now time.Time, shortest, longest []time.Duration) {
+	pause := longest[min(max(p.tries, p.goes-1)+p.late, len(longest)-1)]
+	p.late, p.unread = 0, false
+	least := min(shortest[max(min(p.tries-p.before, len(shortest)-1), 0)], shortest[max(min(p.least, len(shortest)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++
@@ -127,27 +173,44 @@ func (p *pacing) fails(now time.Time) {
 
 func (p *pacing) mustWait(now time.Time, wait time.Duration) {
 	wait = min(max(wait, time.Second), longestWait)
-	p.open, p.named, p.free, p.repairs, p.least, p.goes = nil, true, false, false, 0, 0
+	p.open, p.named, p.ofMail, p.free, p.repairs, p.least, p.goes = nil, true, false, false, false, 0, 0
 	p.from, p.until = now.Add(wait), now.Add(aQuarterMore(wait))
 	p.heldFrom, p.heldUntil = p.from, p.until
 }
 
 func (p *pacing) holds(now time.Time, wait time.Duration) {
 	wait = min(max(wait, time.Second), longestWait)
-	p.heldFrom, p.heldUntil = now.Add(wait), now.Add(aQuarterMore(wait))
+	p.heldFrom, p.heldUntil, p.ofMail = now.Add(wait), now.Add(aQuarterMore(wait)), false
 	p.keepsHold()
 }
 
 func (p *pacing) keepsHold() {
 	if p.heldFrom.After(p.from) {
+		if !p.waitsForReplaced() {
+			p.own = ownPause{p.from, p.until, p.named}
+		}
 		p.from, p.until, p.named = p.heldFrom, latest(p.until, p.heldUntil), true
+	}
+}
+
+func (p *pacing) waitsForReplaced() bool { return !p.replaced.IsZero() && p.from.Equal(p.replaced) }
+
+// mayBeReplaced notes that the named wait belongs to a list whose place an owed sign-in takes. The longer one of two such waits counts.
+func (p *pacing) mayBeReplaced() { p.replaced = latest(p.replaced, p.heldFrom) }
+
+// goesForReplaced drops the named wait of a list for the sign-in that takes its place (rule 13).
+func (p *pacing) goesForReplaced() {
+	if p.waitsForReplaced() {
+		p.from, p.until, p.named, p.heldFrom, p.heldUntil = p.own.from, p.own.until, p.own.named, time.Time{}, time.Time{}
 	}
 }
 
 // answered ends the pauses of a call. A wait that the service named for another try of it remains (rule 11).
 func (p *pacing) answered() {
-	from, until := p.heldFrom, p.heldUntil
-	*p = pacing{}
+	from, until, ofMail := p.heldFrom, p.heldUntil, p.ofMail
+	if *p = (pacing{mayHold: p.mayHold}); ofMail {
+		return
+	}
 	switch now := time.Now(); {
 	case from.After(now):
 		p.heldFrom, p.heldUntil = from, until
@@ -159,6 +222,17 @@ func (p *pacing) answered() {
 
 func (c call) isEnd() bool {
 	return c.heartbeat != nil && c.heartbeat.End != "" || c.list != nil && c.list.End != ""
+}
+
+// isRegular says whether a regular heartbeat is due by now: counted from the last regular one, from the first one of this connection, or
+// on from the connection before.
+func (w *world) isRegular(now time.Time) bool {
+	if !w.regularStill.IsZero() && !now.Before(w.regularStill) && now.Before(w.regularStill.Add(regularSlack)) {
+		return true
+	}
+	return slices.ContainsFunc([]time.Time{w.regular, w.regularUp, w.regularBefore}, func(at time.Time) bool {
+		return !at.IsZero() && !now.Before(at.Add(-regularSlack))
+	})
 }
 
 func (w *world) judgeCall(c call) {
@@ -182,12 +256,16 @@ func (w *world) judgeCall(c call) {
 	if c.verb == native.SessionCallVerbMail && w.afterRecovery && p.open != nil && p.open.at.Before(w.signedAt) {
 		w.givenUpRead, w.triesOfRead, p.open = p.open.requestID, nil, nil
 	}
+	if c.list != nil && c.list.Start {
+		p.goesForReplaced()
+	}
 	switch {
 	case isEnd:
 	case p.waits() && c.verb != callHeartbeat:
 		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
-	case c.verb == callHeartbeat && !p.named && !w.regular.IsZero() && !now.Before(w.regular.Add(-regularSlack)):
-	case now.Before(p.from.Add(-clockGrain)) && !p.free && (p.named || !w.stepsForward(c)):
+	case c.verb == callHeartbeat && (!p.named || p.ofMail) && w.isRegular(now), c.verb == callHeartbeat && p.ofMail && (p.tries > 0 || p.open != nil):
+	case w.isEarly(c, p) && w.hurriesAtTheEnd(c, p):
+	case w.isEarly(c, p):
 		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
 	case p.unfit && !p.mayGoAnew && time.Now().Before(w.regular.Add(-regularSlack)) && !w.replacesOpenList(c):
 		w.fail("waits", "%s goes out again before the next heartbeat, and the service called it malformed", c)
@@ -196,7 +274,7 @@ func (w *world) judgeCall(c call) {
 	if c.receipt != nil && p.repairs && w.stepsForward(c) {
 		p.least = 0
 	}
-	p.sent, p.beats, p.last, p.goes = now, c.verb == callHeartbeat, c.requestID, p.goes+1
+	p.sent, p.beats, p.last, p.goes, p.mayHold = now, c.verb == callHeartbeat, c.requestID, p.goes+1, time.Time{}
 	switch c.verb {
 	case callHeartbeat:
 		w.judgeHeartbeat(c)
@@ -209,20 +287,27 @@ func (w *world) judgeCall(c call) {
 	case native.SessionCallVerbRefuse:
 		w.judgeRefusal(c)
 	}
-	p.open, p.free = &c, false
+	if p.open, p.free = &c, false; c.verb != callHeartbeat {
+		p.unfit, p.mayGoAnew = false, false
+	}
 	if p.since.IsZero() {
 		p.since = now
 	}
-	within := givenUpAfter
-	if c.verb == callHeartbeat {
-		within = beatGivenUp
+	pauses := ownPauses
+	if c.list != nil && !isEnd {
+		pauses = unheardPauses
 	}
-	w.locked(within, func() {
+	w.locked(c.givenUpAfter(), func() {
 		if p.open == &c {
-			p.fails(time.Now())
+			p.failsBetween(time.Now(), pauses, pauses)
 		}
 		w.check()
 	})
+}
+
+// isEarly says that a call goes before its pause or its named wait is over, and brings nothing that may go at once.
+func (w *world) isEarly(c call, p *pacing) bool {
+	return time.Now().Before(p.from.Add(-clockGrain)) && !p.free && (p.named || !w.stepsForward(c) && !w.namesANewerOne(c))
 }
 
 func (w *world) judgeAnswer(c call, a answer, first bool) {
@@ -234,6 +319,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	if w.givenUpRead == c.requestID {
 		return
 	}
+	if first && w.newerTry == c.requestID {
+		w.newerTry, w.newerUntil = "", time.Time{}
+	}
 	latest := p.open != nil && p.open.requestID == c.requestID || w.data.Form.HearsLate && p.open == nil && p.last == c.requestID && !p.beats
 	if first {
 		w.startHeard(c, a)
@@ -244,8 +332,12 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	}
 	older := !latest && a.page != nil && w.triesOfRead[c.requestID] && w.data.Form.Tries != NewestTryAlone
 	if !first || !latest && !older && !w.tryOfThisList(c) {
-		if first && !latest && c.refuse != nil && a.refusal != nil && a.refusal.Code == native.SessionCallRefusalOtherMailbox {
+		if first && !latest && (c.refuse != nil || c.receipt != nil) && a.refusal != nil && a.refusal.Code == native.SessionCallRefusalOtherMailbox {
 			w.mayHearOther(c)
+			w.mayRead = true
+		}
+		if first && c.mail != nil && a.refusal != nil && a.refusal.Code == native.SessionCallRefusalUnavailable {
+			p.mayKeep(now, time.Duration(a.refusal.RetryAfterMs)*time.Millisecond)
 		}
 		if first && a.page != nil && w.data.Form.Tries == FirstPageEndsTheRead {
 			w.dropsPage(c, a.page)
@@ -257,6 +349,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		}
 		if first && a.heartbeat != nil && a.heartbeat.Mail != nil && a.heartbeat.Mail.MailboxID == w.box && a.heartbeat.Mail.Newest[sessionID] > w.number {
 			w.mayRead, w.mayReach = true, max(w.mayReach, a.heartbeat.Mail.Newest[sessionID])
+		}
+		if first && a.heartbeat != nil && a.heartbeat.Mail != nil && a.heartbeat.Mail.MailboxID != "" && a.heartbeat.Mail.MailboxID != w.box {
+			w.hearsOldBeat(a.heartbeat.Mail)
 		}
 		if first && a.heartbeat != nil && c.heartbeat.End == "" {
 			w.mayConfirm(c, a.heartbeat.Mail)
@@ -284,15 +379,16 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if latest && w.olderAnswered != "" && w.olderAnswered == c.requestID {
 			p.answered()
 		} else if latest {
-			p.fails(now)
+			p.failsUseless(now, c)
+			p.unread = true
 		}
 		return
 	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalUnavailable:
 		if wait := time.Duration(a.refusal.RetryAfterMs) * time.Millisecond; latest {
 			p.mustWait(now, wait)
 			w.holdsOtherRefusals(c)
-		} else {
-			p.holds(now, wait)
+		} else if p.holds(now, wait); c.list != nil && !c.list.Start && (w.owesStart || w.otherLog != "") {
+			p.mayBeReplaced()
 		}
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable:
@@ -320,7 +416,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		isDue := lists.free && w.untilStored
 		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
 			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
-			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
+			lists.tries, lists.before, lists.late, lists.least, lists.sent = p.tries, 0, p.late, 0, time.Time{}
 			lists.fails(now)
 			lists.tries, lists.least, lists.goes, lists.from = 0, 0, 0, now
 			if waits {
@@ -336,6 +432,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	}
 	before := *p
 	w.triesBefore, w.lateBefore = p.tries, p.late
+	if older && before.open != nil {
+		w.waitsForNewer(before)
+	}
 	p.answered()
 	if c.list != nil && before.unfit && w.regular.After(w.listMayWait) {
 		w.listMayWait = w.regular
@@ -354,7 +453,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 			switch {
 			case latest:
 			case before.open != nil:
-				if over := before.open.at.Add(givenUpAfter); over.After(p.until) {
+				if over := before.open.at.Add(before.open.givenUpAfter()); over.After(p.until) {
 					p.until = over
 				}
 			default:
@@ -383,7 +482,7 @@ func (w *world) judgeUp() {
 	if !w.regular.IsZero() && w.regularBefore.IsZero() {
 		w.regularBefore = w.regular
 	}
-	w.known.conn, w.upAt, w.regular = w.conn, time.Now(), time.Time{}
+	w.known.conn, w.upAt, w.regular, w.regularUp = w.conn, time.Now(), time.Time{}, time.Time{}
 	for _, r := range w.others {
 		r.once = true
 	}
@@ -393,7 +492,7 @@ func (w *world) judgeUp() {
 		w.stoodUnder = nil
 	}
 	for key, p := range w.pace {
-		p.open = nil
+		p.open, p.unread = nil, false
 		if key == native.SessionCallVerbList {
 			if w.listMayWait = (time.Time{}); w.changedRow > 1 {
 				w.listMayWait = w.changedUntil
@@ -403,7 +502,7 @@ func (w *world) judgeUp() {
 			p.free = true
 		}
 		if key != native.SessionCallVerbList || w.changedRow == 0 && w.context == w.rights {
-			p.tries, p.least, p.goes = 0, 0, 0
+			p.tries, p.before, p.least, p.goes = 0, 0, 0, 0
 		} else if w.changedRow < 2 {
 			p.least = 0
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	linksStream    = "KV_" + bus.RoleSuccessionBucket
 	outcomesStream = "KV_" + bus.RoleOutcomesBucket
 	groupsStream   = "KV_" + bus.RoleGroupsBucket
+	copyStream     = "KV_" + bus.RoleGroupsCopyBucket
 	presenceStream = "KV_" + native.PresenceBucket
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
 )
@@ -40,13 +42,22 @@ func rights() []string {
 		"$KV." + bus.RoleSuccessionBucket + ".>",
 		"$KV." + bus.RoleOutcomesBucket + ".>",
 		"$KV." + bus.RoleGroupsBucket + ".>",
+		"$KV." + bus.RoleGroupsCopyBucket + ".>",
 		storetest.NoticeSubject,
 		storetest.PushSubject,
 	}
-	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
+	for _, stream := range []string{leasesStream, linksStream, groupsStream, copyStream} {
 		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)
 	}
 	for _, bucket := range rolestoretest.Buckets() {
+		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+	}
+	return allow
+}
+
+func readerRights(buckets ...string) []string {
+	allow := []string{"$JS.API.INFO"}
+	for _, bucket := range buckets {
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
 	return allow
@@ -58,24 +69,30 @@ type rig struct {
 	js      nats.JetStreamContext
 	service string
 	reader  string
+	half    string
+	none    string
 	blind   string
 }
 
 func start(t *testing.T) *rig {
 	serviceSeed, service := testnats.User(t)
 	readerSeed, reader := testnats.User(t)
+	halfSeed, half := testnats.User(t)
+	noneSeed, none := testnats.User(t)
 	blindSeed, blind := testnats.User(t)
 	_, all := testnats.User(t)
 	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
-	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, none: noneSeed, blind: blindSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
-  { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", "$JS.API.STREAM.INFO.%s", "$JS.API.STREAM.MSG.GET.%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, blind, strings.Join(sightless, `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), none, strings.Join(readerRights(), `", "`), blind, strings.Join(sightless, `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	var err error
@@ -127,7 +144,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, &rolestore.SeenLeases{}, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, &rolestore.Seen{}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +155,17 @@ func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Sig
 func (r *rig) seen(t *testing.T, session, process string) {
 	t.Helper()
 	r.put(t, native.PresenceBucket, presenceKey(t, session, process), []byte("{}"))
+}
+
+func (r *rig) takes(t *testing.T, session, process string, modes ...string) {
+	t.Helper()
+	record := native.Presence{
+		SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
+		Capabilities: modes,
+	}
+	if _, err := presence.Write(testwait.Context(t), r.conn, session, record); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func presenceKey(t *testing.T, session, process string) string {

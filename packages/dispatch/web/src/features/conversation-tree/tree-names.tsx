@@ -1,8 +1,7 @@
+import type { Actor } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor } from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import type { ConversationNode } from "./conversation-wire";
 
@@ -50,6 +49,13 @@ export function TreeTitlesProvider({
   return <TreeTitles.Provider value={titles}>{children}</TreeTitles.Provider>;
 }
 
+function namedBy(actor: Actor, titles: ReadonlyMap<string, string>): Actor {
+  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
+  return known === undefined
+    ? actor
+    : { ...actor, origin: { ...actor.origin, session_title: known } };
+}
+
 export function NodeActor({
   actor,
   className,
@@ -57,9 +63,6 @@ export function NodeActor({
   readonly actor: Actor;
   readonly className?: string;
 }): ReactNode {
-  const titles = useContext(TreeTitles);
-  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
-  const named: Actor =
-    known === undefined ? actor : { ...actor, origin: { ...actor.origin, session_title: known } };
+  const named = namedBy(actor, useContext(TreeTitles));
   return <AgentName actor={named} className={className} kind="static" />;
 }

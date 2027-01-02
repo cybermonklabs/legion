@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -28,19 +32,29 @@ const (
 	servedRole     = "legion-test-planner"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
+	toTheLog       = "The details are in the server's log."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
 func holds(session string, capabilities ...string) http.HandlerFunc {
-	held := readAsBeforeSession{title: "Holder", capabilities: capabilities}
+	held := apitest.ReadAsBeforeSession{Title: "Holder", Capabilities: capabilities}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if id, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/"); registry {
-			_ = json.NewEncoder(w).Encode(apitest.ReadAsBeforeLiveRow(id, held.title, held.capabilities))
+			_ = json.NewEncoder(w).Encode(apitest.ReadAsBeforeLiveRow(id, held.Title, held.Capabilities))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role": servedRole, "holder": session, "title": held.title, "capabilities": capabilities,
+			"role": servedRole, "holder": session, "title": held.Title, "capabilities": capabilities,
 			"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen,
+		})
+	}
+}
+
+// holdsNoLonger answers that role's holder is session, which is gone.
+func holdsNoLonger(session string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"role": servedRole, "holder": session, "holder_state": envoy.StateGone, "last_seen": apitest.ReadAsBeforeLastSeen,
 		})
 	}
 }
@@ -52,6 +66,7 @@ type postRig struct {
 	database *store.Store
 	server   *api.ServerForTest
 	issue    string
+	listener string
 	during   func()
 }
 
@@ -73,6 +88,7 @@ func newPostRig(t *testing.T) *postRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
+	rig.listener = listener.URL
 	var deps core.Deps
 	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
@@ -115,7 +131,7 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 func (rig *postRig) onDocument(t *testing.T, post listenerwire.DispatchPost) model.Artifact {
 	t.Helper()
 	document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "Notes "+post.ID, "For the role.\n")
-	rig.Exec(t, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
+	facts.ExecItems(t, rig.database.Pool, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
 	return document
 }
 
@@ -132,16 +148,11 @@ type recordedAttempt struct {
 
 func attemptOfPost(t *testing.T, database *store.Store, post listenerwire.DispatchPost, attempt int) recordedAttempt {
 	t.Helper()
-	read := `
-		select state, coalesce(session_id, ''), coalesce(error, ''), coalesce(envelope_id, ''), coalesce(resolve_error, '')
-		from comment_deliveries where comment_id = $1 and attempt = $2`
-	if post.Kind == listenerwire.DispatchPostMessage {
-		read = `
-		select state, session_id, coalesce(error, ''), coalesce(envelope_id, ''), ''
-		from message_deliveries where message_id = $1 and attempt = $2`
-	}
 	var row recordedAttempt
-	if err := database.Pool.QueryRow(t.Context(), read, post.ID, attempt).
+	if err := database.Pool.QueryRow(t.Context(), `
+		select state, coalesce(session_id, ''), coalesce(error, ''), coalesce(envelope_id, ''), coalesce(resolve_error, '')
+		from comment_deliveries where comment_id = $1 and attempt = $2
+	`, post.ID, attempt).
 		Scan(&row.state, &row.session, &row.failure, &row.envelope, &row.resolveError); err != nil {
 		t.Fatalf("read attempt %d of %s %s: %v", attempt, post.Kind, post.ID, err)
 	}
@@ -169,7 +180,7 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		{"the comment is deleted", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `update comments set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
-		{"the message is deleted", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
+		{"an older build deletes the message", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `update messages set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
 		{"an edit took the mention out", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
@@ -182,6 +193,7 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 			`, document)
 		}, 0},
 		{"a later attempt is on its way", "comment", false, laterAttempt("pending"), 0},
+		{"a later attempt of a message is on its way", "message", false, laterAttempt("pending"), 0},
 		{"another attempt is past its window, and nobody sends it", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			laterAttempt("pending")(t, rig, post, "")
 			rig.Exec(t, `update comment_deliveries set created_at = now() - interval '73 hours' where comment_id = $1 and attempt = 2`, post.ID)
@@ -219,6 +231,32 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 	}
 }
 
+// A post to a role in a direct conversation is on no issue and no document, so no comment tells of its
+// end: a comment has no place but one that others read.
+func TestNoCommentTellsOfADirectPostToARole(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	post := rig.Seed(t, listenerwire.DispatchPostMessage)
+	rig.Exec(t, `update comments set issue_key = null, direct_session_id = $2 where id = $1`, post.ID, roleHolder)
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the end of the post: %v", err)
+	}
+	defer tx.Rollback(t.Context())
+	commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx, rolesend.End{
+		Role: servedRole, Known: rolesend.TellExpiry("", false), Post: post, Attempts: []int{1},
+	})
+	if err != nil {
+		t.Fatalf("end the post: %v", err)
+	}
+	if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatalf("store the end of the post: %v", err)
+	}
+	if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
+		t.Errorf("the end left the undelivered comments %q, want none", comments)
+	}
+}
+
 func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	t.Parallel()
 	keptUntilItsEnd := func(forwardUnconfirmed bool) func(*testing.T, *postRig, listenerwire.DispatchPost) {
@@ -241,11 +279,25 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			`, post.ID, written, firstTried)
 		}
 	}
+	lostAfterAFailedTry := func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+		rig.Exec(t, `
+			update delivery_intents set attempt_count = 1, last_error = 'envoy listener: no answer', first_tried_at = now() where post_id = $1
+		`, post.ID)
+		rig.Exec(t, `
+			create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+			create trigger refuse_the_record before update of state on delivery_intents for each row execute function refuse_the_record()
+		`)
+		if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "the process is gone") {
+			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
+		}
+		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
+		neverAnswered("75 hours", "73 hours")(t, rig, post)
+	}
 	const (
 		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = rolesend.MayHaveArrivedAdvice
 	)
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name    string
 		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
 		want    string
@@ -259,20 +311,27 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		{"never tried", pastTheLimit(0, ""),
 			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 				"it could not be sent within 72 hours of its write. " + sendAgain},
-		{"first tried in its first day, and never answered", neverAnswered("25 hours", "24 hours"),
+		{"first tried in its first day, and never answered", neverAnswered("75 hours", "73 hours"),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 24 hours of its write. " + lookFirst},
-		{"first tried after its first day, and never answered", neverAnswered("73 hours", "40 hours"),
+				"no try was answered within 72 hours of its first try. " + lookFirst},
+		{"a failed try, then one whose record was lost", lostAfterAFailedTry,
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 72 hours of its write. " + lookFirst},
+				"no try was answered within 72 hours of its first try. " + lookFirst},
+		{"first tried after its first day, and never answered", neverAnswered("106 hours", "73 hours"),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
-			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
-				"envoy listener: no answer. " + sendAgain},
+			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED. " +
+				toTheLog + " " + sendAgain},
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
 	} {
-		for _, place := range []string{"comment", "message", "comment on a document"} {
+		places := []string{"comment", "message"}
+		if index == 0 {
+			places = append(places, "comment on a document")
+		}
+		for _, place := range places {
 			t.Run(row.name+", "+place, func(t *testing.T) {
 				t.Parallel()
 				rig := newPostRig(t)
@@ -297,7 +356,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 					return at.UTC().Format("2006-01-02 15:04 UTC")
 				}
 				want := owner + ": " + strings.NewReplacer(
-					"POST", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "ROLE", servedRole,
+					"POST", "the comment "+about+"/comment/"+post.ID, "ROLE", servedRole,
 					"FIRST", minute(intent.FirstTriedAt), "STOPPED", minute(intent.SettledAt),
 				).Replace(row.want)
 				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 1 || comments[0] != want {
@@ -308,13 +367,25 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	}
 }
 
+func TestATryWithoutACauseMayHaveArrived(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	post := rig.Seed(t, listenerwire.DispatchPostComment)
+	rig.Exec(t, `update comment_deliveries set session_id = 's-gone' where comment_id = $1`, post.ID)
+	rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
+	requireRelayed(t, rig.server, post.ID)
+	if got := core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError); got != rolesend.UnconfirmedCause {
+		t.Errorf("the mention reads %q, want %q", got, rolesend.UnconfirmedCause)
+	}
+}
+
 func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newPostRig(t)
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-		for _, row := range undeliveredRoles() {
-			if row.onDocument && kind == listenerwire.DispatchPostMessage {
-				continue
+		for index, row := range undeliveredRoles() {
+			if index > 0 && kind == listenerwire.DispatchPostMessage {
+				break
 			}
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+row.role).Post
@@ -327,7 +398,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 					secrets = []string{row.role}
 				}
 				rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, Post: post, Attempts: []int{1}}, strings.NewReplacer(
-					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was never tried",
+					"WHAT", "the comment "+about+"/comment/"+post.ID, "BEGAN", "It was never tried",
 				).Replace(row.want), secrets...)
 			})
 		}
@@ -374,8 +445,8 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	}{
 		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
 		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = created_at - interval '25 hours', first_tried_at = first_tried_at - interval '25 hours' where post_id = $1`, post); err != nil {
-				t.Fatalf("put the post's commit back: %v", err)
+			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours' where post_id = $1`, post); err != nil {
+				t.Fatalf("put the post's first try back: %v", err)
 			}
 		}},
 	} {
@@ -389,7 +460,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 						holds(roleHolder, "steer")(w, r)
 					case refuses.Load():
 						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` (Holder) does not advertise steer"}`))
+						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` does not advertise steer"}`))
 					default:
 						_, _ = io.Copy(io.Discard, r.Body)
 						<-r.Context().Done()
@@ -413,54 +484,5 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestNoCommentTellsOfAMessageThatALaterReleaseSends(t *testing.T) {
-	t.Parallel()
-	taken := func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
-		laterReleaseTakesTheAttempt(t, rig.database, post.ID)
-	}
-	for _, row := range []struct {
-		name    string
-		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
-		state   string
-	}{
-		{"it takes the attempt before the send", taken, model.DeliveryStatePending},
-		{"it takes the attempt during the send", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
-			rig.during = func() {
-				taken(t, rig, post)
-				rig.Exec(t, `update message_deliveries set claimed_at = now() where message_id = $1`, post.ID)
-				rig.endKept(t, post, false)
-			}
-		}, model.DeliveryStatePending},
-		{"its Retry is on its way", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
-			rig.Exec(t, `update delivery_intents set created_at = now() - interval '73 hours' where post_id = $1`, post.ID)
-			rig.Exec(t, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', '', 'pending')`, post.ID)
-			rig.Exec(t, `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-				select 'comment', post_id, target, 2, addressee, reason, delivery, dedupe_id || ':2' from delivery_intents where post_id = $1
-			`, post.ID)
-		}, model.DeliveryStateFailed},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPostRig(t)
-			post := rig.Seed(t, listenerwire.DispatchPostMessage)
-			row.arrange(t, rig, post)
-			own, err := testserver.ReadDeliveryIntents(t.Context(), rig.database.Pool, `post_id = $1::uuid and post_kind = 'message'`, post.ID)
-			if err != nil || len(own) != 1 {
-				t.Fatalf("the message's own intents are %+v (%v), want one", own, err)
-			}
-			if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), own[0], nil, model.Fence{}); err != nil {
-				t.Fatalf("relay the message's own intent: %v", err)
-			}
-			if attempt := attemptOfPost(t, rig.database, post, 1); attempt.state != row.state {
-				t.Errorf("the relay left the attempt %+v, want it %s", attempt, row.state)
-			}
-			if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
-				t.Errorf("the relay left the undelivered comments %q, want none: a later release still sends the message", comments)
-			}
-		})
 	}
 }

@@ -43,7 +43,7 @@ type CrossRankStatement struct {
 type crossRankRequest struct{}
 type crossRankPaused struct{}
 
-func crossRankMark(ctx context.Context, name string) context.Context {
+func CrossRankMark(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, crossRankRequest{}, name)
 }
 
@@ -167,7 +167,7 @@ func (*StatementHook) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEn
 
 func (h *StatementHook) On(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(crossRankMark(r.Context(), h.Request)))
+		handler.ServeHTTP(w, r.WithContext(CrossRankMark(r.Context(), h.Request)))
 	})
 }
 
@@ -297,7 +297,7 @@ func CrossRankPlace(after, before string) map[string]any {
 
 func (r *CrossRankRig) Send(ctx context.Context, name, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	r.T.Helper()
-	request := NewDispatchRequest(r.T, method, target, body, "alice").WithContext(crossRankMark(ctx, name))
+	request := NewDispatchRequest(r.T, method, target, body, "alice").WithContext(CrossRankMark(ctx, name))
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -309,7 +309,7 @@ func (r *CrossRankRig) Send(ctx context.Context, name, method, target string, bo
 
 func (r *CrossRankRig) Move(moved, after, before string) *httptest.ResponseRecorder {
 	r.T.Helper()
-	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v1/issues/"+moved, CrossRankPlace(after, before), "alice")
+	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v2/issues/"+moved, CrossRankPlace(after, before), "alice")
 	if response.Code != http.StatusOK {
 		r.T.Fatalf("move %s after %q before %q: %d %s", moved, after, before, response.Code, response.Body)
 	}
@@ -405,8 +405,8 @@ func (r *CrossRankRig) HoldRankKey(project string) pgx.Tx {
 		r.T.Fatal(err)
 	}
 	testcleanup.Add(r.T, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
-		r.T.Fatal(err)
+	if _, err := tx.Exec(testwait.Context(r.T), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+		r.T.Fatalf("hold the board rank key of %s: %v", project, err)
 	}
 	return tx
 }
@@ -448,5 +448,22 @@ func (r *CrossRankRig) RankKeyWaiter(project, name string, answer <-chan *httpte
 			r.T.Fatal(err)
 		}
 		return pid, pid != 0 && waiting
+	})
+}
+
+func (r *CrossRankRig) AwaitBlockedBy(name, by string, answer <-chan *httptest.ResponseRecorder) {
+	r.T.Helper()
+	testwait.Until(r.T, name+" to wait for a lock of "+by, func() (uint32, bool) {
+		select {
+		case early := <-answer:
+			r.T.Fatalf("%s answered %d %s before it waited for %s", name, early.Code, early.Body, by)
+		default:
+		}
+		pid := r.Trace.TxBackend(name)
+		var blocked bool
+		if err := r.Db.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, r.Trace.TxBackend(by), pid).Scan(&blocked); err != nil {
+			r.T.Fatal(err)
+		}
+		return pid, pid != 0 && blocked
 	})
 }

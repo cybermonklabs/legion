@@ -32,24 +32,41 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 	if len(selected) == 0 {
 		return nil, nil
 	}
+	workflows, cursors, err := read.picked(ctx, q, `
+		select i.key as issue, chosen.id, chosen.started_at, chosen.launch
+		from jsonb_to_recordset($1::jsonb) b(issue text, task text, slots integer)
+		join issues i on i.key = b.issue
+		cross join lateral (
+			select k.id, k.started_at, bound.launch
+			from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
+			where k.issue_key = i.key and k.task_id = b.task
+				and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
+			order by k.started_at, k.id
+			limit b.slots
+		) chosen`, selected)
+	if err != nil {
+		return nil, err
+	}
+	twins, err := read.twins(ctx, q, cursors)
+	if err != nil {
+		return nil, err
+	}
+	steps := make(map[string][]model.StepRecord, len(workflows))
+	for issue, w := range workflows {
+		steps[issue] = listedNativeStepRecords(w.Attempts, twins[issue])
+	}
+	return steps, nil
+}
+
+// picked reads the payloads of the attempts that the select named chosen picks from selected, its $1,
+// and projects each attempt as a step. $2 holds the plan generations and $3 the projects in sight.
+func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, chosen string, selected any) (map[string]*TaskWorkflow, map[listedNativeTask]listedNativeCursor, error) {
 	rows, err := q.Query(ctx, `
-		with picked as materialized (
-			select i.key as issue, chosen.id, chosen.started_at, chosen.launch
-			from jsonb_to_recordset($1::jsonb) b(issue text, task text, slots integer)
-			join issues i on i.key = b.issue
-			cross join lateral (
-				select k.id, k.started_at, bound.launch
-				from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
-				where k.issue_key = i.key and k.task_id = b.task
-					and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
-				order by k.started_at, k.id
-				limit b.slots
-			) chosen
-		)
+		with picked as materialized (`+chosen+`)
 		select p.issue, p.id::text, a.task_id, a.task_key,
 		       a.plan_id, a.plan_version, a.task, p.started_at, coalesce(a.fix_check, ''),
 		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
-		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
+		       coalesce(r.id::text, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
 		from picked p
 		cross join lateral (
@@ -63,7 +80,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 			limit 1
 		) l
 		left join lateral (
-			select r.id, r.summary, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
+			select r.id, r.handoff_id, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
 			from workflow_run_reports r where r.issue_key = p.issue and r.run_id = p.id and r.launch = p.launch
 				and r.state in ('accepted', 'applied')
 			limit 1
@@ -71,7 +88,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		order by p.issue, p.started_at, p.id
 	`, selected, read.generations, read.visibleProjects)
 	if err != nil {
-		return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
+		return nil, nil, fmt.Errorf("read the picked native steps of the listed issues: %w", err)
 	}
 	defer rows.Close()
 	workflows := map[string]*TaskWorkflow{}
@@ -87,8 +104,8 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		if err := rows.Scan(&issue, &attempt.ID, &attempt.Task, &attempt.TaskKey,
 			&attempt.PlanID, &attempt.PlanVersion, &stored, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
-			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
-			return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
+			&receipt.ID, &receipt.HandoffID, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
+			return nil, nil, fmt.Errorf("read the picked native steps of the listed issues: %w", err)
 		}
 		if receipt.ID != "" {
 			receipt.Session, receipt.Launch = launch.Session, uint64(launch.Number)
@@ -111,22 +128,16 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
-	}
-	twins, err := read.twins(ctx, q, cursors)
-	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("read the picked native steps of the listed issues: %w", err)
 	}
 	accepted, err := readListedNativeStepReportTimes(ctx, q, receipts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	steps := make(map[string][]model.StepRecord, len(workflows))
 	for issue, w := range workflows {
 		w.projectNativeSteps(read.plans[issue].Versions, accepted, func(*TaskAttempt) bool { return true })
-		steps[issue] = listedNativeStepRecords(w.Attempts, twins[issue])
 	}
-	return steps, nil
+	return workflows, cursors, nil
 }
 
 func listedNativeStepRecords(attempts []TaskAttempt, twins []listedNativeTwin) []model.StepRecord {
@@ -165,10 +176,10 @@ func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, recei
 	}
 	rows, err := q.Query(ctx, `
 		select issue_key, payload->>'run', payload->>'receipt', min(created_at)
-		from events
-		where issue_key = any($1) and type = $2 and payload->>'receipt' = any($3::text[])
+		from public.events
+		where issue_key = any($1) and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
 		group by issue_key, payload->>'run', payload->>'receipt'
-	`, keys, report.Event, ids)
+	`, keys, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read native step report times: %w", err)
 	}

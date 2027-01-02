@@ -1,0 +1,175 @@
+//go:build testhooks
+
+package inbox_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func marksListed(t *testing.T, handler http.Handler, login, query string) (marks []string, total int) {
+	t.Helper()
+	page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET /api/v2/me/marks?"+query,
+		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, login), http.StatusOK))
+	for _, mark := range page.Items {
+		marks = append(marks, string(mark))
+	}
+	return marks, page.Total
+}
+
+func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
+	t.Parallel()
+	const held, others, limit, offset = 10_000, 3, 50, 4_000
+	sent := &storetest.SentStatements{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
+	either := func(ofPrivate, ofPublic string) string {
+		return fmt.Sprintf(`case when n %% 2 = 0 then '%s' else '%s' end`, ofPrivate, ofPublic)
+	}
+	project, issue := either(countsPrivateProject, countsPublicProject), either(rig.issue(t, countsPrivateProject), rig.issue(t, countsPublicProject))
+	targets := fmt.Sprintf(` from generate_series(1, %d) n`, held)
+	marks := fmt.Sprintf(` from (select '%[1]s' as login, n from generate_series(1, %[2]d) n
+		union all select 'person ' || p, n from generate_series(1, %[3]d) p, generate_series(1, %[2]d) n) marks`, seenReader, held, others)
+	storetest.PastTheTriggers(t, rig.database, "seed the marks",
+		`alter table artifacts disable trigger artifacts_scope_marks`,
+		`alter table asks disable trigger asks_scope_marks`,
+		`insert into artifacts (id, slug, name, kind, created_by, project_key, subject_project)
+			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
+		`insert into asks (id, issue_key, author, question, project_key)
+			select md5('ask ' || n)::uuid, `+issue+`, '{"kind":"user","id":"alice"}', 'Why?', `+project+targets,
+		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
+		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
+		`insert into user_threads (login, thread_id, kind, project_key, read_through, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), `+project+marks,
+		`insert into user_ask_snooze (login, ask_id, snoozed_until, project_key) select login, md5('ask ' || n)::uuid, now(), `+project+marks)
+	tableOf := map[string]string{"issue": "user_issue_state", "document": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze"}
+	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
+		apitest.VacuumUntilAllVisible(t, rig.database, table)
+	}
+	require := func(when string, seen int) {
+		t.Helper()
+		for kind, table := range tableOf {
+			before, reads := sent.StatementCount(), 0
+			if page, total := marksListed(t, rig.handler, seenReader, fmt.Sprintf("kind=%s&limit=%d&offset=%d", kind, limit, offset)); len(page) != limit || total != seen {
+				t.Errorf("%s, a page of %d %s marks holds %d and a total of %d, want %d and %d", when, limit, kind, len(page), total, limit, seen)
+			}
+			for _, statement := range sent.StatementsSince(before) {
+				if !strings.Contains(statement.SQL, table) {
+					continue
+				}
+				reads++
+				if statement.Rows > limit {
+					t.Errorf("%s, a page of %d %s marks takes %d rows from the database", when, limit, kind, statement.Rows)
+					continue
+				}
+				plan, raw := apitest.AnalyzeSent(t, rig.database, statement)
+				if rows := plan.RowsRead(table); rows > limit {
+					t.Errorf("%s, a page of %d %s marks from %d on reads %.0f rows of %s: %s", when, limit, kind, offset, rows, table, raw)
+				}
+				for _, node := range plan.EveryNode() {
+					if entries := node.Loops * (node.Rows + node.RemovedByFilter); node.RelationName == table && entries > held {
+						t.Errorf("%s, a page of %d %s marks passes over %.0f entries in %s, where the person holds %d: %s", when, limit, kind, entries, node.Name(), held, raw)
+					}
+				}
+			}
+			if reads != 1 {
+				t.Errorf("%s, a page of %s marks sends %d statements that name %s, want 1", when, kind, reads, table)
+			}
+		}
+	}
+	require("with no private project", held)
+	rig.makePrivate(t)
+	require("for a member of the private project", held)
+	rig.revoke(t)
+	require("for a person outside the private project", held/2)
+
+	storetest.LetThreadRowsLackAPart(t, rig.database)
+	require("where a row may have no part", held/2)
+}
+
+func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
+	t.Parallel()
+	const (
+		document, later, deleted = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
+		ask, laterAsk            = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b"
+		message                  = "0000000f-0000-4000-8000-00000000000a"
+	)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	storetest.PastTheTriggers(t, database, "seed the marks",
+		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
+			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
+		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
+		`insert into user_document_reads (login, artifact_id, version, read_at)
+			select login, id::uuid, version, '2026-01-03T00:00:00Z' from (values
+			('alice', '`+later+`', 9), ('alice', '`+document+`', 2), ('alice', '`+deleted+`', 1), ('bob', '`+document+`', 4)) marks (login, id, version)`,
+		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ('`+deleted+`', now(), '{"kind":"user","id":"alice"}')`,
+		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version) values
+			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, 1), ('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', 4),
+			('bob', '`+ask+`', 'ask', 'MARK', now(), null, 1)`,
+		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
+		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
+			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
+	issueMarks := []string{
+		`{"kind":"issue","id":"MARK-1","pinned":true,"last_read_seq":3,"pinned_items":["event:7"],"seq":5}`,
+		`{"kind":"issue","id":"MARK-2","pinned":false,"last_read_seq":0,"pinned_items":[],"seq":0}`,
+	}
+	agentMarks := []string{
+		`{"kind":"agent","id":"ses-a","pinned":true,"unread_replies":0,"pinned_at":"2026-01-02T03:04:06Z"}`,
+		`{"kind":"agent","id":"ses-b","pinned":true,"unread_replies":0,"pinned_at":"2026-01-02T03:04:05Z"}`,
+	}
+	documentMarks := []string{
+		`{"kind":"document","id":"` + document + `","read_version":2,"read_at":"2026-01-03T00:00:00Z"}`,
+		`{"kind":"document","id":"` + later + `","read_version":9,"read_at":"2026-01-03T00:00:00Z"}`,
+	}
+	threadMarks := []string{
+		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","version":4}`,
+		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"version":1}`,
+	}
+	messageMarks := []string{`{"kind":"message","id":"` + message + `","dismissed":true,"dismissed_at":"2026-01-06T00:00:00Z"}`}
+	askMarks := []string{
+		`{"kind":"ask","id":"` + ask + `","snoozed_until":"2126-01-07T00:00:00Z"}`,
+		`{"kind":"ask","id":"` + laterAsk + `","snoozed_until":"2026-01-07T00:00:00Z"}`,
+	}
+	whole := slices.Concat(issueMarks, agentMarks, documentMarks, threadMarks, messageMarks, askMarks)
+	wantListed := func(query string, want []string, wantTotal int) {
+		t.Helper()
+		if marks, total := marksListed(t, handler, "Alice", query); !slices.Equal(marks, want) || total != wantTotal {
+			t.Errorf("GET /api/v2/me/marks?%s answers %q and a total of %d, want %q and %d", query, marks, total, want, wantTotal)
+		}
+	}
+	wantListed("", whole, len(whole))
+	for _, limit := range []int{1, 2, 3, 200} {
+		for offset := range len(whole) + 2 {
+			from := min(offset, len(whole))
+			wantListed(fmt.Sprintf("limit=%d&offset=%d", limit, offset), whole[from:min(from+limit, len(whole))], len(whole))
+		}
+	}
+	for kind, marks := range map[string][]string{"issue": issueMarks, "agent": agentMarks, "document": documentMarks, "thread": threadMarks, "message": messageMarks, "ask": askMarks} {
+		wantListed("kind="+kind, marks, len(marks))
+		wantListed("kind="+kind+"&limit=1&offset=1", marks[1:], len(marks))
+		wantListed("kind="+kind+"&id=none", nil, 0)
+	}
+	named := url.Values{"id": {strings.ToUpper(ask), ask, "MARK-2", "ses-b", "none", deleted}}.Encode()
+	wantListed(named, []string{issueMarks[1], agentMarks[1], threadMarks[0], askMarks[0]}, 4)
+	wantListed(named+"&limit=2&offset=1", []string{agentMarks[1], threadMarks[0]}, 4)
+	wantListed(named+"&kind=ask", askMarks[:1], 1)
+	for id, code := range map[string]string{"%00": "NUL_CHARACTER", "MARK-1%00": "NUL_CHARACTER", "%ff": "INVALID_UTF8"} {
+		for _, query := range []string{"id=" + id, "kind=issue&id=" + id} {
+			refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, "Alice")
+			if got, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || got != code {
+				t.Errorf("GET /api/v2/me/marks?%s: %d %s, want 400 %s", query, refused.Code, refused.Body.String(), code)
+			}
+		}
+	}
+}

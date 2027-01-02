@@ -1,15 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskAnswer } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
-import type { Ask, AskAnswer } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -263,12 +262,15 @@ test("on a phone More stays open and says Assigning until the assign settles, th
   try {
     const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the card drew no head band");
+    const inHead = head.querySelector<HTMLElement>("[data-head-assign]");
+    if (inHead === null) throw new Error("the head drew no place for Assign to me");
+    spyOn(inHead, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    await user.click(within(head).getByRole("menuitem", { name: "Assign CORE-1 to me" }));
-    expect(
-      await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })
-    ).toBeVisible();
+    const assign = screen.getByRole("menuitem", { name: "Assign CORE-1 to me" });
+    await user.click(assign);
+    expect(await screen.findByRole("menuitem", { name: "Assigning CORE-1 to you…" })).toBe(assign);
+    expect(assign).toHaveFocus();
     expect(more).toHaveAttribute("aria-expanded", "true");
 
     save.reject(new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee" }));
@@ -305,33 +307,64 @@ function settledApproval(selected: string, text: string): Ask {
   });
 }
 
-for (const [selected, text, words] of [
-  ["Approve", "", "Approved v7"],
-  ["Request changes", "Name the rollback path.", "Changes requested"],
+for (const [selected, text, headline] of [
+  ["Approve", "", /approved$/],
+  ["Request changes", "Name the rollback path.", /requested changes$/],
 ] as const) {
-  test(`the head of an approval request answered with ${selected} says ${words}`, () => {
+  test(`the head of an approval request answered with ${selected} leaves the decision to the card's band`, async () => {
     const client = signedInHolding([inboxQuery().queryKey, []]);
     const { view } = renderCard(headCard(settledApproval(selected, text)), client);
     try {
       const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
       if (head === null) throw new Error("the card drew no head band");
-      const state = head.querySelector<HTMLElement>("[data-ask-head-status] [data-ask-state]");
-      expect(state?.textContent).toBe(words);
-      expect(state).toHaveAttribute("data-ask-state", "answered");
+      await waitFor(() =>
+        expect(
+          view.container.querySelector("[data-ask-result-headline]")?.textContent?.trim()
+        ).toMatch(headline)
+      );
+      const status = head.querySelector<HTMLElement>("[data-ask-head-status]");
+      expect(status?.querySelector("[data-status-glyph]")).toHaveAttribute(
+        "data-status-glyph",
+        "todo"
+      );
+      expect(status?.querySelector("[data-ask-state]") ?? null).toBeNull();
+      expect(head.textContent).not.toMatch(/Approved|Changes requested|Answered|v7/);
     } finally {
       view.unmount();
     }
   });
 }
 
+test("the head of a retracted ask keeps its end word, since the card shows no answer", () => {
+  const client = signedInHolding([inboxQuery().queryKey, []]);
+  const retracted = answeredAsk({
+    answer: null,
+    resolution: {
+      actor: { id: "session-1", kind: "session" },
+      at: "2026-10-08T03:00:00Z",
+      kind: "retracted",
+      reason: "Asked in the wrong issue.",
+    },
+    state: "resolved",
+  });
+  const { view } = renderCard(headCard(retracted), client);
+  try {
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head band");
+    const state = head.querySelector<HTMLElement>("[data-ask-head-status] [data-ask-state]");
+    expect(state?.textContent).toBe("Retracted");
+    expect(state).toHaveAttribute("data-ask-state", "resolved");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the card head's open More menu hangs over the card and takes no room in the head", async () => {
   const user = userEvent.setup();
   const { head, view } = openHead();
   try {
     await user.click(within(head).getByRole("button", { name: /^More/u }));
-    const menu = within(head).getByRole("menu");
-    expect(menu).toHaveAttribute("data-ask-more-menu");
-    expect(menu).toHaveClass("absolute", "top-full", "right-0", "z-30");
+    expect(head).not.toContainElement(screen.getByRole("menu", { name: /^More/u }));
   } finally {
     view.unmount();
   }
@@ -351,10 +384,10 @@ test("pressed as Safari presses it, More's menu stays open for its row and a sec
   try {
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    const menu = within(head).getByRole("menu");
+    const menu = screen.getByRole("menu");
     const row = within(menu).getByRole("menuitem", { name: /^Copy session ID/u });
     const hiddenAtPress: boolean[] = [];
-    row.addEventListener("click", () => hiddenAtPress.push(menu.hasAttribute("hidden")));
+    row.addEventListener("click", () => hiddenAtPress.push(!menu.isConnected));
     await user.click(row);
     expect(hiddenAtPress).toEqual([false]);
     expect(more).toHaveAttribute("aria-expanded", "true");

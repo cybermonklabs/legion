@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon reads why a git transfer it runs failed from git's own error records (Trace2 events), not from git's stderr, where a server's words can stand next to git's or copy them. A server's error, progress or sideband message no longer makes a failure look like a network failure, a cut stream, a refusal or an HTTP status. Before, such words could make the daemon retry with backoff, count the failure as outside the volume, or start no review fetch without the negotiation tip.
+time: 2026-12-31T05:54:10Z
+custom:
+    Issue: INFRA-10405

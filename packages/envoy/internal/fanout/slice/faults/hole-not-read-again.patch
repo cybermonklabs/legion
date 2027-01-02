@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -297,10 +297,6 @@
+ 		defer c.workers.Done()
+ 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
+ 		defer cancel()
+-		if _, err := look.NewStreamLeader(c.d.Log, bus.Stream).Get(ctx, h.First); err == nil {
+-			c.r.queue.put(func() { c.readOn(h.First) })
+-			return
+-		}
+ 		found, err := c.d.Look.Place(ctx, placeOf(at))
+ 		c.r.queue.put(func() {
+ 			switch {

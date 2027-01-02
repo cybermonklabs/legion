@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -67,6 +69,7 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	left := seedPreStoreFollowers(t, writes)
 	seedCopiesOnDispatchsForm(t, writes.database, left)
 
@@ -115,9 +118,30 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	}
 }
 
+func TestTheSessionCensusReadsWhoFollowsOrLeavesAThread(t *testing.T) {
+	writes := newAddressingWrites(t)
+	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{Kind: "user", ID: "alice"})
+	const root = "00000000-0000-4000-8000-0000000003a1"
+	if _, err := writes.database.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body) values ($1, 'CENS-1', '{"kind":"user","id":"alice"}', 'Who follows?')
+	`, root); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	storetest.FollowThreads(t, writes.database,
+		storetest.ThreadFollow{Root: root, Session: "ses_follows_a_thread", Follows: true},
+		storetest.ThreadFollow{Root: root, Session: "ses_leaves_a_thread"})
+
+	held := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
+	if held.Rows != 2 || held.Nodes != 2 || held.RowDifferences+held.NodeDifferences != 0 {
+		t.Errorf("the session census reads %d rows and %d nodes, %+v and %+v, want 2 and 2 and no difference",
+			held.Rows, held.Nodes, held.ReportedRows, held.ReportedNodes)
+	}
+}
+
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	seedPreStoreFollowers(t, writes)
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
 		store.IssueOwner("CENS-1"))

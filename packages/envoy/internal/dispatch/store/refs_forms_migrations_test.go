@@ -5,61 +5,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-const (
-	beforeRefsForms      = 20261115182525
-	lastRefsFormsTrigger = 20261117025904
-)
-
-func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeRefsForms)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
-}
-
-func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, lastRefsFormsTrigger)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedIn(t, store, "refs_forms_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	after := assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
-}
 
 func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {
@@ -75,7 +29,8 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	assertOwedIn(t, store, queue, document, comment, ask, message)
+	twin, directTwin := fixture.twin(), fixture.directTwin()
+	assertOwedIn(t, store, queue, document, comment, ask, message, twin, directTwin)
 
 	drain()
 	write("resolve the comment", `update comments set resolved = true where id = $1`, fixture.comment)
@@ -85,7 +40,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
 	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedIn(t, store, queue, comment, message, ask)
+	assertOwedIn(t, store, queue, comment, message, twin, directTwin, ask)
 
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	write("age the owed comment", `update refs_forms_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past)
@@ -98,7 +53,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the ask's options alone", `update asks set options = '[{"label":"dispatch://CORE-1/plan"}]' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
 	drain()
-	write("answer the ask as a transition does", `
+	write("answer the ask", `
 		update asks set state = 'answered', answer = '{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
@@ -130,7 +85,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 			where id = $1`, item.id)
 		assertOwedIn(t, store, queue)
 
-		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
+		write("move the "+item.owed.kind+"'s anchor to another document", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
 		assertOwedIn(t, store, queue, item.owed)
@@ -156,7 +111,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	assertOwedIn(t, store, queue, document)
 
 	drain()
-	write("settle the question block", `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
+	write("put the ask in a block", `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
 	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("rename the question block", `update asks set block_id = 'q2' where id = $1`, fixture.ask)
@@ -167,6 +122,7 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {

@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -34,23 +36,25 @@ const (
 	importMoves     = 11 * time.Minute
 )
 
-type statementPartClock struct {
+type runningClock struct {
 	armed atomic.Bool
 	ahead atomic.Int64
 }
 
-func (p *statementPartClock) now() time.Time {
+func (p *runningClock) now() time.Time {
 	return time.Now().Add(time.Duration(p.ahead.Load()))
 }
 
-func (p *statementPartClock) move(by time.Duration) {
+func (p *runningClock) move(by time.Duration) {
 	if p.armed.Load() {
 		p.ahead.Add(int64(by))
 	}
 }
 
+type statementPartClock struct{ runningClock }
+
 func (p *statementPartClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, core.SearchHeadlineSelectSQLForTest) {
+	if strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest) {
 		p.move(pageMoves)
 	}
 	if strings.Contains(data.SQL, "set transaction snapshot") {
@@ -81,14 +85,14 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		Clock: clocktest.WithNow(clock.Real(), parts.now)})
 	w.growProject(t, large, 25)
 	graphs(t, w.database)
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
+	searchkit.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
 	query := url.Values{"q": {searchAtCutQuery}}
-	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
-		"statement_round_2", "statement_page", "statement_helpers", "statement"}
+	wantNames := []string{"bm25_read", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
+		"statement_round_2", "statement_page", "statement_count", "statement_helpers", "statement"}
 	search := func(t *testing.T) (map[string]time.Duration, int) {
 		t.Helper()
 		target := armsTarget("/api/v1/search", query)
@@ -138,23 +142,23 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("each on its own", func(t *testing.T) {
 		var walks, exacts, candidates int
-		w.served.MeaningArmsInline = true
-		w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.MeaningArmsInline = true
+		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
-			case core.MeaningWalkItemForTest:
+			case searchkit.MeaningWalkItemForTest:
 				walks++
 				parts.move(walkMoves)
-			case core.MeaningExactItemForTest:
+			case searchkit.MeaningExactItemForTest:
 				if exacts++; exacts == 1 {
 					parts.move(firstExactMoves)
 				} else {
 					parts.move(exactMoves)
 				}
-			case core.MeaningCandidatesItemForTest:
+			case searchkit.MeaningCandidatesItemForTest:
 				candidates++
 				parts.move(candidatesMoves)
 			default:
-				t.Errorf("the search ran an item of the kind %s, whose time this test does not set", core.MeaningItemMarkerForTest[core.MeaningItemSeenKindForTest(&seen)])
+				t.Errorf("the search ran an item of the kind %s, whose time this test does not set", searchkit.MeaningItemMarkerForTest[core.MeaningItemSeenKindForTest(&seen)])
 			}
 			return nil
 		}
@@ -180,7 +184,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
 		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
-		wantNames = []string{"bm25_read", "statement_count", "statement_page", "statement"}
+		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
 		search(t)
 
 		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
@@ -192,11 +196,11 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	})
 }
 
-func helpersStepOf(t *testing.T, w *armsWorld, client string) core.SearchStep {
+func helpersStepOf(t *testing.T, w *armsWorld, client string) searchkit.SearchStep {
 	t.Helper()
 	api.ServerDetachedForTest(w.served).Wait()
 	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "client = $1", client).ID)
-	at := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == "statement_helpers" })
+	at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == "statement_helpers" })
 	if at < 0 || record.Steps[at].Helpers == nil {
 		t.Fatalf("the search records the steps %v, want one that says what its helpers did", searchStepNames(record.Steps))
 	}
@@ -216,7 +220,7 @@ func TestASearchWhoseHelpersGetNoConnectionRecordsThatNoneOpened(t *testing.T) {
 		t.Fatalf("the search answered %d %s, want 200", response.Code, response.Body)
 	}
 	step := helpersStepOf(t, w, client)
-	if want := (core.SearchHelpersForTest{Asked: 4}); *step.Helpers != want || step.US != 0 || step.Outcome != core.SearchOutcomeOK {
+	if want := (searchkit.SearchHelpersForTest{Asked: 4}); *step.Helpers != want || step.US != 0 || step.Outcome != core.SearchOutcomeOK {
 		t.Errorf("the search records its helpers as %+v, held %d us and %s, want %+v, held 0 us and ok", *step.Helpers, step.US, step.Outcome, want)
 	}
 }
@@ -243,8 +247,8 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			request, leave := context.WithCancel(t.Context())
 			defer leave()
 			var once sync.Once
-			w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
-				if core.MeaningItemSeenRoleForTest(&seen) != core.MeaningConn0ForTest {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
+				if core.MeaningItemSeenRoleForTest(&seen) != searchkit.MeaningConn0ForTest {
 					once.Do(func() {
 						ahead.move(held)
 						if row.leaves {
@@ -254,11 +258,11 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 				}
 				return nil
 			}
-			w.served.MeaningConn0OffShared = true
+			w.served.Hooks.MeaningConn0OffShared = true
 			w.warmPool(t)
 			apitest.ServeSearch(w.handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client).WithContext(request))
 			step := helpersStepOf(t, w, client)
-			if want := (core.SearchHelpersForTest{Asked: 1, Opened: 1}); *step.Helpers != want || step.Outcome != row.outcome {
+			if want := (searchkit.SearchHelpersForTest{Asked: 1, Opened: 1}); *step.Helpers != want || step.Outcome != row.outcome {
 				t.Errorf("the search records its helpers as %+v and %s, want %+v and %s", *step.Helpers, step.Outcome, want, row.outcome)
 			}
 			if got := time.Duration(step.US) * time.Microsecond; got < held || got >= held+time.Minute {
@@ -273,51 +277,76 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 	parts := &statementPartClock{}
 	ahead := clocktest.WithNow(clock.Real(), parts.now)
 	w := newArmsWorld(t, "PHIM", testserver.TestServerOptions{Tracer: parts, Clock: ahead})
-	for _, row := range []struct {
-		name string
-		ctx  context.Context
-	}{
-		{"at the present", t.Context()},
-		{"at a past time", asof.WithCut(t.Context(), w.Cut(t))},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			exporting, err := w.database.Pool.BeginTx(t.Context(), core.PresentSearchTxForTest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = exporting.Rollback(context.Background()) }()
-			var snapshot string
-			if err := exporting.QueryRow(t.Context(), core.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
-				t.Fatal(err)
-			}
-			q := core.ServerNewMeaningQueueForTest(w.served.Server, core.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "", nil)
-			parts.armed.Store(true)
-			_, release, err := core.MeaningQueueOpenHelperForTest(q, row.ctx, snapshot)
-			parts.armed.Store(false)
-			if err != nil {
-				t.Fatalf("open a helper: %v", err)
-			}
-			release()
-			if held := time.Duration(core.MeaningQueueHelpersHeldForTest(q).Load()); held < importMoves || held >= importMoves+time.Minute {
-				t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
-			}
-		})
+	exporting, err := w.database.Pool.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporting.Rollback(context.Background()) }()
+	var snapshot string
+	if err := exporting.QueryRow(t.Context(), searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, searchkit.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "")
+	parts.armed.Store(true)
+	_, release, err := searchkit.MeaningQueueOpenHelperForTest(q, t.Context(), snapshot)
+	parts.armed.Store(false)
+	if err != nil {
+		t.Fatalf("open a helper: %v", err)
+	}
+	release()
+	if held := time.Duration(searchkit.MeaningQueueHelpersHeldForTest(q).Load()); held < importMoves || held >= importMoves+time.Minute {
+		t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
+	}
+}
+
+func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "PHRQ")
+	deps := *api.ServerDepsForTest(w.served)
+	deps.Store = storetest.Request(t, w.database)
+	served := testserver.DirectServer(deps)
+	served.MeaningArmsAcquire = time.Minute
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PHRQ"}})
+	exporting, err := deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporting.Rollback(context.Background()) }()
+	var snapshot string
+	if err := exporting.QueryRow(ctx, searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	q := searchkit.ServerNewMeaningQueueForTest(served.Server, searchkit.SearchParameters{Clock: clock.Real()}, nil, nil, time.Now().Add(time.Hour), "")
+	helper, release, err := searchkit.MeaningQueueOpenHelperForTest(q, ctx, snapshot)
+	if err != nil {
+		t.Fatalf("open a helper on a request pool: %v", err)
+	}
+	defer release()
+	viewer := func(tx pgx.Tx) (as string) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select concat_ws(' ', current_user, current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_sees'))`).Scan(&as); err != nil {
+			t.Fatal(err)
+		}
+		return as
+	}
+	if got, want := viewer(helper), viewer(exporting); got != want || !strings.HasSuffix(got, " alice PHRQ") {
+		t.Errorf("the helper reads as %q and the search as %q, want both as alice, who sees PHRQ", got, want)
 	}
 }
 
 func TestTheHelpersTimeIsTheSumOfTheirHolds(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "", nil)
-	first := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() {})
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "")
+	first := searchkit.MeaningQueueTimingHoldForTest(q, fake.Now(), func() {})
 	fake.Advance(2 * time.Millisecond)
-	second := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() { fake.Advance(time.Millisecond) })
+	second := searchkit.MeaningQueueTimingHoldForTest(q, fake.Now(), func() { fake.Advance(time.Millisecond) })
 	fake.Advance(3 * time.Millisecond)
 	first()
 	second()
-	trace := core.NewSearchTrace()
-	core.MeaningQueueRecordHelpersForTest(q, trace, core.SearchOutcomeOK)
-	if got := core.SearchTraceStepsForTest(trace)[0].US; got != 9000 {
+	trace := searchkit.NewSearchTrace()
+	searchkit.MeaningQueueRecordHelpersForTest(q, trace, core.SearchOutcomeOK)
+	if got := searchkit.SearchTraceStepsForTest(trace)[0].US; got != 9000 {
 		t.Errorf("one helper held its connection 5 ms and another 4 ms with giving it back, and the step's time is %d us, want 9000", got)
 	}
 }
@@ -334,18 +363,18 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
-			q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "", nil)
+			q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "")
 			started := fake.Now()
 			fake.Set(started.Add(row.mergedAfter))
-			core.MeaningQueueMergeForTest(q)
+			searchkit.MeaningQueueMergeForTest(q)
 			fake.Set(started.Add(18 * time.Millisecond))
-			trace := core.NewSearchTrace()
-			core.MeaningQueueRecordRoundsForTest(q, trace, started, "ok")
-			if names := searchStepNames(core.SearchTraceStepsForTest(trace)); !slices.Equal(names, []string{"statement_round_1", "statement_slowest_walk", "statement_slowest_exact", "statement_round_2"}) {
+			trace := searchkit.NewSearchTrace()
+			searchkit.MeaningQueueRecordRoundsForTest(q, trace, started, "ok")
+			if names := searchStepNames(searchkit.SearchTraceStepsForTest(trace)); !slices.Equal(names, []string{"statement_round_1", "statement_slowest_walk", "statement_slowest_exact", "statement_round_2"}) {
 				t.Fatalf("the queue records %v, want both rounds and both maxima", names)
 			}
-			if core.SearchTraceStepsForTest(trace)[0].US != row.round1 || core.SearchTraceStepsForTest(trace)[3].US != row.round2 || core.SearchTraceStepsForTest(trace)[1].US != 0 || core.SearchTraceStepsForTest(trace)[2].US != 0 {
-				t.Errorf("the queue's times are %+v, want %d and %d us with zero maxima", core.SearchTraceStepsForTest(trace), row.round1, row.round2)
+			if searchkit.SearchTraceStepsForTest(trace)[0].US != row.round1 || searchkit.SearchTraceStepsForTest(trace)[3].US != row.round2 || searchkit.SearchTraceStepsForTest(trace)[1].US != 0 || searchkit.SearchTraceStepsForTest(trace)[2].US != 0 {
+				t.Errorf("the queue's times are %+v, want %d and %d us with zero maxima", searchkit.SearchTraceStepsForTest(trace), row.round1, row.round2)
 			}
 		})
 	}
@@ -353,11 +382,16 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 
 func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 	t.Parallel()
-	for _, builtin := range []bool{false, true} {
-		t.Run(map[bool]string{false: "BM25", true: "built in"}[builtin], func(t *testing.T) {
+	for _, ranker := range []struct {
+		name             string
+		builtin, oneList bool
+	}{{"BM25", false, false}, {"built in", true, false}, {"BM25 on the one keyword list", false, true}} {
+		t.Run(ranker.name, func(t *testing.T) {
+			builtin := ranker.builtin
 			parts := &statementPartClock{}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parts,
-				Clock: clocktest.WithNow(clock.Real(), parts.now)})
+			options := testserver.TestServerOptions{Tracer: parts, Clock: clocktest.WithNow(clock.Real(), parts.now)}
+			options.SearchOneKeywordList = ranker.oneList
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			issue := apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
 			apitest.SearchComment(t, handler, issue.Key, "alice", "The foghorn is loud.")
 			apitest.SearchComment(t, handler, issue.Key, "bob", "The foghorn is quiet.")
@@ -367,12 +401,18 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
+			countedApart := []string{"bm25_read", "statement_page", "statement_count", "statement"}
+			everyProject := countedApart
+			if ranker.oneList {
+				everyProject = []string{"bm25_read", "statement_page", "statement"}
+			}
 			for _, row := range []struct {
 				name, filter string
 				names        []string
 				total        int
 			}{
-				{"the keyword search", "", []string{"bm25_read", "statement_count", "statement_page", "statement"}, 2},
+				{"the keyword search", "", everyProject, 2},
+				{"the keyword search of one small project", "&project=KWTIME", countedApart, 2},
 				{"the keyword search by bob", "&author=bob", []string{"bm25_read", "statement_page", "statement"}, 1},
 			} {
 				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))

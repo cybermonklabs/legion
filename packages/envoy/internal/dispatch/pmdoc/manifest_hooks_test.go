@@ -181,12 +181,12 @@ func manifestWithImageAttributes(t *testing.T, change func(held map[string]Block
 }
 
 //nolint:paralleltest // it installs the process-wide manifest as of the version before.
-func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t *testing.T) {
+func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
 	const raises = 26
 	for _, name := range []string{"link", "linkTitle"} {
 		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
-		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises + 1}) {
-			t.Errorf("%s = %+v, %t; want it declared, read from version %d and created from the next", attribute, versions, declared, raises)
+		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {
+			t.Errorf("%s = %+v, %t; want it declared, read and created from version %d", attribute, versions, declared, raises)
 		}
 		if got, want := attribute.String(), `node attribute "image.`+name+`"`; got != want {
 			t.Errorf("the image's %s is named %q, want %q", name, got, want)
@@ -203,7 +203,7 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 		t.Fatal("this build declares no check branches")
 	}
 	if got := SchemaCreatable(); got != branches.Since {
-		t.Errorf("SchemaCreatable() = %d, want %d, the since of check's branches: this build does not create the image's link yet", got, branches.Since)
+		t.Errorf("SchemaCreatable() = %d, want %d, the since of check's branches: it leaves out the image's link, which this build creates from %d", got, branches.Since, raises)
 	}
 	linked, err := ParseForWrite(linkedImageMarkdown, nil)
 	if err != nil {
@@ -242,7 +242,7 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 		t.Errorf("a build at version %d declares the image's link at %+v, which version %d adds", raises-1, versions, raises)
 	}
 	if got := SchemaCreatable(); got != branches.Since {
-		t.Errorf("a build at version %d creates up to %d, want %d, the since of check's branches", raises-1, got, branches.Since)
+		t.Errorf("a build at version %d creates up to %d, want %d as this build does, which adds the image's link alone", raises-1, got, branches.Since)
 	}
 	if got := LiveDocumentSince(linked); got != 1 {
 		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
@@ -250,8 +250,12 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 	restore()
 }
 
+// A node's attribute counts toward the creatable version where this build creates it. A picture's
+// link and link title are left out whether it creates them or not, and no other attribute of an
+// image is.
+//
 //nolint:paralleltest // it installs the process-wide manifest.
-func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testing.T) {
+func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicturesLink(t *testing.T) {
 	version := SchemaVersion()
 	branches, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
 	if !declared || branches.Since >= version || branches.CreatableSince > version {
@@ -261,25 +265,24 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 	if err != nil {
 		t.Fatalf("this build writes a linked image: %v", err)
 	}
-	t.Cleanup(CreateImageLinksForTest(false))
-	createdFrom := func(creatable int) func(map[string]BlockElementVersions) map[string]BlockElementVersions {
-		return func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
-			for name := range held {
-				held[name] = BlockElementVersions{Since: version, CreatableSince: creatable}
-			}
-			return held
-		}
-	}
 	for _, c := range []struct {
 		name      string
 		change    func(map[string]BlockElementVersions) map[string]BlockElementVersions
 		creatable int
-		stored    string
+		refused   bool
 	}{
-		{name: "the image gives no attribute versions", creatable: branches.Since, stored: linkedImageMarkdown,
-			change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
-		{name: "the image's link and link title are created from the next version", creatable: branches.Since, stored: plainImageMarkdown, change: createdFrom(version + 1)},
-		{name: "the image's link and link title are created from this version", creatable: version, stored: linkedImageMarkdown, change: createdFrom(version)},
+		{name: "the image gives no attribute versions", creatable: branches.Since, change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
+		{name: "the image's link and link title are created from this version", creatable: branches.Since, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions { return held }},
+		{name: "the image's link and link title are created from the next version", creatable: branches.Since, refused: true, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			for name := range held {
+				held[name] = BlockElementVersions{Since: version, CreatableSince: version + 1}
+			}
+			return held
+		}},
+		{name: "another attribute of the image is created from this version", creatable: version, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			held["width"] = BlockElementVersions{Since: version, CreatableSince: version}
+			return held
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			restore, err := UseManifestForTest(manifestWithImageAttributes(t, c.change))
@@ -293,8 +296,13 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 			if _, err := ParseForWrite(plainImageMarkdown, nil); err != nil {
 				t.Errorf("a write of a plain image = %v, want it taken", err)
 			}
-			if written, err := ParseForWrite(linkedImageMarkdown, nil); err != nil || mustRender(t, written) != c.stored {
-				t.Errorf("a write of a linked image into no document = %v (%v), want it stored as %q", written, err, c.stored)
+			_, err = ParseForWrite(linkedImageMarkdown, nil)
+			refusal := "this Dispatch build reads " + (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).String() + " but cannot write it yet"
+			if c.refused && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal)) {
+				t.Errorf("a write of a linked image into no document = %v, want ErrSchema saying %q", err, refusal)
+			}
+			if !c.refused && err != nil {
+				t.Errorf("a write of a linked image into no document = %v, want it taken", err)
 			}
 			if _, err := ParseForWrite(linkedImageMarkdown+"\nMore.\n", held); err != nil {
 				t.Errorf("a write into a document that holds the linked image already = %v, want it taken", err)
@@ -470,7 +478,7 @@ func TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions(t *testi
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
 // TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
 // TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion,
-// TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext).
+// TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -811,6 +819,38 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 	return stored
 }
 
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
+func TestAnEditUnderAnotherSchemaValidatesTheBlocksItLeaves(t *testing.T) {
+	const before = 10
+	doc, err := Parse(planTaskWithMerges("true") + "\nBeside it.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := quoteRange(t, doc, "Beside")
+	if _, err := valid.Splice(beside, inlineReplacement("Under")); err != nil {
+		t.Fatalf("the edit under the schema that the document was validated by: %v", err)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	refusal := doc.Validate()
+	if refusal == nil {
+		t.Fatalf("version %d admits a plan task carrying merges", before)
+	}
+
+	_, err = valid.Splice(beside, inlineReplacement("Under"))
+
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("the edit beside a block of a later version = %v, want the refusal of the whole document: %v", err, refusal)
+	}
+}
+
 // Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
 // tasks, but it cannot read or write one that holds merges.
 //
@@ -997,7 +1037,7 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 		name, value string
 	}{
 		{"skills", "[&#x22;developing-ci&#x22;]"},
-		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
+		{"docs", "[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			element := Element{Kind: AttributeElement, Block: "plan_task", Name: row.name}
@@ -1338,7 +1378,7 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 		t.Fatal(err)
 	}
 	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
-	quote, err := FindQuote(live, "Copy.", nil, nil)
+	quote, err := FindQuote(live, "Copy.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1371,5 +1411,107 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 	}
 	if _, err := ParseForWrite(task("12000", "First.")+"\n"+task("0", "Copy."), live); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), outside) {
 		t.Errorf("the whole document swapping the two sizes = %v, want ErrSchema saying %q", err, outside)
+	}
+}
+
+// This build creates plan_task.merges, read from version 11 and created from version 12: a write
+// that puts merges into a document that holds none is taken, and so is one that writes a plan task
+// carrying it into no document. The build at 11 refuses the first, as
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack shows. This case reads the shipped manifest
+// as it is, so it fails when blocks.json creates merges only from a version above its own.
+func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
+	if !declared || versions.CreatableSince > version {
+		t.Errorf("attribute merges of plan_task = %+v, %t; want it declared and created from version %d or earlier, this build's", versions, declared, version)
+	}
+	plain, err := Parse(planTaskWithoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := planTaskWithMerges(value)
+		if _, err := ParseForWrite(written, plain); err != nil {
+			t.Errorf("this build, at version %d, adding merges=%q to a document that holds none = %v, want it taken", version, value, err)
+		}
+		if _, err := ParseForWrite(written, nil); err != nil {
+			t.Errorf("this build, at version %d, writing a plan task carrying merges=%q into no document = %v, want it taken", version, value, err)
+		}
+	}
+}
+
+// This build creates the decision and reading blocks, every attribute of decision and an ask's
+// shaped, each read from version 12 and created from version 15, the release of the typed-node
+// pass that writes their nodes. It also creates the five elements that version 19 first writes,
+// after the releases before it read them and staged them: the plan_role block, read from
+// version 13, check's ci_repo, read from version 14, plan_task's size, read from version 16,
+// plan_task's issue, read from version 17, and check's branches, read from version 18, each
+// created from version 19. This build reads a document that holds any of them and edits beside
+// it, and it writes each into a document that holds none and into no document (api's
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
+// of the build at 12, which reads the decision group and creates none of it). This case reads the
+// shipped manifest as it is, so it fails when blocks.json moves a since or a creatable_since of
+// these elements, or stays at a version below 19, where each write of plan_role, ci_repo, issue
+// and branches is refused as an element the build reads but cannot write yet (a build of 18 takes
+// a size and writes it as F0 does; TestAVersionReadListsTaskSizeSkillsAndDocs fails there).
+func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	decisionGroup := BlockElementVersions{Since: 12, CreatableSince: 15}
+	// want is the version from which this build reads each element and the one from which it
+	// creates it.
+	want := map[Element]BlockElementVersions{
+		{Kind: TypedBlockElement, Name: "decision"}:                 decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                  decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:      decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:                {Since: 13, CreatableSince: 19},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:   {Since: 14, CreatableSince: 19},
+		{Kind: AttributeElement, Block: "plan_task", Name: "size"}:  {Since: 16, CreatableSince: planTaskSizeCreatableSince},
+		{Kind: AttributeElement, Block: "plan_task", Name: "issue"}: {Since: 17, CreatableSince: 19},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}:  {Since: 18, CreatableSince: 19},
+	}
+	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
+		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
+	}
+	for element, wanted := range want {
+		if versions, declared := element.Versions(); !declared || versions != wanted {
+			t.Errorf("%s = %+v, %t; want it read from version %d and created from %d", element, versions, declared, wanted.Since, wanted.CreatableSince)
+		}
+	}
+	const ask = "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"
+	const question = ":::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n:::\n"
+	plain, err := Parse(question)
+	if err != nil {
+		t.Fatalf("read an ask: %v", err)
+	}
+	for _, write := range []struct {
+		what     string
+		element  Element
+		markdown string
+	}{
+		{"a decision carrying its attributes", Element{Kind: TypedBlockElement, Name: "decision"}, question + "\n:::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is the only free day.\" shaped=\"dispatch://CORE-1/spec#b-r1\" from_ask=\"" + ask + "\" replaced=\"false\"}\nWe chose Friday.\n:::\n"},
+		{"a reading at the end of an ask", Element{Kind: TypedBlockElement, Name: "reading"}, "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"},
+		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
+		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
+		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
+		{"a plan task's size", Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}, question + "\n:::plan_task{#t1 size=\"90\"}\nBuild the parser.\n:::\n"},
+		{"a plan task's issue", Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, question + "\n" + issueTask},
+		{"a check's branches", Element{Kind: AttributeElement, Block: "check", Name: "branches"}, question + "\n:::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
+	} {
+		stored, err := Parse(write.markdown)
+		if err != nil {
+			t.Errorf("this build, at version %d, reading a stored document that holds %s: %v", version, write.what, err)
+			continue
+		}
+		if _, err := ParseForWrite(write.markdown, plain); err != nil {
+			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
+		}
+		if _, err := ParseForWrite(write.markdown, nil); err != nil {
+			t.Errorf("this build, at version %d, writing %s into no document = %v, want it taken", version, write.what, err)
+		}
+		if _, err := ParseForWrite(write.markdown+"\nMore.\n", stored); err != nil {
+			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, write.what, err)
+		}
 	}
 }

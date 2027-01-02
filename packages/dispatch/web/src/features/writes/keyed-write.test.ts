@@ -6,10 +6,14 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { ApiError, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
 import {
+  doubtedNote,
+  FIRST_BACKOFF_MS,
   keyExpired,
   keySpent,
+  leftOpenBy,
   MAX_BACKOFF_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
@@ -181,44 +185,111 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], UNKEYED_PUT)).toBe(false);
 });
 
-test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
-  const unsettled = new ApiError(503, {
-    code: CHECK_STATES_UNSETTLED,
-    error: "the check states are not all published yet",
-  });
-  let attempts = 0;
-  const refusal = await writeUnderKey(
-    () => {
-      attempts += 1;
-      return attempts === 1 ? Promise.reject(unsettled) : Promise.resolve({ key: "CORE-1" });
-    },
-    keyMinted(Date.now()),
-    { carried: null }
-  ).catch((error: unknown) => error);
-  expect(attempts).toBe(1);
-  expect(refusal).toBe(unsettled);
-
-  jest.useFakeTimers();
-  try {
-    let busy = 0;
-    const ended = writeUnderKey(
+for (const [code, error, passing] of [
+  [CHECK_STATES_UNSETTLED, "the check states are not all published yet", "DATABASE_BUSY"],
+  ["REWRITE_NO_MODEL", "this deployment sets no model group for Rewrite", "SHUTTING_DOWN"],
+] as const) {
+  test(`writeUnderKey stops after one attempt on 503 ${code} and retries a 503 ${passing}`, async () => {
+    const final = new ApiError(503, { code, error });
+    let attempts = 0;
+    const refusal = await writeUnderKey(
       () => {
-        busy += 1;
-        return busy === 1
-          ? Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }))
-          : Promise.resolve({ key: "CORE-1" });
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(final) : Promise.resolve({ key: "CORE-1" });
       },
       keyMinted(Date.now()),
       { carried: null }
-    );
+    ).catch((ended: unknown) => ended);
+    expect(attempts).toBe(1);
+    expect(refusal).toBe(final);
+
+    jest.useFakeTimers();
+    try {
+      let busy = 0;
+      const ended = writeUnderKey(
+        () => {
+          busy += 1;
+          return busy === 1
+            ? Promise.reject(new ApiError(503, { code: passing, error: "for a moment" }))
+            : Promise.resolve({ key: "CORE-1" });
+        },
+        keyMinted(Date.now()),
+        { carried: null }
+      );
+      await settle();
+      jest.advanceTimersByTime(MAX_BACKOFF_MS);
+      expect(await ended).toEqual({ key: "CORE-1" });
+      expect(busy).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}
+
+test("503 ISSUE_CHECKS_UNREADABLE ends the write with the server's refusal before backoff", async () => {
+  const unreadable = new ApiError(503, {
+    code: "ISSUE_CHECKS_UNREADABLE",
+    error: "Dispatch could not read the issue's checks.",
+  });
+  const stop = new AbortController();
+  let attempts = 0;
+  let refusal: unknown;
+  jest.useFakeTimers();
+  const ended = writeUnderKey(
+    () => {
+      attempts += 1;
+      return Promise.reject(unreadable);
+    },
+    keyMinted(Date.now()),
+    { carried: null, signal: stop.signal }
+  ).catch((error: unknown) => {
+    refusal = error;
+  });
+  try {
     await settle();
-    jest.advanceTimersByTime(MAX_BACKOFF_MS);
-    expect(await ended).toEqual({ key: "CORE-1" });
-    expect(busy).toBe(2);
+    const beforeBackoff = refusal;
+    jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(beforeBackoff).toBe(unreadable);
+    expect(refusedByDispatch(beforeBackoff)).toBe(true);
   } finally {
+    stop.abort();
+    await ended;
     jest.useRealTimers();
   }
 });
+
+test.each(["ISSUE_CHECKS_CHANGED", "UNAVAILABLE"])(
+  "503 %s retries after the first backoff",
+  async (code) => {
+    const stop = new AbortController();
+    let attempts = 0;
+    jest.useFakeTimers();
+    const ended = writeUnderKey(
+      () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new ApiError(503, { code, error: "try again" }))
+          : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null, signal: stop.signal }
+    ).catch((error: unknown) => error);
+    try {
+      await settle();
+      expect(attempts).toBe(1);
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      expect(attempts).toBe(2);
+      expect(await ended).toEqual({ key: "CORE-1" });
+    } finally {
+      stop.abort();
+      await ended;
+      jest.useRealTimers();
+    }
+  }
+);
 
 const bodySave = {
   body: { body: "Beta" },
@@ -331,6 +402,8 @@ test.each([
   ["DELETE", "/api/v2/projects/CORE/access/persons/bob%40example.com", "PROJECT_NOT_FOUND", 404],
   ["DELETE", "/api/v1/artifacts/artifact-1/pins/pin-1", "ARTIFACT_NOT_FOUND", 404],
   ["PUT", "/api/v1/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
+  ["DELETE", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", "done"],
+  ["PATCH", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
 ] as const)(
   "a %s %s sent again after a lost answer and answered 404 %s is decided by its route",
   async (method, path, code, expected) => {
@@ -432,7 +505,20 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
   expect({
     "a control that is a press of its own": stoppedWriteNote("the new issue", "made", {
       anew: "Pressing Make a new issue again sends it as a new create.",
+      stopped: new SendStoppedError(),
     }),
+    "a press of its own, refused after a try with no answer": doubtedNote(
+      leftOpenBy(refusedBeforeKey(), "under-key"),
+      "the new issue",
+      "made",
+      "Pressing Make a new issue again sends it as a new create."
+    ),
+    "a press of its own, refused": doubtedNote(
+      refusedBeforeKey(),
+      "the new issue",
+      "made",
+      "Again."
+    ),
     "a Retry of a POST": stoppedWriteNote("your reply", "posted", { method: "POST", stopped }),
     "a Retry of a PUT": stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped }),
     "a Retry of a DELETE": stoppedWriteNote("the un-snooze", "saved", {
@@ -468,6 +554,10 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
     "a control that is a press of its own":
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
       "issue again sends it as a new create.",
+    "a press of its own, refused after a try with no answer":
+      "Dispatch has not confirmed the new issue: it may have been made. Dispatch's last answer: " +
+      '"This attempt was forbidden". Pressing Make a new issue again sends it as a new create.',
+    "a press of its own, refused": undefined,
     "a Retry of a POST":
       "Dispatch has not confirmed your reply: it may have been posted. Retry sends it again. If " +
       "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, " +

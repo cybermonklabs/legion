@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import type { BarActionProps } from "./BarAction";
-import { MoreMenu } from "./MoreMenu";
+import { MoreMenu, type MoreMenuProps } from "./MoreMenu";
 import * as loader from "./panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
 
@@ -285,10 +285,7 @@ describe("while the menu's script is on its way", () => {
 });
 
 for (const { key, label, more, role = "menuitem", sign } of [
-  { key: "m", label: "Mark all read", sign: "✓" },
   { key: "u", label: "Upload", sign: "↑" },
-  { key: "n", label: "New document", sign: "+" },
-  { key: "n", label: "New priority", sign: "+" },
   { key: "s", label: "Show Icebox", more: { checked: false }, role: "menuitemcheckbox", sign: "✓" },
   { key: "c", label: "Columns", more: { panel: () => null }, sign: "+" },
 ]) {
@@ -469,6 +466,26 @@ test("a refused item takes the focus and says why, and a press on it does nothin
   }
 });
 
+test("an item whose write is out takes the focus, and a press on it does nothing and leaves the menu open", async () => {
+  const user = userEvent.setup();
+  const pressed = mock(() => {});
+  const view = render(
+    <MoreMenu actions={[action("New document", { onPress: pressed, pending: true })]} />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const item = screen.getByRole("menuitem", { name: "New document" });
+    expect(item).toHaveFocus();
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    await user.click(item);
+    expect(pressed).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 function Leaving(): ReactNode {
   const [gone, setGone] = useState(false);
   return (
@@ -493,3 +510,9 @@ test("an item whose own press takes it away hands the focus to the next one", as
     view.unmount();
   }
 });
+
+// @ts-expect-error a caller that says whether the menu is open also hears when it opens and shuts
+void ({ actions: [], open: true } satisfies MoreMenuProps);
+
+// @ts-expect-error a caller that hears when the menu opens and shuts also says whether it is open
+void ({ actions: [], onOpenChange: () => undefined } satisfies MoreMenuProps);

@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -24,7 +25,7 @@ import type {
 import type { MessageEnd } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { UserTurnRouter } from "../src/user-turn-router"
-import { openDelivery, settled } from "./channel-session-harness"
+import { openDelivery, settled, storeCalls } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
 import { personPostFrame } from "./dispatch-frames"
 
@@ -122,7 +123,10 @@ test("a message may be a repeat only where an ended process handed it over and n
   })
   await f.runtime.handOver(card("open card"))
   await f.runtime.handOver(card("shown card"))
-  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  await f.row(
+    "shown",
+    await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"),
+  )
   const effect = await f.runtime.row(card("shown card"), () => undefined)
   const shown = { kind: "conversation", shown: true, effect } as const
   await f.runtime.complete(card("shown card"), shown)
@@ -599,6 +603,75 @@ test("a Stop that withdraws a Retry at the bridge calls a first attempt that com
       .map(({ identity, outcome }) => `${identity.person?.attempt} ${outcome.kind}`)
       .sort(),
   ).toEqual(["1 stop-not-known", "2 withdrawn"])
+})
+
+const POST = "44444444-4444-4444-8444-444444444444"
+const OTHER_POST = "55555555-5555-4555-8555-555555555555"
+
+test.each([
+  { native: "takes back at that Stop", isBefore: false, named: [OTHER_POST] },
+  { native: "gave back before it", isBefore: true, named: [OTHER_POST, POST] },
+])("a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native", async ({
+  isBefore,
+  named,
+}) => {
+  const f = await fixture()
+  const copy = attemptOfPost(1)
+  const slow = Promise.withResolvers<void>()
+  const ended = Promise.withResolvers<void>()
+  let isOnNative = true
+  const endsNatively = async (): Promise<void> => {
+    isOnNative = false
+    ended.resolve()
+    await settled()
+  }
+  const told: (string | undefined)[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => f.runtime,
+    notifier: { notification: async () => undefined },
+    router: () => ({
+      async prepareRecorded({ identity }) {
+        if (identity.person?.id === OTHER_POST) await slow.promise
+        return undefined
+      },
+      observe: () => undefined,
+      idle: async () => undefined,
+    }),
+    reply: async (_, { error }) => {
+      told.push(error)
+    },
+    endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
+    stderr: () => undefined,
+  })
+  const other = personPostFrame({
+    session: sessionId,
+    eventId: "event-other",
+    postId: OTHER_POST,
+    body: "Look at the tests.",
+  })
+  const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
+  await settled()
+  if (isBefore) await endsNatively()
+
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  if (!isBefore) {
+    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+    await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+    await endsNatively()
+  }
+  expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
+  slow.resolve()
+  await Promise.all(both)
+  expect(told).toEqual([])
+  const { completions } = await f.runtime.read()
+  expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
+    expect.arrayContaining([
+      [POST, "withdrawn"],
+      [OTHER_POST, "withdrawn"],
+    ]),
+  )
+  expect(completions).toHaveLength(2)
 })
 
 test.each([
@@ -1224,6 +1297,107 @@ test.each([
     expect(shown).toHaveLength(1)
   },
 )
+
+test("a row that is away is looked for less and less often, and another message's row starts at the short pause", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  await f.row("row", await f.runtime.card(card("first"), "envoy:\n  id: first\n  from: github"))
+  const effect = await f.runtime.row(card("first"), () => undefined)
+  const looks = new Map<string, number>()
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async findRow(_address, { eventId = "" }) {
+        looks.set(eventId, (looks.get(eventId) ?? 0) + 1)
+        return { kind: "found", value: effect.row }
+      },
+      confirmRow: async () => (isAway ? { kind: "absent" } : { kind: "found", value: effect }),
+    },
+  })
+  runtimes.add(runtime)
+  const answers: unknown[] = []
+  const look = async (eventId: string): Promise<void> => {
+    const answer = await runtime.find(card(eventId)).catch((error: unknown) => error)
+    answers.push(answer)
+  }
+  const step = { each: () => void jest.advanceTimersByTime(250) }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void look("first")
+    await settled()
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    void look("second")
+    await settled()
+    jest.advanceTimersByTime(250)
+    await settled()
+    expect(Object.fromEntries(looks)).toEqual({ first: 16, second: 2 })
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("both answers", () => answers.length === 2, step)
+    expect(answers).toEqual([effect, effect])
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a repeat whose row is away is confirmed less and less often, and is not shown again once the row is back", async () => {
+  const f = await fixture()
+  const again = frame("again")
+  const identity = frameIdentity(sessionId, renderInbound(again.raw, sessionId, subject))
+  await f.row("row", await f.runtime.card(identity, "envoy:\n  id: again\n  from: agent"))
+  const store = storeCalls()
+  const records = store.of(f.records)
+  let tries = 0
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...records,
+      async confirmRow(address, row) {
+        if (!isAway) return await records.confirmRow(address, row)
+        tries += 1
+        return { kind: "absent" }
+      },
+    },
+  })
+  runtimes.add(runtime)
+  const shown: string[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content }) {
+      shown.push(content)
+    },
+  })
+  let answer: unknown
+  const deliver = async (): Promise<void> => {
+    answer = await delivery.enqueue(again, openDelivery).catch((error: unknown) => error)
+  }
+  const step = {
+    each: () => {
+      if (store.areOver()) jest.advanceTimersByTime(250)
+    },
+  }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void deliver()
+    await turnsUntil("the first confirmation", () => tries === 1)
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    expect(tries).toBe(16)
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("the answer", () => answer !== undefined, step)
+    expect({ answer, shown }).toEqual({ answer: true, shown: [] })
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()

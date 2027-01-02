@@ -80,14 +80,11 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{}, notInTransaction)
+			}, &model.EditPrecondition{}, model.Actor{}, notInTransaction)
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}
 			return nil
-		}},
-		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return allowing(service.backfillBlockIDs(ctx, artifactID).Err, errEditsOutranItemCount)
 		}},
 	}
 	service, artifactID, serverURL := newPeeredService(t, seeded)
@@ -108,7 +105,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 
 	t.Run("version capture", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, seeded)
 		var peer atomic.Value
 		var held atomic.Uint64
 		applied := func() uint64 {
@@ -179,7 +176,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("settlement", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, rules(700)+seeded)
 		var peer atomic.Value
 		var locked, read atomic.Uint64
 		applied := func() uint64 {

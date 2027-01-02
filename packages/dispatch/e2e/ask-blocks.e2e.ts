@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
 import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
+import { watchPulses } from "./pulses";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -167,6 +168,9 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(thread).toContainText(questionLead);
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
+    const code = thread.locator(".dispatch-markdown pre code");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
     await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
@@ -376,7 +380,10 @@ test("malformed decision with a blank option label disables the answer form", as
   }
 });
 
-test("open decision navigation cycles through the available decisions", async ({ browser }) => {
+// SLOW(>=2s): an issue with two decisions is written, and its page loads in two tabs.
+test("open decision navigation cycles through the available decisions, its link marks the decision's block, and Ctrl or Cmd with a press opens it in a new tab", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "Context\n", title: "Two decisions" });
   await editArtifact(
@@ -396,6 +403,7 @@ test("open decision navigation cycles through the available decisions", async ({
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const pulses = await watchPulses(page);
     await page.goto(`/issues/${issue.key}`);
     const decisions = page.getByRole("navigation", { name: "Open decisions" });
     await expect(decisions.getByText("2 open decisions", { exact: true })).toBeVisible();
@@ -405,6 +413,13 @@ test("open decision navigation cycles through the available decisions", async ({
     await expect(decisions.getByRole("link")).not.toHaveText(firstDecision ?? "");
     await decisions.getByRole("button", { name: "Next open decision" }).click();
     await expect(decisions.getByRole("link")).toHaveText(firstDecision ?? "");
+    const block = firstDecision === "Use Postgres?" ? "first-decision" : "second-decision";
+    await decisions.getByRole("link").click();
+    await expect(page).toHaveURL(new RegExp(`#b-${block}$`));
+    await pulses.expectOn(block);
+    const opened = alice.waitForEvent("page");
+    await decisions.getByRole("link").click({ modifiers: ["ControlOrMeta"] });
+    await expect(await opened).toHaveURL(new RegExp(`#b-${block}$`));
   } finally {
     await alice.close();
   }
