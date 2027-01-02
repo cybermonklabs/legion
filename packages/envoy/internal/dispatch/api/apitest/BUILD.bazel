@@ -769,6 +769,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/presence",
         "//packages/envoy/relaywire",
         "//packages/envoy/roleholder",
         "//packages/envoy/roleresolution",

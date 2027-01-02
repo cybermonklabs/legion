@@ -664,13 +664,9 @@ func removalRow21(t *testing.T, rig *removalRig) {
 			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
-	own, _, err := contracts.DispatchSessionCopyNames(removalProject, mentioned.Session)
-	if err != nil {
-		t.Fatalf("name the subject of %s: %v", mentioned.Session, err)
-	}
-	if message := mentioned.Take(t); message.Subject != own ||
+	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||
 		!strings.Contains(message.Envelope.Payload, comment.ID) {
-		t.Fatalf("%s took %+v, want the mention of comment %s on its own subject", mentioned.Session, message, comment.ID)
+		t.Fatalf("%s took %+v, want the mention of comment %s on its own agent subject", mentioned.Session, message, comment.ID)
 	}
 	var waits bool
 	if err := issue.Database.Pool.QueryRow(t.Context(), `

@@ -85,8 +85,8 @@ func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
 	reads := &holderReads{Envoy: envoytest.New(t), answer: nobodyHolds}
 	reads.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask != envoytest.AskRole {
-			t.Errorf("Envoy was asked %s, want only who holds a role", call)
+		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskStore {
+			t.Errorf("Envoy was asked %s, want no message to a role sent past the role service", call)
 		}
 		return nil
 	})

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -155,10 +156,11 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 		dispatch.service = connectCutService(t, told, caller, dispatch.losing)
 		sender = dispatchenvoy.NewRoleSender(caller, dispatch.service, clock.Real(), logger)
 	}
+	sessions, sends := reachSessions(t, told)
 	handler, background := relayAPI(t, d.store, dispatch.broker, dispatch.listener.url, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher, input.RoleSender = told.ListenerToken, client, sender
 		input.EnvoyDirectory = func(roleRoutes *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(roleRoutes, nil, nil)
+			return dispatchenvoy.NewDirect(roleRoutes, sessions, cutSessionSends{sends, dispatch.losing})
 		}
 	})
 	dispatch.handler = handler
@@ -249,6 +251,31 @@ func connectCutService(t *testing.T, told onceDeployment, caller dispatchenvoy.R
 	t.Cleanup(connection.Close)
 	noError(t, "wait for the right to the role service's answers", connection.AwaitReplies(testwait.Context(t)))
 	return &cutService{RoleService: connection, losing: losing}
+}
+
+func reachSessions(t *testing.T, told onceDeployment) (*envoybus.DispatchSessions, *envoybus.Publisher) {
+	t.Helper()
+	sessions, err := envoybus.ConnectDispatchSessions("dispatch-sessions", []string{told.Hub}, serviceEnvironment(told.HubToken), natsgrant.DispatchEndpointsReplyPrefix(dispatchMachine), dispatchMachine)
+	noError(t, "connect Dispatch to the listener's endpoints", err)
+	t.Cleanup(sessions.Close)
+	noError(t, "wait for the right to the answers of the listener's endpoints", sessions.AwaitReplies(testwait.Context(t)))
+	sends, err := envoybus.ConnectPublisher("dispatch-session-sends", []string{told.Hub}, serviceEnvironment(told.HubToken), natsgrant.DispatchPublisherReplyPrefix(dispatchMachine), envoybus.PublisherClocks{})
+	noError(t, "connect Dispatch to the stream for messages to one session", err)
+	t.Cleanup(sends.Close)
+	return sessions, sends
+}
+
+type cutSessionSends struct {
+	*envoybus.Publisher
+	losing *atomic.Bool
+}
+
+func (p cutSessionSends) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, publicationID string) (envoybus.StoredAck, error) {
+	ack, err := p.Publisher.PublishStoredAck(ctx, subject, item, publicationID)
+	if err == nil && p.losing.Load() {
+		return envoybus.StoredAck{}, fmt.Errorf("%w: %w", envoybus.ErrUnacknowledged, errAnswerLost)
+	}
+	return ack, err
 }
 
 func (c *cutService) Request(ctx context.Context, body []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error) {

@@ -86,7 +86,7 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	noError(t, "make the stream", envoybustest.Provision(conn, 1))
 	jetStream, err := conn.JetStream(testnats.MaxWait(t))
 	noError(t, "open JetStream", err)
-	noError(t, "make the private projects' bucket", envoybustest.ProvisionPrivateProjects(jetStream, 1))
+	noError(t, "make what the listener's endpoints for Dispatch read", envoybustest.ProvisionDispatchEndpoints(jetStream, 1))
 	noError(t, "make the role service's stores", envoybustest.ProvisionRoleStores(jetStream))
 	p.stream, err = envoybustest.Connect([]string{p.hub}, envoybustest.WithEnvironment(onlySetting(natscred.NkeySeedEnvVar, seed)))
 	noError(t, "connect the stream's administrator as a client of it", err)
@@ -208,6 +208,7 @@ func (p *oncePrograms) startListener(t *testing.T) {
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
+			"ENVOY_DISPATCH_ENDPOINTS=on",
 		},
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
