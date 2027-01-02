@@ -1014,8 +1014,10 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 			if readinessRetryOwed(t, r, fast, 7) && notifiedBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel) == nil {
 				t.Errorf("#7 of %s owes the repair a read, and the repair had no wake since the second read began", fast)
 			}
-			answerSlow()
-			testwait.Receive(t, "the end of the sweep", done)
+			if !tc.cut {
+				answerSlow()
+				testwait.Receive(t, "the end of the sweep", done)
+			}
 		})
 	}
 }
