@@ -185,6 +185,24 @@ func (r *StatementArgsRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (r *StatementArgsRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (r *StatementArgsRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	queued, _ := store.CallersStatements(data.Batch)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, statement := range queued {
+		r.statements = append(r.statements, RecordedStatement{SQL: statement.SQL, Args: slices.Clone(statement.Arguments)})
+	}
+	return ctx
+}
+
+func (r *StatementArgsRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (r *StatementArgsRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // Matching is every statement r has recorded whose SQL holds each of fragments, in the order they
 // started.
 func (r *StatementArgsRecorder) Matching(fragments ...string) []RecordedStatement {

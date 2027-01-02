@@ -67,6 +67,7 @@ go_test(
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "direct_post_test.go",
         "event_read_ahead_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",

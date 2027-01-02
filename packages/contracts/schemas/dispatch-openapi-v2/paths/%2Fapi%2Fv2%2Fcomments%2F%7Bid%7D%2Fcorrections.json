@@ -168,6 +168,7 @@
       "type": "time,id"
     },
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -179,6 +180,7 @@
       "COMMENT_NOT_FOUND": 404,
       "DATABASE_BUSY": 503,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -197,6 +199,7 @@
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_REQUIRED": 400,
       "SIGNIN_UNAVAILABLE": 503,
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,

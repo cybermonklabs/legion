@@ -2378,8 +2378,8 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	})
 	t.Run("a person's created request that notes everything it can", func(t *testing.T) {
 		logged := capture(t)
-		const route = "/api/v1/agents/{session_id}/messages"
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/session-0123456789abcdef/messages", nil)
+		const route = "/api/v2/agents/{session_id}/comments"
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/agents/session-0123456789abcdef/comments", nil)
 		request.Header.Set(contracts.DispatchTimingHeader, "1")
 		Handler(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			Note(r.Context(), KindUser, "alice")
