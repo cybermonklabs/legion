@@ -104,7 +104,7 @@ func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged
 		problems.invalid(sessionMoveLegacyAccountSetting,
 			errors.New(sessionMoveLegacyAccountSetting+" must be one Kubernetes account: system:serviceaccount:<namespace>:<name>"))
 	}
-	if boot.RoleFront.Enforced() && len(watchEntries) == 0 {
+	if boot.RoleFront.Enforced() && len(watchEntries) == 0 && account == "\x00" {
 		if problems.has(sessionMoveLegacyAccountSetting) {
 			return core.SessionMoveLegacy{}
 		}
