@@ -290,7 +290,9 @@ An old place that only triggers keep can go earlier, as the list below says.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
-It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
+It allows that lock to a migration that has an empty file of its name in `testdata/lock_form_migrations.d/`, such as `<version>_<name>.up.sql`, and runs it beside a holder of each table that the migration locks.
+Two pull requests that each add such a file do not conflict.
+`testdata/lock_form_migrations.txt` names the older ones, and a new migration adds no line there.
 It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
 One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with one `lock table … nowait` for all of them, in one mode, and the runner tries again after a refusal.
