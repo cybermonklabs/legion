@@ -780,6 +780,8 @@ export async function publish({
   env = process.env,
   retip = null,
 }) {
+  // When the object writes began: the index write refuses to list objects that retention may judge orphans (retain).
+  const writesFrom = now();
   const manifestPut = await backend.upload(
     bucket,
     names.manifest,
@@ -849,6 +851,12 @@ export async function publish({
         leftAt: new Date(at).toISOString(),
       })),
     ];
+    // Objects written more than ORPHAN_GRACE_MS / 2 ago go unlisted: a retention step that fenced the index before this
+    // read may delete them as orphans (retain). Left unlisted, they go as orphans; the trigger builds the tip again.
+    if (at - writesFrom > ORPHAN_GRACE_MS / 2)
+      throw new Error(
+        `its objects were written ${Math.round((at - writesFrom) / 60_000)} min before the index write, over half the orphan grace; the index does not list them`
+      );
     return applyRetention(next, at).index;
   });
   if (decided) {
@@ -866,6 +874,7 @@ export async function publish({
       repositoryId: opts.repositoryId,
       hash,
       now,
+      env,
     });
   } catch (error) {
     process.stderr.write(
@@ -880,43 +889,71 @@ export async function publish({
 // retirement once it left RETIRED_GRACE_MS ago, and then the retirement's record. It deletes each object version under
 // the chain's generations/ that no entry names by object name and object generation and no retirement names by its
 // generation, once it is more than ORPHAN_GRACE_MS old: the objects of a stopped pod, or a second version of a listed
-// name. The bucket's lifecycle deletes only runs/, so a repository with no push keeps its newest base. now is the clock
-// (ms). Returns counts: { retired, deleted, dropped }.
-export async function retain({ backend, bucket, repo, repositoryId, hash, now = Date.now }) {
+// name. With no index it deletes nothing. The bucket's lifecycle deletes only runs/, so a repository with no push keeps
+// its newest base. now is the clock (ms). Returns counts: { retired, deleted, dropped }.
+//
+// The step never deletes an object that the index lists when the delete runs (review finding 6). It lists the object
+// versions first, and then decides what to delete against the index in a compare-and-swap that writes that index back
+// (the fence) before it deletes anything. An index write that lands before the fence is in the index the step decides
+// against, or the fence's compare-and-swap fails and the step reads the index and decides again. An index write after
+// the fence comes from a compare-and-swap that read the index after the fence, so after this step read its clock (at),
+// and publish there refuses to list objects it began to write more than ORPHAN_GRACE_MS / 2 before. An object this
+// step deletes as an orphan was created more than ORPHAN_GRACE_MS before at, so no index write after the fence lists it
+// while this step's clock runs less than ORPHAN_GRACE_MS / 2 ahead of the bucket's. A retirement's generation never
+// returns to the entries: each pod publishes its own new generation, once.
+export async function retain({
+  backend,
+  bucket,
+  repo,
+  repositoryId,
+  hash,
+  now = Date.now,
+  env = process.env,
+}) {
   const at = now();
   const name = indexName(repo, repositoryId, hash);
   let retired = 0;
-  const { value: index } = await updateJson(backend, bucket, name, (current) => {
+  await updateJson(backend, bucket, name, (current) => {
     if (!current) return undefined;
     const kept = applyRetention(current, at);
     retired = kept.retired.length;
     return retired > 0 ? kept.index : undefined;
   });
-  const named = new Set(
-    (index?.entries ?? []).flatMap((entry) =>
-      [entry.manifest, entry.database]
-        .filter((part) => part?.object)
-        .map((part) => `${part.object}#${part.objectGeneration}`)
-    )
-  );
-  // Each retirement's generation, and whether its objects go now.
-  const retirements = new Map(
-    (index?.retired ?? []).map((record) => [record.generation, retiredExpired(record, at)])
-  );
   const prefix = generationsPrefix(repo, repositoryId, hash);
-  let deleted = 0;
-  for (const object of await backend.list(bucket, prefix, { versions: true })) {
-    if (named.has(`${object.name}#${object.generation}`)) continue;
-    const generation = object.name.slice(prefix.length).split("/")[0];
-    const due = retirements.has(generation)
-      ? retirements.get(generation)
-      : at - object.timeCreated > ORPHAN_GRACE_MS;
-    if (!due) continue;
+  const listed = await backend.list(bucket, prefix, { versions: true });
+  // A test writes the index here, after the step read it and listed the objects (c-r7-retention).
+  await pausePoint("after-retention-list", env);
+  let doomed = [];
+  let gone = [];
+  await updateJson(backend, bucket, name, (index) => {
+    const named = new Set(
+      (index?.entries ?? []).flatMap((entry) =>
+        [entry.manifest, entry.database]
+          .filter((part) => part?.object)
+          .map((part) => `${part.object}#${part.objectGeneration}`)
+      )
+    );
+    // Each retirement's generation, and whether its objects go now.
+    const retirements = new Map(
+      (index?.retired ?? []).map((record) => [record.generation, retiredExpired(record, at)])
+    );
+    doomed = index
+      ? listed.filter((object) => {
+          if (named.has(`${object.name}#${object.generation}`)) return false;
+          const generation = object.name.slice(prefix.length).split("/")[0];
+          return retirements.has(generation)
+            ? retirements.get(generation)
+            : at - object.timeCreated > ORPHAN_GRACE_MS;
+        })
+      : [];
+    // The records of the retirements whose objects go.
+    gone = [...retirements].filter(([, expired]) => expired).map(([generation]) => generation);
+    return doomed.length > 0 ? index : undefined;
+  });
+  // A test lets a stalled publisher write the index here, after the fence and before the deletes (c-r7-retention).
+  await pausePoint("before-retention-delete", env);
+  for (const object of doomed)
     await backend.remove(bucket, object.name, { generation: object.generation });
-    deleted++;
-  }
-  // The records of the retirements whose objects are gone.
-  const gone = [...retirements].filter(([, expired]) => expired).map(([generation]) => generation);
   if (gone.length > 0)
     await updateJson(backend, bucket, name, (current) => {
       const kept = (current?.retired ?? []).filter((record) => !gone.includes(record.generation));
@@ -924,7 +961,7 @@ export async function retain({ backend, bucket, repo, repositoryId, hash, now = 
         ? { ...current, retired: kept }
         : undefined;
     });
-  return { retired, deleted, dropped: gone.length };
+  return { retired, deleted: doomed.length, dropped: gone.length };
 }
 
 // Writes sources, the repository list this builder carries, as v1/sources.json in bucket, only over a lower revision
