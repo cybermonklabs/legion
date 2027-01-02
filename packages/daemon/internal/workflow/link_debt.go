@@ -54,8 +54,9 @@ type LinkRead struct {
 	Held, Freed []record.PullRequestLink
 }
 
-// TakeReadLinks writes the links from a native issue's ticketed Dispatch detail. In a conflict,
-// the savepoint discards the claim, association changes, free marks and their effects.
+// TakeReadLinks writes the links from a native issue's ticketed Dispatch detail.
+// A held link leaves the revision owed and lets obsolete links go. A stale ticket
+// rolls back the entire write.
 func (e *Engine) TakeReadLinks(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue, ticket int64) (LinkRead, error) {
 	if !e.usesNativeLinks(read.Key) {
 		return LinkRead{}, fmt.Errorf("the native link reader does not own %s", read.Key)
@@ -97,8 +98,13 @@ func (e *Engine) TakeReadLinks(ctx context.Context, tx pgx.Tx, read intake.Dispa
 	if err != nil {
 		return LinkRead{}, err
 	}
-	if len(write.Held)+len(write.Freed) != 0 {
+	if len(write.Freed) != 0 {
 		return LinkRead{Held: write.Held, Freed: write.Freed}, save.Rollback(ctx)
+	}
+	if len(write.Held) != 0 {
+		if err := e.store.LeaveOwnRowLinksOwed(ctx, save, read.Key, issue.LinksSeq, read.Seq); err != nil {
+			return LinkRead{}, err
+		}
 	}
 	for _, link := range write.Removed {
 		if err := e.linkRemoved(ctx, save, *issue, link); err != nil {
@@ -111,5 +117,5 @@ func (e *Engine) TakeReadLinks(ctx context.Context, tx pgx.Tx, read intake.Dispa
 		}
 	}
 	record.NoteOwnLinkWrite(ctx, write)
-	return LinkRead{}, save.Commit(ctx)
+	return LinkRead{Held: write.Held}, save.Commit(ctx)
 }

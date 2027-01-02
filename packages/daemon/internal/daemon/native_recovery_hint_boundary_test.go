@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -1126,8 +1127,8 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				if got.LinksSeq != 0 || got.LinksOwedSeq != 3 {
 					t.Fatalf("the first close left links sequence %d and debt %d, want sequence 0 and debt 3", got.LinksSeq, got.LinksOwedSeq)
 				}
-				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-					return records.ReplacePullRequestLinks(ctx, tx, linkOwner, []record.PullRequestLink{{Repo: "acme/widgets", Number: 8}})
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+					return recordtest.SeedPullRequestLinks(ctx, tx, linkOwner, record.PullRequestLink{Repo: "acme/widgets", Number: 8})
 				})
 			}
 			if tc.after != nil {

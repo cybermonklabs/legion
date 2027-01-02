@@ -194,10 +194,10 @@ func seedRunDeliveryRecords(ctx context.Context, tx pgx.Tx, records *record.Post
 			return err
 		}
 	}
-	if err := records.ReplacePullRequestLinks(ctx, tx, other, links(tc.otherIssue)); err != nil {
+	if err := recordtest.SeedPullRequestLinks(ctx, tx, other, links(tc.otherIssue)...); err != nil {
 		return err
 	}
-	if err := records.ReplacePullRequestLinks(ctx, tx, key, links(tc.fork)); err != nil {
+	if err := recordtest.SeedPullRequestLinks(ctx, tx, key, links(tc.fork)...); err != nil {
 		return err
 	}
 	for _, number := range tc.fork {

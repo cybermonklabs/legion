@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestTellCloseHoldsTellsEachHoldingLinkOnce(t *testing.T) {
@@ -18,7 +19,7 @@ func TestTellCloseHoldsTellsEachHoldingLinkOnce(t *testing.T) {
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: "sjawhar/legion", Number: 43}})
+		return recordtest.SeedPullRequestLinks(ctx, tx, issueKey, record.PullRequestLink{Repo: "sjawhar/legion", Number: 43})
 	})
 	tell := workflow.Effect{Kind: workflow.EffectTellCloseHolds, Merge: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}}
 	r.carry("holds-1", nil, tell)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -424,8 +425,8 @@ func TestOneProjectDoesNotReadOrReleaseAnotherProjectsLink(t *testing.T) {
 	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: foreign, Tree: foreign, Project: "OTHER", Title: foreign,
 		Phase: phase.Admitted, Generation: 1, LastDispatchSeq: 1, Status: "todo", DispatchStatus: "todo",
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "A", HandedOver: true})
-	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.ReplacePullRequestLinks(ctx, tx, foreign, []record.PullRequestLink{{Repo: "acme/widgets", Number: 8}}); err != nil {
+	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		if err := recordtest.SeedPullRequestLinks(ctx, tx, foreign, record.PullRequestLink{Repo: "acme/widgets", Number: 8}); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `update issues set links_seq = 1, links_owed_seq = 2 where key = $1`, foreign)

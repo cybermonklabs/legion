@@ -195,9 +195,8 @@ type Store interface {
 
 	ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
 
-	ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error
-	ClaimLinksSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
 	ClaimOwnRowLinks(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
+	LeaveOwnRowLinksOwed(ctx context.Context, tx pgx.Tx, key string, paid, seq int64) error
 	NoteLinksOwed(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
 	NoteListedLinksOwed(ctx context.Context, pool pg.BeginPool, project string, revisions map[string]int64) (int, error)
 	LinksOwed(ctx context.Context, tx pgx.Tx, project string) ([]OwedLinks, error)

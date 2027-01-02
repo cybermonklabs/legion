@@ -344,7 +344,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
 		must(t, records.PutPullRequest(ctx, tx, c))
-		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: c.Repo, Number: c.Number}}))
+		must(t, recordtest.SeedPullRequestLinks(ctx, tx, planIssue, PullRequestLink{Repo: c.Repo, Number: c.Number}))
 	})
 	noticeOf := func(tx pgx.Tx, want PullRequest) *ConflictNoticeState {
 		t.Helper()

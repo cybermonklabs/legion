@@ -17,6 +17,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// SeedPullRequestLinks inserts existing associations into a test's transaction.
+func SeedPullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links ...record.PullRequestLink) error {
+	for _, link := range links {
+		if _, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ($1, $2, $3)`,
+			issue, link.Repo, link.Number); err != nil {
+			return fmt.Errorf("seed the link from %s to %s#%d: %w", issue, link.Repo, link.Number, err)
+		}
+	}
+	return nil
+}
+
+// ReleasePullRequestLinks exercises the production release and records its free marks in the test's transaction.
+func ReleasePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string) error {
+	records := record.NewStore()
+	if err := records.LockPullRequestLinkWrites(ctx, tx, issue, nil); err != nil {
+		return err
+	}
+	ticket, err := records.LinkReadTicket(ctx, tx)
+	if err != nil {
+		return err
+	}
+	_, err = records.ReplaceOwnPullRequestLinks(ctx, tx, issue, nil, nil, ticket)
+	return err
+}
+
 // SeedLegacyJoinWait plants a start held for branch preparation by an older release.
 func SeedLegacyJoinWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
 	var attempt int

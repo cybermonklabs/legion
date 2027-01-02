@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func seedLinkedPullRequests(t *testing.T, pool *pgxpool.Pool, own record.PullRequest, numbers ...int) {
@@ -20,7 +21,7 @@ func seedLinkedPullRequests(t *testing.T, pool *pgxpool.Pool, own record.PullReq
 		links = append(links, record.PullRequestLink{Repo: p.Repo, Number: n})
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, own.Issue, links)
+		return recordtest.SeedPullRequestLinks(t.Context(), tx, own.Issue, links...)
 	})
 }
 

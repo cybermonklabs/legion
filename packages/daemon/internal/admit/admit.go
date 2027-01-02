@@ -1138,11 +1138,6 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
 		return summaryApplied, err
 	}
-	if summary.LinksKnown {
-		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
-			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
-		}
-	}
 	return outcome, nil
 }
 

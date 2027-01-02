@@ -128,7 +128,8 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "Acme/Gadgets", Number: 41}}))
+		_, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ($1, 'Acme/Gadgets', 41)`, planIssue)
+		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		linked, err := records.PullRequestByNumber(ctx, tx, gadgets.Repo, gadgets.Number)
@@ -265,7 +266,8 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 		second := begin(2)
 		wantNamed("a start with two pull requests of its repository on the branch", second, "acme/widgets#41")
 
-		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "acme/gadgets", Number: 41}}))
+		_, err = tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ($1, 'acme/gadgets', 41)`, planIssue)
+		must(t, err)
 		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch)))
 		wantNamed("the open run after a write of the linked acme/gadgets#41", second, "acme/widgets#41")
 

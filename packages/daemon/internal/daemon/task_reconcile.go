@@ -267,14 +267,20 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
+	var linkEventErr error
 	defer func() {
+		err = withLinkEventError(err, linkEventErr)
 		if err == nil {
 			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
 		}
 	}()
-	if hint.Links {
-		if err := q.work.noteLinkDebt(ctx, hint.Issue, hint.Revision); err != nil {
-			return err
+	if hint.Links && hint.Event > 0 && hint.Revision > 0 && q.work.nativeLinkIssue(hint.Issue) {
+		var fact intake.DispatchIssue
+		_, fact, linkEventErr = intake.ReadTaskIssueChange(ctx, events.read, hint)
+		if linkEventErr == nil {
+			if err := q.work.noteLinkDebt(ctx, fact.Key, fact.Seq); err != nil {
+				return err
+			}
 		}
 	}
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
@@ -298,6 +304,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
+			if linkEventErr != nil {
+				return err
+			}
 			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
@@ -307,6 +316,26 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		snapshot.Admission.BlockedBy = nil
 	}
 	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+func withLinkEventError(err, linkEventErr error) error {
+	if linkEventErr == nil {
+		return err
+	}
+	if err == nil {
+		return linkEventErr
+	}
+	var missing *intake.DispatchEventNotStoredError
+	if errors.As(linkEventErr, &missing) {
+		if _, behind := err.(workflowBehindError); behind {
+			return err
+		}
+		var reported *intake.DispatchEventNotStoredError
+		if errors.As(err, &reported) && *reported == *missing {
+			return err
+		}
+	}
+	return errors.Join(err, linkEventErr)
 }
 
 // withUnstoredEvent answers a reconcile that stops with err before it applies the notification

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -88,43 +89,6 @@ func TestLinkDebtOnlyRisesForARevisionTheRecordStillOwes(t *testing.T) {
 	})
 }
 
-func TestLegacyLinkTransferInvalidatesTheDisplacedProject(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := migratedStore(t)
-	records := record.NewStore()
-	const old, next = "LEGION-301", "PEER-100"
-	link := record.PullRequestLink{Repo: "Acme/Widgets", Number: 8}
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issueFixture(old), phase.Implementing)
-		peer := issueFixture(next)
-		peer.Project = "PEER"
-		seedAt(t, tx, peer, phase.Implementing)
-		must(t, records.ReplacePullRequestLinks(ctx, tx, old, []record.PullRequestLink{link}))
-		_, err := tx.Exec(ctx, `update issues set links_seq = 3 where key = $1`, old)
-		must(t, err)
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ReplacePullRequestLinks(ctx, tx, next, []record.PullRequestLink{link}))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequestLinkOf(ctx, tx, link.Repo, link.Number)
-		must(t, err)
-		if got == nil || got.Issue != next {
-			t.Fatalf("legacy transfer owner = %+v, want %s", got, next)
-		}
-		var seq, owed int64
-		must(t, tx.QueryRow(ctx, `select links_seq, links_owed_seq from issues where key = $1`, old).Scan(&seq, &owed))
-		if seq != 0 || owed != 3 {
-			t.Fatalf("displaced owner's link revision and debt = %d and %d, want 0 and 3", seq, owed)
-		}
-		mark := freedLinkReceipt(t, ctx, tx, "acme/widgets#8")
-		if mark <= 0 {
-			t.Fatalf("transfer free mark = %d, want a positive sequence", mark)
-		}
-	})
-}
-
 func TestFreeMarksAndReadTicketsUseOneOrderedSequence(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -144,9 +108,9 @@ func TestFreeMarksAndReadTicketsUseOneOrderedSequence(t *testing.T) {
 	})
 	free := func() {
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{link}))
+			must(t, recordtest.SeedPullRequestLinks(ctx, tx, key, link))
 		})
-		inTx(t, st, func(tx pgx.Tx) { must(t, records.ReplacePullRequestLinks(ctx, tx, key, nil)) })
+		inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.ReleasePullRequestLinks(ctx, tx, key)) })
 	}
 	free()
 	var first, ticket int64
@@ -189,8 +153,8 @@ func TestOwnLinkReplacementSeesAFreeCommittedWhileItsInsertWaited(t *testing.T) 
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issueFixture(requester), phase.Implementing)
 		seedAt(t, tx, issueFixture(holder), phase.Implementing)
-		must(t, records.ReplacePullRequestLinks(ctx, tx, requester, []record.PullRequestLink{old}))
-		must(t, records.ReplacePullRequestLinks(ctx, tx, holder, []record.PullRequestLink{link}))
+		must(t, recordtest.SeedPullRequestLinks(ctx, tx, requester, old))
+		must(t, recordtest.SeedPullRequestLinks(ctx, tx, holder, link))
 		var err error
 		ticket, err = records.LinkReadTicket(ctx, tx)
 		must(t, err)
@@ -198,7 +162,7 @@ func TestOwnLinkReplacementSeesAFreeCommittedWhileItsInsertWaited(t *testing.T) 
 	free, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer free.Rollback(ctx)
-	must(t, records.ReplacePullRequestLinks(ctx, free, holder, nil))
+	must(t, recordtest.ReleasePullRequestLinks(ctx, free, holder))
 	var blockingPID int
 	must(t, free.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blockingPID))
 	attempt, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})

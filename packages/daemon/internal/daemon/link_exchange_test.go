@@ -1,10 +1,15 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
@@ -55,16 +60,15 @@ func TestTwoIssuesExchangeTheirPullRequests(t *testing.T) {
 			for range 20 {
 				rig.client.move(t, b, "title", none)
 			}
-			pass := func() linkDebtPass {
-				got := rig.w.payLinkDebt(t.Context(), true)
-				for rig.w.linkDebtYielded { // the loop of the daemon goes on with the rest after other work
+			pass := func() {
+				rig.w.payLinkDebt(t.Context(), true)
+				for rig.w.linkDebtYielded {
 					select {
 					case <-rig.w.issueReconcileWake:
 					default:
 					}
-					got = rig.w.payLinkDebt(t.Context(), false)
+					rig.w.payLinkDebt(t.Context(), false)
 				}
-				return got
 			}
 			write := func(key string, urls ...string) func() {
 				showExchangeLinks(rig, key, urls...)
@@ -110,25 +114,67 @@ func TestTwoIssuesExchangeTheirPullRequests(t *testing.T) {
 				two()
 				three()
 			}
-			var last linkDebtPass
 			for range 4 {
-				last = pass()
+				pass()
 			}
 			rig.w.wakeIssueRelist()
 			rig.w.reconcileOwed(t.Context())
 			rig.settleTaskAdmission(t)
-			last = pass()
-			x, y := exchangeLinkNumbers(t, rig, a), exchangeLinkNumbers(t, rig, b)
-			t.Logf("ZR %s: Dispatch shows %v and %v, the record holds %v and %v after five passes, a gap's listing and every event; last pass %+v", c.name, wantA, wantB, x, y, last)
+			pass()
 			if c.unlinkIt {
 				write(a)()
 				pass()
-				t.Logf("ZR %s: now %v and %v", c.name, exchangeLinkNumbers(t, rig, a), exchangeLinkNumbers(t, rig, b))
-				return
+				wantA = nil
 			}
+			x, y := exchangeLinkNumbers(t, rig, a), exchangeLinkNumbers(t, rig, b)
 			if !slices.Equal(x, wantA) || !slices.Equal(y, wantB) {
-				t.Errorf("RED %s: the record never comes to what Dispatch shows", c.name)
+				t.Errorf("after reconciliation, %s has %v and %s has %v, want %v and %v", a, x, b, y, wantA, wantB)
 			}
 		})
 	}
+}
+
+func TestAHeldLinkReopensDebtAtThePaidRevision(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	a, b := reconcileRunning, reconcileWaiting
+	attach := func(key, url string) {
+		t.Helper()
+		event := rig.client.linkPullRequest(t, key, url)
+		result, _, err := rig.w.readOwnLinks(t.Context(), record.OwedLinks{Key: key, Through: event.Seq})
+		if err != nil || result.Stale || len(result.Held)+len(result.Freed) != 0 {
+			t.Fatalf("seed %s's paid link: %+v, %v", key, result, err)
+		}
+	}
+	attach(a, exchangePullEight)
+	attach(b, exchangePullNine)
+	showExchangeLinks(rig, b)
+	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
+	showExchangeLinks(rig, a, exchangePullNine, "https://github.com/acme/widgets/pull/10")
+	event := rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
+
+	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		claimed, err := records.ClaimOwnRowLinks(ctx, tx, a, event.Seq)
+		if err == nil && !claimed {
+			return fmt.Errorf("could not seed the paid link revision for %s", a)
+		}
+		return err
+	})
+	result, _, err := rig.w.readOwnLinks(t.Context(), record.OwedLinks{Key: a, Through: event.Seq})
+	if err != nil || result.Stale || len(result.Freed) != 0 || len(result.Held) != 1 || result.Held[0].Issue != b {
+		t.Fatalf("read %s at its paid revision: %+v, %v", a, result, err)
+	}
+	if got := exchangeLinkNumbers(t, rig, a); len(got) != 0 {
+		t.Errorf("%s still has links %v after the held read, want none", a, got)
+	}
+	if got := exchangeLinkNumbers(t, rig, b); !slices.Equal(got, []int{9}) {
+		t.Errorf("%s has links %v after the other issue's held read, want [9]", b, got)
+	}
+	var freed int64
+	if err := rig.w.pool.QueryRow(t.Context(), `select link_freed_seq from processed_events
+		where source = 'pull-request-link-freed' and event_id = 'acme/widgets#8'`).Scan(&freed); err != nil || freed <= 0 {
+		t.Errorf("the removed link has free order %d, %v", freed, err)
+	}
+	assertLinkDebt(t, rig, a, event.Seq-1, event.Seq)
 }

@@ -1184,35 +1184,6 @@ func useStandingStatusWorker(t *testing.T, rig *issueReconcileRig) {
 	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 }
 
-func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
-	t.Parallel()
-	link := "https://github.com/acme/widgets/pull/9"
-	want := []linkedPull{{Repo: "acme/widgets", Number: 9}}
-	rig := newIssueReconcileRig(t)
-	read := rig.client.linkPullRequest(t, reconcileRunning, link)
-	takeRead := func(what string) {
-		t.Helper()
-		if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.w.engine.TakeRead(ctx, tx, read)
-		}); err != nil {
-			t.Fatalf("take %s: %v", what, err)
-		}
-	}
-
-	takeRead("the read of a record behind it")
-	if got := linksOf(t, rig, reconcileRunning); len(got) != 0 {
-		t.Fatalf("%s at sequence 1 took links %+v from a read at sequence %d, want none", reconcileRunning, got, read.Seq)
-	}
-
-	if _, err := rig.w.pool.Exec(t.Context(), "update issues set last_dispatch_seq = $2 where key = $1", reconcileRunning, read.Seq); err != nil {
-		t.Fatal(err)
-	}
-	takeRead("the read of a record at its sequence")
-	if got := linksOf(t, rig, reconcileRunning); len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("%s at sequence %d took links %+v from its read, want %+v: the control cannot fail", reconcileRunning, read.Seq, got, want)
-	}
-}
-
 const reconcileUnrecorded = "CAPTURE-963"
 
 func unrecordedRoot(t *testing.T, rig *issueReconcileRig) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func clearedIssue(key string) record.Issue {
@@ -58,7 +59,7 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	told := time.Date(2026, 9, 25, 21, 2, 0, 0, time.UTC)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.ReplacePullRequestLinks(t.Context(), tx, issue.Key, []record.PullRequestLink{{Repo: "acme/gadgets", Number: 7}}); err != nil {
+		if err := recordtest.SeedPullRequestLinks(t.Context(), tx, issue.Key, record.PullRequestLink{Repo: "acme/gadgets", Number: 7}); err != nil {
 			return err
 		}
 		if err := records.SetPullRequestLinkTold(t.Context(), tx, "acme/gadgets", 7, &told); err != nil {

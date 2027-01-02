@@ -67,7 +67,9 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 						must(t, records.PutPullRequest(ctx, tx, *tc.other))
 					}
 					if tc.linked {
-						must(t, records.ReplacePullRequestLinks(ctx, tx, key, []PullRequestLink{{Repo: tc.other.Repo, Number: tc.other.Number}}))
+						_, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ($1, $2, $3)`,
+							key, tc.other.Repo, tc.other.Number)
+						must(t, err)
 					}
 				})
 				inTx(t, st, func(tx pgx.Tx) { must(t, clear.clear(tx, issue)) })
