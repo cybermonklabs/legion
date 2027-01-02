@@ -298,7 +298,7 @@ func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if item.Source != "envoy" || item.Topic != contracts.LegacyAgentSubject(session) || item.PayloadSummary != "secret request expired" ||
+			if item.Source != "envoy" || item.Topic != contracts.AgentSubject(contracts.NoProject, session) || item.PayloadSummary != "secret request expired" ||
 				item.IssuedAt != now.UnixMilli() || !regexp.MustCompile(contracts.MintedDedupeKeyPattern).MatchString(item.DedupeKey) {
 				t.Fatalf("the wake is %+v; want source envoy to the agent topic, issued when it was recorded, under a minted dedupe key", item)
 			}
@@ -544,9 +544,10 @@ func TestASessionHearsItsWakeOnceFromTheListener(t *testing.T) {
 		name, session, request string
 		onLane                 bool
 		onAgent                int
+		topic                  string
 	}{
-		{"on the lane", "ses-hears-lane", "11111111-3c5b-4a57-9d0e-6f1f0f5b8c11", true, 0},
-		{"with the setting empty", "ses-hears-agent", "22222222-3c5b-4a57-9d0e-6f1f0f5b8c11", false, 1},
+		{"on the lane", "ses-hears-lane", "11111111-3c5b-4a57-9d0e-6f1f0f5b8c11", true, 0, contracts.AgentSubject(contracts.NoProject, "ses-hears-lane")},
+		{"with the setting empty", "ses-hears-agent", "22222222-3c5b-4a57-9d0e-6f1f0f5b8c11", false, 1, contracts.LegacyAgentSubject("ses-hears-agent")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			host := server.Register(t, row.session, "Waits for a secret", "steer")
@@ -562,8 +563,8 @@ func TestASessionHearsItsWakeOnceFromTheListener(t *testing.T) {
 			if len(frames) != 1 {
 				t.Fatalf("the session heard its wake %d times; want once", len(frames))
 			}
-			if got := frames[0].Envelope; got.Source != "envoy" || got.Topic != contracts.LegacyAgentSubject(row.session) {
-				t.Fatalf("the session heard %+v; want its own wake from envoy", got)
+			if got := frames[0].Envelope; got.Source != "envoy" || got.Topic != row.topic {
+				t.Fatalf("the session heard %+v; want its own wake from envoy on %s", got, row.topic)
 			}
 			if stored := server.StoredForSession(t, row.session, row.request); stored != row.onAgent {
 				t.Fatalf("the stream holds the wake %d times on the agent subject; want %d", stored, row.onAgent)
