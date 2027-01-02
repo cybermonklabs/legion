@@ -12,18 +12,23 @@ _TESTS = [
     ("check_proofs_driver_verdict_test", "DriverVerdictTest"),
     ("check_proofs_go_assertion_test", "GoAssertionTest"),
     ("check_proofs_guarded_baseline_test", "GuardedBaselineTest"),
+    ("check_proofs_included_procedures_driver_test", "IncludedProceduresDriverTest"),
+    ("check_proofs_missing_inclusions_entry_test", "MissingInclusionsEntryTest"),
+    ("check_proofs_missing_inclusions_file_test", "MissingInclusionsFileTest"),
     ("check_proofs_moved_shard_test", "MovedShardTest"),
     ("check_proofs_parser_test", "ParserTest"),
     ("check_proofs_planner_test", "PlannerTest"),
     ("check_proofs_probe_test", "ProbeTest"),
     ("check_proofs_receipt_test", "ReceiptTest"),
+    ("check_proofs_required_cases_baseline_test", "RequiredCasesBaselineTest"),
     ("check_proofs_shard_log_test", "ShardLogTest"),
+    ("check_proofs_shortened_inclusions_test", "ShortenedInclusionsTest"),
     ("check_proofs_split_shard_test", "SplitShardTest"),
 ]
 
 test_suite(
     name = "check_proofs_test",
-    tests = [":" + name for name, _ in _TESTS],
+    tests = [":" + name for name, _ in _TESTS] + [":check_proofs_included_procedures_test"],
 )
 
 [
@@ -44,3 +49,15 @@ test_suite(
     )
     for name, cases in _TESTS
 ]
+
+harness_test(
+    name = "check_proofs_included_procedures_test",
+    size = "small",
+    src = "included-procedures-test.sh",
+    cacheable = True,
+    data = [
+        "check_proofs.py",
+        "check_proofs_test.py",
+    ],
+    tags = ["block-network"],
+)
