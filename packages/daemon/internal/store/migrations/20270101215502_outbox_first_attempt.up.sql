@@ -37,7 +37,7 @@
 -- such row is this release's (internal/daemon's task_finished.go), still queued because no session
 -- has taken it. So the way back moves each one, whole, out of outbox into the table
 -- outbox_task_finished_parked, which it creates only where there is a row to move, like outbox
--- as it finds it (every column, also one a later migration added, as first_reading), and which no
+-- as it finds it (every column it has then, also one a migration after this one added), and which no
 -- code of the release before names.
 -- It leaves spent the mark each end spent when it was queued (source
 -- dispatch-task-finished, keyed as the notice's taskFinished.mark). The release before reads,
@@ -52,12 +52,15 @@
 -- The roll-forward runs this file again, which adds the column to the same three tables and writes
 -- no row. The rows come back at the daemon's boot: after its migrations and before any outbox
 -- runner starts, the boot (internal/daemon's restoreParkedTaskEnds, store's
--- RestoreParkedTaskEndsAtBoot) puts each parked row back into outbox and drops the table, in one
--- transaction under the exclusive tree barrier, whose lock legion.apply_fact
--- (legion_take_exclusive) is one for the whole database, and under that lock it reads again whether
--- the table is still there, so daemons that boot at once on one database, of one project or of two,
--- put each row back once; where the table is absent, as after every roll-forward that follows no
--- such rollback, it reads the catalog once and does nothing. This file does not put them back
+-- RestoreParkedTaskEndsAtBoot) puts each parked row of its own project back into outbox, deletes it
+-- from the table and drops the table once no project's row is left in it, in one transaction under
+-- the exclusive tree barrier, whose lock legion.apply_fact (legion_take_exclusive) is one for the
+-- whole database. The daemons of several projects can share the database and roll forward at
+-- different times, so a daemon leaves another project's rows parked for that project's boot. Under
+-- that lock the boot reads again whether the table is still there, so daemons that boot at once on
+-- one database, of one project or of two, put each row back once; where the table is absent, as
+-- after every roll-forward that follows no such rollback, it reads the catalog once and does nothing.
+-- This file does not put them back
 -- because the release builds only once cmd/migration-rollback-check passes (the daemon_rollback
 -- job of .github/workflows/release.yaml), and that check refuses an up migration that writes rows,
 -- as an insert does, or drops a table.

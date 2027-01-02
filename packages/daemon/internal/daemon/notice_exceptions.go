@@ -42,7 +42,10 @@ const listenerSessionTTL = sessiontiming.LiveWindow
 // stops reading it as live. The asking is counted from the row's first attempt
 // (outbox.first_attempt_at, which the claim that starts it writes), never from when the row was
 // queued: a pause of the project, a daemon that was down, a backlog of due rows and a stalled
-// runner all leave a queued row unasked, and none of that time is time delivery failed. One row
+// runner all leave a queued row unasked, and none of that time is time delivery failed. A claim
+// that a project release holds (holdForRelease) asks no one either: it counts no attempt, and on a
+// row with no attempt yet the hold clears the stamp its claim wrote (HoldOutbox), so the first
+// attempt is the first claim after the release. One row
 // reads otherwise: a row queued and attempted before that column existed carries no first attempt,
 // and the claim leaves it that way rather than stamping a time later than the attempt it really
 // made, so its bound counts from its created_at, the earliest that attempt could have been. The

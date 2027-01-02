@@ -551,8 +551,14 @@ func (s *Postgres) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bo
 	return undecided, nil
 }
 
+// HoldOutbox puts a claimed row back, due at nextAt, without counting an attempt. A claim stamps
+// first_attempt_at on a row that has made no attempt (claimRowSQL); a held claim is no attempt, so a
+// row that still counts none loses that stamp here, and its first attempt is the next claim that is
+// not held. Without this, a hold as long as a row's bound (a project release) would start the bound
+// before the row ever ran.
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+		first_attempt_at = case when attempts = 0 then null else first_attempt_at end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}

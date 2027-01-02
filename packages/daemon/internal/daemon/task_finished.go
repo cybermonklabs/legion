@@ -27,8 +27,10 @@ const taskCancellationUnidentifiedLine = "dispatch task is cancelled with no pla
 	"the architect is not told this cancellation, since no key tells it from another cancellation of its slot"
 
 const (
-	taskEndsToldFromSource  = "dispatch-task-finished-told-from"
-	taskEndsFirstReadSource = "dispatch-task-finished-first-read"
+	taskEndsToldFromSource             = "dispatch-task-finished-told-from"
+	taskEndsFirstReadSource            = "dispatch-task-finished-first-read"
+	taskCancellationUnidentifiedSource = "dispatch-task-cancellation-unidentified"
+	taskCancellationNamedLateLine      = "legion daemon did not tell the architect a cancellation that it read before Dispatch named the plan write that cancelled it"
 )
 
 const taskEndsBeforeTakeOverLine = "legion daemon told the architect none of the task ends that its first read of the issue found " +
@@ -37,7 +39,9 @@ const taskEndsBeforeTakeOverLine = "legion daemon told the architect none of the
 // unidentifiedCancellationMark keys the one warning for a cancelled slot that names no plan write.
 // It is no identity of the cancellation and keys no notice. Dispatch raises the slot's readiness
 // revision when it cancels the slot, so a slot restored and cancelled again without a plan write
-// is warned of again.
+// is warned of again. Where Dispatch later names the plan write of a cancellation at the same
+// readiness revision, the daemon already read that cancellation, and the mark keeps it from being
+// told as a new end (noticeTaskFinishes).
 func unidentifiedCancellationMark(issue string, slot dispatch.WorkflowTaskSlot) string {
 	return issue + "/" + slot.Key + "/" + strconv.FormatInt(slot.ReadinessRevision, 10)
 }
@@ -242,11 +246,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			// Dispatch does not read the pass as the task's end yet: a task of the plan has still to
 			// attest it, or Dispatch holds the slot for a release.
 		case selected.Finished:
-			at := selected.slot.LastMovedAt
-			if selected.slot.ClosedAt != nil {
-				at = selected.slot.ClosedAt
-			}
-			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: at,
+			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: doneEndAt(snapshot, selected),
 				mark: settledEndMark(snapshot.Issue, "done", selected.slot.Key, doneEndMarkSuffix(selected))})
 		case selected.slot.ClosedAt == nil:
 		default:
@@ -281,7 +281,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		return w.recordTaskEndsRead(ctx, snapshot.Issue)
 	}
 	var queued, recorded bool
-	var silenced int
+	var silenced, namedLate int
 	var toldFrom *time.Time
 	var warn []dispatch.WorkflowTaskSlot
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -296,7 +296,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			return err
 		}
 		for _, slot := range unidentified {
-			fresh, err := w.records.MarkProcessed(ctx, tx, "dispatch-task-cancellation-unidentified", unidentifiedCancellationMark(snapshot.Issue, slot))
+			fresh, err := w.records.MarkProcessed(ctx, tx, taskCancellationUnidentifiedSource, unidentifiedCancellationMark(snapshot.Issue, slot))
 			if err != nil {
 				return err
 			}
@@ -326,6 +326,20 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 				continue
 			}
 			delete(fresh, end.mark)
+			if end.ended == "cancelled" {
+				// A cancellation that this daemon read and warned of before Dispatch named its plan
+				// write is the same end now that Dispatch names it: Dispatch names the write of an
+				// old cancellation only by backfilling it, which leaves the slot's readiness revision
+				// as it was, while a new cancellation of the slot raises it.
+				read, err := w.records.Processed(ctx, tx, taskCancellationUnidentifiedSource, unidentifiedCancellationMark(snapshot.Issue, end.slot))
+				if err != nil {
+					return err
+				}
+				if read {
+					namedLate++
+					continue
+				}
+			}
 			if toldFrom != nil && (end.at == nil || !end.at.After(*toldFrom)) {
 				silenced++
 				continue
@@ -358,6 +372,9 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 	if err == nil && silenced != 0 {
 		w.log.Info(taskEndsBeforeTakeOverLine, "issue", snapshot.Issue, "ends", silenced, "told_from", *toldFrom)
 	}
+	if err == nil && namedLate != 0 {
+		w.log.Info(taskCancellationNamedLateLine, "issue", snapshot.Issue, "ends", namedLate)
+	}
 	if err == nil {
 		for _, slot := range warn {
 			told := []any{"issue", snapshot.Issue, "task", slot.ID, "slot", slot.Key, "readiness_revision", slot.ReadinessRevision, "revision", snapshot.Revision}
@@ -374,6 +391,34 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		}
 	}
 	return err
+}
+
+// doneEndAt dates a done end, which the first read of an issue after a deploy compares with the
+// time this release took over (firstReadOfTaskEnds): when the task's slot last moved or closed, and,
+// where tasks of the plan attest it, no earlier than the last move of their slots. Dispatch reads an
+// attested task done only once those tasks pass (dispatchReadsDone), and no move of the task's own
+// slot records that.
+func doneEndAt(snapshot dispatch.WorkflowSnapshot, selected selectedTaskSettlement) *time.Time {
+	at := selected.slot.LastMovedAt
+	if selected.slot.ClosedAt != nil {
+		at = selected.slot.ClosedAt
+	}
+	for _, task := range snapshot.Plan.Tasks {
+		if !slices.Contains(task.Attests, selected.task.ID) {
+			continue
+		}
+		for _, slot := range snapshot.Tasks {
+			if slot.ID != task.ID || slot.Cancelled {
+				continue
+			}
+			for _, moved := range []*time.Time{slot.LastMovedAt, slot.ClosedAt} {
+				if moved != nil && (at == nil || moved.After(*at)) {
+					at = moved
+				}
+			}
+		}
+	}
+	return at
 }
 
 func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) error {

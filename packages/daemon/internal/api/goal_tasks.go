@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,16 +42,34 @@ type goalTaskWorker struct {
 	state supervise.ClaimState
 }
 
+// goalPlanReads bounds how many members of a goal's tree the goal view reads from Dispatch at once.
+const goalPlanReads = 8
+
 // readNativeGoalPlans takes the plan and tasks of each issue from Dispatch (dispatch.ReadGoalPlan).
+// It reads up to goalPlanReads members at once, so a tree of many members answers within the goal
+// view's client limit where one read after another would not.
 func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) *goalTasksFailure {
 	client, _ := s.dispatch.(dispatch.WorkflowSnapshotReader)
+	members := slices.Sorted(maps.Keys(issues))
+	reads := make([]dispatch.GoalPlan, len(members))
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, goalPlanReads)
+	for i, key := range members {
+		imported := issues[key].taskWorkflowImported
+		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			reads[i] = dispatch.ReadGoalPlan(ctx, client, key, s.dispatchProject, imported)
+		})
+	}
+	wg.Wait()
 	snapshots := make([]dispatch.WorkflowSnapshot, 0, len(issues))
 	keys := make([]string, 0, len(issues))
-	// The members are read in key order, so where several cannot be read the refusal names the same
-	// one on every read.
-	for _, key := range slices.Sorted(maps.Keys(issues)) {
+	// The reads are taken in key order, so where several members cannot be read the refusal names
+	// the same one on every read.
+	for i, key := range members {
 		member := issues[key]
-		switch read := dispatch.ReadGoalPlan(ctx, client, key, s.dispatchProject, member.taskWorkflowImported); read.Source {
+		switch read := reads[i]; read.Source {
 		case dispatch.GoalPlanUnread:
 			return &goalTasksFailure{clientReason: read.Reason, logCause: read.Cause}
 		case dispatch.GoalPlanNone:
