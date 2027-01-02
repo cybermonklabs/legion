@@ -1,13 +1,9 @@
 {
   "legion_cli": {
-    "npm": [
-      "@sjawhar/legion-cli-linux-x64",
-      "@sjawhar/legion-cli-linux-arm64",
-      "@sjawhar/legion-cli-darwin-x64",
-      "@sjawhar/legion-cli-darwin-arm64"
-    ],
+    "npm": [],
     "patch_paths": [
       ".github/legion-cli.json",
+      ".github/release-version-args.json",
       ".bun-version",
       "tools/legion-cli-release/",
       "tools/go.mod",
@@ -20,6 +16,7 @@
     ],
     "paths": [
       ".github/legion-cli.json",
+      ".github/release-version-args.json",
       ".bun-version",
       "tools/legion-cli-release/",
       "tools/go.mod",

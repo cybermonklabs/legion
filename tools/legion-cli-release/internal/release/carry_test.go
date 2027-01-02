@@ -41,12 +41,14 @@ const alpha = `{"package":"packages/first/cmd/alpha","stamp":"main.version","plu
 const beta = `{"package":"packages/second/cmd/beta","stamp":"main.version","plugins":["claude-envoy","codex-envoy"],"image":false,"floating":true}`
 const fourTargets = `{"linux/amd64":"a","linux/arm64":"b","darwin/amd64":"c","darwin/arm64":"d"}`
 const fixtureLauncher = "#!/usr/bin/env bun\nconsole.log('launcher')\n"
+const fixturePlatformPackages = `["@sjawhar/legion-cli-linux-x64","@sjawhar/legion-cli-linux-arm64","@sjawhar/legion-cli-darwin-x64","@sjawhar/legion-cli-darwin-arm64"]`
 
 func fixtureRepo(t *testing.T, binaries string) string {
 	t.Helper()
 	repo := t.TempDir()
 	put(t, filepath.Join(repo, "packages/legion-cli/launcher.js"), fixtureLauncher)
 	putList(t, repo, binaries, fourTargets)
+	put(t, filepath.Join(repo, ".github/release-version-args.json"), `{"legion_cli":{"npm":`+fixturePlatformPackages+`}}`)
 	return repo
 }
 

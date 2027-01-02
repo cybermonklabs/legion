@@ -14,6 +14,7 @@ from release_workflows_test import (
     ENVOY_PLUGINS,
     ENVOY_GROUPS,
     FAMILIES,
+    GITHUB_REPOSITORY,
     LEGION_GROUPS,
     PLUGIN_GROUPS,
     POSTGRES_INDEX,
@@ -21,6 +22,7 @@ from release_workflows_test import (
     ReleaseWorkflowTestCase,
     WorkflowRun,
     cli_verify_options,
+    cli_packages,
     oci_bytes,
     packed,
 )
@@ -111,6 +113,64 @@ class ReleaseWorkflowSupersededStatesTest(_StatesMixin, ReleaseWorkflowTestCase)
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
 
 class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
+    def test_legion_cli_distribution_selects_npm_without_changing_release_assets(self):
+        all_packages = cli_packages()
+        version, tag = "88.9.10", "legion-cli-v88.9.10"
+        assets = {name: b"archive" for name in (
+            "legion-cli-darwin-amd64.tar.gz", "legion-cli-darwin-arm64.tar.gz",
+            "legion-cli-linux-amd64.tar.gz", "legion-cli-linux-arm64.tar.gz",
+        )}
+        for package in all_packages:
+            name = package.removeprefix("@").replace("/", "-")
+            assets[f"{name}-{version}.tgz"] = packed("package/package.json", {"name": package, "version": version})
+        assets["SHA256SUMS"] = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {asset}\n" for asset, data in assets.items()
+        ).encode()
+        skipped = {"state": "skipped", "notes": "false", "version": "", "tag": "", "previous": "87.8.9",
+                   "resolved_version": "87.8.9"}
+        plan = {family: skipped for family in FAMILIES}
+        plan.update(legion_embed_ready=True,
+                    legion_cli=skipped | {"state": "reserved", "version": version, "tag": tag, "resolved_version": version})
+        builds = {name: {"result": "skipped", "outputs": {}} for name in (
+            "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
+            "codex_envoy_build", "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
+            "claude_code_dispatch_build", "codex_dispatch_build", "worker_image", "dist_build",
+        )}
+        builds.update(
+            plan_and_reserve={"result": "success", "outputs": {"plan": json.dumps(plan)}},
+            legion_cli_build={"result": "success", "outputs": {
+                "sums": json.dumps(assets["SHA256SUMS"].decode()), "notes": json.dumps("## Binaries\n\n- `envoy`\n"),
+            }},
+        )
+        absent = "@sjawhar/legion-cli-darwin-arm64"
+        for mode, packages, missing, failures, publishes in (
+            ("assets", (), absent, ["publish:npm"], True),
+            ("npm", all_packages, "", [], True),
+            ("missing-npm", all_packages, absent, [], False),
+        ):
+            with self.subTest(mode=mode):
+                world = self.world(mode)
+                world.cli = []
+                world.cli_platform_npm = packages
+                world.tag(tag, world.source_sha)
+                run = WorkflowRun(
+                    mode, world, workflow_name="worker-image.yaml",
+                    workflow_ref=f"{GITHUB_REPOSITORY}/.github/workflows/release.yaml@refs/heads/main",
+                    call_inputs={"builds": json.dumps(builds)}, seed_artifacts={"legion-cli-assets": assets},
+                    missing_npm=missing, failures=failures,
+                )
+                self.assertEqual(run.job_results["publish"]["result"], "success" if publishes else "failure",
+                                 run.ledger("failure", "template-error"))
+                self.assertCountEqual(run.ledger("npm-check"), [("npm-check", package) for package in packages])
+                release = [row[2:] for row in run.ledger("assets") if row[1] == tag]
+                self.assertEqual(len(release), int(publishes), run.ledger("failure"))
+                if publishes:
+                    self.assertCountEqual([asset.removeprefix("./") for asset in release[0]], assets)
+                published_packages = [row[1] for row in run.ledger("npm")]
+                self.assertCountEqual(published_packages, packages if publishes else ())
+                attested = [row for row in run.ledger("attest") if "legion-cli-assets/" in row[1]]
+                self.assertEqual(len(attested), int(publishes), attested)
+
     def test_cli_rollout_switches(self):
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, plugins in (("empty", None), ("assets", []), ("carry", ENVOY_PLUGINS)):

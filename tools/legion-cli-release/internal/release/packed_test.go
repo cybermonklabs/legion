@@ -163,6 +163,43 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 	}
 }
 
+func TestPlatformDistributionCarriesAndChecksPins(t *testing.T) {
+	for _, tc := range []struct {
+		name, packages, dependencies, invalidDependencies, message string
+	}{
+		{"release assets", `[]`, `"example":"9.9.9"`, `"example":"9.9.9","@sjawhar/legion-cli-linux-x64":"1.2.3"`, "pins unexpected platform package @sjawhar/legion-cli-linux-x64"},
+		{"npm", fixturePlatformPackages, `"example":"9.9.9",` + pins, `"example":"9.9.9"`, "does not pin @sjawhar/legion-cli-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, dir := fixtureRepo(t, `{"alpha":`+alpha+`}`), t.TempDir()
+			put(t, filepath.Join(repo, ".github/release-version-args.json"), `{"legion_cli":{"npm":`+tc.packages+`}}`)
+			t.Setenv("RUNNER_TEMP", t.TempDir())
+			t.Setenv("PLAN", plan("skipped", "1.2.3", fixtureSums()))
+			put(t, filepath.Join(dir, "package.json"), `{"optionalDependencies":{"example":"9.9.9","@sjawhar/legion-cli-linux-x64":"0.0.1"}}`)
+
+			runCommand(t, repo, nil, 0, "", "release-carry", "pi-envoy", dir)
+			manifest := get(t, filepath.Join(dir, "package.json"))
+			sameJSON(t, manifest, `{"optionalDependencies":{`+tc.dependencies+`},"publishConfig":{"tag":"held"}}`)
+			stamp := get(t, filepath.Join(dir, "bin/legion-cli.json"))
+			if !strings.Contains(stamp, `"version": "1.2.3"`) || !strings.Contains(stamp, "legion-cli-linux-amd64.tar.gz") {
+				t.Fatal(stamp)
+			}
+			files := map[string]tarMember{
+				"package/package.json":        {manifest, 0o644},
+				"package/bin/alpha":           {get(t, filepath.Join(dir, "bin/alpha")), 0o755},
+				"package/bin/legion-cli.json": {stamp, 0o644},
+			}
+			archive := filepath.Join(dir, "carried.tgz")
+			fixtureTar(t, archive, files)
+			runCommand(t, repo, nil, 0, "", "check-packed", "pi-envoy", archive)
+
+			files["package/package.json"] = tarMember{`{"optionalDependencies":{` + tc.invalidDependencies + `},"publishConfig":{"tag":"held"}}`, 0o644}
+			fixtureTar(t, archive, files)
+			runCommand(t, repo, nil, 1, tc.message, "check-packed", "pi-envoy", archive)
+		})
+	}
+}
+
 func TestCheckPackedUnlistedPluginOrEmptyList(t *testing.T) {
 	for _, tc := range []struct{ name, binaries, member, body, message string }{
 		{"unlisted clean", `{"alpha":` + alpha + `}`, "", "", ""},

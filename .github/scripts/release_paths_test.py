@@ -758,8 +758,6 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertEqual(missed_by_git(sources, FAMILIES["legion_cli"]["paths"]), [])
 
     def test_cli_npm_packages_are_the_ones_the_release_builds(self):
-        # The names come from legion-cli-release build itself, over the listed targets, with a stand-in
-        # go; the release planner and the publisher read the names from release-version-args.json.
         producer = runfile("LEGION_CLI_RELEASE_TEST_BINARY", "legion-cli-release")
         fake_go = runfile("LEGION_CLI_GO_TEST_BINARY", None)
         targets = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["targets"]
@@ -777,8 +775,13 @@ class ReleasePathsTest(unittest.TestCase):
                                    cwd=repo, env=env, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             built = [json.loads(manifest.read_text())["name"] for manifest in (repo / "out/npm").glob("*/package.json")]
-        self.assertNotEqual(built, [], "the build made no platform package")
-        self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
+        self.assertCountEqual(built, [
+            "@sjawhar/legion-cli-linux-x64", "@sjawhar/legion-cli-linux-arm64",
+            "@sjawhar/legion-cli-darwin-x64", "@sjawhar/legion-cli-darwin-arm64",
+        ])
+        configured = FAMILIES["legion_cli"]["npm"]
+        if configured != []:
+            self.assertCountEqual(configured, built)
 
     def test_cli_pull_requests_check_every_release_path(self):
         # GitHub starts the workflow for a pull request event of a listed type that changes a file an

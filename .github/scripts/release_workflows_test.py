@@ -625,7 +625,7 @@ case $program in
       if [ "$skip$unnoted" = falsefalse ]; then notes=true; printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"; fi
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
-      case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
+      case " $* " in *' --npm '*|*' --resolve-public-only '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
       exit 0
     done <<< "$FIXTURE_PLANS"
     exit 1 ;;
@@ -663,6 +663,7 @@ case $program in
     event release "$1" ;;
   release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json | jq -c .)" ;;
   release-npm-package-exists.sh)
+    event npm-check "$1"
     if [[ $1 == "${FIXTURE_MISSING_NPM:-}" ]]; then echo false; else echo true; fi ;;
   legion-cli-release)
     args=("$@")
@@ -1001,6 +1002,7 @@ case $program in
     esac ;;
   npm)
     [[ "$*" == 'view --json --prefer-online '* ]]
+    event npm-view "${4:-}"
     echo '"1.0.0"' ;;
   go)
     if [[ $* == '-C tools build '* ]]; then
@@ -1242,6 +1244,7 @@ class ReleaseWorld:
         self.set_release(PROVIDER_TAG)
         self.missing = {}
         self.cli = None
+        self.cli_platform_npm = cli_packages()
 
     def state(self):
         return {str(path.relative_to(self.root)): path.read_text()
@@ -1329,7 +1332,8 @@ class WorkflowRun:
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
                  judge_failure="", unnoted=(), pack_decision="changed", workflow_ref="", rollback_refused=False,
-                 rollback_target="", images="all", missing_npm="", cli_previous=None, draft=False, cli_verified=None):
+                 rollback_target="", images="all", missing_npm="", cli_previous=None, draft=False, cli_verified=None,
+                 call_inputs=None, seed_artifacts=None):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -1339,12 +1343,13 @@ class WorkflowRun:
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.on_before_step = on_before_step or {}
         self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target, "images": images} if event == "workflow_dispatch" else {}
+        self.inputs.update(call_inputs or {})
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
         self.events.touch()
         self.planned.touch()
-        self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
+        self.artifacts, self.saved_calls, self.job_results = dict(seed_artifacts or {}), {}, {}
         rows = []
         families = FAMILIES | {"legion_cli": CLI_FAMILY}
         for family, (prefix, version, previous, _, has_npm) in families.items():
@@ -1545,7 +1550,8 @@ class WorkflowRun:
         targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
         step_hook = any(f"{scoped}:{key}" in self.on_before_step for key in step_keys)
         cacheable = not stateful_plan and not targeted_failure and not step_hook
-        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state, self.world.missing, self.world.cli, {
+        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state,
+                                     self.world.missing, self.world.cli, self.world.cli_platform_npm, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
@@ -1633,6 +1639,11 @@ class WorkflowRun:
                                                "plugins": self.world.cli, "image": True, "floating": False}
             (target / ".github").mkdir(exist_ok=True)
             (target / ".github/legion-cli.json").write_text(json.dumps(config))
+        version_args = target / ".github/release-version-args.json"
+        if version_args.is_file() and self.world.cli is not None:
+            config = json.loads(version_args.read_text())
+            config["legion_cli"]["npm"] = self.world.cli_platform_npm
+            version_args.write_text(json.dumps(config))
         (target / ".fixture-revision").write_text(revision)
         if options.get("fetch-depth", 1) == 1:
             (target / ".git/shallow").write_text(revision + "\n")
@@ -2685,6 +2696,36 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
+    def test_legion_cli_distribution_resolves_public_version(self):
+        for name, packages, prior_is_head, version in (
+            ("assets-release", (), False, "0.4.3"),
+            ("assets-reuse", (), True, "0.4.2"),
+            ("npm-release", cli_packages(), False, "1.0.1"),
+        ):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.tag("legion-cli-v0.4.2", world.source_sha if prior_is_head else world.base_sha)
+                world.set_release("legion-cli-v0.4.2")
+                checkout = world.root / "checkout"
+                checkout.mkdir()
+                self.fixtures.checkout(checkout, world.origin, world.source_sha)
+                events = world.root / "events"
+                events.touch()
+                env = os.environ | {
+                    "PATH": f"{world.seed / 'bin'}:{world.seed / 'host'}",
+                    "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "RELEASES": str(world.releases), "EVENTS": str(events),
+                }
+                args = [arg for package in packages for arg in ("--npm", package)]
+                result = subprocess.run([
+                    str(SCRIPTS / "release-plan.sh"), "legion-cli-v", "packages/pi-envoy", str(world.root / "notes"),
+                    "--resolve-public-only", *args, "--patch-path", "packages/pi-envoy/source", "--", "packages/pi-envoy/source",
+                ], cwd=checkout, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = dict(line.split("=", 1) for line in result.stdout.splitlines())
+                self.assertEqual(plan.get("resolved_version"), version, plan)
+                self.assertEqual(plan["skip"], "true" if prior_is_head else "false")
+                self.assertCountEqual(events.read_text().splitlines(), [f"npm-view\t{package}" for package in packages])
+
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
