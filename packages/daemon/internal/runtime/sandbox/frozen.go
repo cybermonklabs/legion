@@ -155,16 +155,16 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	return ended, nil
 }
 
-// endIf ends the pod of loc when the API server too shows it as lost. A launch that holds the pod's turn
+// endIfFrozen ends the pod of loc when the API server too shows it as frozen. A launch that holds the pod's turn
 // ends it itself, and the next look at the pod tries again after a failure.
-func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
+func (r *Runtime) endIfFrozen(ctx context.Context, loc runtime.Locator) {
 	release, free := r.tryLockPod(loc.Sandbox.Name)
 	if !free {
 		return
 	}
 	go func() {
 		defer release()
-		_, _ = r.endOrWarn(context.WithoutCancel(ctx), lost, loc)
+		_, _ = r.endOrWarn(context.WithoutCancel(ctx), r.frozen, loc)
 	}()
 }
 
@@ -194,7 +194,12 @@ func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
 
 func (r *Runtime) endIfSilent(ctx context.Context, loc runtime.Locator) (ended bool) {
 	uid, viewStood := loc.Sandbox.PodUID, r.watchView()
-	if _, silent := r.silent(ctx, uid, r.answerWait); !silent || !viewStood() {
+	heard, stop := r.launchers.Listen(uid)
+	defer stop()
+	if !viewStood() {
+		return false
+	}
+	if _, silent := r.silent(ctx, uid, heard, r.answerWait); !silent || !viewStood() {
 		return false
 	}
 	release, err := r.lockPod(ctx, loc.Sandbox.Name)
@@ -206,11 +211,11 @@ func (r *Runtime) endIfSilent(ctx context.Context, loc runtime.Locator) (ended b
 	if !r.neverReady(pod) || string(pod.UID) != uid {
 		return false
 	}
-	quiet, silent := r.silent(ctx, uid, r.lastAnswerWait)
+	quiet, silent := r.silent(ctx, uid, heard, r.lastAnswerWait)
 	if !silent {
 		return false
 	}
-	allow, refused := r.launchers.Refuse(uid, quiet)
+	allow, refused := r.launchers.Refuse(uid, heard, quiet)
 	if !refused {
 		return false
 	}
@@ -258,15 +263,13 @@ func (r *Runtime) askAfterFailedStart(ctx context.Context, sandbox string, cause
 	return cause
 }
 
-func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration) (quiet func(*launcherconn.Session) bool, silent bool) {
+func (r *Runtime) silent(ctx context.Context, podUID string, heard <-chan struct{}, wait time.Duration) (quiet func(*launcherconn.Session) bool, silent bool) {
 	waiting, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	present := r.launchers.Sessions()
 	asked := r.launchers.ReadyInPod(podUID)
 	quiet = func(s *launcherconn.Session) bool {
-		return slices.Contains(asked, s) || slices.Contains(present, s) && !s.ToldState()
+		return slices.Contains(asked, s) || !s.ToldState()
 	}
-	heard := make(chan struct{}, len(asked)+1)
 	for _, session := range asked {
 		go func() {
 			asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
@@ -274,13 +277,13 @@ func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration)
 			ask := shimwire.LauncherRefreshGitHub{ID: rand.Text()}
 			_, _, err := r.launchers.RequestSession(asking, session, ask, ask.ID)
 			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
-				heard <- struct{}{}
+				r.launchers.Lives(podUID)
 			}
 		}()
 	}
 	go func() {
 		if _, err := r.launchers.AwaitOther(waiting, podUID, asked); err == nil {
-			heard <- struct{}{}
+			r.launchers.Lives(podUID)
 		}
 	}()
 	select {
@@ -289,7 +292,7 @@ func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration)
 	case <-r.launchersClosed:
 		return nil, false
 	case <-waiting.Done():
-		return quiet, len(heard) == 0 && ctx.Err() == nil
+		return quiet, ctx.Err() == nil
 	}
 }
 

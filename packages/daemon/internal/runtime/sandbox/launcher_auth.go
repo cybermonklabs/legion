@@ -113,6 +113,8 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if !slices.Contains(r.sandboxRoles(view.sandbox), role) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
+		wrongToken, judged := false, r.launchers.Arrives(hello.PodUID)
+		defer func() { judged(!wrongToken) }()
 		ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
 		defer cancel()
 		credential, err := r.launcherCredential(ctx, view.sandbox, role)
@@ -120,12 +122,13 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential is unavailable"
 		}
 		hash := sha256.Sum256([]byte(hello.Token))
-		if subtle.ConstantTimeCompare(credential.hash[:], hash[:]) != 1 {
+		if wrongToken = subtle.ConstantTimeCompare(credential.hash[:], hash[:]) != 1; wrongToken {
 			return nil, shimwire.LauncherHelloAck{}, "launcher token is not current"
 		}
 		if credential.podUID != hello.PodUID {
 			switch err := r.bindAtHello(ctx, view.sandbox, view.pod, role, hash); {
 			case errors.Is(err, errTokenNotCurrent):
+				wrongToken = true
 				return nil, shimwire.LauncherHelloAck{}, "launcher token is not current"
 			case errors.Is(err, errDeclined):
 				return nil, shimwire.LauncherHelloAck{}, "launcher pod UID is not bound to its Secret epoch"
@@ -133,7 +136,8 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 				return nil, shimwire.LauncherHelloAck{}, "launcher pod could not be bound to its Secret epoch"
 			}
 			credential, err = r.launcherCredential(ctx, view.sandbox, role)
-			if err != nil || subtle.ConstantTimeCompare(credential.hash[:], hash[:]) != 1 || credential.podUID != hello.PodUID {
+			wrongToken = err == nil && subtle.ConstantTimeCompare(credential.hash[:], hash[:]) != 1
+			if err != nil || wrongToken || credential.podUID != hello.PodUID {
 				return nil, shimwire.LauncherHelloAck{}, "launcher pod UID is not bound to its Secret epoch"
 			}
 		}

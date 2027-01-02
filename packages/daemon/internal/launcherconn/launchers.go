@@ -32,10 +32,12 @@ const AgentNewTries = 6
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*Session
-	refused  map[string]bool
-	opened   uint64
+	mu        sync.Mutex
+	sessions  map[claim.Token]*Session
+	refused   map[string]bool
+	arriving  map[string]int
+	listening map[chan struct{}]string
+	opened    uint64
 
 	Reported  func(token claim.Token)
 	podReport func(session *Session, report shimwire.Frame)
@@ -83,7 +85,7 @@ type launcherReply struct {
 }
 
 func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, refused: map[string]bool{}, AgentRuns: agentRuns, podReport: podReport, log: log}
+	return &Launchers{sessions: map[claim.Token]*Session{}, refused: map[string]bool{}, arriving: map[string]int{}, listening: map[chan struct{}]string{}, AgentRuns: agentRuns, podReport: podReport, log: log}
 }
 
 // Accept makes the launcher of hello the current one of token. It returns nil for a pod that Refuse closed.
@@ -221,6 +223,7 @@ func (s *Session) Close() {
 }
 
 func (s *Session) deliver(id string, frame shimwire.Frame) {
+	s.owner.Lives(s.PodUID)
 	s.mu.Lock()
 	waiter := s.waiters[id]
 	delete(s.waiters, id)
@@ -395,16 +398,78 @@ func (s *Session) ToldState() bool {
 	}
 }
 
-// Refuse closes the pod to every further launcher until allow runs. Where a launcher of the pod is connected
-// that is not silent, it changes nothing and returns false. It holds the lock that every connection takes, so
-// silent must not wait.
-func (d *Launchers) Refuse(podUID string, silent func(*Session) bool) (allow func(), refused bool) {
+// Arrives says that a launcher of the pod reached the daemon, which now judges its hello. The caller runs judged with
+// its judgement: whether that hello is a sign of life of the pod.
+func (d *Launchers) Arrives(podUID string) (judged func(lives bool)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.arriving[podUID]++
+	return func(lives bool) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.arriving[podUID]--; d.arriving[podUID] == 0 {
+			delete(d.arriving, podUID)
+		}
+		if lives {
+			d.tell(podUID)
+		}
+	}
+}
+
+// Lives says that a launcher of the pod gave a sign of life.
+func (d *Launchers) Lives(podUID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.tell(podUID)
+}
+
+func (d *Launchers) tell(podUID string) {
+	for heard, pod := range d.listening {
+		if pod == podUID {
+			close(heard)
+			delete(d.listening, heard)
+		}
+	}
+}
+
+// Listen closes heard once a launcher of the pod gives a sign of life, until stop runs. The signs are its hello, its
+// answer to an order, however late, and what its caller tells with Lives: the first state of a connection, and a
+// connection that ends before the answer to a question. What a launcher sends by itself after its first state is none,
+// because one that takes no orders can send it too.
+func (d *Launchers) Listen(podUID string) (heard <-chan struct{}, stop func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	listens := make(chan struct{})
+	d.listening[listens] = podUID
+	return listens, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.listening, listens)
+	}
+}
+
+// Refuse closes the pod to every further launcher until allow runs. It changes nothing and returns false where heard
+// is closed, where the daemon still judges the hello of a launcher of the pod, and where a launcher of the pod is
+// connected that is not silent. Where the pod is closed already, allow opens nothing: only who closed it opens it. It
+// holds the lock that every connection takes, so silent must not wait.
+func (d *Launchers) Refuse(podUID string, heard <-chan struct{}, silent func(*Session) bool) (allow func(), refused bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	select {
+	case <-heard:
+		return nil, false
+	default:
+	}
+	if d.arriving[podUID] != 0 {
+		return nil, false
+	}
 	for _, session := range d.sessions {
 		if session.PodUID == podUID && !silent(session) {
 			return nil, false
 		}
+	}
+	if d.refused[podUID] {
+		return func() {}, true
 	}
 	d.refused[podUID] = true
 	return func() {

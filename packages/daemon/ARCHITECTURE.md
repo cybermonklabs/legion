@@ -1180,16 +1180,23 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An end of a round names a role as one that was in the round's pod only where an agent of that role registered in that pod, or where the daemon cannot know which pods it registered in (`roundWorkers`).
 
 - The daemon ends a pod whose launchers are silent, and the disk of a pod that keeps no volume goes with it.
-  A pod that was ready ends once Kubernetes has marked it not ready and one more whole probe has passed.
+  A pod that was ready ends once Kubernetes has marked its launcher's container not ready and one more whole probe has passed.
+  A mark on the pod alone ends nothing, because a silent node gives it too.
   A pod that was never ready ends only when its container has run for `worker_boot_timeout_seconds` and no launcher of the pod, of any role, has answered the daemon itself for 3 minutes more.
   Kubernetes alone does not prove that silence: it also never marks a pod ready whose node went silent at its start, and such a node can come back after 2 minutes with its agents at work.
   The daemon waits without the pod's launch turn, so a start, a stop and a delete get through, and asks once more under the turn before it ends the pod (`Runtime.endIfSilent`).
   That end and a new connection exclude each other (`Launchers.Refuse`): a launcher that comes after the last question keeps its pod, or the daemon refuses the launcher because the end has begun.
-  A launcher that connected and never told its state keeps no pod, since it can have frozen right after it connected.
-  Where the answer to the end is unknown, the daemon tries the end again a few times, and lets launchers in only once it knows that the pod stays.
-  While a watch on Sandboxes or pods fails, the daemon refuses every launcher, because it cannot check them, so their silence then proves nothing: a question during which a watch failed, or that began without one, ends no pod, and the daemon asks anew once its view is back.
+  A role's launcher that reaches the daemon is not silent, whatever the daemon answers (`Launchers.Arrives`): the daemon can refuse it because its Secret cannot be read or bound to the pod, or because the last question holds the turn that the binding needs.
+  Only a token that the daemon read and found wrong is no sign of life: that launcher never gets in, and otherwise a launcher of another pod could keep this one.
+  An answer to an order of the daemon counts however late it comes, and what a launcher sends by itself after its first state does not, because one that takes no orders can send it too.
+  A launcher that connected before the question and never told its state keeps no pod, since it can have frozen right after it connected.
+  Where the answer to the end is unknown, the daemon tries the end again a few times and lets no launcher in meanwhile.
+  After the last try it lets launchers in again, also where it still does not know: a pod that stays and takes no launcher would stand still.
+  While a watch on Sandboxes or pods fails, the daemon cannot tell which pod a launcher comes from, so it refuses each one and counts none.
+  A question during which a watch failed, or that began without one, therefore ends no pod, and the daemon asks anew once its view is back.
   Its look at an agent, its search for an agent's process and a start that failed at any step all follow this rule.
-  So a pod stays where the launcher of one agent hangs and that of another one answers: a failed start there counts for its agent alone.
+  So a pod stays where the launcher of one agent hangs and that of another one answers, and a failed start there counts for its agent alone once the container of the pod has run for `worker_boot_timeout_seconds`.
+  A start that runs out before that counts for the pod.
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
