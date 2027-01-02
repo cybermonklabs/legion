@@ -1,4 +1,4 @@
--- 20270102011919_milestone_member_facts.up.sql checks the shape of new milestone facts.
+-- 20270102021750_milestone_member_facts.up.sql checks the shape of new milestone facts.
 set local lock_timeout = '500ms';
 alter table public.workflow_tuples add constraint workflow_milestone_member_fact_shape check (
   case when from_kind = 'milestone' and kind in ('issues', 'waits_for', 'expected_at', 'expected_first_at') then

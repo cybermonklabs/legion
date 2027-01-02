@@ -174,7 +174,8 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       dispatch milestone remove --issue KEY --id ID",
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
-    introduction: "",
+    introduction:
+      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 

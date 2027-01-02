@@ -152,3 +152,11 @@ func TestMilestoneAskWaitsRefuseNullForCaseFoldedField(t *testing.T) {
 	body := milestonePatch(firstMilestone, map[string]any{"name": "Release", "waits_for": waits})
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPatch, "", milestonePerson, body), http.StatusBadRequest, "MILESTONE_INPUT")
 }
+
+func TestMilestoneAskWaitsRefuseNumbersAsInvalidJSON(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	waits := map[string]any{"milestones": []string{}, "issues": []string{}, "asks": []int{1}}
+	body := milestonePatch(firstMilestone, map[string]any{"name": "Release", "waits_for": waits})
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPatch, "", milestonePerson, body), http.StatusBadRequest, "INVALID_JSON")
+}
