@@ -160,6 +160,38 @@ function optionWords(options: Locator): Promise<string[]> {
 
 const EVERY_ITEM = "/?assignee=everyone&group=none";
 
+test("a label put on an issue or taken off it while the Inbox is filtered by that label brings the issue's row in or lets it go without a reload", async ({
+  page,
+}) => {
+  const { rows } = await seedEveryField();
+  const seeded = (what: string, match: (row: ViewRow) => boolean) => {
+    const found = rows.find(match);
+    if (found?.issueKey === undefined) throw new Error(`the seed holds no ${what}`);
+    return { id: found.id, issueKey: found.issueKey };
+  };
+  const ledger = seeded("P0 question", (row) => row.type === "question" && row.priority === "P0");
+  const drift = seeded("P3 question", (row) => row.type === "question" && row.priority === "P3");
+  const audit = seeded(
+    "P3 comment thread",
+    (row) => row.type === "comment" && row.priority === "P3"
+  );
+  await patchIssue(ledger.issueKey, { labels: ["frontend"] });
+  await patchIssue(audit.issueKey, { labels: ["frontend"] });
+  const shown = async () => (await drawnIds(page)).sort();
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`${EVERY_ITEM}&label=frontend`);
+  await expect.poll(shown, "the two items that carry it").toEqual([ledger.id, audit.id].sort());
+  await patchIssue(drift.issueKey, { labels: ["frontend"] });
+  await expect
+    .poll(shown, "the question whose issue takes the label")
+    .toEqual([ledger.id, drift.id, audit.id].sort());
+  await patchIssue(audit.issueKey, { labels: [] });
+  await expect
+    .poll(shown, "the thread whose issue drops the label")
+    .toEqual([ledger.id, drift.id].sort());
+});
+
 // SLOW(>=2s): eleven seeded rows with labels on four issues, the Inbox read at 1440 px by key and reloaded, then on a phone by touch.
 test("the Inbox's Labels field keeps the items whose issue carries every picked label whatever the case, beside Priority, clears alone, and says what to clear when nothing matches, at 1440 px by key and at 390 px by touch", async ({
   browser,
