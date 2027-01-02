@@ -212,7 +212,7 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 		}},
 		{"read from the event log after a relay drop", func(t *testing.T, rig *timedSocketRig, socket *core.LiveSocketForTest) []int64 {
 			before := apitest.EventHead(t, rig.Database)
-			head := apitest.SeedEvents(t, rig.Database, rig.key, cap(*core.LiveSocketStreamForTest(socket))+2*access.LiveEventsBufferForTest, 0)
+			head := apitest.SeedEvents(t, rig.Database, rig.key, cap(*core.LiveSocketStreamForTest(socket))+3*access.LiveEventsBufferForTest, 0)
 			var ids []int64
 			for id := before + 1; id <= head; id++ {
 				ids = append(ids, id)
@@ -286,7 +286,7 @@ func TestAnAcceptanceIsTimedBeforeItsPostCommitObserver(t *testing.T) {
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the message: %d %s", accepted.Code, accepted.Body.String())
 	}
-	testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "message.accepted")
+	testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "comment.accepted")
 	before := len(apitest.AcceptedEvents(t, database, message.ID))
 	refused := apitest.AcceptDelivery(t, handler, message.ID, 1, "s1")
 	if refused.Code != http.StatusConflict || len(apitest.AcceptedEvents(t, database, message.ID)) != before {

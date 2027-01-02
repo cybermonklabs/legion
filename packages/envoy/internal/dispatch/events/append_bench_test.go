@@ -41,7 +41,7 @@ func BenchmarkAnAppend(b *testing.B) {
 			}
 		}
 		return tx.QueryRow(ctx, `select total_time from pg_stat_xact_user_functions
-			where schemaname = 'public' and funcname = 'event_delivery_from_legacy'`).Scan(&milliseconds)
+			where schemaname = 'public' and funcname = 'event_delivery_inserted'`).Scan(&milliseconds)
 	}); err != nil {
 		b.Fatal(err)
 	}

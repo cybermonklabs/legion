@@ -12,8 +12,8 @@ import {
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { usePanelNesting } from "../../components/panel-nesting";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
+import { placeInView } from "../../lib/readers-place";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";

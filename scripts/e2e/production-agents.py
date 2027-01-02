@@ -24,6 +24,7 @@ DAYS = 7
 TEN = dt.timedelta(minutes=10)
 MINUTE = dt.timedelta(minutes=1)
 MOMENT = dt.timedelta(seconds=5)
+HOUR = dt.timedelta(hours=1)
 KEPT = dt.timedelta(days=23)
 
 STARTED = 'legion daemon started'
@@ -364,23 +365,72 @@ def pod_of(claim):
     return f"legion-{found['project']}-{found['issue'] or 'controller'}"
 
 
+def role_of(claim):
+    found = CLAIM.fullmatch(claim)
+    return found and found['role']
+
+
 def roles_at_starts(boots):
-    """The roles in acp_roles at each start of the daemon, which writes them before its own start line. None is no line about them."""
+    """Each start of the daemon, with the roles in acp_roles, which it writes before its own start line. None is no line about them."""
     named, starts = {}, []
     for line in sorted(boots, key=lambda line: (parse_time(line['timestamp']), line['jsonPayload']['msg'] == STARTED)):
         if line['jsonPayload']['msg'] == ROLES:
             named[line['pod']] = line['jsonPayload'].get('roles') or []
         else:
-            starts.append(named.pop(line['pod'], None))
+            starts.append((parse_time(line['timestamp']), named.pop(line['pod'], None)))
     return starts
 
 
-def judge_stops(read, watch=False):
+def moves_of(boots):
+    """When each role moved: at the first start of the daemon that names it, and that no later start takes back."""
+    moves = {}
+    for at, roles in roles_at_starts(boots):
+        moves = {role: moves.get(role, at) for role in roles or []}
+    return moves
+
+
+def begin_of(moves, since):
+    """From when a project is read: from its first move when every role that each project has has moved, else from since."""
+    return max(since, min(moves.values())) if {*ROLE_NAMES} - {'controller'} <= {*moves} else since
+
+
+def too_early(moves, since):
+    return [f'{role} moved at {show(at)}, before {show(since)}, from where this was read: give more --days' for role, at in moves.items() if at < since]
+
+
+def judge_unread(one, rows, moved):
+    """What lacks to say that an agent left this message unread in a turn for ten minutes and then finished the turn. None lacks nothing."""
+    sent, work = parse_time(one['sent']), work_of(one['claim'], one['agent'])
+    before = [what for at, what, _ in work if parse_time(at) <= sent]
+    if moved is None or sent < moved:
+        return 'it was sent before the role moved'
+    if before[-1:] != ['tool_execution_start']:
+        return "no tool call in the log of the agent's pod was the last thing before it"
+    if len(before) < len(work):
+        return 'the agent did something else in the ten minutes after it'
+    if one['ended'] is None or parse_time(one['ended']) < sent + TEN:
+        return 'no turn of Legion v2 ended ten minutes after it or later, as the first one since'
+    if one['reason'] in ('stopped', 'interrupted'):
+        return f"that turn was {one['reason']} and did not end by itself"
+    if any(sent <= at <= parse_time(one['ended']) and (said['msg'] == LAUNCHED or said['msg'] in STOPS) for at, said in rows):
+        return 'the agent was stopped or started again before that turn ended'
+    return None
+
+
+def still_older(read, rows):
+    """The agents of moved roles that had a turn of Legion v1 after the move and did not end or start again after it."""
+    last = {line['jsonPayload']['claim']: parse_time(line['timestamp']) for line in sorted(read['v1'], key=lambda line: line['timestamp'])}
+    return [f'{claim} is still on Legion v1: it had a turn at {show(at)}, after its role moved, and did not start again since' for claim, at in sorted(last.items())
+            if not any(when > at and (said['msg'] == LAUNCHED or said['msg'] in STOPS) for when, said in rows.get(claim, []))]
+
+
+def judge_stops(read, watch=False, paused=False):
     """The report's lines about one project, its verdict, and the list of every stopped agent. read is what read_stops saved."""
     name, missing, scope = read['name'], list(read['missing']), []
-    events, rows = events_of(read['lines']), by_claim(read['lines'] + read['turns'])
+    rows, moves, since = by_claim(read['lines'] + read['turns']), moves_of(read['boots']), parse_time(read['since'])
+    events = [event for event in events_of(read['lines']) if event['at'] >= moves.get(role_of(event['claim']), since)]
     report = [f"{name}: {len(read['lines'])} lines about starts and stops, {read['since']} to {read['until']}; "
-              f"{read['probes_found']} of {read['probes']} looks at the daemon's log found a line; agents worked on {len(read['days'])} days"]
+              f"{read['probes_found']} of {read['probes']} looks at the daemon's log found a line"]
     if not read['lines'] and not read['probes_found']:
         missing.append("no line of its daemon's log came")
     if read['probes_found'] < read['probes']:
@@ -388,19 +438,26 @@ def judge_stops(read, watch=False):
     nameless = sum(not (line.get('jsonPayload') or {}).get('claim') for line in read['lines'])
     if nameless:
         missing.append(f'{nameless} lines about a stop name no agent')
-    if len(read['days']) < DAYS:
-        scope.append(f"agents worked on {len(read['days'])} days, want {DAYS}")
-    starts = roles_at_starts(read['boots'])
-    worked = {CLAIM.fullmatch(claim)['role'] for claim in rows if CLAIM.fullmatch(claim)}
-    old = [sorted({*ROLE_NAMES, *worked} - set(roles or [])) for roles in starts]
-    if not starts:
+    old = sorted({*ROLE_NAMES, *filter(None, map(role_of, rows))} - {'controller'} - {*moves})
+    if 'controller' not in moves and any(role_of(claim) == 'controller' for claim in rows):
+        old.append('controller')
+    if not read['boots']:
         missing.append('no start of its daemon was found, so the way of its roles is not known')
-    elif any(old):
-        scope.append(f"{sum(map(bool, old))} of {len(starts)} starts of its daemon leave roles on Legion v1, the last of them {', '.join([each for each in old if each][-1])}")
-    else:
-        report.append(f'  each of {len(starts)} starts of its daemon names every role in acp_roles')
-    if read['v1']:
-        scope.append(f"an agent of Legion v1 had a turn: {read['v1'][0]['jsonPayload'].get('claim')} at {read['v1'][0]['timestamp'][:19]}Z")
+    elif old:
+        scope.append(f"{', '.join(old)} {'is' if len(old) == 1 else 'are'} on Legion v1, and {'its' if len(old) == 1 else 'their'} stops count from {read['since']}")
+    report += [f'  {role} is on Legion v2 since {show(at)}, and its stops count from there' for role, at in sorted(moves.items())]
+    missing += too_early(moves, since) + still_older(read, rows)
+    lacks = [(one, judge_unread(one, rows.get(one['claim'], []), moves.get(role_of(one['claim'])))) for one in read['unread']]
+    for one, lack in lacks:
+        about = f"the message of {one['sent']} to {one['claim']}"
+        if lack:
+            missing.append(f'{about} shows nothing: {lack}')
+        else:
+            report.append(f"  {about} was unread for at least ten minutes of a turn, longer than Legion v1 allowed, and the turn ended at {one['ended'][:19]}Z")
+    if paused:
+        report.append('  named as paused: its test issue, with the message that stays unread, runs when the pause ends')
+    elif not lacks:
+        scope.append('no --unread names a message that an agent left unread in a turn for ten minutes')
     listed = []
     for event in events:
         pod = read['pods'].get(key_of(event), {})
@@ -438,35 +495,53 @@ def key_of(event):
 
 
 def looks_at(logs, name, since, until):
-    """How many looks at the daemon's log there are in these days, one hour in each six, and how many found a line."""
-    probes, found = (until - since).days * 4, 0
+    """How many looks at the daemon's log there are in this time, one hour in each six, and how many found a line."""
+    probes, found = max(1, -((since - until) // (6 * HOUR))), 0
     for number in range(probes):
-        end = until if number == probes - 1 else since + dt.timedelta(hours=6 * number + 1)
-        found += bool(logs.read(daemon_of(name), end - dt.timedelta(hours=1), end, first=1))
+        end = until if number == probes - 1 else since + (6 * number + 1) * HOUR
+        found += bool(logs.read(daemon_of(name), max(since, end - HOUR), end, first=1))
     return {'probes': probes, 'probes_found': found}
 
 
-def read_stops(logs, name, agents, since, until):
+def boots_of(logs, name, since, until):
+    """The daemon's lines about its starts and their acp_roles, with the last start before since."""
+    starts = messages((STARTED, ROLES))
+    boots = logs.read(daemon_of(name), since, until, starts)
+    for earlier in logs.read(daemon_of(name), since - KEPT, since, messages((STARTED,)), first=1, newest=True):
+        before = logs.read(f"=\"{earlier['pod']}\"", since - KEPT, since, starts)
+        older = [number for number, line in enumerate(before) if line['jsonPayload']['msg'] == STARTED][:-1]
+        boots = before[older[-1] + 1 if older else 0:] + boots
+    return boots
+
+
+def where_of(claim):
+    """The pod and the container whose log tells an agent's work."""
+    return f'="{pod_of(claim)}"', 'controller' if claim.endswith('-controller') else 'roles'
+
+
+SAYS_WORK = 'textPayload=~"^([a-z0-9-]+: )?(agent_start|agent_end|tool_execution_start)"'
+
+
+def read_stops(logs, name, agents, since, until, unread=()):
     """Every line about starts and stops of one project, with looks that show whether the log is whole."""
-    days = (until - since).days
-    read = {'name': name, 'since': show(since), 'until': show(until), 'missing': [], 'lines': [], 'turns': [], 'boots': [], 'days': [],
+    boots = boots_of(logs, name, since, until)
+    moves = moves_of(boots)
+    since = begin_of(moves, since)
+    read = {'name': name, 'since': show(since), 'until': show(until), 'missing': [], 'lines': [], 'turns': [], 'boots': boots, 'unread': [], 'v1': [],
             'pods': {}, **looks_at(logs, name, since, until)}
     daemon = daemon_of(name)
-    for number in range(days):
-        at = since + dt.timedelta(days=number)
-        if logs.read(daemon, at, at + dt.timedelta(days=1), messages((*TURN_V1, TURN_V2)), first=1):
-            read['days'].append(show(at))
-    read['v1'] = logs.read(daemon, since, until, messages(TURN_V1), first=1)
+    for role, at in moves.items():
+        turns = logs.read(daemon, max(since, at), until, f'{messages(TURN_V1)} AND jsonPayload.claim=~"-{role}(-[0-9]+)?$"')
+        read['v1'] += [line for line in turns if role_of(line['jsonPayload']['claim']) == role]
+    for claim, sent in unread:
+        pod, box = where_of(claim)
+        ended = logs.read(daemon, sent, until, f'{messages((TURN_V2,))} AND jsonPayload.claim="{claim}"', first=1)
+        read['unread'].append({'claim': claim, 'sent': show(sent), 'agent': logs.read(pod, sent - TEN, sent + TEN, SAYS_WORK, box, agents),
+                               'ended': ended[0]['timestamp'] if ended else None, 'reason': ended[0]['jsonPayload'].get('reason') if ended else None})
     orders = [words for words in (*ORDERED, *CANCELLED) if words != 'api: operator request']
     for rest in (messages((LAUNCHED, *STOPS, *orders)), f'{messages((TURN_V2,))} AND jsonPayload.reason=("stopped" OR "interrupted")',
                  f'{messages(("api: operator request",))} AND jsonPayload.route=~"/(stop|suspend)$"'):
         read['lines'] += logs.read(daemon, since, until, rest)
-    starts = messages((STARTED, ROLES))
-    read['boots'] = logs.read(daemon, since, until, starts)
-    for earlier in logs.read(daemon, since - KEPT, since, messages((STARTED,)), first=1, newest=True):
-        before = logs.read(f"=\"{earlier['pod']}\"", since - KEPT, since, starts)
-        older = [number for number, line in enumerate(before) if line['jsonPayload']['msg'] == STARTED][:-1]
-        read['boots'] = before[older[-1] + 1 if older else 0:] + read['boots']
     events = [event for event in events_of(read['lines']) if NEVER_RAN not in event['why'][-1]]
     for start in range(0, len(events), 100):
         few = events[start:start + 100]
@@ -475,10 +550,10 @@ def read_stops(logs, name, agents, since, until):
     for event in events:
         if wrong(event) or unclear(event) or event['stays']:
             begin, end = event['at'] - TEN, event['last'] + dt.timedelta(seconds=1)
-            pod, box = f'="{pod_of(event["claim"])}"', 'controller' if event['claim'].endswith('-controller') else 'roles'
+            pod, box = where_of(event['claim'])
             last = logs.read(pod, begin - dt.timedelta(days=1), end, '', box, agents, first=1, newest=True)
             read['pods'][key_of(event)] = {
-                'agent': logs.read(pod, begin, end, 'textPayload=~"^([a-z0-9-]+: )?(agent_start|agent_end|tool_execution_start)"', box, agents),
+                'agent': logs.read(pod, begin, end, SAYS_WORK, box, agents),
                 'pod_last': last[0]['timestamp'] if last else None,
             }
     return read
@@ -576,10 +651,12 @@ def read_project(logs, name, context, agents, first, since, until):
     pod, box = running[0]
     read |= {'pod': pod, 'image': box['imageID'], 'started': box['state']['running']['startedAt'], **(image_of(box['imageID']) or {})}
     config = yaml.safe_load(json.loads(run(*kube, 'configmap', f'legion-{name}-config', '-o', 'json'))['data']['legion.yaml'])
-    read['setting'] = config.get('acp_roles') or []
+    read |= {'setting': config.get('acp_roles') or [], 'controller': config.get('controller')}
+    moves = moves_of(boots_of(logs, name, since, until))
+    read |= {'missing': too_early(moves, since), 'moves': {role: show(at) for role, at in moves.items()}}
     read['boots'] = logs.read(f'="{pod}"', parse_time(read['started']) - dt.timedelta(minutes=5), until, messages((STARTED, ROLES)))
-    read |= looks_at(logs, name, since, until)
-    read['roles'] = read_roles(logs.read, name, since, until, read['setting'], config.get('worker_backends') or {}, functools.cache(steps_of))
+    read |= looks_at(logs, name, begin_of(moves, since), until)
+    read['roles'] = read_roles(logs.read, name, since, until, moves, config.get('worker_backends') or {}, functools.cache(steps_of))
     login = functools.cache(lambda: run('gcloud', 'auth', 'print-access-token').strip())
     read['first'] = first
     read['agents'] = releases_of(json.loads(run(*theirs))['items'], read['image'].partition('@')[0],
@@ -588,8 +665,8 @@ def read_project(logs, name, context, agents, first, since, until):
     return read
 
 
-def read_roles(logs, name, since, until, moved, programs, ask):
-    """For each role that had work in these days: the agent that had the newest turn, also one that started before them, and a report."""
+def read_roles(logs, name, since, until, moves, programs, ask):
+    """For each role that had work since its move, or since the given time: the agent that had the newest turn, and a report."""
     daemon, turns, launches = daemon_of(name), messages((*TURN_V1, TURN_V2)), messages((LAUNCHED,))
     of = lambda *roles: f'jsonPayload.claim=~"^legion-{name}-([a-z0-9]+-[0-9]+-)?({"|".join(roles)})(-[0-9]+)?$"'
     agents, roles = collections.defaultdict(dict), {}
@@ -599,21 +676,22 @@ def read_roles(logs, name, since, until, moved, programs, ask):
             raise Unread(f'the claim {claim} has no form that this query knows')
         agents[CLAIM.fullmatch(claim)['role']][claim] = line['timestamp']
     for role in {*ROLE_NAMES, *agents}:
-        claims, first = dict(agents[role]), []
-        last = logs(daemon, since, until, f'{turns} AND {of(role)}', first=1, newest=True)
-        if not last and not any(parse_time(at) >= since for at in claims.values()):
+        claims, first, begin, moved = dict(agents[role]), [], max(since, moves.get(role, since)), role in moves
+        last = logs(daemon, begin, until, f'{turns} AND {of(role)}', first=1, newest=True)
+        if not last and not any(parse_time(at) >= begin for at in claims.values()):
             continue
         claim = last[0]['jsonPayload']['claim'] if last else max(claims, key=claims.get)
         mine = f'jsonPayload.claim="{claim}"'
         if last:
-            first = logs(daemon, since, until, f'{turns} AND {mine}', first=1)
+            first = logs(daemon, begin, until, f'{turns} AND {mine}', first=1)
         claims.setdefault(claim, '')
-        report = accepted_report(claims, since, until, ask, role in moved)
-        if last and role != 'controller' and (report is None or report['handoff'] and role in moved):
-            for line in logs(daemon, since, until, f'{turns} AND {of(role)}'):
-                claims.setdefault(line['jsonPayload']['claim'], '')
-            report = accepted_report(claims, since, until, ask, role in moved)
-        roles[role] = {'claim': claim, 'started': claims[claim], 'agents': claims, 'program': programs.get(role) or 'omp',
+        asked = {each: at for each, at in claims.items() if each == claim or parse_time(at) >= begin}
+        report = accepted_report(asked, begin, until, ask, moved)
+        if last and role != 'controller' and (report is None or report['handoff'] and moved):
+            for line in logs(daemon, begin, until, f'{turns} AND {of(role)}'):
+                asked.setdefault(line['jsonPayload']['claim'], claims.get(line['jsonPayload']['claim'], ''))
+            report = accepted_report(asked, begin, until, ask, moved)
+        roles[role] = {'claim': claim, 'started': claims[claim], 'agents': asked, 'program': programs.get(role) or 'omp',
                        'first': first[0] if first else None, 'last': last[0] if last else None, 'report': report}
     return roles
 
@@ -637,7 +715,7 @@ def accepted_report(claims, since, until, ask, moved):
     return older
 
 
-def judge_project(read, watch=False):
+def judge_project(read, watch=False, paused=False):
     name, missing, old, scope = read['name'], list(read['missing']), [], []
     if 'pod' not in read:
         return [f'{name}: no daemon was read', *(f'  UNKNOWN {reason}' for reason in missing), f'UNKNOWN {name}'], 'UNKNOWN'
@@ -650,18 +728,25 @@ def judge_project(read, watch=False):
         missing.append(f"the daemon runs acp_roles {runs}, and the setting says {read['setting']}: it started before the setting changed")
     report = [f"{name}: version {read.get('version') or 'not known'}, commit {(read.get('commit') or 'not known')[:12]}, started {read['started'][:19]}Z",
               f"  acp_roles: {', '.join(runs) or 'none, so every role is on Legion v1'}"]
+    wanted = [role for role in ROLE_NAMES if role != 'controller' or read['controller'] != 'operator']
+    if 'controller' not in wanted:
+        report.append('  a person starts its controller, so the daemon runs no agent of that role')
+    if paused:
+        report.append('  named as paused: a role without work has its test issue when the pause ends')
     missing += [f"the image {read['image']} names no {label}" for label in ('version', 'commit') if not read.get(label)]
-    if not read['roles']:
-        missing.append('no agent had a turn or started in these days')
+    if not read['roles'] and not paused:
+        missing.append('no agent had a turn or started since the moves')
     if read['probes_found'] < read['probes']:
         missing.append(f"{read['probes'] - read['probes_found']} of {read['probes']} looks at the daemon's log found no line, so a role can have had work that is not here")
-    for role in sorted({*ROLE_NAMES, *read['roles']}, key=lambda role: (ROLE_NAMES.index(role) if role in ROLE_NAMES else 99, role)):
+    for role in sorted({*wanted, *read['roles']}, key=lambda role: (ROLE_NAMES.index(role) if role in ROLE_NAMES else 99, role)):
         agent, way = read['roles'].get(role), 'v2' if role in runs else 'v1'
         faults = scope if watch and way == 'v1' else old
         if way == 'v1':
             faults.append(f'{role} is on Legion v1')
         if agent is None:
-            report.append(f"  {role:<12} {way}  had no work since {read['since']}")
+            report.append(f"  {role:<12} {way}  had no work since {read['moves'].get(role, read['since'])}")
+            if way == 'v2' and not paused:
+                missing.append(f'{role} had no work since its move, so it needs a test issue')
             continue
         line, reported = agent['last'], agent['report']
         if reported and reported['handoff'] and way == 'v2':
@@ -671,13 +756,13 @@ def judge_project(read, watch=False):
             missing.append(f"no turn of {agent['claim']} is in the log")
         elif ran != way:
             old.append(f"the newest {role} ran on Legion {ran}, and the setting says {way}")
-        turns = 'no turn' if line is None else f"its turns of these days from {agent['first']['timestamp'][:19]}Z to {line['timestamp'][:19]}Z"
+        turns = 'no turn' if line is None else f"its turns from {agent['first']['timestamp'][:19]}Z to {line['timestamp'][:19]}Z"
         finished = f"a report of {reported['at'][:19]}Z, {reported['issue']} {reported['task']} {reported['result']}" if reported \
             else 'takes no task' if role == 'controller' else 'no accepted report'
         if not reported and role != 'controller':
             faults.append(f'no {role} finished a task with a report')
         report.append(f"  {role:<12} {ran or way}  {PROGRAMS.get(agent['program'], agent['program'])} by the setting  {agent['claim']} "
-                      f"{'started last at ' + agent['started'][:19] + 'Z' if agent['started'] else 'started more than 23 days before'}, {turns}; {finished}")
+                      f"{'started last at ' + agent['started'][:19] + 'Z' if agent['started'] else f'started more than {KEPT.days} days before'}, {turns}; {finished}")
     if 'agents' in read:
         pods = read['agents']
         releases = collections.Counter(f"{pod['version'] or 'no version'} (commit {pod['commit'][:12]})" if pod['commit'] else 'a release that its image does not say' for pod in pods)
@@ -703,9 +788,16 @@ def boot(roles, at='00:00:00'):
 
 
 def case(*lines, **changed):
-    good = {'name': 'web', 'since': '2030-01-01T00:00:00Z', 'until': '2030-01-08T00:00:00Z', 'missing': [], 'v1': [], 'turns': [],
-            'days': list(range(7)), 'probes': 28, 'probes_found': 28, 'pods': {}, 'lines': list(lines), 'boots': boot(ROLE_NAMES)}
+    good = {'name': 'web', 'since': '2030-01-01T00:00:00Z', 'until': '2030-01-08T00:00:00Z', 'missing': [], 'turns': [],
+            'unread': [unread()], 'v1': [], 'probes': 28, 'probes_found': 28, 'pods': {}, 'lines': list(lines), 'boots': boot(ROLE_NAMES)}
     return good | changed
+
+
+def unread(*work, **changed):
+    """A message that an agent left unread in a tool call for ten minutes."""
+    lines = work or (('04:59:30', 'planner: agent_start'), ('04:59:50', 'planner: tool_execution_start bash'), ('05:02:00', 'tester: agent_start'))
+    return {'claim': 'legion-web-web-9-planner', 'sent': '2030-01-01T05:00:00Z', 'ended': '2030-01-01T05:12:00.5Z', 'reason': 'completed',
+            'agent': [{'timestamp': f'2030-01-01T{at}Z', 'pod': 'p', 'text': text} for at, text in lines]} | changed
 
 
 def stored(lines):
@@ -809,20 +901,41 @@ def stops_faults():
         'a stop that names no agent': ('UNKNOWN', case(log('10:00:00', RETIRED))),
         'a cause with new words': ('UNKNOWN', case(ended('the moon was full', False))),
         'a hole in the log': ('UNKNOWN', case(probes_found=27)),
-        'no line at all': ('UNKNOWN', case(probes_found=0, boots=[], days=[])),
+        'no line at all': ('UNKNOWN', case(probes_found=0, boots=[])),
         'something that the reading missed': ('UNKNOWN', case(missing=['a page of the log did not come'])),
         'no start of the daemon': ('UNKNOWN', case(boots=[])),
-        'five days of work': ('UNKNOWN', case(days=[1, 2, 3, 4, 5])),
         'a start of Legion v1': ('UNKNOWN', case(boots=[log('00:00:00', STARTED)])),
-        'a start with one role': ('UNKNOWN', case(boots=boot(['tester']) + boot(ROLE_NAMES, '01:00:00'))),
         'a second start in one pod that names no role': ('UNKNOWN', case(boots=[*boot(ROLE_NAMES), log('05:00:00', STARTED)])),
-        'an agent of Legion v1 from before the days': ('UNKNOWN', case(v1=[said(TURN_V1[1])])),
+        'a stop by a count before its role moved': ('PASS', case(retired, failed, boots=boot(['planner']) + boot(ROLE_NAMES, '10:30:00'), **before)),
+        'a stop by a count after its role moved, and before another did': ('FAIL', case(
+            retired, failed, boots=boot(['planner', 'tester']) + boot(ROLE_NAMES, '10:30:00'), **before)),
+        'a stop by a count between a move back and the next move': ('PASS', case(
+            retired, boots=boot(ROLE_NAMES) + boot(['planner'], '09:00:00') + boot(ROLE_NAMES, '11:00:00'), **before)),
+        'a role that moved before the time that was read': ('UNKNOWN', case(boots=boot(ROLE_NAMES, '2029-12-25T00:00:00'))),
+        'a role of its own that did not move': ('UNKNOWN', case(log('09:00:00', LAUNCHED, claim='legion-web-web-8-clean-tester'))),
+        'a controller that did not move': ('UNKNOWN', case(
+            log('09:00:00', LAUNCHED, claim='legion-web-controller'), boots=boot(ROLE_NAMES[:-1]))),
+        'a controller that a person starts': ('PASS', case(boots=boot(ROLE_NAMES[:-1]))),
+        'no unread message': ('UNKNOWN', case(unread=[])),
+        'an unread message before the role moved': ('UNKNOWN', case(unread=[unread(sent='2029-12-31T23:00:00Z')])),
+        'a message between two turns': ('UNKNOWN', case(unread=[unread(('04:59:50', 'planner: agent_end'))])),
+        'a message that another agent of the pod had in a tool call': ('UNKNOWN', case(unread=[unread(('04:59:50', 'tester: tool_execution_start bash'))])),
+        'a message that could be read after five minutes': ('UNKNOWN', case(unread=[unread(
+            ('04:59:50', 'planner: tool_execution_start bash'), ('05:05:00', 'planner: tool_execution_start read'))])),
+        'a turn that ended nine minutes after the message': ('UNKNOWN', case(unread=[unread(ended='2030-01-01T05:09:00Z')])),
+        'a turn with an unread message that a person stopped': ('UNKNOWN', case(unread=[unread(reason='stopped')])),
+        'an agent that began before the move and works on the older way': ('UNKNOWN', case(launched('00:00:00', 1), v1=[said(TURN_V1[1], '03:00:00')])),
+        'an agent that started again after its last turn of the older way': ('PASS', case(launched('03:00:01', 2), v1=[said(TURN_V1[1], '03:00:00')])),
+        'an agent that ended after its last turn of the older way': ('PASS', case(
+            said(ENDING, '03:00:01', reason='WEB-7 was cancelled'), v1=[said(TURN_V1[1], '03:00:00')])),
+        'a turn with an unread message that never ended': ('UNKNOWN', case(unread=[unread(ended=None)])),
+        'an agent that started again with the message unread': ('UNKNOWN', case(log('05:07:00', LAUNCHED, claim='legion-web-web-9-planner', generation=1))),
     }
     watched = {
-        'one role moved, one day': ('WATCHED', case(boots=boot(['tester']), days=[1])),
+        'one role moved': ('WATCHED', case(boots=boot(['tester']), unread=[])),
         'the daemon ends a turn': ('FAIL', case(cut, **before)),
         'a hole in the log': ('UNKNOWN', case(probes_found=27)),
-        'no day was read': ('UNKNOWN', case(probes=0, probes_found=0, days=[])),
+        'nothing was read': ('UNKNOWN', case(probes=1, probes_found=0)),
     }
     faults = []
     for watch, rows in ((False, wants), (True, watched)):
@@ -830,6 +943,9 @@ def stops_faults():
             report, got, _ = judge_stops(read, watch)
             if got != want:
                 faults.append(f"stops{' --watch' * watch}, {what}: {got}, want {want}\n" + '\n'.join(report))
+    for what, want, read in (('no agent', 'PASS', case(unread=[])), ('a role on Legion v1', 'UNKNOWN', case(unread=[], boots=boot(['tester'])))):
+        if (got := judge_stops(read, paused=True)[1]) != want:
+            faults.append(f'stops --paused, {what}: {got}, want {want}')
     begun = {'turns': [said(TURN_V1[0], '09:40:00'), said(TURN_V1[0], '09:58:00'), said(TURN_V1[1], '09:59:00'), said(TURN_V1[1], '09:59:00', sequence=4)]}
     idle, controller = said(OLDER_SUSPENDED, by='released', reason="the issue's pod has been idle"), 'legion-web-controller'
     long = log('10:00:00', ENDED_WORK, claim=controller, cause='its turn stayed open longer than 1h', turn=True)
@@ -863,16 +979,29 @@ def stops_faults():
     daily = [log(f'2030-01-{1 + hour // 24:02}T{hour % 24:02}:00:00', TURN_V2, claim=claim, generation=1, turn=str(hour)) for hour in range(0, 168, 6)]
     days = [*boot(ROLE_NAMES), *daily, log('2030-01-07T23:30:00', TURN_V2, claim=claim), idle,
             log('10:55:00', TURN_V2, claim=claim), said(FAILED[1], '11:00:00', cause='died'),
-            log('10:55:00', '', pod='legion-web-web-7') | {'container': 'roles', 'text': 'tester: agent_end'}]
+            log('10:55:00', '', pod='legion-web-web-7') | {'container': 'roles', 'text': 'tester: agent_end'},
+            log('04:59:50', '', pod='legion-web-web-9') | {'container': 'roles', 'text': 'planner: tool_execution_start bash'},
+            log('05:12:00', TURN_V2, claim='legion-web-web-9-planner')]
     logs = type('', (), {'read': staticmethod(stored(days))})
-    report, got, listed = judge_stops(read_stops(logs, 'web', None, parse_time('2030-01-01T00:00:00Z'), parse_time('2030-01-08T00:00:00Z')))
+    message = ('legion-web-web-9-planner', parse_time('2030-01-01T05:00:00Z'))
+    report, got, listed = judge_stops(read_stops(logs, 'web', None, parse_time('2030-01-01T00:00:00Z'), parse_time('2030-01-08T00:00:00Z'), [message]))
     if got != 'PASS' or len(listed) != 4:
         faults.append(f'stops, seven days read from a log: {got} with {len(listed)} lines about stops, want PASS with 4\n' + '\n'.join(report + listed))
     early = [*boot(['tester'], '2029-12-20T00:00:00'), *boot(ROLE_NAMES, '2029-12-31T00:00:00')]
     logs = type('', (), {'read': staticmethod(stored(early + daily))})
     got = roles_at_starts(read_stops(logs, 'web', None, parse_time('2030-01-01T00:00:00Z'), parse_time('2030-01-08T00:00:00Z'))['boots'])
-    if got != [list(ROLE_NAMES)]:
+    if got != [(parse_time('2029-12-31T00:00:00Z'), list(ROLE_NAMES))]:
         faults.append(f'stops, the starts of the daemon before the days: {got}, want the last one, with every role')
+    other = [log('06:00:00', TURN_V1[1], claim='legion-web-web-3-clean-tester'), log('2029-12-31T00:00:00', TURN_V1[1], claim='legion-web-web-4-tester')]
+    logs = type('', (), {'read': staticmethod(stored(days + other + [log('06:00:00', TURN_V1[1], claim='legion-web-web-5-tester')]))})
+    report, got, _ = judge_stops(read_stops(logs, 'web', None, parse_time('2030-01-01T00:00:00Z'), parse_time('2030-01-08T00:00:00Z'), [message]))
+    if got != 'UNKNOWN' or [line for line in report if 'still on' in line] != [
+            '  UNKNOWN legion-web-web-5-tester is still on Legion v1: it had a turn at 2030-01-01T06:00:00Z, after its role moved, and did not start again since']:
+        faults.append(f'stops, an agent that works on the older way, read from a log: {got}\n' + '\n'.join(report))
+    late = [*boot([]), *boot(ROLE_NAMES, '2030-01-07T20:00:00'), log('2030-01-07T23:30:00', TURN_V2, claim=claim)]
+    read = read_stops(type('', (), {'read': staticmethod(stored(late))}), 'web', None, parse_time('2030-01-01T00:00:00Z'), parse_time('2030-01-08T00:00:00Z'))
+    if (read['since'], read['probes'], read['probes_found']) != ('2030-01-07T20:00:00Z', 1, 1):
+        faults.append(f"stops, a project that moved four hours ago: read from {read['since']}, {read['probes_found']} of {read['probes']} looks, want one from the move")
     with tempfile.TemporaryDirectory() as scratch:
         for what, text, want in (('the stop', json.dumps(failed), 0), ('no such stop', json.dumps(retired), 2),
                                  ('a stop for another reason', json.dumps(said(FAILED[0], '10:00:00.200', cause='died')), 2), ('a broken line', '{', 2), ('no file', None, 2)):
@@ -894,13 +1023,19 @@ def projects_faults():
     agent = {'claim': claim, 'started': '2030-01-01T09:00:00Z', 'agents': 1, 'program': 'claude', 'report': report,
              'first': log('11:00:00', TURN_V2, claim=claim), 'last': log('11:00:00', TURN_V2, claim=claim)}
     v1, idle = agent | {'last': log('11:00:00', TURN_V1[1], claim=claim)}, agent | {'first': None, 'last': None}
-    roles, few = {role: agent for role in ROLE_NAMES if role != 'merger'}, [role for role in ROLE_NAMES if role != 'tester']
+    roles, few = {role: agent for role in ROLE_NAMES}, [role for role in ROLE_NAMES if role != 'tester']
     daemon = lambda tester=agent, **changed: {
         'name': 'web', 'missing': [], 'since': show(since), 'until': show(until), 'pod': 'p', 'image': 'i', 'started': show(since), 'version': '50.0.0',
-        'commit': 'c' * 40, 'setting': list(ROLE_NAMES), 'roles': roles | {'tester': tester}, 'boots': boot(ROLE_NAMES), 'probes': 28, 'probes_found': 28, **changed}
+        'commit': 'c' * 40, 'setting': list(ROLE_NAMES), 'roles': roles | {'tester': tester}, 'boots': boot(ROLE_NAMES), 'probes': 28, 'probes_found': 28,
+        'controller': 'daemon', 'moves': {role: show(since) for role in ROLE_NAMES}, **changed}
     faults = []
     for what, want, watch, read in (
-            ('every role moved, one without work', 'PASS', 'WATCHED', daemon()),
+            ('every role moved', 'PASS', 'WATCHED', daemon()),
+            ('every role moved, one without work', 'UNKNOWN', 'UNKNOWN', daemon(roles={role: agent for role in few})),
+            ('a person starts the controller', 'PASS', 'WATCHED', daemon(
+                controller='operator', setting=ROLE_NAMES[:-1], boots=boot(ROLE_NAMES[:-1]), roles={role: agent for role in ROLE_NAMES[:-1]})),
+            ('a controller that did not move', 'FAIL', 'WATCHED', daemon(
+                setting=ROLE_NAMES[:-1], boots=boot(ROLE_NAMES[:-1]), roles=roles | {'controller': v1})),
             ('Legion v1', 'FAIL', 'WATCHED', daemon(setting=[], boots=[log('00:00:00', STARTED)], roles={'tester': v1})),
             ('one role left', 'FAIL', 'WATCHED', daemon(v1 | {'report': None}, setting=few, boots=boot(few))),
             ('an agent that did not start again', 'FAIL', 'FAIL', daemon(v1)),
@@ -920,8 +1055,11 @@ def projects_faults():
         for got, wanted in ((judge_project(read), want), (judge_project(read, watch=True), watch)):
             if got[1] != wanted:
                 faults.append(f'projects, {what}: {got[1]}, want {wanted}\n' + '\n'.join(got[0]))
-    if 'merger       v2  had no work' not in '\n'.join(judge_project(daemon())[0]):
+    if 'tester       v2  had no work' not in '\n'.join(judge_project(daemon(roles={role: agent for role in few}))[0]):
         faults.append('projects: the report does not name the role without work')
+    for what, want, read in (('no agent', 'PASS', daemon(roles={})), ('a role on Legion v1', 'FAIL', daemon(roles={}, setting=few, boots=boot(few)))):
+        if (got := judge_project(read, paused=True)[1]) != want:
+            faults.append(f'projects --paused, {what}: {got}, want {want}')
     pod = lambda name, image, box='roles', phase='Running': {'metadata': {'name': name}, 'status': {'phase': phase}, 'spec': {'containers': [{'name': box, 'image': image}]}}
     label, legion = 'org.opencontainers.image.', 'ghcr.io/x/legion'
     built = {'new': {label + 'base.name': legion, label + 'base.digest': 'sha256:new'}, 'old': {label + 'base.name': legion, label + 'base.digest': 'sha256:old'},
@@ -955,7 +1093,9 @@ def projects_faults():
                        step | {'report': '1fea1419-ae40-43d5-8e24-82cfc6be7c76', 'task': 'older form'}, step]}
     steps['WEB-20'] = [step | {'agent': planners[0], 'task': 'planned'}]
     steps['WEB-30'] = [step | {'agent': builders[0], 'task': 'built'}]
-    got = read_roles(stored(lines), 'web', since, until, ROLE_NAMES, {}, lambda issue: steps.get(issue, []))
+    ask, moves = lambda issue: steps.get(issue, []), dict.fromkeys(ROLE_NAMES, since)
+    moved_late = read_roles(stored(lines), 'web', since, until, moves | {'reviewer': parse_time('2030-01-01T18:30:00Z'), 'planner': parse_time('2030-01-03T00:00:00Z')}, {}, ask)
+    got = read_roles(stored(lines), 'web', since, until, moves, {}, ask)
     for what, have, want in (
             ('the roles with work', sorted(got), ['clean-tester', 'controller', 'implementer', 'planner', 'reviewer']),
             ('the start of a controller from before the days', got['controller']['started'], '2029-12-20T00:00:00Z'),
@@ -964,7 +1104,9 @@ def projects_faults():
             ('the report of the oldest of ten reviewers', (got['reviewer']['report'] or {}).get('task'), 'mine'),
             ('the report of a planner from before the days that had not the newest turn', (got['planner']['report'] or {}).get('task'), 'planned'),
             ('the report of an agent whose start the logs no longer hold', (got['implementer']['report'] or {}).get('task'), 'built'),
-            ('a role that started before the days and had no work in them', 'merger' in got, False)):
+            ('a role that started before the days and had no work in them', 'merger' in got, False),
+            ('a role that had its last work before its move', 'planner' in moved_late, False),
+            ('the report of a role that moved after its work of that day', (moved_late['reviewer']['report'] or {}).get('ended_at', 'mine'), 'mine')):
         if have != want:
             faults.append(f'projects, {what}: {have}, want {want}')
     six = [f'web{number}' for number in range(PROJECTS)]
@@ -1012,11 +1154,14 @@ def main():
         each.add_argument('--cluster', required=True, help='the cluster of the daemons')
         each.add_argument('--namespace', required=True)
         each.add_argument('--save', required=True, type=pathlib.Path, help='a new directory for what was read and the report')
-        each.add_argument('--days', type=int, default=DAYS)
+        each.add_argument('--days', type=int, default=DAYS, help='how many days back to look for the moves, and what to read of a role that has not moved')
         each.add_argument('--until', type=parse_time, help='the end of the days, such as 2030-01-08T00:00:00Z (default: now)')
-        each.add_argument('--watch', action='store_true', help='look at some projects, roles or days alone: a good result is WATCHED, which is not the result of the check')
+        each.add_argument('--watch', action='store_true', help='look at some projects or roles alone: a good result is WATCHED, which is not the result of the check')
+        each.add_argument('--paused', action='append', default=[], metavar='NAME', help='a project that a person has paused, which needs no work since its move')
         each.add_argument('names', nargs='+', metavar='NAME[=CLUSTER]' if command == 'stops' else 'NAME[=CONTEXT]',
                           help='a project in small letters, and where its agents run in another cluster, that cluster or its context')
+    commands.choices['stops'].add_argument('--unread', action='append', default=[], metavar='CLAIM@TIME', help='an agent, and when a message to it was '
+                                           'sent that it left unread for ten minutes of a turn: the check wants one for each project')
     commands.choices['projects'].add_argument('--context', required=True, help="kubectl's context for the cluster")
     commands.choices['projects'].add_argument('--sends-reports', metavar='COMMIT', help='the first release whose pods can run an agent the new way, '
                                               'as a tag or a commit of this checkout: count the pods that are older')
@@ -1036,8 +1181,11 @@ def main():
     names = [each.partition('=')[0] for each in asked.names]
     if len(set(names)) < len(names):
         parser.error('a project is named twice')
-    if asked.days < DAYS and not asked.watch:
-        parser.error(f'the check reads {DAYS} days: fewer are only a --watch')
+    if set(asked.paused) - set(names):
+        parser.error('--paused names a project that is not read')
+    messages_sent = [(claim, parse_time(sent)) for claim, _, sent in (each.partition('@') for each in getattr(asked, 'unread', []))]
+    if any(CLAIM.fullmatch(claim) is None or CLAIM.fullmatch(claim)['project'] not in names for claim, _ in messages_sent):
+        parser.error('--unread names an agent of no project that is read')
     if asked.save.exists():
         parser.error(f'{asked.save} exists: name a new directory')
     until = asked.until or dt.datetime.now(UTC).replace(microsecond=0)
@@ -1053,10 +1201,11 @@ def main():
     for each in asked.names:
         name, _, agents = each.partition('=')
         try:
-            read = read_stops(logs, name, agents or None, since, until) if asked.command == 'stops' \
+            read = read_stops(logs, name, agents or None, since, until, [each for each in messages_sent if CLAIM.fullmatch(each[0])['project'] == name]) \
+                if asked.command == 'stops' \
                 else read_project(logs, name, asked.context, agents or None, asked.sends_reports, since, until)
             (asked.save / f'{name}.json').write_text(json.dumps(read, indent=1))
-            lines, verdict, *listed = judge_stops(read, asked.watch) if asked.command == 'stops' else judge_project(read, asked.watch)
+            lines, verdict, *listed = (judge_stops if asked.command == 'stops' else judge_project)(read, asked.watch, name in asked.paused)
         except (Unread, subprocess.SubprocessError, OSError, KeyError, TypeError, ValueError) as error:
             lines, verdict, listed = [f'UNKNOWN {name}: {type(error).__name__}: {error}'], 'UNKNOWN', []
         for stopped in listed:
@@ -1066,6 +1215,7 @@ def main():
     whole = whole_of(names, verdicts, asked.watch)
     note = ': a watch, not the result of the check' if asked.watch else f', and the check wants {PROJECTS}' if len(names) != PROJECTS else ''
     compare = '. Compare these names with the six that the deployment has' if whole == 'PASS' else ''
+    note += f"; named as paused: {', '.join(asked.paused)}" if asked.paused else ''
     tell([f"{whole} {len(names) - verdicts.count('UNKNOWN')} of {len(names)} projects read whole{note}: {', '.join(sorted(names))}{compare}"])
     (asked.save / 'report.txt').write_text('\n'.join(report) + '\n')
     return {'PASS': 0, 'WATCHED': 0, 'FAIL': 1, 'UNKNOWN': 2}[whole]

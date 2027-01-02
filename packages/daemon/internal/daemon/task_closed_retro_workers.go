@@ -21,7 +21,7 @@ import (
 
 // wakeTaskSlotSoon wakes, off the caller's path, the task reconcile of the claim's issue and of each issue whose
 // task the claim's launches hold (wakeTaskClaimSlot), when the claim holds task custody, as the end of a task
-// claim's process does (taskClaimObservation). The outbox calls it once an issue close ended the claim. The end of
+// claim's process does (taskClaimCustody). The outbox calls it once an issue close ended the claim. The end of
 // the last open retro after the close of a done issue ends the retro's agent so (workflow's stopIssueAfterRetro
 // queues that issue_close), and nothing else then reads the done issue to release the task the agent holds: the
 // roster reads no done issue, and the close's end of the claim raises no task observation.
@@ -52,17 +52,18 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
 // ran out of tries (supervise.IsGone), or one that is over: queued on the done issue while its role holds no open
 // production check of the issue, as a stop of the agent, its own exit, the death of its process or the daemon's end
-// of its session leaves it. Such a claim runs no process for the retro to use, and a claim that holds a task launch
-// applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. The keep reads that rule from the
-// issue's open checks, not from the claim's stored over mark (supervise.ClaimOver): the store moves the mark only
-// with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the
-// claim's role closes. Each of those ends reports the claim's durable state where it leaves the claim over
-// (supervise's endReportsOver, and the task process's end), and the claim's task observation of that state wakes
-// this reconcile, which then releases the task. A check's close reports no state of the claim and wakes no reconcile,
-// so the task stays held until the issue's next reconcile; only a check that an earlier release opened can keep a
-// claim so, since the daemon opens no production check now and each boot closes the open ones. The keep's reads (the
-// open retros and checks, then each claim) are not one snapshot: a check that closes between them keeps the task until
-// that next reconcile. A stop of the issue keeps none. The keep is
+// of its session leaves it. Such a claim runs no process for the retro to use. A failed claim's failure reaches the
+// workflow only to end the retro it works, as a ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro),
+// and the keep does not wait for that end, which comes when the workflow applies the fact. The keep reads the over
+// rule from the issue's open checks, not from the claim's stored over mark (supervise.ClaimOver): the store moves the
+// mark only with a write of the claim or a move of its issue's status, so the mark stays unset after the last open
+// check of the claim's role closes. A failure reports the claim's durable state, and so does each of those ends where
+// it leaves the claim over (supervise's endReportsOver, and the task process's end); the claim's task observation of
+// that state wakes this reconcile, which then releases the task. A check's close reports no state of the claim and
+// wakes no reconcile, so the task stays held until the issue's next reconcile; only a check that an earlier release
+// opened can keep a claim so, since the daemon opens no production check now and each boot closes the open ones. The
+// keep's reads (the open retros and checks, then each claim) are not one snapshot: a check that closes between them
+// keeps the task until that next reconcile. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop

@@ -1,6 +1,6 @@
 import { READ_MENTIONS_PAGE_LIMIT } from "@legion/contracts";
 import type { PageOfReferenceRowV2 } from "@legion/contracts/dispatch-api-v2";
-import { type DispatchClient, refusedForGood } from "../dispatch-http";
+import { type DispatchClient, refusedForGood, signInNotAccepted } from "../dispatch-http";
 import { messageFor } from "../errors";
 import type { DispatchToolResult } from "./context";
 import type { EdgeDirection } from "./render-graph";
@@ -39,7 +39,7 @@ export async function mentionsViewRead(
     });
     return { text: mentionsPageText(page, issueKey, direction), details };
   } catch (error) {
-    if (refusedForGood(error)) throw error;
+    if (refusedForGood(error) || signInNotAccepted(error)) throw error;
     return {
       text: `- mentions: not read (unavailable: ${messageFor(error)}). Try again: ${mentionsCommand(issueKey, direction, offset)}`,
       refused: true,

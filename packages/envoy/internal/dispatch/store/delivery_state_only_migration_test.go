@@ -43,7 +43,7 @@ func TestTheStateOnlyMigrationAsksForTheStateOfEveryOldEvent(t *testing.T) {
 				execFixture(t, ctx, database, "take the event's state away", `delete from event_delivery_state where id = $1`, ids[1])
 			}
 
-			err := database.Migrate(ctx)
+			err := database.MigrateThrough(ctx, facts.DeliveryStateOnlyVersion)
 			if !row.refused {
 				if err != nil {
 					t.Fatalf("migrate: %v", err)
@@ -62,7 +62,7 @@ func TestTheStateOnlyMigrationAsksForTheStateOfEveryOldEvent(t *testing.T) {
 			if err := facts.CopyDeliveryState(ctx, database.Pool); err != nil {
 				t.Fatalf("end the copy: %v", err)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := database.MigrateThrough(ctx, facts.DeliveryStateOnlyVersion); err != nil {
 				t.Fatalf("migrate after the copy: %v", err)
 			}
 			requireDeliveryRollout(t, database, true, false)
@@ -96,7 +96,7 @@ func TestTheStateOnlyMigrationLeavesTheMirrorOnBesideAnOpenEventWriter(t *testin
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, facts.DeliveryStateOnlyVersion); err != nil {
 		t.Fatalf("migrate once the writer committed: %v", err)
 	}
 	requireDeliveryRollout(t, database, true, false)

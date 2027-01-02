@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  An edit of a large document is stored faster, because its search words are made right after the save and not in it.
+  Where 200 versions or 3 MB of text wait for their words, or a version waits for more than 5 seconds, a save makes its
+  own as before and logs that.
+
+  Do not go back to a release without the background builders of search words (the change "words-after-the-save"): a
+  search at a past time in such a release misses the versions whose words are not made yet.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-7176

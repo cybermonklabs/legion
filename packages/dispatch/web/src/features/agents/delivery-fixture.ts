@@ -1,4 +1,4 @@
-import type { MessageDelivery } from "../../api/types";
+import type { MessageDelivery } from "@legion/contracts";
 
 export function messageDeliveryFields(): Pick<
   MessageDelivery,

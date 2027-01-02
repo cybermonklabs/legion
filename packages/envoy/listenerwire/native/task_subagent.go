@@ -3,6 +3,7 @@ package native
 import (
 	"encoding/base64"
 	"strings"
+	"unicode/utf8"
 )
 
 // TaskSubagentPrefix begins the address of a session's task subagent, subagent~<parent>~<child>,
@@ -27,7 +28,7 @@ func TaskSubagentOwner(address string) (string, bool) {
 		}
 	}
 	parent, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil || base64.RawURLEncoding.EncodeToString(parent) != encoded || strings.HasPrefix(string(parent), TaskSubagentPrefix) {
+	if err != nil || !utf8.Valid(parent) || base64.RawURLEncoding.EncodeToString(parent) != encoded || strings.HasPrefix(string(parent), TaskSubagentPrefix) {
 		return "", false
 	}
 	return string(parent), true
