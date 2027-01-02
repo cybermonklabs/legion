@@ -8,44 +8,53 @@ on:
 permissions:
   contents: read
 
+env:
+  SUBJECT_COMMIT: 51055468762ade51d2ccb2a872490cdb01d00979
+  NATIVE_COMMIT: d181c4b3117b6a40fc850313f63a70bca60cdbc4
+  DISPATCH_COMMIT: aae479c36e378de8f49f2828a982e0969b8785bb
+  MAIN_PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
+  CONTROLLER_PARTS: controller-event-withheld,former-controller-write
+  SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
+  BOTH_TESTS: '^TestVSessionParkTrial(Controller)?$'
+  TRIAL: tests/census/infra-3570/v-session-park/trial.sh
+
 jobs:
-  trial:
+  historical:
     name: infra-3570/v-session-park
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      TESTED_COMMIT: 18b283ff099cdb06a54104cfc7af10721701e17c
-      NATIVE_COMMIT: d181c4b3117b6a40fc850313f63a70bca60cdbc4
-      DISPATCH_COMMIT: aae479c36e378de8f49f2828a982e0969b8785bb
-      PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
+      PARK_TRIAL_CONTROLLER_PREFIX: /api/v2/projects/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Free disk space
+      - &free
+        name: Free disk space
         run: |
           sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Record the commits
+      - &commits
+        name: Record the commits
         run: |
           set -euo pipefail
-          evidence=$RUNNER_TEMP/evidence
-          mkdir -p "$evidence"
-          printf 'EVIDENCE=%s\nBIN=%s\n' "$evidence" "$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
-          git fetch --no-tags origin "$NATIVE_COMMIT" "$DISPATCH_COMMIT"
-          cut=$(git merge-base HEAD origin/main)
-          [[ $cut == "$TESTED_COMMIT" ]]
-          git merge-base --is-ancestor "$NATIVE_COMMIT" "$TESTED_COMMIT"
+          printf 'EVIDENCE=%s\nBIN=%s\nRT=%s\n' "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/bin" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git fetch --no-tags origin "$SUBJECT_COMMIT" "$NATIVE_COMMIT" "$DISPATCH_COMMIT"
           {
-            printf 'workflow_head\t%s\n' "$GITHUB_SHA"
-            printf 'tested_commit\t%s\t%s\n' "$cut" "$(git show -s --format=%cI "$cut")"
-            printf 'native_daemon\t%s\t%s\n' "$NATIVE_COMMIT" "$(git show -s --format=%cI "$NATIVE_COMMIT")"
-            printf 'dispatch\t%s\t%s\n' "$DISPATCH_COMMIT" "$(git show -s --format=%cI "$DISPATCH_COMMIT")"
-            printf 'dispatch_parents\t%s\n' "$(git show -s --format=%P "$DISPATCH_COMMIT")"
-          } | tee "$evidence/commits.tsv"
-      - name: Start PostgreSQL
+            printf 'job_commit\t%s\t%s\n' "$GITHUB_SHA" "$(git show -s --format=%cI "$GITHUB_SHA")"
+            printf 'job_commit_main_base\t%s\n' "$(git merge-base "$GITHUB_SHA" origin/main)"
+            for name in SUBJECT NATIVE DISPATCH; do
+              commit=${name}_COMMIT
+              printf '%s\t%s\t%s\n' "$name" "${!commit}" "$(git show -s --format=%cI "${!commit}")"
+            done
+            git merge-base --is-ancestor "$DISPATCH_COMMIT" "$SUBJECT_COMMIT" && printf 'dispatch_is_ancestor_of_subject\ttrue\n'
+            git merge-base --is-ancestor "$NATIVE_COMMIT" "$DISPATCH_COMMIT" && printf 'native_is_ancestor_of_dispatch\ttrue\n'
+          } | tee "$RUNNER_TEMP/evidence/commits.tsv"
+      - &postgres
+        name: Start PostgreSQL
         run: |
           set -euo pipefail
           image=$(awk '
@@ -65,45 +74,82 @@ jobs:
           [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
           printf 'LEGION_TEST_PG_DSN=postgres://legion:legion@%s/legion?sslmode=disable\n' "$address" >> "$GITHUB_ENV"
           printf 'postgres\t%s\n' "$image" >> "$EVIDENCE/commits.tsv"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Build the treatment daemon and Dispatch at the Dispatch commit
+      - name: Build Dispatch at the Dispatch commit, the subject's daemon and the native daemon, unchanged
         run: |
           set -euo pipefail
-          trial=tests/census/infra-3570/v-session-park/trial.sh
-          bash "$trial" prepare treatment "$DISPATCH_COMMIT" "$RUNNER_TEMP/treatment"
-          (cd "$RUNNER_TEMP/treatment/packages/envoy" && go build -trimpath -tags testhooks -o "$BIN/dispatch" ./cmd/dispatch)
-          go version -m "$BIN/dispatch" | tee "$EVIDENCE/dispatch-build.txt"
-          printf 'PARK_TRIAL_DISPATCH_BINARY=%s\nPARK_TRIAL_DISPATCH_ROOT=%s\n' "$BIN/dispatch" "$RUNNER_TEMP/treatment" >> "$GITHUB_ENV"
-      - name: Build the native daemon
-        run: bash tests/census/infra-3570/v-session-park/trial.sh prepare control-native "$NATIVE_COMMIT" "$RUNNER_TEMP/control-native"
-      - name: Build the planted fault copies
+          bash "$TRIAL" dispatch a-dispatch "$DISPATCH_COMMIT" "$RT/a-aae4"
+          bash "$TRIAL" daemon a-subject "$SUBJECT_COMMIT" "$RT/a-subject" full
+          bash "$TRIAL" daemon a-native "$NATIVE_COMMIT" "$RT/a-native" common
+      - name: Run the subject's daemon against Dispatch at the Dispatch commit
+        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS" "$BOTH_TESTS"
+      - name: Run the control, the native daemon with the child notice held
+        run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
+      - name: Run planted fault 1 on the subject's daemon
         run: |
           set -euo pipefail
-          faults=$PWD/tests/census/infra-3570/v-session-park/faults
-          bash tests/census/infra-3570/v-session-park/trial.sh prepare fault-1 "$DISPATCH_COMMIT" "$RUNNER_TEMP/fault-1" "$faults/1.patch"
-      - name: Run the treatment
-        run: bash tests/census/infra-3570/v-session-park/trial.sh run treatment "$RUNNER_TEMP/treatment" all-ok "$PARTS"
-      - name: Run the compatibility control on the native daemon with the child notice held
-        run: bash tests/census/infra-3570/v-session-park/trial.sh run control-native "$RUNNER_TEMP/control-native" fault:held-child-notice "$PARTS"
-      - name: Run planted fault 1
-        run: bash tests/census/infra-3570/v-session-park/trial.sh run fault-1 "$RUNNER_TEMP/fault-1" fault:held-child-notice "$PARTS"
+          bash "$TRIAL" daemon a-fault-1 "$SUBJECT_COMMIT" "$RT/a-fault-1" common "$PWD/tests/census/infra-3570/v-session-park/faults/1.patch"
+          bash "$TRIAL" run a-fault-1 a-fault-1 a-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
       - name: Judge
-        run: |
-          set -euo pipefail
-          for label in treatment control-native fault-1; do
-            printf '== %s\n' "$label"
-            awk -F'\t' '{ printf "%s %s: %s\n", $1, $2, $4 }' "$EVIDENCE/$label/summary.tsv" || true
-          done
-          bash tests/census/infra-3570/v-session-park/trial.sh verdict treatment control-native fault-1
+        if: always()
+        run: bash "$TRIAL" verdict a-treatment a-control-native a-fault-1
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: infra-3570-v-session-park-evidence
+          name: historical-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+
+  present:
+    name: infra-3570-trial/session-park
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - *free
+      - *commits
+      - *postgres
+      - *go
+      - name: Build the daemon and Dispatch at the job's commit, unchanged
+        run: |
+          set -euo pipefail
+          bash "$TRIAL" daemon b-head "$GITHUB_SHA" "$RT/b-head" full
+          bash "$TRIAL" dispatch b-dispatch "$GITHUB_SHA" "$RT/b-head"
+      - name: Run the job's daemon against the job's Dispatch
+        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS" "$BOTH_TESTS"
+      - name: Record every failed call of the job's daemon against Dispatch at the Dispatch commit
+        run: |
+          set -euo pipefail
+          bash "$TRIAL" dispatch b-aae4 "$DISPATCH_COMMIT" "$RT/b-aae4"
+          bash "$TRIAL" run c-head-vs-aae4 b-head b-aae4 record "$MAIN_PARTS" '^TestVSessionParkTrial$'
+      - name: Run planted faults 1, 10 and 11 at the job's commit
+        run: |
+          set -euo pipefail
+          faults=$PWD/tests/census/infra-3570/v-session-park/faults
+          bash "$TRIAL" daemon b-fault-1 "$GITHUB_SHA" "$RT/b-fault-1" common "$faults/1.patch"
+          bash "$TRIAL" run b-fault-1 b-fault-1 b-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
+          bash "$TRIAL" daemon b-fault-10 "$GITHUB_SHA" "$RT/b-fault-10" full "$faults/10.patch"
+          bash "$TRIAL" run b-fault-10 b-fault-10 b-dispatch 'fault:controller-event-withheld:rechecked against the new controller' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
+          bash "$TRIAL" dispatch b-dispatch-11 "$GITHUB_SHA" "$RT/b-fault-11" "$faults/11.patch"
+          bash "$TRIAL" run b-fault-11 b-head b-dispatch-11 'fault:former-controller-write:former controller was taken' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
+      - name: Judge
+        if: always()
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: present-evidence
           path: ${{ runner.temp }}/evidence
           if-no-files-found: error

@@ -1,70 +1,105 @@
 #!/usr/bin/env bash
-# Runs the v-session-park compatibility trial of INFRA-3570 on pinned daemon commits.
-#   trial.sh prepare LABEL COMMIT DIR [PATCH...]   check out COMMIT, apply PATCHes, build the trial binary
-#   trial.sh run LABEL DIR EXPECT PARTS            run the trial and judge it (EXPECT: all-ok or fault:PART)
-#   trial.sh verdict LABEL...                      fail unless each LABEL was judged PASS
-# Needs EVIDENCE, BIN, PARK_TRIAL_DISPATCH_BINARY, PARK_TRIAL_DISPATCH_ROOT and LEGION_TEST_PG_DSN.
+# Builds and runs the v-session-park compatibility trial of INFRA-3570.
+#   trial.sh daemon LABEL COMMIT DIR FILES [PATCH...]    build the trial binary at COMMIT (FILES: full or common)
+#   trial.sh dispatch LABEL COMMIT DIR [PATCH...]        build Dispatch at COMMIT
+#   trial.sh run LABEL DAEMON DISPATCH EXPECT PARTS TESTS
+#        run the DAEMON trial binary against the DISPATCH build and judge it
+#        (EXPECT: all-ok, record, or fault:PART:REGEX)
+#   trial.sh verdict LABEL...                            fail unless each LABEL was judged PASS
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+checkout() {
+  local label=$1 commit=$2 dir=$3
+  shift 3
+  if [[ ! -d $dir ]]; then
+    git worktree add --detach "$dir" "$commit"
+    for patch in "$@"; do
+      git -C "$dir" apply "$patch"
+    done
+  fi
+  [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]]
+  mkdir -p "$EVIDENCE/builds"
+  git -C "$dir" diff > "$EVIDENCE/builds/$label.planted.diff"
+}
+
+digest() {
+  local label=$1 kind=$2 commit=$3 file=$4
+  shift 4
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$kind" "$commit" "$(sha256sum "$file" | cut -d' ' -f1)" "${*:-unchanged}" "$(date -u +%FT%TZ)" \
+    | tee -a "$EVIDENCE/binaries.tsv"
+}
+
 command=$1
 shift
 case $command in
-prepare)
+daemon)
+  label=$1 commit=$2 dir=$3 files=$4
+  shift 4
+  checkout "$label" "$commit" "$dir" "$@"
+  cp "$here/vsession_park_trial_test.go" "$dir/packages/daemon/internal/daemon/"
+  if [[ $files == full ]]; then
+    cp "$here/vsession_park_trial_controller_test.go" "$dir/packages/daemon/internal/daemon/"
+  fi
+  mkdir -p "$BIN" "$dir/packages/dispatch/web/dist"
+  (cd "$dir/packages/daemon" && go test -c -trimpath -tags vsessionparktrial -o "$BIN/$label.test" ./internal/daemon)
+  printf '%s\n' "$dir" > "$BIN/$label.dir"
+  digest "$label" daemon-trial-binary "$commit" "$BIN/$label.test" "$@"
+  ;;
+dispatch)
   label=$1 commit=$2 dir=$3
   shift 3
-  mkdir -p "$EVIDENCE/$label" "$BIN"
-  git worktree add --detach "$dir" "$commit"
-  [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]]
-  for patch in "$@"; do
-    git -C "$dir" apply "$patch"
-    printf 'planted %s\n' "$patch" >> "$EVIDENCE/$label/planted.txt"
-  done
-  git -C "$dir" diff > "$EVIDENCE/$label/planted.diff"
-  cp "$here/vsession_park_trial_test.go" "$dir/packages/daemon/internal/daemon/"
-  mkdir -p "$dir/packages/dispatch/web/dist"
-  (cd "$dir/packages/daemon" && go test -c -trimpath -tags vsessionparktrial -o "$BIN/$label.test" ./internal/daemon)
-  printf '%s\t%s\t%s\n' "$label" "$commit" "$(date -u +%FT%TZ)" >> "$EVIDENCE/built.tsv"
+  checkout "$label" "$commit" "$dir" "$@"
+  mkdir -p "$BIN" "$dir/packages/dispatch/web/dist"
+  (cd "$dir/packages/envoy" && go build -trimpath -tags testhooks -o "$BIN/$label" ./cmd/dispatch)
+  printf '%s\n' "$dir" > "$BIN/$label.dir"
+  digest "$label" dispatch "$commit" "$BIN/$label" "$@"
   ;;
 run)
-  label=$1 dir=$2 expect=$3 parts=$4
+  label=$1 daemon=$2 board=$3 expect=$4 parts=$5 tests=$6
   out="$EVIDENCE/$label"
   mkdir -p "$out"
+  dir=$(<"$BIN/$daemon.dir")
+  printf 'daemon\t%s\t%s\ndispatch\t%s\t%s\n' "$daemon" "$(git -C "$dir" rev-parse HEAD)" "$board" "$(git -C "$(<"$BIN/$board.dir")" rev-parse HEAD)" > "$out/pair.tsv"
   status=0
   (cd "$dir/packages/daemon/internal/daemon" &&
     PARK_TRIAL_EVIDENCE="$out" PARK_TRIAL_LABEL="$label" PARK_TRIAL_PARTS="$parts" \
       PARK_TRIAL_DAEMON_REVISION="$(git -C "$dir" rev-parse HEAD)" \
-      "$BIN/$label.test" -test.run '^TestVSessionParkTrial$' -test.v -test.timeout 25m -test.count 1) \
+      PARK_TRIAL_DISPATCH_BINARY="$BIN/$board" PARK_TRIAL_DISPATCH_ROOT="$(<"$BIN/$board.dir")" \
+      "$BIN/$daemon.test" -test.run "$tests" -test.v -test.timeout 25m -test.count 1) \
     > "$out/test.log" 2>&1 || status=$?
   printf 'exit %s\n' "$status" > "$out/exit.txt"
   touch "$out/summary.tsv"
+  if [[ $expect == record ]]; then
+    awk '/\/api\/[a-z0-9]+\// && / (4[0-9][0-9]|5[0-9][0-9])[ :,)]/' "$out/test.log" "$out"/copies/*.log 2>/dev/null | sort -u > "$out/failed-calls.txt" || true
+    printf '%s\t%s\tPASS\trecorded %s lines of failed calls, test exit %s\n' "$label" "$expect" "$(wc -l < "$out/failed-calls.txt")" "$status" | tee -a "$EVIDENCE/verdicts.tsv"
+    exit 0
+  fi
   verdict=$(awk -F'\t' -v expect="$expect" -v parts="$parts" '
     { verdict[$1] = $2; summary[$1] = $4 }
     END {
       n = split(parts, want, ",")
-      target = ""
-      if (expect ~ /^fault:/) target = substr(expect, 7)
+      target = ""; pattern = ""
+      if (expect ~ /^fault:/) { rest = substr(expect, 7); i = index(rest, ":"); target = substr(rest, 1, i - 1); pattern = substr(rest, i + 1) }
       bad = ""
       for (i = 1; i <= n; i++) {
         part = want[i]
         if (!(part in verdict)) { bad = bad " " part "=missing"; continue }
         if (part == target) {
-          if (verdict[part] != "FAULT" || summary[part] !~ /marker with a surviving descendant/) bad = bad " " part "=" verdict[part] "(want FAULT: marker with a surviving descendant)"
+          if (verdict[part] != "FAULT" || summary[part] !~ pattern) bad = bad " " part "=" verdict[part] "(want FAULT: " pattern ")"
         } else if (verdict[part] != "OK") {
           bad = bad " " part "=" verdict[part]
         }
       }
-      if (bad == "") {
-        line = (target == "") ? "every part OK" : "detected: " summary[target]
-        print "PASS\t" line
-      } else {
-        print "FAIL\t" bad
-      }
+      if (bad == "") print "PASS\t" ((target == "") ? "every part OK" : "detected: " summary[target])
+      else print "FAIL\t" bad
     }' "$out/summary.tsv")
   printf '%s\t%s\t%s\n' "$label" "$expect" "$verdict" | tee -a "$EVIDENCE/verdicts.tsv"
   ;;
 verdict)
   failed=0
   for label in "$@"; do
+    awk -F'\t' '{ printf "%s %s %s: %s\n", $3, $1, $2, $4 }' "$EVIDENCE/$label/summary.tsv" 2>/dev/null || true
     if ! awk -F'\t' -v label="$label" '$1 == label && $3 == "PASS" { found = 1 } END { exit !found }' "$EVIDENCE/verdicts.tsv"; then
       printf 'FAIL %s: no PASS verdict\n' "$label"
       failed=1
