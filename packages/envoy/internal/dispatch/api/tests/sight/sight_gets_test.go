@@ -24,10 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type sightLeftOut struct{ route, field, why string }
+type sightLeftOut struct {
+	route, field, why string
+	limitedOnly       bool
+}
 
 var sightUnshown = []sightLeftOut{
-	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone"},
+	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone", false},
+	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
+	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 }
 
 type sightGets struct {
@@ -365,9 +370,9 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	return false
 }
 
-func (g *sightGets) mayLack(route, field string) bool {
+func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
 	for _, one := range sightUnshown {
-		if one.route == route && strings.HasPrefix(field, one.field) {
+		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
 			g.needed[one] = true
 			return true
 		}
@@ -404,7 +409,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) })
 	})
 	if len(lacks) == 0 {
 		return
