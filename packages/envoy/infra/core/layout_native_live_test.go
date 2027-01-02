@@ -527,8 +527,6 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	}
 }
 
-// Who asks the server names the address of the answer. A question of the backup that names a session's live subject,
-// or a subject of a store, is answered in the backup's own account alone, on whichever server the other listens.
 func TestAnAnswerToTheBackupReachesNoSessionAndNoStoreAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)

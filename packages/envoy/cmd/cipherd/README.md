@@ -110,8 +110,7 @@ Of each store that the job copies, the grant reads the stream's info, its list o
 Of the role service's stores the job copies `envoy_role_succession` and the four streams of role mail.
 `envoy_role_leases` and `envoy_role_outcomes` come back empty after a loss, because a lease from a copy could name a holder that no longer is one.
 It makes no consumer, and none of its calls writes, changes or deletes anything.
-NATS does not check the reply address of a request, so on today's servers, which have no accounts, the job could still aim an answer at a subject of a store, or at the live subject of a session.
-On the servers of the native layout each of its logins sits in the reader's account beside the stores, `READER_<account>`, and no answer leaves that account for a store or a session.
+On the servers of the native layout each of its logins sits in the reader's account beside the stores, `READER_<account>`.
 Whoever runs as its account can read every stored message of those stores, those of private projects among them.
 It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
 It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.

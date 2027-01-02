@@ -3041,7 +3041,7 @@ Role mail stands in the four numbered streams alone.
 
 Each of them also holds its operator user, and has a reader account, `READER_<account>`.
 There stand the two logins that only read: the diagnostic reader's, `jsread-<account>`, and the backup's, `backup-<account>`.
-The reader account takes only reads from its one store account, so no answer to these logins reaches a store or a session.
+The reader account takes only reads from its one store account.
 
 The logins stand in ten accounts without stores:
 
