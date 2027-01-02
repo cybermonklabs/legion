@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "codex",
+    srcs = [
+        "election.go",
+        "threads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/hosts/codex",
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+go_test(
+    name = "codex_test",
+    srcs = [
+        "deps_test.go",
+        "election_test.go",
+        "threads_test.go",
+    ],
+    embed = [":codex"],
+    deps = [
+        "//packages/envoy/agenthost/hooks",
+        "//packages/envoy/agentsession",
+    ],
+)
