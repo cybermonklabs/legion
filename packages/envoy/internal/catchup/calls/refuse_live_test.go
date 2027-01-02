@@ -304,6 +304,27 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 	}
 }
 
+func TestTheSenderHearsOfAnUnreadableCopyOfTheLogBeforeThePresentOne(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	laterKind := func(copied *nats.Msg) { copied.Header[native.HeaderKind] = []string{"later_kind"} }
+	shared, above := s.holds(session, laterKind), s.holds(session, laterKind)
+	s.loses(native.FanoutLossStoreLog, native.FanoutLoss{Value: strings.Repeat("9", 32), Before: lossValue, Through: shared.LogSeq, At: 1, StreamID: "log-a"})
+
+	lettersFor := func(copied native.SessionPlace) int {
+		t.Helper()
+		before := len(s.letters())
+		status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+		require.NoError(t, err)
+		require.Equal(t, native.SessionRefuseStatusRefused, status)
+		return len(s.letters()) - before
+	}
+	require.Equal(t, 2, lettersFor(shared), "the record of the refusal and the notice to the sender")
+	require.Equal(t, 1, lettersFor(above), "the number there can be of another message now")
+}
+
 func TestARefusalInAReplacedMailboxGoesIntoItsRecord(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
