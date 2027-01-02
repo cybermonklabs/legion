@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -659,9 +660,9 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("artifact", childChecks.ID, serves, "artifact", specRefKey),
 	}
 	wantMembers := []model.ReferenceMember{
-		{Artifact: model.Artifact{ID: other.PrimaryArtifactID}, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment.ID}},
-		{Artifact: model.Artifact{ID: second.ID}, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment.ID}},
-		{Artifact: model.Artifact{ID: parent.PrimaryArtifactID}, Depth: 1, Via: model.ReferenceVia{Kind: "artifact", ID: checks.ID}},
+		{Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: other.PrimaryArtifactID}}, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment.ID}},
+		{Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: second.ID}}, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment.ID}},
+		{Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: parent.PrimaryArtifactID}}, Depth: 1, Via: model.ReferenceVia{Kind: "artifact", ID: checks.ID}},
 	}
 	listedNever := map[[2]string]string{
 		{"issue", issue.Key}:                  "the issue itself",

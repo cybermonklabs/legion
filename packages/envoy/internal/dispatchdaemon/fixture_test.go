@@ -177,8 +177,8 @@ func (d *dispatchFixture) Do(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func (d *dispatchFixture) check(method, path string) error {
-	d.checked = append(d.checked, method+" "+path)
+func (d *dispatchFixture) check(method, path string, queryKeys ...string) error {
+	d.checked = append(d.checked, strings.Join(append([]string{method, path}, queryKeys...), " "))
 	return d.checkErr
 }
 

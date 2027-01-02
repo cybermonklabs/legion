@@ -7,13 +7,19 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
@@ -125,31 +131,21 @@ func planList[T any](input Input, files FileReader, flag string, valid func(T) b
 	return &rows, nil
 }
 
-type planArtifact struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Slug    string `json:"slug"`
-	Primary bool   `json:"primary"`
-	Deleted string `json:"deleted_at"`
-}
-
 func (c Client) resolvePlan(ctx context.Context, issue, name string) (string, error) {
 	const issueRoute = "/api/v2/issues/{key}"
-	var view struct {
-		Primary   string         `json:"primary_artifact_id"`
-		Artifacts []planArtifact `json:"artifacts"`
-	}
-	if err := c.lookup(ctx, issueRoute, "/api/v2/issues/"+issue, &view); err != nil {
+	var view issues.PlanLookup
+	if err := c.lookup(ctx, issueRoute, "/api/v2/issues/"+issue, nil, &view); err != nil {
 		return "", err
 	}
-	id, err := findPlanArtifact(view.Artifacts, view.Primary, name)
+	id, err := findPlanArtifact(view.Artifacts, view.PrimaryArtifactID, name)
 	if err != nil || id != "" {
 		return id, err
 	}
 	if name != "spec" {
 		const listRoute = "/api/v1/issues/{key}/artifacts"
-		var listed []planArtifact
-		if err := c.lookup(ctx, listRoute, "/api/v1/issues/"+issue+"/artifacts?include_deleted=true", &listed); err != nil {
+		var listed []documents.ArtifactLookup
+		query := url.Values{"include_deleted": {"true"}}
+		if err := c.lookup(ctx, listRoute, "/api/v1/issues/"+issue+"/artifacts", query, &listed); err != nil {
 			return "", err
 		}
 		id, err = findPlanArtifact(listed, "", name)
@@ -160,7 +156,7 @@ func (c Client) resolvePlan(ctx context.Context, issue, name string) (string, er
 	return "", failure("PLAN_NOT_FOUND", "cannot find a plan named %q on %s", name, issue)
 }
 
-func findPlanArtifact(artifacts []planArtifact, primary, name string) (string, error) {
+func findPlanArtifact(artifacts []documents.ArtifactLookup, primary, name string) (string, error) {
 	if name == "spec" {
 		for _, artifact := range artifacts {
 			if artifact.Primary || artifact.ID == primary {
@@ -178,7 +174,7 @@ func findPlanArtifact(artifacts []planArtifact, primary, name string) (string, e
 	if name == "plan" {
 		filename = "plan.md"
 	}
-	var found *planArtifact
+	var found *documents.ArtifactLookup
 	for _, artifact := range artifacts {
 		if artifact.Name != filename && !(name == "plan" && artifact.Slug == "plan-md") {
 			continue
@@ -194,8 +190,8 @@ func findPlanArtifact(artifacts []planArtifact, primary, name string) (string, e
 	return matchArtifact(*found)
 }
 
-func matchArtifact(artifact planArtifact) (string, error) {
-	if artifact.Deleted != "" {
+func matchArtifact(artifact documents.ArtifactLookup) (string, error) {
+	if artifact.DeletedAt != nil {
 		return "", failure("PLAN_NOT_FOUND", "the plan artifact %q is deleted", artifact.Slug)
 	}
 	if !isArtifactID(artifact.ID) {
@@ -204,11 +200,11 @@ func matchArtifact(artifact planArtifact) (string, error) {
 	return artifact.ID, nil
 }
 
-func (c Client) lookup(ctx context.Context, template, path string, into any) error {
+func (c Client) lookup(ctx context.Context, template, path string, query url.Values, into any) error {
 	if c.CheckOperation == nil || c.Dispatch == nil {
 		return failure("PLAN_LOOKUP_UNAVAILABLE", "a named plan needs a Dispatch operation check and HTTP client")
 	}
-	if err := c.CheckOperation(http.MethodGet, template); err != nil {
+	if err := c.CheckOperation(http.MethodGet, template, slices.Sorted(maps.Keys(query))...); err != nil {
 		var problem *Error
 		if errors.As(err, &problem) {
 			return err
@@ -219,6 +215,7 @@ func (c Client) lookup(ctx context.Context, template, path string, into any) err
 	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") {
 		return failure("PLAN_LOOKUP_UNAVAILABLE", "a named plan needs an HTTP or HTTPS Dispatch address")
 	}
+	address.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
 	if err != nil {
 		return failure("PLAN_LOOKUP_UNAVAILABLE", "cannot create the Dispatch lookup request: %v", err)
@@ -226,19 +223,21 @@ func (c Client) lookup(ctx context.Context, template, path string, into any) err
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
-	resp, err := c.Dispatch.Do(req)
+	resp, err := dispatchclient.Retry(ctx, c.Dispatch, c.clock(), req)
 	if err != nil {
-		return failure("PLAN_LOOKUP_FAILED", "could not read the plan from Dispatch: %v", err)
+		return failure("PLAN_LOOKUP_FAILED", "Dispatch plan lookup %s: %v", path, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return failure("PLAN_LOOKUP_FAILED", "could not read the plan from Dispatch: %v", err)
+		return failure("PLAN_LOOKUP_FAILED", "Dispatch plan lookup %s: %v", path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		var problem refusal
+		var problem dispatchwire.Problem
 		_ = json.Unmarshal(data, &problem)
-		return responseFailure("Dispatch", "PLAN_LOOKUP_FAILED", resp.StatusCode, problem)
+		refused := responseFailure("Dispatch", "PLAN_LOOKUP_FAILED", resp.StatusCode, problem)
+		refused.Detail = "Dispatch plan lookup " + path + ": " + refused.Detail
+		return refused
 	}
 	if err := json.Unmarshal(data, into); err != nil {
 		return failure("DISPATCH_INVALID_ANSWER", "cannot read the Dispatch plan lookup: %v", err)

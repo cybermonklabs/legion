@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
@@ -42,7 +43,7 @@ type daemonTarget struct {
 }
 
 func (c Client) daemonTarget() (daemonTarget, error) {
-	base := strings.TrimSpace(c.getenv(daemonURLVar))
+	base := strings.TrimSpace(c.Getenv(daemonURLVar))
 	if base == "" {
 		return daemonTarget{}, failure("NO_DAEMON_URL", "%s is not set. Only an agent that Legion started can run this command.", daemonURLVar)
 	}
@@ -59,10 +60,10 @@ func (c Client) daemonTarget() (daemonTarget, error) {
 
 func (c Client) processKey() (*ecdsa.PrivateKey, error) {
 	setting := processKeyVar
-	path := strings.TrimSpace(c.getenv(setting))
+	path := strings.TrimSpace(c.Getenv(setting))
 	if path == "" {
 		setting = keyDirVar
-		dir := strings.TrimSpace(c.getenv(setting))
+		dir := strings.TrimSpace(c.Getenv(setting))
 		if dir == "" {
 			return nil, failure("NO_PROCESS_KEY", "neither %s nor %s is set", processKeyVar, keyDirVar)
 		}
@@ -90,12 +91,6 @@ func (c Client) processKey() (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-type refusal struct {
-	Code   string `json:"code"`
-	Error  string `json:"error"`
-	Detail string `json:"detail"`
-}
-
 func (c Client) post(ctx context.Context, target daemonTarget, path, readRef string, body any) (json.RawMessage, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -114,7 +109,7 @@ func (c Client) post(ctx context.Context, target daemonTarget, path, readRef str
 			}
 			return result, nil
 		}
-		var problem refusal
+		var problem dispatchwire.Problem
 		_ = json.Unmarshal(result, &problem)
 		if status == http.StatusUnauthorized && problem.Code == nonceCode && nonce == "" && given != "" {
 			nonce = given
@@ -133,7 +128,7 @@ func invalidAnswer(readRef string) *Error {
 	return failure("DAEMON_INVALID_ANSWER", "the Legion daemon took the request, but its response could not be read. Run `dispatch read %s` before running the command again.", readRef)
 }
 
-func responseFailure(server, fallbackCode string, status int, problem refusal) *Error {
+func responseFailure(server, fallbackCode string, status int, problem dispatchwire.Problem) *Error {
 	code := problem.Code
 	if code == "" {
 		code = fallbackCode

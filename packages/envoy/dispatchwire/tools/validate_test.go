@@ -73,6 +73,7 @@ func TestValidateNamesEachPlantedFault(t *testing.T) {
 		{"step with no method", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Method = ""; return c }, "no method"},
 		{"step with an unknown document", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = "/openapi"; return c }, "document"},
 		{"route in the wrong document", func(c []Declaration) []Declaration { c[2].Steps[0].Route.Document = Public; return c }, "document"},
+		{"unlisted route outside /api/v1", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = Unlisted; return c }, "document"},
 		{"final route with no path", func(c []Declaration) []Declaration {
 			c[0].Steps[0].Final = &Route{Method: "GET", Document: Public}
 			return c
