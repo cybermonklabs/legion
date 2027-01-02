@@ -239,11 +239,20 @@ export async function resolveArtifact(
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
     }
+    const deferred: { ambiguity?: unknown } = {};
     const routed = await readOneDocument(
       (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
       read
     ).catch((error: unknown) => {
       if (deleted && dispatchAnswered(error, 410)) return undefined;
+      if (
+        deleted &&
+        dispatchAnswered(error, 400) &&
+        error.code === "ARTIFACT_REFERENCE_AMBIGUOUS"
+      ) {
+        deferred.ambiguity = error;
+        return undefined;
+      }
       throw error;
     });
     if (
@@ -287,6 +296,7 @@ export async function resolveArtifact(
               () => listWithDeleted(client, owner, read, artifactReference)
             );
     } catch (error) {
+      if (deferred.ambiguity !== undefined) throw deferred.ambiguity;
       if (read.asOf !== undefined || !(error instanceof DocumentNotFoundError)) throw error;
       const ordinary = await client.listProjectDocuments(owner.project);
       const documents =
@@ -299,6 +309,13 @@ export async function resolveArtifact(
       throw new DocumentNotFoundError(
         documentReferenceProblem(artifactReference, documents, owner)
       );
+    }
+    if (
+      deferred.ambiguity !== undefined &&
+      artifact.id !== artifactReference &&
+      artifact.slug !== artifactReference
+    ) {
+      throw deferred.ambiguity;
     }
     const found =
       [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??

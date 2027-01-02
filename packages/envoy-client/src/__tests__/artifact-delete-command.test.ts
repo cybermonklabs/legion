@@ -326,6 +326,39 @@ describe("dispatch artifact-delete", () => {
     }
   );
 
+  test.each(["artifact-delete", "artifact-restore"] as const)(
+    "%s by a deleted project document's ID acts on that document when two live documents have that ID as their filename",
+    async (command) => {
+      fixture.markedDeleteEnabled = true;
+      fixture.deletedBefore(RUNBOOK_ID);
+      fixture.documents.push(
+        ...["other-6", "other-7"].map((id) => ({
+          id,
+          slug: id,
+          name: RUNBOOK_ID,
+          kind: "doc" as const,
+          primary: false,
+          issue: null,
+        }))
+      );
+
+      const { code, stdout } = await fixture.run([
+        command,
+        "--project",
+        "DSP",
+        "--artifact",
+        RUNBOOK_ID,
+      ]);
+
+      expect(code, stdout).toBe(0);
+      expect(fixture.requests.filter((request) => /^(DELETE|POST) /.test(request))).toEqual([
+        command === "artifact-delete"
+          ? `DELETE /api/v2/artifacts/${RUNBOOK_ID}`
+          : `POST /api/v2/artifacts/${RUNBOOK_ID}/restores`,
+      ]);
+    }
+  );
+
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
     const args = ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"];
     const document = fixture.stored(DESIGN_ID);
