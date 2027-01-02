@@ -54,7 +54,11 @@ func (f *pauseFlag) paused() bool {
 	return paused
 }
 
-func (p *projectPause) Paused(_ context.Context, held store.Pause, asked []store.PauseStopClaim) {
+func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []store.PauseStopClaim) {
+	for _, m := range p.supervisor.supervised() {
+		_ = m.Handle(ctx, supervise.RequestEnd{Claim: m.Published().Token, Reason: held.Reason, CutsTurn: true, Release: true})
+		m.Wait()
+	}
 	lanes := make(map[string]bool, len(asked))
 	for _, stop := range asked {
 		lanes[pause.StopKey(held, stop.Issue)] = true
