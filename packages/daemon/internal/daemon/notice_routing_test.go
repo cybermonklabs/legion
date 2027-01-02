@@ -38,16 +38,16 @@ type holderPublisher struct {
 	kept      []outboxPublish
 }
 
-func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
+func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)}
 	_, err := p.answer(&published)
-	return published.holder, err
+	return notify.Published{Holder: published.holder}, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
 	kept, err := p.answer(&published)
-	return kept, published.holder, err
+	return notify.Published{Holder: published.holder, Kept: kept}, err
 }
 
 func unmarked(payload any) any {
@@ -695,12 +695,14 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 		session string
 		status  string
 		lingers bool
+		stopped int64
 		starts  bool
 		rows    int
 	}{
 		{name: "its session ended", session: "ses-root", starts: true, rows: 2},
 		{name: "control: the root moved to backlog", session: "ses-root", status: "backlog", rows: 1},
 		{name: "control: an architect that never launched", rows: 1},
+		{name: "control: an architect that somebody stopped", session: "ses-root", stopped: -1, rows: 1},
 		{name: "control: its tree lingers", session: "ses-root", lingers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -716,7 +718,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}); err != nil {
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session, StoppedStartRow: tc.stopped}); err != nil {
 				t.Fatalf("create the root architect's claim: %v", err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
@@ -1304,30 +1306,21 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 	l.loggedTheRunPastItsLease(t)
 }
 
-func TestCoreObligationNoticeKeepsItsOriginalOwner(t *testing.T) {
+func TestHeldRefreshNoticeDoesNotFallBackToTheParentArchitect(t *testing.T) {
 	t.Parallel()
-	const root, child = "LEGION-208", "LEGION-209"
-	parent := root
-	issue := record.Issue{Key: child, Tree: root, Parent: &parent}
-	tree := map[string]record.Issue{root: {Key: root, Tree: root}, child: issue}
-	original, err := claim.NewToken("legion", child, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
+	const project, parentKey, childKey = "legion", "LEGION-208", "LEGION-209"
+	parent := parentKey
+	child := record.Issue{Key: childKey, Tree: parentKey, Parent: &parent}
+	tree := map[string]record.Issue{parentKey: {Key: parentKey, Tree: parentKey}, childKey: child}
+	parentArchitect := mustClaimToken(t, parentKey, claim.RoleArchitect)
+	childArchitect := mustClaimToken(t, childKey, claim.RoleArchitect)
+	runs := func(token claim.Token) bool { return token == parentArchitect }
+	ordinary, err := noticeArchitect(project, tree, child, record.Notice{Kind: "phase-finished"}, runs)
+	if err != nil || ordinary != parentArchitect {
+		t.Fatalf("ordinary notice owner = %q, %v, want the live parent %q", ordinary, err, parentArchitect)
 	}
-	current, err := claim.NewToken("legion", root, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runs := func(token claim.Token) bool { return token == current }
-	ordinary, err := noticeArchitect("legion", tree, issue, record.Notice{Kind: "phase-finished"}, runs)
-	if err != nil || ordinary != current {
-		t.Fatalf("ordinary notice owner = %q, %v, want %q", ordinary, err, current)
-	}
-	bound, err := noticeArchitect("legion", tree, issue, record.Notice{
-		Kind: record.CoreObligationOwnerNotice, Claim: original,
-		Obligation: &record.ObligationRef{Kind: "notice", Subject: child + "/a", Episode: 7},
-	}, runs)
-	if err != nil || bound != original {
-		t.Fatalf("obligation notice owner = %q, %v, want original %q", bound, err, original)
+	owner, err := noticeArchitect(project, tree, child, record.Notice{Kind: record.RefreshHeldNotice}, runs)
+	if err != nil || owner != childArchitect {
+		t.Fatalf("held refresh owner = %q, %v, want its issue's architect %q", owner, err, childArchitect)
 	}
 }

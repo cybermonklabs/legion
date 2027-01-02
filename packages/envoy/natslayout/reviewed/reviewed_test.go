@@ -338,7 +338,9 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {"role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
+		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
+		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
@@ -374,6 +376,8 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
 		natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
+		natsgrant.KindBrokerWake,
+		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {
@@ -397,6 +401,26 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 	if unknown := outside([]string{"lsitener"}, placeable); !slices.Equal(unknown, []string{"lsitener"}) {
 		t.Errorf("a misspelt kind was taken: %q", unknown)
+	}
+}
+
+func TestNoReviewedEdgeGrantReadsAnotherListenersSessionAccessAnswer(t *testing.T) {
+	judged := 0
+	for _, step := range steps {
+		for occupant, grant := range CutWriters(step) {
+			if occupant.Kind != natsgrant.KindEdgeListener {
+				continue
+			}
+			judged++
+			for _, answer := range []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.other.x"} {
+				if slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return bus.SubjectContains(entry, answer) }) {
+					t.Errorf("%s's %+v subscribes %q, which holds %s", step, occupant, grant.Subscribe, answer)
+				}
+			}
+		}
+	}
+	if judged == 0 {
+		t.Fatal("no step reviews a grant of an edge listener, so the test judged nothing")
 	}
 }
 

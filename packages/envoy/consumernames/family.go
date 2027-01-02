@@ -2,7 +2,6 @@ package consumernames
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -24,7 +23,6 @@ const (
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"
 	daemonDurablePrefix     = "legion-go-"
-	ListenerDurablePrefix   = "listener-"
 )
 
 func SessionNaming() Naming {
@@ -38,26 +36,6 @@ func SessionNaming() Naming {
 	}
 }
 
-func DurableNaming() Naming {
-	durable := func(key string) string {
-		durable, _ := durableOfKey(key)
-		return durable
-	}
-	return Naming{Prefix: durable, Fixed: durable, Metadata: func(key string) map[string]string {
-		return map[string]string{LogicalMetadataKey: durable(key)}
-	}, CheckKey: checkListenerDurableKey}
-}
-
-func checkListenerDurableKey(key string) error {
-	if err := CheckDurableKey(key); err != nil {
-		return err
-	}
-	if durable, _ := durableOfKey(key); len(durable) <= len(ListenerDurablePrefix) || !strings.HasPrefix(durable, ListenerDurablePrefix) {
-		return fmt.Errorf("%w: %q is the key of the durable %q, no listener's (%s<machine id>)", ErrInvalidKey, key, durable, ListenerDurablePrefix)
-	}
-	return nil
-}
-
 func LogicalNaming() Naming {
 	logical := func(logical string) string { return logical }
 	return Naming{Prefix: logical, Fixed: logical, Metadata: func(logical string) map[string]string {
@@ -65,22 +43,57 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+// DaemonConsumerKind identifies a durable named for the full Dispatch project key.
+type DaemonConsumerKind uint8
 
-func DaemonDurables(project string) []string {
-	names := make([]string, 0, len(daemonKinds)+1)
-	for _, kind := range daemonKinds {
-		names = append(names, daemonDurablePrefix+project+"-"+kind)
-	}
-	if token, err := listenerwire.LegionProjectToken(project); err == nil {
-		names = append(names, daemonDurablePrefix+token+"-answers")
-	}
-	return names
+// Keep the longer kinds first when one kind ends with another. The first
+// matching suffix determines the owner of a logical name.
+const (
+	DaemonPrivateDispatch DaemonConsumerKind = iota
+	DaemonPrivateProject
+	DaemonPrivateWake
+	DaemonProjectWake
+	DaemonProjectAccess
+	DaemonDispatch
+	DaemonGitHub
+	DaemonWake
+	DaemonKept
+	DaemonReady
+	DaemonProject
+)
+
+var daemonKinds = [...]string{
+	DaemonPrivateDispatch: "private-dispatch",
+	DaemonPrivateProject:  "private-project",
+	DaemonPrivateWake:     "private-wake",
+	DaemonProjectWake:     "wake-project",
+	DaemonProjectAccess:   "project-access",
+	DaemonDispatch:        "dispatch",
+	DaemonGitHub:          "github",
+	DaemonWake:            "wake",
+	DaemonKept:            "kept",
+	DaemonReady:           "ready",
+	DaemonProject:         "project",
 }
 
-// Project-wake names need protection before the daemon's selection store accepts them.
-func ProjectWakeDurable(project string) string {
-	return daemonDurablePrefix + project + "-wake-project"
+// DaemonConsumerName spells the fixed and logical name for a daemon intake kind.
+func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
+	return daemonDurablePrefix + project + "-" + daemonKinds[kind]
+}
+
+// DaemonHandoffName uses the normalized project token, not the full project key.
+func DaemonHandoffName(token string) string { return daemonDurablePrefix + token + "-answers" }
+
+// DaemonDurables names every durable that a project's daemon can open.
+func DaemonDurables(project string) []string {
+	names := make([]string, 0, len(daemonKinds)+1)
+	for kind := range daemonKinds {
+		names = append(names, DaemonConsumerName(project, DaemonConsumerKind(kind)))
+	}
+	if token, err := listenerwire.LegionProjectToken(project); err == nil {
+		names = append(names, DaemonHandoffName(token))
+	}
+	return names
 }
 
 func checkDispatchKey(logical string) error {
@@ -91,16 +104,23 @@ func checkDispatchKey(logical string) error {
 }
 
 func daemonKey(project string) func(logical string) error {
-	names := DaemonDurables(project)
 	token, _ := listenerwire.LegionProjectToken(project)
 	return func(logical string) error {
-		for _, name := range names {
-			if logical == name {
-				return CheckKey(logical)
+		if name, ok := strings.CutPrefix(logical, daemonDurablePrefix); ok {
+			for _, kind := range daemonKinds {
+				if owner, found := strings.CutSuffix(name, "-"+kind); found {
+					if owner == project {
+						return CheckKey(logical)
+					}
+					break
+				}
 			}
 		}
+		if token != "" && logical == DaemonHandoffName(token) {
+			return CheckKey(logical)
+		}
 		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)
+			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds[:], ", "), daemonDurablePrefix, token)
 	}
 }
 
@@ -116,8 +136,6 @@ func FamilyNaming(family, logical string) (Naming, error) {
 	case family == DispatchFamily:
 		naming = LogicalNaming()
 		naming.CheckKey = checkDispatchKey
-	case strings.HasPrefix(logical, durableKeyPrefix):
-		naming = DurableNaming()
 	default:
 		naming = SessionNaming()
 	}
@@ -149,28 +167,4 @@ func (naming Naming) names() *Names {
 
 func (n *Names) Naming() Naming {
 	return Naming{Prefix: n.cfg.Prefix, Fixed: n.cfg.Fixed, Metadata: n.cfg.Metadata, CheckKey: n.cfg.CheckKey}
-}
-
-func durableOfKey(key string) (string, bool) {
-	escaped, ok := strings.CutPrefix(key, durableKeyPrefix)
-	if !ok || escaped == "" {
-		return "", false
-	}
-	var durable strings.Builder
-	for i := 0; i < len(escaped); i++ {
-		if escaped[i] != '=' {
-			durable.WriteByte(escaped[i])
-			continue
-		}
-		if i+2 >= len(escaped) {
-			return "", false
-		}
-		b, err := strconv.ParseUint(escaped[i+1:i+3], 16, 8)
-		if err != nil {
-			return "", false
-		}
-		durable.WriteByte(byte(b))
-		i += 2
-	}
-	return durable.String(), true
 }

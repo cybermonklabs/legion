@@ -21,7 +21,7 @@ It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue
 It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
 It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
-It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+It runs no GitHub CLI alias, so name the command itself.
 For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
 It follows graphql-ruby's block delimiters and whitespace rules.
 It keeps backslashes, carriage returns within lines, and tabs after common leading spaces are removed.
@@ -35,10 +35,20 @@ It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
 If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
 Use `--raw-field` to send the complete text instead.
-This check does not apply to the daemon's own GitHub client (`packages/daemon/internal/ghtool`).
-It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
-Install the deployment's rules file at that path before deploying workers with this check.
-The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
+The daemon's `POST /legion/v1/reviews/submit` route runs the same guard over its final review body, including the footer, and each inline comment body before creating a GitHub review.
+It checks the repository the daemon currently serves, including a configured rename, with the same private-name destination policy.
+An elapsed retry that creates a review runs the checks again.
+A replay or recovery of a review already posted makes no GitHub write and does not run them.
+A match answers `422 REVIEW_TEXT_REFUSED`; a checker setup failure answers `503 REVIEW_TEXT_CHECK_FAILED`.
+Each refusal names `body` or `comments[<index>].body` and makes no GitHub write.
+Other daemon GitHub writes do not gain this check.
+The route uses the resolved `private_name_rules_file` and `leak_check` settings from `legion.yaml`.
+At each review it reads the file that `private_name_rules_file` names, so a changed file applies to the next review without a daemon restart.
+It refuses a configured shared check it cannot run and keeps the daemon's credentials out of the checker's environment.
+The Legion-specific check reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
+Install the deployment's rules file at that path in both the worker's and the daemon's environment before deploying this check.
+An unconfigured shared check is skipped, as it is for `legion gh`; the review route does not require one.
+The wrapper and the review route refuse the write if they cannot read or compile the file, or if a rule matches.
 It does not print matched text.
 It sends the bytes it scanned when the call supplies a file or standard input.
 Supply the title and body explicitly when using `pr revert` or creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`.
@@ -77,10 +87,10 @@ A daemon of an earlier release refuses `private_name_rules_file`.
 So a deployment that may roll back across this release sets the variable instead of the key.
 
 **What the daemon does with it.**
-The daemon reads the file once, at boot, and compiles it with the guard's own loader (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`, and `compilePrivateNameRules`, `privatenamerules.go`).
+The daemon reads the file at boot and compiles it with the guard's own loader (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`, and `compilePrivateNameRules`, `privatenamerules.go`).
 A file it cannot read or compile refuses the boot, and `legion config check` refuses it in the same words before any boot.
 The refusal names the key or the variable, and the file.
-The daemon's own branch create runs the rules boot compiled.
+The daemon's own branch create runs the rules boot compiled, and the review route reads the file again at each review.
 Every launch carries the file's bytes as the launch secret `LEGION_PRIVATE_NAME_RULES` (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`):
 each worker under either runtime, and the controller under `controller: daemon`.
 The runtime writes the secret to a file of the launch's own and points `LEGION_PRIVATE_NAME_RULES_FILE` at that file:
@@ -221,7 +231,7 @@ A gh call has these records:
   A `gh api` call's query is read so whatever spelling of GitHub's GraphQL endpoint the call names (`graphql`, `/graphql`, the API's full URL), and wherever the query comes from: a field, a file, a JSON body's `query`, or standard input named by `-F query=@-`.
   A query that does not lex is read as written.
 
-Each text that a write to a public repository sends and GitHub stores and shows is read as GitHub stores it, but a release asset's file and a label gh takes from the name of a file a glob pattern matched, which are handled as on `main` (the last row).
+Each text that a write to a public repository sends and GitHub stores and shows is read as GitHub stores it, but a release asset's file, which is read as its bytes, and a label gh takes from the name of a file a glob pattern matched, which goes unread (the last row).
 The table lists each of them, what GitHub does to it before it stores it, and the records the guard reads of it; `TestEveryTextGitHubStoresIsReadAsItIsStored` (`packages/daemon/internal/leakguard/gh_fields_test.go`) holds a row for each record the table names:
 
 | What the call sends | What GitHub stores | What the guard reads |
@@ -231,12 +241,13 @@ The table lists each of them, what GitHub does to it before it stores it, and th
 | A JSON request body sent to GitHub's REST API (`gh api --input <file>` or `--input -`) | each JSON string, its escapes decoded | `<record>, JSON <path>` and `<record>, JSON <path> (name)`, decoded |
 | A body sent to a whole URL on another host than `api.github.com`, such as a release asset uploaded to `uploads.github.com` | the bytes as sent | `<record>`, as sent, and where the body is exactly one JSON document `<record>, JSON <path>` too, decoded |
 | The file of a file option (`--body-file`, `--notes-file`, `--from-file`, and the `-F` that is one of them), and the file of a field's `@<path>` (`-F <name>=@<path>`, `--field <name>=@<path>`) but a GraphQL query's, which its own row covers | the text as written | the file's path, labelling its text as written |
+| The dotenv file of `--env-file` (`-f`), the JSON file of `--recover`, and the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add` | the values, the title and body, or the key | the file's path, labelling its text as written, and for a `--recover` file each JSON string too, decoded (`<path>, JSON <path>`); like any file, one over 1 MiB is refused |
 | A `gh api` endpoint's path | the path, its percent-escapes decoded | `the gh call's argument <i>, path`, decoded, beside the argument as written |
 | Each pair of a `gh api` endpoint's query | the value, its percent-escapes decoded and a `;` in it kept | `the gh call's argument <i>, query <key>`, decoded with its `;`; a pair whose key or value does not decode is read only as written, in the argument |
 | Each key of a `gh api` endpoint's query | the key, its percent-escapes decoded, where GitHub merges the query into the request's parameters (not measured) | `the gh call's argument <i>, query <key> (name)`, decoded; a pair whose key or value does not decode is read only as written, in the argument |
 | A GraphQL query (a `query` field, a file, a JSON body's `query`, or `-F query=@-`) | each string literal, its escapes decoded | `<record>, GraphQL string <k>`, decoded |
 | The inputs of `gh workflow run --json`, on standard input | each input's JSON string, its escapes decoded | `the gh call's standard input, JSON <path>`, decoded |
-| A release asset of `gh release upload` or `gh release create` | the file's bytes, its name and its label | as on `main`: each argument as written, so an asset's path or `#label` written in an argument is read and refused as any argument is; the rule pass opens no asset's file, and a label gh takes from the name of a file a glob pattern matched is in no argument and goes unread; the shared check reads the call's arguments too |
+| A release asset of `gh release upload` or `gh release create` | the file's bytes, its name and its label | each argument as written, so an asset's path or `#label` written in an argument is read and refused as any argument is; and the kept copy of the asset's file, whole, its bytes as they are, labelled by the asset's path; an asset of more than 1,048,576 line feeds is refused before the scan, whatever the rules, because gitleaks indexes each line feed of a scan in which a rule matches, about 40 bytes each; the scan of one asset stops after 2 minutes, and the call is then refused; a label gh takes from the name of a file a glob pattern matched is in no argument and goes unread; the shared check reads the call's arguments too |
 
 A text that `legion leak-check text` checks has two records, `the title` (its first line) and `the body` (the rest).
 A path rule reads only a record's path, and only a pushed file's records carry one: its added or renamed path and each of its added lines.
@@ -261,9 +272,10 @@ The match is cut at 200 bytes.
 The line is a window of at most 120 bytes on each side of the match shown.
 `…` marks each cut.
 A path rule's finding stands on no line, and reads `<record>: <description>: matched the path`.
+A refusal of a `gh secret` call prints no matched byte: each of its lines reads `<record>: <description>: matched [redacted] on line <n>`, as the shared check masks a credential.
 A report shows at most 40 lines, and then `… and <k> more matches not shown`.
-The report masks nothing it shows.
-It shows the text because the agent that would make the write wrote it, so nothing in it is hidden from that agent.
+Any other report masks nothing it shows.
+It shows the text because the agent that would make the write wrote it, so nothing in it is hidden from that agent; a secret's value is masked all the same, because a refusal's text can reach a log or a transcript the secret must not.
 This repository's public CI never prints the guard's report.
 
 **What the boot and a role say.**

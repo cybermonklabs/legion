@@ -1,3 +1,4 @@
+import { ToolbarButton } from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
@@ -19,7 +20,6 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
-import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
   armAtRowMarks,
@@ -690,7 +690,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
 
 const BAR_LINE: Record<ControlSize, string> = {
   comfortable: "flex-nowrap overflow-x-auto",
-  compact: "flex-wrap [&>*]:max-w-full",
+  compact: "flex-wrap [&>*]:max-w-full xl:any-pointer-coarse:gap-y-4",
   toolbar: "flex-nowrap overflow-x-auto",
 };
 
@@ -861,7 +861,7 @@ function DrawnBar({
           {overflowAction === undefined && !overflowActions?.length && !hasPhoneNotice ? null : (
             <PanelTrigger
               align="right"
-              appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
+              appearance={{ kind: "bar", look: { icon: "dots" } }}
               focusOnOpen={more === "actions"}
               label={MORE_SELECTION_ACTIONS}
               onOpenChange={(open) => setMore(open ? "actions" : "closed")}
@@ -880,16 +880,13 @@ function DrawnBar({
                     <Fragment key={id}>{draw(() => closeOverflow(close, id))}</Fragment>
                   ))}
                   {overflowAction === undefined ? null : (
-                    <button
-                      className="min-h-11 whitespace-nowrap px-2"
+                    <ToolbarButton
+                      label={overflowAction.label}
                       onClick={() => {
                         closeOverflow(close);
                         overflowAction.run();
                       }}
-                      type="button"
-                    >
-                      {overflowAction.label}
-                    </button>
+                    />
                   )}
                 </div>
               )}

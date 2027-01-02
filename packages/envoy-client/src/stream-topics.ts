@@ -1,8 +1,10 @@
 import {
   AGENT_TOPIC_PREFIX,
+  dispatchRecordSubjectParts,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -83,6 +85,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
+  "notifications.envoy.list.>",
 ];
 
 const CONTROLLER_NOTICE_SUFFIX = ".controller";
@@ -167,4 +170,8 @@ export function replayFollowedSubjects(
 
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
   return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
+}
+
+export function interestSubject(subject: string): string {
+  return dispatchRecordSubjectParts(subject) === undefined ? subject : publicForm(subject);
 }

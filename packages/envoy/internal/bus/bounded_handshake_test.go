@@ -17,10 +17,9 @@ import (
 )
 
 const (
-	heldBound        = 300 * time.Millisecond
-	heldMargin       = 700 * time.Millisecond
-	waitEnded        = "bus: NATS is reconnecting: context deadline exceeded"
-	stateUnreadAtEnd = "bus: the wait ended before NATS's connection state answered: context deadline exceeded"
+	heldBound  = 300 * time.Millisecond
+	heldMargin = 700 * time.Millisecond
+	waitEnded  = "bus: NATS is reconnecting: context deadline exceeded"
 )
 
 type heldRow struct {
@@ -77,6 +76,42 @@ func untilSubscriptions(t *testing.T, conn *nats.Conn, before int, what string) 
 	t.Helper()
 	testwait.Until(t, what+" (the last read is the connection's subscription count)",
 		func() (int, bool) { n := conn.NumSubscriptions(); return n, n == before })
+}
+
+func TestSubscriptionAcceptanceAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	hold.HoldReconnectUntilEnded(t, conn)
+	answers := hold.AnswersWithinAttempt(t, conn, "subscription acceptance during a held handshake", func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+		defer cancel()
+		sub, err := client.SubscribeAccepted(ctx, client.Connection, "accepted.after.handshake", func() (*nats.Subscription, error) {
+			return conn.SubscribeSync("accepted.after.handshake")
+		})
+		if sub != nil {
+			_ = sub.Unsubscribe()
+		}
+		return err
+	})
+	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("subscription acceptance during the held handshake = %v, want its deadline", err)
+	}
+	releaseUntilConnected(t, hold, conn)
+	sub, err := client.SubscribeAccepted(testwait.Context(t), client.Connection, "accepted.after.handshake", func() (*nats.Subscription, error) {
+		return conn.SubscribeSync("accepted.after.handshake")
+	})
+	if err != nil {
+		t.Fatalf("subscription acceptance after the handshake = %v, want success", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.Publish("accepted.after.handshake", []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	message, err := sub.NextMsgWithContext(testwait.Context(t))
+	if err != nil || string(message.Data) != "after" {
+		t.Fatalf("accepted subscription after the handshake = %v, %v, want the published message", message, err)
+	}
 }
 
 func untilPending(t *testing.T, sub *nats.Subscription, what string) {
@@ -181,7 +216,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish)
 		}),
-		atBound("SessionConsumers.streamState", stateUnreadAtEnd, func(ctx context.Context) error {
+		atBound("SessionConsumers.streamState", "bus: "+ErrReconnecting.Error(), func(ctx context.Context) error {
 			_, err := consumers.streamState(ctx)
 			return err
 		}),
@@ -197,7 +232,9 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// answers at its bound. SubOKForTest and a recovery's subscriptionsHealthy each read the
+// connection's status, which waits for nats.go's lock, and neither holds the client's lock across
+// that read.
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
@@ -212,7 +249,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "SubOK", read: client.SubOK},
+		{what: "SubOKForTest", read: client.SubOKForTest},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))
@@ -276,7 +313,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	}
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	named := stateUnreadAtEnd
+	named := "bus: " + ErrReconnecting.Error()
 	rows := []heldRow{
 		{what: "StreamInfo with nats.Context", want: named, run: func() error {
 			_, err := client.JS().StreamInfo(Stream, nats.Context(ended))
@@ -549,9 +586,8 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		t.Fatalf("the request answered only after %d more handshake attempt(s) had reached the hold: it waited out the attempt held when it read", after-attempt)
 	}
 	testnats.RequireLockHeld(t, conn)
-	const unread = "bus: the read of NATS's connection state drew no answer within the window: context deadline exceeded"
-	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != unread {
-		t.Errorf("the request whose read met a held handshake answered %v, want %q wrapping ErrUnavailable and its deadline's error", err, unread)
+	if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the request whose read met a held handshake answered %v, want ErrUnsent wrapping ErrReconnecting, ErrUnavailable and context.DeadlineExceeded", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)

@@ -1,19 +1,10 @@
 package api
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
-type serverCommentsState struct {
-	beforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write deliveryWrite) error
-	afterDeliveryCommit  func(ctx context.Context, write deliveryWrite)
-	settleNotices        *settleNotices
-}
-
-type deliveryWrite struct {
-	PostKind  string
-	PostID    string
-	IntentIDs []string
+func newCommentLists(memory int64) *core.CommentListCache {
+	return newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling))
 }

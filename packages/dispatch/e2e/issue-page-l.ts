@@ -12,7 +12,7 @@ import {
 } from "./api";
 import { marginShell } from "./issue-page";
 import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
-import { onScreen } from "./issue-page-i";
+import { focusedNodeId, onScreen } from "./issue-page-i";
 import { daemonOf } from "./issue-page-m";
 
 export function composer(page: Page): Locator {
@@ -44,6 +44,14 @@ export async function sendFromComposer(page: Page, text: string): Promise<void> 
   await field.fill(text);
   await field.press("Enter");
   await expect(field).toHaveValue("");
+}
+
+export async function expectSentLanded(page: Page, id: string): Promise<void> {
+  await expect
+    .poll(() => focusedNodeId(page), {
+      message: `the page put no focus on ${id}, the row the reader just sent`,
+    })
+    .toBe(id);
 }
 
 export async function replyFromRow(page: Page, id: string, text: string): Promise<void> {
@@ -101,8 +109,10 @@ export function placesHolding(page: Page, words: string): Promise<(string | null
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       if (!(node.textContent ?? "").includes(text)) continue;
-      const row = node.parentElement?.closest("[data-node-row]") ?? null;
-      places.push(row === null ? null : row.getAttribute("data-node-id"));
+      const place = node.parentElement?.closest("[data-node-row], [data-contents-entry]") ?? null;
+      places.push(
+        place?.getAttribute("data-contents-entry") ?? place?.getAttribute("data-node-id") ?? null
+      );
     }
     for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea"

@@ -432,8 +432,8 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 		t.Fatalf("Rewatch: %v", err)
 	}
 	testwait.Receive(t, "the new bucket's read to deliver ses_a", apply.reached)
-	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 {
-		t.Fatalf("before the refresh answers: Get(ses_a) = %v in epoch %d, want not found yet in epoch 1", err, r.watcher.Epoch())
+	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 || r.watcher.Following() {
+		t.Fatalf("while the new bucket's read is held: Get(ses_a) = %v in epoch %d, following %t; want not found yet in epoch 1, and not following", err, r.watcher.Epoch(), r.watcher.Following())
 	}
 
 	get.open()
@@ -476,14 +476,8 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
+	waitCaughtUp(t, "the watcher to apply ses_a's Put and Delete", r)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the watcher to apply ses_a's Put and Delete", func() (kvwatch.Progress, bool) {
-		progress, err := r.watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		return progress, progress.CaughtUp
-	})
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -885,5 +879,65 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	}
 	if _, err := r.Refresh(ctx, "ses_live"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Errorf("Refresh(ses_live) past its deadline = %v, want %v: the two judge a record past its deadline alike", err, natsgo.ErrKeyNotFound)
+	}
+}
+
+// The bucket's maximum age drops a record's message and leaves its key with none, while a delete
+// or a purge leaves its marker there. The newest leader refresh answers both not found, as
+// RefreshFromLeader does, and reports the first alone as absent, which is what tells a session's
+// lapse from its stop. A key the bucket never held is absent too. A record the bucket holds is not,
+// and neither is one the registry reads past its deadline while the bucket still holds it.
+func TestTheNewestLeaderRefreshTellsAKeyWithNoMessageFromAMarker(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	now := clocktest.New(time.Now())
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(r.StopWatch)
+	waitFor(t, "the opened registry to follow its bucket", r.watcher.Following)
+	for _, sessionID := range []string{"ses_live", "ses_lapsed", "ses_stopped", "ses_purged"} {
+		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", Title: sessionID}); err != nil {
+			t.Fatalf("register %s: %v", sessionID, err)
+		}
+	}
+	ctx := testwait.Context(t)
+	js, err := client.Conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, "ses_lapsed")}); err != nil {
+		t.Fatalf("remove the message of ses_lapsed as the bucket's maximum age does: %v", err)
+	}
+	if err := r.Delete(ctx, "ses_stopped"); err != nil {
+		t.Fatalf("delete ses_stopped: %v", err)
+	}
+	kv, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Purge("ses_purged"); err != nil {
+		t.Fatalf("purge ses_purged: %v", err)
+	}
+	for _, row := range []struct {
+		sessionID     string
+		found, absent bool
+	}{
+		{"ses_live", true, false},
+		{"ses_lapsed", false, true},
+		{"ses_stopped", false, false},
+		{"ses_purged", false, false},
+		{"ses_never", false, true},
+	} {
+		entry, absent, err := r.RefreshNewestFromLeader(ctx, row.sessionID)
+		found := err == nil && entry.Title == row.sessionID
+		if found != row.found || absent != row.absent || (!row.found && !errors.Is(err, natsgo.ErrKeyNotFound)) {
+			t.Errorf("RefreshNewestFromLeader(%s) = %+v, absent %t, %v; want found %t and absent %t", row.sessionID, entry, absent, err, row.found, row.absent)
+		}
+	}
+	now.Advance(2 * time.Minute)
+	if _, absent, err := r.RefreshNewestFromLeader(ctx, "ses_live"); !errors.Is(err, natsgo.ErrKeyNotFound) || absent {
+		t.Errorf("RefreshNewestFromLeader(ses_live) past its deadline = absent %t, %v; want not found and not absent", absent, err)
 	}
 }

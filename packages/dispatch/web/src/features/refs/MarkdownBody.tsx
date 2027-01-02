@@ -224,6 +224,7 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
       address: false,
       anchor,
       host: anchor,
+      holdsPicture: false,
       key: `${reference}:time:${anchors.length}`,
       marked: [],
       reads: "name",
@@ -333,7 +334,7 @@ function PaintedBody({
     const chips: IssueChip[] = [];
     const others: ReferenceAnchor[] = [];
     for (const reference of links) {
-      if (reference.route.kind !== "issue") {
+      if (reference.holdsPicture || reference.route.kind !== "issue") {
         others.push(reference);
       } else if (chipped.has(reference.route.key)) {
         if (reference.wordsKept) {
@@ -408,6 +409,7 @@ function PaintedBody({
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
+      data-markdown-body={editor === undefined ? undefined : ""}
       {...{ elementtiming: elementTiming }}
       ref={blockRoot}
     >

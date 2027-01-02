@@ -213,6 +213,8 @@ type serverSocket struct {
 	mu       sync.Mutex
 	writes   []socketWrite
 	closedAt time.Time
+	hold     chan struct{}
+	held     int
 }
 
 func (s *serverSocket) Read(buffer []byte) (int, error) {
@@ -227,12 +229,37 @@ func (s *serverSocket) Write(payload []byte) (int, error) {
 	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), afterClose: !s.closedAt.IsZero(), asked: append([]byte(nil), payload...)})
 	s.mu.Unlock()
 	n, err := s.Conn.Write(payload)
-	returnedAt := time.Now()
 	s.mu.Lock()
-	s.writes[at].returnedAt = returnedAt
+	if hold := s.hold; hold != nil && s.held == at {
+		s.mu.Unlock()
+		<-hold
+		s.mu.Lock()
+	}
+	s.writes[at].returnedAt = time.Now()
 	s.writes[at].bytes = append([]byte(nil), payload[:n]...)
 	s.mu.Unlock()
 	return n, err
+}
+
+func (s *serverSocket) holdReturn(t *testing.T, at int) bool {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold != nil || !s.writes[at].returnedAt.IsZero() {
+		return false
+	}
+	s.hold, s.held = make(chan struct{}), at
+	testcleanup.Add(t, s.releaseReturn)
+	return true
+}
+
+func (s *serverSocket) releaseReturn() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold != nil {
+		close(s.hold)
+		s.hold = nil
+	}
 }
 
 func (s *serverSocket) Close() error {

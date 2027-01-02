@@ -100,10 +100,9 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const stepGuard = 50 * time.Second
 	for _, row := range []struct {
-		name   string
-		guard  time.Duration
-		prefix string
-		step   func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
+		name  string
+		guard time.Duration
+		step  func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
 	}{
 		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
@@ -113,16 +112,34 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
-		{name: "SetKeyValueMaxAge", guard: startHangGuard, prefix: "set KV_clocked max age: KV_clocked STREAM.INFO: ", step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with no guard set", guard: 36 * time.Second, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client, err := Connect([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithLogger(captureLogs().logger))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with a guard set", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(stepGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
 				return struct{}{}, err
 			})
 		}},
@@ -158,9 +175,6 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			_, err := ended.await(t, "the step that its hang guard ended")
 			if !strings.Contains(fmt.Sprint(err), errHangGuard.Error()) {
 				t.Fatalf("the step ended with %v, want its hang guard (%v)", err, errHangGuard)
-			}
-			if !strings.HasPrefix(fmt.Sprint(err), row.prefix) {
-				t.Fatalf("the step ended with %v, want it named %q", err, row.prefix)
 			}
 		})
 	}
@@ -227,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -260,7 +274,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {
-					client = sharedServerClient(t, options...)
+					client = testServerClient(t, options...)
 				}
 				lifeOf(client.Connection())
 				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
@@ -319,7 +333,7 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+	client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
 	runs := make(chan int32, 4)
 	var count atomic.Int32
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
@@ -399,7 +413,7 @@ func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
-	client := sharedServerClient(t, WithClock(fake))
+	client := testServerClient(t, WithClock(fake))
 	life := lifeOf(client.Connection())
 	checked := make(chan struct{}, 4)
 	hook := func() { checked <- struct{}{} }
@@ -432,7 +446,7 @@ func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats
 	return serverClient(t, uri, options...), server
 }
 
-func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
+func testServerClient(t *testing.T, options ...ConnectOption) *Client {
 	t.Helper()
 	return serverClient(t, testnats.URL(t), options...)
 }
@@ -603,7 +617,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

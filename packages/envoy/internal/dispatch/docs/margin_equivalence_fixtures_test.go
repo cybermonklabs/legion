@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -180,7 +182,7 @@ type seedAnchor struct {
 func (a seedAnchor) record() MarkRecord {
 	record := MarkRecord{
 		Kind:      "comment",
-		By:        ActorRef(equivalenceAuthor),
+		By:        MarkAuthorOf(equivalenceAuthor),
 		CreatedAt: seededAt.Format(time.RFC3339Nano),
 		Text:      a.body,
 		Resolved:  a.resolved,

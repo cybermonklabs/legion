@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,11 +18,14 @@ import (
 // CIWindow is what the CI intake records the merge window's view of a head by, after each batch
 // it commits (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
 // setting spells it, empty for none; the deployment's approval check, Name "" for none; and the
-// verdict App's id (DISPATCH_VERDICT_APP_ID).
+// verdict App's id (DISPATCH_VERDICT_APP_ID). Projections times the check states each batch marks
+// owed, nil for none.
 type CIWindow struct {
 	Repos         []string
 	ApprovalCheck mergewindow.ApprovalCheck
 	VerdictAppID  string
+	ReadClock     func() time.Time
+	Projections   *ProjectionTimer
 }
 
 const ciWindowFailed = "dispatch ci intake: the merge window's view of a head was not recorded; the window's reconcile reads it again"
@@ -71,6 +75,11 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if err != nil || !record.Known {
 		return err
 	}
+	readClock := w.ReadClock
+	if readClock == nil {
+		readClock = time.Now
+	}
+	ctx = withWindowReadAt(ctx, readClock())
 	var errs []error
 	for _, number := range numbers {
 		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {

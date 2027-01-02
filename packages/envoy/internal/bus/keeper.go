@@ -8,10 +8,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const defaultKeepInterval = 30 * time.Second
@@ -40,17 +42,39 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
-func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
+	go c.keep(c.keeperDone, cfg, interval)
 }
 
-func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+// KeepBucket adds bucket to the ones this client's keeper raises back to the deployment's replica
+// count every period (WithKeptBuckets), from the next pass on: a program that opens a bucket only
+// once something else succeeded - the listener opens the listener state bucket only when its NATS
+// user may (openListenerState) - names it here rather than at its connect, where a pod without
+// the grant would have the keeper refused on it every period. A bucket the client already keeps
+// is not added twice. A client that runs no keeper (it does not own the stream) keeps the name
+// and raises nothing.
+func (c *Client) KeepBucket(bucket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.keptBuckets, bucket) {
+		return
+	}
+	c.keptBuckets = append(slices.Clone(c.keptBuckets), bucket)
+}
+
+func (c *Client) buckets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keptBuckets
+}
+
+func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.Duration) {
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
@@ -65,7 +89,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets)
+			c.keepPass(&cfg, c.buckets())
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()
@@ -133,17 +157,15 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		}
 		var info *nats.StreamInfo
 		var from int
-		var readBefore time.Time
+		var readBefore atomic.Pointer[time.Time]
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			for {
-				info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-					readBefore = c.bucketRefusalDeadline(read)
-					return readBucketStream(WithLockHeld(ctx), c.log(), c, js, bucket)
+			info, err = readBucketStream(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
+				return probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					before := c.bucketRefusalDeadline(read)
+					readBefore.Store(&before)
+					return send()
 				})
-				if !Reconnected(ctx, err) && !c.connectedAgainAfterReconnecting(ctx, err) {
-					break
-				}
-			}
+			})
 			if err != nil {
 				return err
 			}
@@ -173,12 +195,15 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		if refused {
-			before, refusedLine := readBefore, "envoy nats keeper may not read a bucket under its grant; it asks again after the backoff"
+			var before time.Time
+			if sent := readBefore.Load(); sent != nil {
+				before = *sent
+			}
 			if deniedKey.kind == bucketStreamUpdate {
-				before, refusedLine = updateBefore, "envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff"
+				before = updateBefore
 			}
 			if c.recordKeeperBucketRefusal(deniedKey, before) {
-				c.log().Warn(refusedLine,
+				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
 					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
 					slog.String("probe_again_in", c.copiedBucketBackoff().String()))
 			}
@@ -194,10 +219,6 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 	}
 }
 
-func (c *Client) connectedAgainAfterReconnecting(ctx context.Context, err error) bool {
-	return errors.Is(err, ErrReconnecting) && ctx.Err() == nil && c.ensureConnWithContext(ctx) == nil
-}
-
 func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error) [2]bucketRequestKey {
 	var answered [2]bucketRequestKey
 	apiAnswer := serverAnswered(err)
@@ -208,6 +229,11 @@ func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error)
 		answered[1] = bucketRequestKey{bucket, bucketStreamUpdate}
 	}
 	return answered
+}
+
+func serverAnswered(err error) bool {
+	var apiErr *nats.APIError
+	return !unanswered(err) && errors.As(err, &apiErr)
 }
 
 func grantRefused(err error) bool {
@@ -224,10 +250,12 @@ func (c *Client) awaitKeeper() {
 }
 
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
+	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
@@ -244,7 +272,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
 	}
-	update, err := updateStream(ctx, logger, js, info, keep, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, keep, func(again *nats.StreamInfo) bool {
 		kept, write := keep(again)
 		return write && reflect.DeepEqual(kept, again.Config)
 	})

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for check-pr-text.sh, part three of three: a spent GraphQL budget waited out within the
+# Tests for check-pr-text.sh, part three of four: a spent GraphQL budget waited out within the
 # job's limit and refused past it, a comment list it cannot read whole, and whose comments count
 # (an App installed here, or the repository's own people). The fixtures, the name pieces and the
 # stand-in GitHub API are check-private-names-test-lib.sh's.

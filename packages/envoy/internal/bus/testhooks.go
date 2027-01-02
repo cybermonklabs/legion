@@ -1,12 +1,21 @@
+//go:build testhooks
+
 package bus
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 )
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
+
+func awaitFirstConnectGate() {
+	if gate := firstConnectGate.Load(); gate != nil {
+		<-*gate
+	}
+}
 
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	previous := firstConnectGate.Swap(&gate)
@@ -17,22 +26,22 @@ func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnec
 
 var severResetHook atomic.Pointer[func()]
 
+func afterSeverReset() {
+	if reset := severResetHook.Load(); reset != nil {
+		(*reset)()
+	}
+}
+
 func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
 }
 
-type streamReadStep uint8
-
-const (
-	beforeStreamJS streamReadStep = iota
-	beforeStreamAnswerWait
-	beforeStreamAnswerSent
-	streamAnswered
-	afterStreamReport
-	beforeConnectionChanged
-	beforeConnected
-)
+func (c *Client) streamReadStepForTest(step streamReadStep) {
+	if hook := streamReadStepHook.Load(); hook != nil {
+		(*hook)(c, step)
+	}
+}
 
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
 
@@ -44,31 +53,58 @@ func beforeHeldStateRead(conn *nats.Conn) {
 	}
 }
 
-var answeredStateReadBegins atomic.Pointer[func(conn *nats.Conn, err error)]
-
-// BeforeAnsweredStateReadForTest sets begins to run, on the caller's goroutine, each time namedOn
-// takes a request's error err that came back on conn and is not a refusal before sending, before it
-// judges whether the server answered err and then reads conn's state, so a test can select its call
-// by conn and err and hold conn reconnecting between the server's answer and that read. restore puts
-// back the hook it replaced.
-func BeforeAnsweredStateReadForTest(begins func(conn *nats.Conn, err error)) (restore func()) {
-	previous := answeredStateReadBegins.Swap(&begins)
-	return func() { answeredStateReadBegins.Store(previous) }
+type clientTestHooks struct {
+	lifeEndGate         func()
+	afterInstall        func(*nats.Conn)
+	beforeFailedRelease func()
 }
 
-func beforeAnsweredStateRead(conn *nats.Conn, err error) {
-	if begins := answeredStateReadBegins.Load(); begins != nil {
-		(*begins)(conn, err)
+func (c *Client) afterInstallForTest(nc *nats.Conn) {
+	if c.testHooks.afterInstall != nil {
+		c.testHooks.afterInstall(nc)
 	}
 }
 
-var lifeEndGates atomic.Pointer[func(conn *nats.Conn)]
+func (c *Client) beforeFailedReleaseForTest() {
+	if c.testHooks.beforeFailedRelease != nil {
+		c.testHooks.beforeFailedRelease()
+	}
+}
 
-// LifeEndGateForTest sets gate to run, on the goroutine that watches a request's connection, each
-// time that watch finds conn's life ended and before it ends the request as lost with conn
-// (connWatch.bound), so a test that drops conn can keep the drop from turning the request's answer
-// into a loss until gate returns. restore puts back the gate it replaced.
-func LifeEndGateForTest(gate func(conn *nats.Conn)) (restore func()) {
-	previous := lifeEndGates.Swap(&gate)
-	return func() { lifeEndGates.Store(previous) }
+func (c *Client) lifeEndGateForTest() {
+	if c != nil && c.testHooks.lifeEndGate != nil {
+		c.testHooks.lifeEndGate()
+	}
+}
+
+type requeueHooks struct {
+	fault func() bool
+	hold  func(ctx context.Context) error
+}
+
+func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.requeueHooks.hold = hold
+}
+
+func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.requeueHooks.fault = fault
+}
+
+func (s *SessionConsumers) requeueHooksNow() requeueHooks {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.requeueHooks
+}
+
+func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }
+
+func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
+	if h.hold == nil {
+		return false, nil
+	}
+	return true, h.hold(ctx)
 }

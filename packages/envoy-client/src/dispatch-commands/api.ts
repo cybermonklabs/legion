@@ -20,6 +20,7 @@ export interface WriteRoute {
   readonly method: DispatchApiMethod;
   readonly pattern: string;
   readonly commands: readonly string[];
+  readonly showAllProxyCommands?: true;
 }
 
 const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
@@ -61,7 +62,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["message", "issue-update"],
   },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/artifacts", commands: ["message"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/agents/{session}/artifacts",
+    commands: ["message", "comment"],
+  },
+  { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
@@ -88,6 +94,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  {
+    method: "POST",
+    pattern: "/api/v2/issues/{key}/node-operations",
+    commands: ["requirement", "check"],
+    showAllProxyCommands: true,
+  },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },

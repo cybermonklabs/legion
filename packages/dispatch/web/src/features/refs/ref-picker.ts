@@ -14,6 +14,8 @@ import type { TextSource } from "./text-references";
 export const REF_PICKER_KINDS = [
   "issue",
   "document",
+  "requirement",
+  "check",
   "document-block",
   "ask",
   "ask-part",
@@ -55,6 +57,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   agent: "Agent",
   ask: "Ask",
   "ask-part": "Ask part",
+  check: "Check",
   comment: "Comment",
   "comment-block": "Comment block",
   component: "Component",
@@ -64,10 +67,13 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   message: "Message",
   "message-block": "Message block",
   person: "Person",
+  requirement: "Requirement",
   role: "Role",
 };
 
 export type RefPickerDoor = "all" | "parties" | "issues";
+
+export const REF_PICKER_DOORS: readonly RefPickerDoor[] = ["all", "parties", "issues"];
 
 export const REF_PICKER_TRIGGERS: readonly {
   readonly chars: string;
@@ -208,7 +214,8 @@ export type RefPickerLinks = "markdown" | "marks";
 export function readTrigger(
   text: string,
   caret = text.length,
-  links: RefPickerLinks = "markdown"
+  links: RefPickerLinks = "markdown",
+  doors: readonly RefPickerDoor[] = REF_PICKER_DOORS
 ): RefPickerTrigger | undefined {
   const markdown = links === "markdown";
   if (markdown && LINK_WORDS_AHEAD.test(text.slice(caret))) return undefined;
@@ -218,6 +225,7 @@ export function readTrigger(
   const address = opened === null ? undefined : opened.index + "](".length;
   let found: RefPickerTrigger | undefined;
   for (const { chars, door } of REF_PICKER_TRIGGERS) {
+    if (!doors.includes(door)) continue;
     const start = before.lastIndexOf(chars);
     if (start < 0 || (found !== undefined && start < found.start)) continue;
     if (address !== undefined && start < address) continue;

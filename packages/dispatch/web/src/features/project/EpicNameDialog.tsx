@@ -1,17 +1,11 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
-import { primaryButtonDisabled } from "../../theme/classes";
-import {
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { refusedFor } from "../../components/held-press";
 import { ModalForm } from "../shell/ModalForm";
+
+const NO_NAME = "Type a name first.";
 
 export function EpicNameDialog({
   title,
@@ -29,6 +23,7 @@ export function EpicNameDialog({
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
   const trimmed = name.trim();
+  const refusal = trimmed === "" ? NO_NAME : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const { currentTarget, nativeEvent } = event;
@@ -37,32 +32,19 @@ export function EpicNameDialog({
   };
   return (
     <ModalForm initialFocusRef={nameRef} onCancel={onCancel} onSubmit={submit} title={title}>
-      <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-        Name
-        <input
-          className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
+      <Field label="Name">
+        <Input
           maxLength={ISSUE_TITLE_MAX}
           onChange={(event) => setName(event.target.value)}
           ref={nameRef}
-          type="text"
           value={name}
         />
-      </label>
-      <div className="flex items-center justify-end gap-2">
-        <button
-          className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-          onClick={onCancel}
-          type="button"
-        >
-          Cancel
-        </button>
-        <button
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-          disabled={trimmed === ""}
-          type="submit"
-        >
+      </Field>
+      <div className="flex items-center justify-end gap-2 xl:any-pointer-coarse:pt-1">
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button {...refusedFor(refusal)} title={refusal} type="submit" variant="primary">
           {submitLabel}
-        </button>
+        </Button>
       </div>
     </ModalForm>
   );

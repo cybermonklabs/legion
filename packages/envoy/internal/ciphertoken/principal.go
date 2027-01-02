@@ -1,6 +1,7 @@
 package ciphertoken
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -8,29 +9,32 @@ import (
 
 const (
 	principalPerson    = "person:"
-	principalNamed     = "named:"
 	principalConsented = "consented:"
-	principalService   = "service:"
 	principalIdentity  = "oidc:"
-	principalReadOnly  = "read:"
 )
 
 func (c Caller) Principal() string {
-	var principal string
-	switch {
-	case c.Person == "":
-		principal = principalService + c.Service
-	case c.Consented != nil:
-		principal = oauthwire.ConsentedPrincipal(c.Person, c.SignIn)
-	case c.ProjectScope == ProjectScopePerson:
-		principal = principalPerson + c.Person
-	default:
-		principal = principalNamed + strings.Join(c.Projects, ",") + ":" + c.Person
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.NamedProjects(), c.ReadOnly)
+}
+
+// NamedProjects answers every project the token names, those among them included that Dispatch
+// refused its person when Cipher last asked, which Projects leaves out.
+func (c Caller) NamedProjects() []string {
+	if c.IssuedProjects != nil {
+		return c.IssuedProjects
 	}
-	if c.ReadOnly {
-		return principalReadOnly + principal
+	return c.Projects
+}
+
+// RefusedProjects answers the projects of NamedProjects that Projects leaves out.
+func (c Caller) RefusedProjects() []string {
+	var refused []string
+	for _, project := range c.NamedProjects() {
+		if !slices.Contains(c.Projects, project) {
+			refused = append(refused, project)
+		}
 	}
-	return principal
+	return refused
 }
 
 func IdentityPrincipal(subject string) string {
@@ -38,6 +42,12 @@ func IdentityPrincipal(subject string) string {
 		return ""
 	}
 	return principalIdentity + subject
+}
+
+// TokenlessPrincipal reports whether principal is one that a request without a broker token gives:
+// none, or the identity that it was verified as.
+func TokenlessPrincipal(principal string) bool {
+	return principal == "" || strings.HasPrefix(principal, principalIdentity)
 }
 
 func (c Caller) ActsForPersonOf(principal string) bool {

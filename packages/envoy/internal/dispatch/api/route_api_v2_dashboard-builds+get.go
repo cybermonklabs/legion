@@ -2,22 +2,24 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/dashboard-builds", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  declaredRead("GET /api/v1/dashboard/builds"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/dashboard-builds", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/dashboard/builds"),
 		Description: "Which dashboard builds are served: entry the entry chunk " +
 			"(/assets/index-*.js) of a build some live server process serves, sorted, and serving whether it is the " +
 			"one this process serves. A tab offers its reload notice only when total is 1 and that entry is not the " +
 			"tab's own: while a rolling update or a rollback runs two builds, each tab keeps the page it has. limit 1 " +
 			"to 200 (default 50) and offset; {items, total, limit, offset}.",
-		Handler:  s.listDashboardBuildsV2,
-		Resource: "dashboard-builds", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listDashboardBuildsV2,
+		Resource: "dashboard-builds", Kind: core.KindCollectionForAPI,
 		Query:    dashboardBuildsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[dashboardBuildV2]{}},
-		Refusals: listRefusals(),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[dashboardBuildV2]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

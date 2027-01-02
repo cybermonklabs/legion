@@ -6,7 +6,7 @@ import {
   attemptManagedCodexAdmission,
   codexPhaseNewsDirectory,
   prepareManagedCodexHandoff,
-  readManagedCodexHandoffByMessage,
+  readManagedCodexHandoffsOf,
 } from "../src/legion/codex-phase-news"
 
 const makeHome = temporaryDirectories("codex-phase-news")
@@ -31,7 +31,8 @@ async function preparedHandoff() {
     source,
     clientId,
     journal: join(codexPhaseNewsDirectory(home, source.sessionID), "phase-inputs.sqlite"),
-    admission: async () => (await readManagedCodexHandoffByMessage(source, messageId))?.admission,
+    admission: async () =>
+      (await readManagedCodexHandoffsOf(source, { messageId, eventId: undefined }))[0]?.admission,
   }
 }
 

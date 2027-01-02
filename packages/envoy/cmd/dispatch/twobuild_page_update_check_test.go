@@ -5,15 +5,14 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,44 +21,10 @@ import (
 
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
 
-func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
+func (b *twoBuilds) previousPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
 	t.Helper()
-	project := uniqueProjectKey(t, "PRB")
-	b.previous().createProject(t, project, "Whether a build checks page updates")
-	_, id := b.previous().createIssueIn(t, project, "The earlier build's page update check", checkedPageSeed)
-	page := checkedPageRoom(t, b.previous(), id)
-	base := checkedPageRoomDoc(t, page)
-	update := checkedPageChild(t, checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(base, nil), checkedPageInvalidClient), "requirement", "bullet_list")
-	t.Logf("the %s's page sends a list in a requirement (%d bytes): %x", b.previousName(), len(update), update)
-	if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the update: %v", err)
-	}
-	refused := testwait.Until(t, "the earlier build to store the update or close the page", func() (bool, bool) {
-		select {
-		case <-page.Ended:
-			return true, true
-		default:
-		}
-		return false, checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient)
-	})
-	if refused {
-		if code := page.CloseCode(); code != contracts.DocumentTooLargeCloseCode {
-			t.Fatalf("the %s's page closed with %d, not the refusal: %s", b.previousName(), code, page.Ending())
-		}
-		requireCheckedPageSame(t, checkedPageStored(t, b.database, id), base, "the stored load after the earlier build's refusal")
-		return true
-	}
-	if status, _ := checkedPageAPI(t, b.previous(), id); status == http.StatusOK {
-		t.Fatalf("the %s stored a list in a requirement and still reads the document", b.previousName())
-	}
-	return false
-}
-
-func requireNoPageCheck(t *testing.T, b *twoBuilds) {
-	t.Helper()
-	if previousBuildChecksPages(t, b) {
-		t.Fatalf("the %s refuses a page's list in a requirement, and it is the rollback floor, so no supported build runs without the page update check: delete this row", b.previousName())
-	}
+	page := b.previousPage(t)
+	return checkedPageRoomAt(t, "ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/doc/"+id+"?"+page.query.Encode(), page.token, id)
 }
 
 func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable, web string) (*dispatchProcess, *dispatchProcess) {
@@ -72,49 +37,6 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 		return p
 	}
 	return start(), start()
-}
-
-func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
-	t.Parallel()
-	b := newTwoBuildsOf(t, openRollbackFloorBuild(t))
-	dispatchSlots.reserve(t, 2)
-	b.startPrevious(t, checkedPageSettleEnv)
-	b.startCurrent(t, checkedPageSettleEnv)
-	requireNoPageCheck(t, b)
-	t.Logf("the earlier build is commit %s", b.build.commit)
-	checkedPageLogBuild(t, b.previousName(), b.previous())
-	checkedPageLogBuild(t, b.currentName(), b.current())
-	project := uniqueProjectKey(t, "TRST")
-	b.previous().createProject(t, project, "Durable updates")
-	_, id := b.previous().createIssueIn(t, project, "This tree applies the earlier build's stored update", checkedPageSeed)
-	earlierPage := checkedPageRoom(t, b.previous(), id)
-	page := checkedPageRoom(t, b.current(), id)
-	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, earlierPage), nil)
-	rows := logCheckedPageRows(t, b.database, id, "before the update")
-	update := checkedPageChild(t, checkedPageCopy(t, state, checkedPageInvalidClient), "requirement", "bullet_list")
-	want := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, want, update)
-	t.Logf("the earlier build's page sends (%d bytes): %x", len(update), update)
-	if err := earlierPage.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the update: %v", err)
-	}
-	awaitCheckedPageDoc(t, page.Doc, want, "this tree's page")
-	room := checkedPageRoomDoc(t, page)
-	requireCheckedPageSame(t, room, want, "this tree's room")
-	stored := checkedPageStored(t, b.database, id)
-	requireCheckedPageSame(t, room, stored, "this tree's room beside its real stored load")
-	if after := logCheckedPageRows(t, b.database, id, "after the update"); len(after) == len(rows) {
-		t.Fatal("the earlier build stored nothing of the update")
-	}
-	requireCheckedPageOpenPeer(t, page, "this tree's page")
-	requireCheckedPageOpenPeer(t, earlierPage, "the earlier build's page")
-	requireNoCheckedPageRefusal(t, id, b.current())
-	previousStatus, previousCode := checkedPageAPI(t, b.previous(), id)
-	currentStatus, currentCode := checkedPageAPI(t, b.current(), id)
-	if previousStatus == http.StatusOK || previousStatus != currentStatus || previousCode != currentCode {
-		t.Fatalf("the earlier build's API answers %d %s and this tree's %d %s, want one refusal of a document outside the schema",
-			previousStatus, previousCode, currentStatus, currentCode)
-	}
 }
 
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
@@ -194,7 +116,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if named != folded[0].version {
 		t.Fatalf("U's marker names row %d, want the folded row %d", named, folded[0].version)
 	}
-	earlierPage := checkedPageRoom(t, earlier, id)
+	earlierPage := b.previousPageRoom(t, earlier, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierPage), withValid, "the earlier build's room")
 	if got := earlier.documentText(t, id); got != text {
 		t.Fatalf("the earlier build reads the document as %q, want %q", got, text)
@@ -295,7 +217,7 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
 	checkedPageLogBuild(t, b.previousName(), earlier)
-	earlierPage := checkedPageRoom(t, earlier, id)
+	earlierPage := b.previousPageRoom(t, earlier, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierPage), want, "the earlier build's room on the rewritten history")
 	requireCheckedPageOpenPeer(t, earlierPage, "the earlier build's page")
 	if got := earlier.documentText(t, id); got != headText {
@@ -317,13 +239,15 @@ type checkedPageDeletions struct {
 	apiA, apiB           string
 }
 
+type checkedPageOpener func(t *testing.T, p *dispatchProcess, id string) *docstest.Peer
+
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	t.Logf("the earlier build is commit %s", b.build.commit)
-	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
-	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))
+	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "", checkedPageRoom)
+	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"), b.previousPageRoom)
 	for _, twoProcesses := range []bool{false, true} {
 		got, headRan := head[twoProcesses]
 		want, earlierRan := earlier[twoProcesses]
@@ -333,7 +257,7 @@ func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	}
 }
 
-func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string) map[bool]checkedPageDeletions {
+func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string, open checkedPageOpener) map[bool]checkedPageDeletions {
 	t.Helper()
 	gave := map[bool]checkedPageDeletions{}
 	t.Run(label, func(t *testing.T) {
@@ -341,7 +265,7 @@ func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name stri
 		checkedPageLogBuild(t, name, a)
 		for _, twoProcesses := range []bool{false, true} {
 			t.Run(fmt.Sprintf("two-processes=%t", twoProcesses), func(t *testing.T) {
-				gave[twoProcesses] = runTwoBuildRowDeletions(t, b.database, a, other, twoProcesses)
+				gave[twoProcesses] = runTwoBuildRowDeletions(t, b.database, a, other, twoProcesses, open)
 			})
 		}
 		stop(t, a, other)
@@ -349,18 +273,18 @@ func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name stri
 	return gave
 }
 
-func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProcess, twoProcesses bool) checkedPageDeletions {
+func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProcess, twoProcesses bool, open checkedPageOpener) checkedPageDeletions {
 	t.Helper()
 	project := uniqueProjectKey(t, "ROWD")
 	a.createProject(t, project, "Concurrent row deletions")
 	_, id := a.createIssueIn(t, project, "Two concurrent body-row deletions", checkedPageTableSeed)
-	first := checkedPageRoom(t, a, id)
+	first := open(t, a, id)
 	target := a
 	if twoProcesses {
 		target = b
 	}
-	second := checkedPageRoom(t, target, id)
-	rooms := []*docstest.Peer{checkedPageRoom(t, a, id), checkedPageRoom(t, b, id)}
+	second := open(t, target, id)
+	rooms := []*docstest.Peer{open(t, a, id), open(t, b, id)}
 	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, first), nil)
 	updates, want := checkedPageBuildRowDeletions(t, state)
 	rows := logCheckedPageRows(t, db, id, "before the deletions")

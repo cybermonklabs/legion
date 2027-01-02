@@ -12,16 +12,21 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type connectionState struct {
-	room      string
-	id        uint64
-	caller    SocketCaller
-	issue     issueRead
-	added     bool
-	admission *schemaAdmission
+	room          string
+	id            uint64
+	caller        SocketCaller
+	issue         issueRead
+	added         bool
+	admission     *schemaAdmission
+	page          *pageAwareness
+	held          *roomState
+	previousHolds []*roomState
+	received      time.Time
 }
 
 type connectionContextKey struct{}
@@ -93,6 +98,17 @@ func isShutdownLoad(ctx context.Context) bool {
 	return load
 }
 
+type roomCloseContextKey struct{}
+
+func withRoomClose(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomCloseContextKey{}, true)
+}
+
+func isRoomClose(ctx context.Context) bool {
+	closes, _ := ctx.Value(roomCloseContextKey{}).(bool)
+	return closes
+}
+
 type settlementLoadContextKey struct{}
 
 func withSettlementLoad(ctx context.Context) context.Context {
@@ -107,6 +123,19 @@ func isSettlementLoad(ctx context.Context) bool {
 type servicePersistenceAdapter struct {
 	store   VersionedStore
 	service *Service
+}
+
+var _ websocket.PersistenceAdapterLoadContext = (*servicePersistenceAdapter)(nil)
+
+func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	if isRoomClose(ctx) {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, websocket.ErrRoomNotFound)
+	}
+	if err := a.service.refuseIfRebuilding(room); err != nil {
+		a.service.logLoadFailure(room, "load_doc", &err)
+		return nil, err
+	}
+	return a.LoadDoc(room)
 }
 
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
@@ -146,9 +175,6 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 
 var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 
-// persistence only what a commit integrated, and the room's appender stores the parked bytes on
-// their own (parked_appender.go); the store hold keeps the frame's SyncStatus back until they are
-// stored (send_hold.go, "The receipt"). StoreUpdateStored reads, in this order, since a
 func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
 		a.dropUpdate(room, update)
@@ -184,12 +210,13 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			admission:      class.admission,
 			instance:       class.instance,
 		}}
+		started := time.Now()
 		err = a.service.failNextAppend(room)
 		if err == nil {
 			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
 		}
 		if err != nil {
-			return false, a.service.appendFailed(room, class.instance, err)
+			return false, a.service.appendFailed(room, class.instance, started, err)
 		}
 		return true, nil
 	}
@@ -214,12 +241,13 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		return true, nil
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
+	started := time.Now()
 	err = a.service.failNextAppend(room)
 	if err == nil {
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
 	if err != nil {
-		return false, a.service.appendFailed(room, class.instance, err)
+		return false, a.service.appendFailed(room, class.instance, started, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -228,19 +256,19 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		a.service.closeRoomOnReplacedHistory(room, class.instance)
 	}
 	if slices.Contains(flush.cut, class) {
-		a.service.refuseClosedIssueAppend(room, class.instance)
+		a.service.refuseClosedIssueAppend(room, class.instance, started)
 		return false, nil
 	}
 	return class.stored.Load(), nil
 }
 
-func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+func (s *Service) appendFailed(room string, instance *roomInstance, started time.Time, err error) error {
 	switch {
 	case errors.Is(err, ErrIssueClosed):
-		s.refuseClosedIssueAppend(room, instance)
+		s.refuseClosedIssueAppend(room, instance, started)
 		return nil
 	case errors.Is(err, errSocketProjectAccess):
-		s.closeRefusedAppend(room, instance, appendCloseAccess, err)
+		s.closeRefusedAppend(room, instance, appendCloseAccess, err, time.Time{})
 		return nil
 	case errors.Is(err, ErrDocumentDeleted):
 		s.refuseDeletedDocumentAppend(room, instance)
@@ -264,7 +292,9 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
-	s.failRoom(room, cause)
+	if !errors.Is(cause, errLoadTimedOut) {
+		s.failRoom(room, cause)
+	}
 }
 
 var errLoadPanic = errors.New("panic")
@@ -283,6 +313,7 @@ func validateUpdate(update []byte, maxPending int) error {
 }
 
 func decodeStoredState(doc *crdt.Doc, state []byte) error {
+	countStoredDecode(len(state))
 	return crdt.ApplyUpdateV1(doc, state, nil)
 }
 
@@ -326,6 +357,12 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
+	if isRoomClose(ctx) {
+		if !s.roomHeld(info.Room) {
+			return websocket.ErrRoomNotFound
+		}
+		return nil
+	}
 	if err := s.refuseIfRebuilding(info.Room); err != nil {
 		return err
 	}
@@ -354,8 +391,19 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 	return nil
 }
 
+type loadRendering struct {
+	admissionRendering
+	schema    pmdoc.Schema
+	askBlocks map[string]struct{}
+	blocks    []roomBlock
+	err       error
+}
+
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	defer s.logLoadFailure(room, "on_load_document", &err)
+	defer func() {
+		err = clientEndedLoad(ctx, err)
+		s.logLoadFailure(room, "on_load_document", &err)
+	}()
 	load, held := s.roomLoads.Load(room)
 	defer func() {
 		if err != nil && held {
@@ -389,14 +437,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return err
 	}
 	s.warmRoomAppends()
-	issue, admitted := s.admittedIssueRead(room)
+	issue, admitted := s.admittedIssueRead(ctx, room)
 	if !admitted {
 		if issue, err = s.readIssue(ctx, rooms, room); err != nil {
 			return err
 		}
 	}
-	mark := s.markEditSource(room)
-	owed, lastActor, err := readOwedSettlement(ctx, rooms, room)
+	owed, _, err := readOwedSettlement(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -420,16 +467,30 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
-	var renderErr error
-	if rendered.tree == nil || rendered.rendering == nil {
-		rendered.tree, renderErr = treeOf(doc)
-		if renderErr == nil {
-			if s.admissionRendered != nil {
-				s.admissionRendered(room)
+	loaded, err := underOneSchema(ctx, func(_ context.Context, schema pmdoc.Schema) (loadRendering, error) {
+		attempt := loadRendering{admissionRendering: rendered, schema: schema}
+		if attempt.tree == nil || !attempt.rendering.madeUnder(schema) {
+			attempt.tree, attempt.err = treeOf(doc)
+			if attempt.err == nil {
+				if s.admissionRendered != nil {
+					s.admissionRendered(room)
+				}
+				attempt.rendering, attempt.err = layoutRenderingOf(schema, attempt.tree)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
+		if attempt.err == nil {
+			attempt.askBlocks = askBlockIDs(attempt.tree)
+			attempt.blocks = blocksWithAsks(doc, attempt.tree)
+		}
+		return attempt, schemaMovedFrom(schema)
+	})
+	if err != nil {
+		return err
 	}
+	if s.afterLoadRendered != nil {
+		s.afterLoadRendered(room)
+	}
+	rendered, schema, renderErr := loaded.admissionRendering, loaded.schema, loaded.err
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
@@ -439,7 +500,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	default:
-		askBlocks = askBlockIDs(rendered.tree)
+		askBlocks = loaded.askBlocks
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
@@ -451,9 +512,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if s.afterLoadDeletesVerified != nil {
 		s.afterLoadDeletesVerified(room)
 	}
+	issue, gone, err := s.roomReread.readAtLoad(ctx, rooms, room, issue)
+	if err != nil {
+		return err
+	}
 	state := s.lockState(room)
+	settlementLoads := state.settleWarming > 0
 	state.recordIssueLocked(issue)
-	open := !state.closed
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
 	}
@@ -465,20 +530,14 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	} else {
 		state.observeAskBlocks(askBlocks, nil)
 	}
-	switch {
-	case !open || !mark.rowIsCurrent(state):
-	case owed && lastActor != nil:
-		state.lastActor = lastActor
-		state.unsettled = true
-	default:
-		state.lastActor = nil
-		state.unsettled = false
-	}
-	if state.failed == nil && owed && !state.settleWarming {
+	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
+	if gone && !settlementLoads {
+		s.roomReread.roomRemoved(ctx, room)
+	}
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, loaded.blocks, renderErr, schema)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
@@ -514,6 +573,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 }
 
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	applied := false
+	if received := socketReceipt(info.Context); !received.IsZero() {
+		defer func() { s.metered.observeRoundTrip(received, applied) }()
+	}
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
 	}
@@ -536,6 +599,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	err := apply()
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
+	applied = stood
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
@@ -586,6 +650,7 @@ var errUnobservedCommit = errors.New("the document's room holds a commit no obse
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	if logged.Unobserved {
+		instance.failDelivery(errUnobservedCommit)
 		instance.cursor.dropRefused()
 		s.failRoom(room, errUnobservedCommit)
 		return false, false, false
@@ -706,8 +771,6 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	record := connectedCreditLocked(state)
 	record.seq = state.creditSeq.Add(1)
 	state.inflight[record.seq] = record
-	state.lastActor = record.lastActor
-	state.unsettled = true
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
 }
 
@@ -732,8 +795,9 @@ func connectedCreditLocked(state *roomState) *inflightCredit {
 	return record
 }
 
-func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor, writable bool) {
+func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor, writable, open bool, cancel context.CancelCauseFunc) {
 	state.connected[id] = actor
+	state.issueAdmissions[id] = connectionIssueAdmission{open: open, cancel: cancel}
 	if writable {
 		state.writers[id] = struct{}{}
 	} else {
@@ -751,6 +815,7 @@ func (s *Service) removeConnection(room string, id uint64) {
 	if registered {
 		delete(state.connected, id)
 		delete(state.writers, id)
+		delete(state.issueAdmissions, id)
 		s.connections.Add(-1)
 		recordMarkAuthorDeparture(state, actor, s.now())
 	}

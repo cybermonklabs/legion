@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue"
+  ],
+  "type": "object"
+}

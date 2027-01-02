@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,9 +27,6 @@ const (
 	renameDelivPR  = "d-rename-fanout-pr-8821"
 	renameDelivRev = "d-rename-fanout-review-8821"
 	renameDelivCmt = "d-rename-fanout-comment-8821"
-
-	renameInterestCreate = "$JS.API.CONSUMER.CREATE.KV_" + bus.InterestBucket
-	renameRefusedLine    = "envoy nats stream request refused while NATS reconnects; sending it again once connected"
 )
 
 var (
@@ -51,7 +47,7 @@ var (
 
 func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	t.Parallel()
-	rig := startRenameCase(t, "rename-on", renamePair, false)
+	rig := startRenameCase(t, "rename-on", renamePair)
 	frames := rig.drive(t, true)
 
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
@@ -98,7 +94,7 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 
 func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	t.Parallel()
-	rig := startRenameCase(t, "rename-off", "", true)
+	rig := startRenameCase(t, "rename-off", "")
 	frames := rig.drive(t, false)
 
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
@@ -128,7 +124,7 @@ type renameCase struct {
 	s4       *renameSub
 }
 
-func startRenameCase(t *testing.T, machineID, renames string, staleStart bool) *renameCase {
+func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 	t.Helper()
 	client := setupTestNATS(t)
 	seedDueCIRecord(t, client, "cybermonklabs", "legion", renamePR, renameSHA)
@@ -149,56 +145,14 @@ func startRenameCase(t *testing.T, machineID, renames string, staleStart bool) *
 	if renames != "" {
 		env = append(env, "ENVOY_GITHUB_REPOSITORY_RENAMES="+renames)
 	}
-	uri := client.Conn.ConnectedUrl()
-	var hold *testnats.ReplyHold
-	var create *testnats.HeldReplies
-	if staleStart {
-		hold = testnats.StartReplyHold(t, uri)
-		create = hold.Hold(renameInterestCreate)
-		uri = hold.URL()
-	}
-	rig.listener = startListenerProcess(t, promptListenerBinary(t), uri, machineID, env...)
+	rig.listener = startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID, env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", rig.listener.Output.String())
 		}
 	})
-	if staleStart {
-		staleRenameStart(t, rig.listener, testnats.ServerAt(client.Conn.ConnectedUrl()), hold, create)
-	}
 	rig.listener.waitHealthy(t)
 	return rig
-}
-
-func staleRenameStart(t *testing.T, listener *listenerProcess, server *testnats.Server, hold *testnats.ReplyHold, create *testnats.HeldReplies) {
-	t.Helper()
-	testwait.Until(t, "the listener's interest watcher to send its first consumer create, whose answer the hold keeps, or the listener to exit", func() (string, bool) {
-		select {
-		case <-create.Withheld():
-		case <-listener.Exited:
-		default:
-			return lastOutputLine(listener.Output.String()), false
-		}
-		return "", true
-	})
-	select {
-	case <-listener.Exited:
-		return
-	default:
-	}
-	thaw := server.FreezeReplies(t)
-	t.Cleanup(thaw)
-	testwait.UntilChanged(t, "the listener to exit or to log "+strconv.Quote(renameRefusedLine), func() (string, bool, <-chan struct{}) {
-		output, changed := listener.Output.Snapshot()
-		select {
-		case <-listener.Exited:
-			return "", true, nil
-		default:
-		}
-		return lastOutputLine(output), strings.Contains(output, renameRefusedLine), changed
-	})
-	thaw()
-	hold.Release()
 }
 
 func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {

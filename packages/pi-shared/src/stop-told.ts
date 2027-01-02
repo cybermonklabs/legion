@@ -1,0 +1,295 @@
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
+import type { DispatchDelivery } from "@legion/envoy-client/delivery";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  refusedForGood,
+} from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
+import {
+  type HandledIdentity,
+  type PersonIdentity,
+  wordsKey,
+} from "@legion/envoy-client/host/identity";
+import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
+import { z } from "zod";
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
+  type UserTurnAcceptFrame,
+  type UserTurnAcceptOptions,
+  type UserTurnRefusal,
+} from "./accept-user-turn";
+import { isTargetedPost } from "./dispatch-user-turn";
+
+export const OMP_STOP_NOT_KNOWN =
+  "Oh My Pi already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
+
+export const CLAUDE_STOP_NOT_KNOWN =
+  "Claude Code already had this message when stopped. Its outcome is not known. Send a new attempt to try again.";
+
+export const STOP_NOT_SAVED =
+  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it.";
+
+export const STOP_NOT_SAVED_COMMAND =
+  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send it as a new message to run it.";
+
+export const STOP_NOTICES: readonly string[] = [
+  OMP_STOP_NOT_KNOWN,
+  CLAUDE_STOP_NOT_KNOWN,
+  STOP_NOT_SAVED,
+  STOP_NOT_SAVED_COMMAND,
+];
+
+export type StopOutcome =
+  | (Extract<NoDisplayOutcome, { reason: string }> & { readonly kind: "withdrawn" })
+  | Extract<NoDisplayOutcome, { kind: "stop-not-known" }>;
+
+export class StopUnreadError extends Error {
+  override readonly name = "StopUnreadError";
+  readonly refused: boolean;
+
+  constructor(cause: unknown) {
+    super(`Dispatch did not say what became of this message: ${messageFor(cause)}`, { cause });
+    this.refused = refusedForGood(cause);
+  }
+}
+
+type DispatchSource = UserTurnAcceptOptions["dispatch"];
+type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+
+const READ_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message;
+
+const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema", () =>
+  z.object({
+    state: z.string(),
+    error: z.string().nullish(),
+    reply_id: z.string().nullish(),
+    accepted_at: z.string().nullish(),
+    withdrawn_at: z.string().nullish(),
+  })
+);
+
+export interface ShownAttempt {
+  readonly body: string;
+  readonly delivery: z.infer<typeof ShownDeliverySchema>;
+  readonly accepted: readonly number[];
+}
+
+async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
+  if (resource === "message") {
+    const { message, replies } = await client.getMessageThread(id, sessionId);
+    return [message, ...(replies ?? [])];
+  }
+  const { comment, replies } = await client.getComment(id, {}, undefined, sessionId);
+  return [comment, ...(replies ?? [])];
+}
+
+export async function readAttempt(
+  dispatch: DispatchSource,
+  sessionId: string,
+  post: Attempt
+): Promise<ShownAttempt | undefined> {
+  try {
+    const client = await dispatch(READ_TIMEOUT_MS);
+    if (client === undefined) return undefined;
+    const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
+    const sent = (stored?.deliveries ?? []).filter(({ session_id }) => session_id === sessionId);
+    const delivery = sent.find(({ attempt }) => attempt === post.attempt);
+    if (stored === undefined || delivery === undefined) return undefined;
+    return {
+      body: stored.body,
+      delivery: ShownDeliverySchema.parse(delivery),
+      accepted: sent.flatMap((each) =>
+        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+      ),
+    };
+  } catch (error) {
+    throw new StopUnreadError(error);
+  }
+}
+
+export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
+  kind: "withdrawn",
+  shown: false,
+  reason: "Dispatch shows that a Stop withdrew the message",
+  knownToDispatch: true,
+};
+
+const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): StopOutcome => ({
+  kind: "stop-not-known",
+  shown: false,
+  answer: {
+    kind: "dispatch-answer",
+    resource,
+    id,
+    attempt,
+    mode,
+    target: `session:${sessionId}`,
+    confirmedAt: Date.now(),
+  },
+});
+
+export function stopOutcome(
+  { delivery }: ShownAttempt,
+  sessionId: string,
+  attempt: Attempt
+): StopOutcome | undefined {
+  if (delivery.withdrawn_at != null) return WITHDRAWN_AT_DISPATCH;
+  if (delivery.state !== "failed") return undefined;
+  return delivery.accepted_at != null || STOP_NOTICES.includes(delivery.error ?? "")
+    ? notKnown(sessionId, attempt)
+    : undefined;
+}
+
+export async function readStopOutcome(
+  dispatch: DispatchSource,
+  sessionId: string,
+  attempt: Attempt
+): Promise<StopOutcome | undefined> {
+  const shown = await readAttempt(dispatch, sessionId, attempt);
+  return shown === undefined ? undefined : stopOutcome(shown, sessionId, attempt);
+}
+
+const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
+  ACCEPT_ALREADY_ACCEPTED: true,
+  ACCEPT_FAILED: true,
+  ACCEPT_SUPERSEDED: true,
+};
+
+export interface StoppedUserTurn {
+  readonly stopped: StopOutcome;
+}
+
+interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
+  readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
+  readonly stoppedAt: () => number | undefined;
+}
+
+export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
+  if (stoppedAt === undefined) return false;
+  return madeAt === undefined || madeAt <= stoppedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
+}
+
+function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
+  if (refusal.reason === "handled")
+    return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : options.frame?.late !== false ||
+        isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+}
+
+export async function acceptUnlessStopped(
+  options: StopAwareAcceptOptions
+): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
+  let refused: UserTurnRefusal | undefined;
+  const accepted = await acceptUserTurn({
+    ...options,
+    warn: (refusal) => {
+      if (mayHideAStop(refusal, options)) refused = refusal;
+      else options.warn(refusal);
+    },
+  });
+  if (accepted === "withdrawn") return { stopped: WITHDRAWN_AT_DISPATCH };
+  if (refused === undefined) return accepted;
+  const dispatch: DispatchSource = async (timeoutMs) => {
+    const client = await options.dispatch(timeoutMs);
+    if (client === undefined) throw new Error("the session no longer has Dispatch settings");
+    return client;
+  };
+  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
+  if (stopped !== undefined) return { stopped };
+  options.warn(refused);
+  return undefined;
+}
+
+export interface UntoldWithdrawalsHost {
+  readonly sessionId: string;
+  readonly dispatch: DispatchSource;
+  readonly isCommand: (body: string) => boolean;
+  readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
+  readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
+  readonly failed: (messageId: string, error: unknown) => void;
+}
+
+export function untoldWithdrawals(
+  view: RecordView,
+  now: number,
+  host: UntoldWithdrawalsHost
+): () => Promise<void> {
+  const { sessionId } = host;
+  const open = new Set(
+    view.completions.flatMap((saved) => {
+      const { person } = saved.identity;
+      const key = wordsKey(saved.identity);
+      return saved.outcome.kind === "withdrawn" &&
+        saved.outcome.knownToDispatch !== true &&
+        now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
+        isTargetedPost(person) &&
+        key !== undefined &&
+        view.completionByAttempt.get(key) === saved
+        ? [{ identity: saved.identity, person }]
+        : [];
+    })
+  );
+
+  const settle = async ({
+    identity,
+    person,
+  }: {
+    readonly identity: HandledIdentity;
+    readonly person: PersonIdentity;
+  }): Promise<void> => {
+    const shown = await readAttempt(host.dispatch, sessionId, person);
+    if (shown === undefined) return;
+    const { body, delivery } = shown;
+    let outcome = stopOutcome(shown, sessionId, person);
+    if (outcome?.kind === "withdrawn") return;
+    if (outcome === undefined) {
+      if (delivery.state === "failed" || delivery.reply_id != null) return;
+      const { resource, id, attempt, mode, target } = person;
+      const direct = resource === "comment";
+      await host.tell(
+        {
+          resource,
+          id,
+          attempt,
+          mode,
+          body,
+          issueKey: null,
+          ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
+        },
+        host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
+      );
+      outcome = notKnown(sessionId, person);
+    }
+    await host.save(identity, outcome);
+  };
+
+  let running: Promise<void> | undefined;
+  return () => {
+    running ??= (async () => {
+      for (const withdrawal of open) {
+        try {
+          await settle(withdrawal);
+          open.delete(withdrawal);
+        } catch (error) {
+          if (refusedForGood(error) || (error instanceof StopUnreadError && error.refused)) {
+            open.delete(withdrawal);
+          }
+          host.failed(withdrawal.person.id, error);
+        }
+      }
+    })().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+}

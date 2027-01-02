@@ -105,6 +105,10 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		t.Fatal(err)
 	}
 	root, child := bootProject+"-1", bootProject+"-2"
+	implementer, err := claim.NewToken(project, child, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
@@ -115,18 +119,22 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return openTreeTx(ctx, tx, bootProject, root)
+		if err := openTreeTx(ctx, tx, bootProject, root); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
+			Claim: implementer, Generation: 1, Phase: phase.Implementing, Task: "Implement " + child + "."}, time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("seed the running tree: %v", err)
-	}
-	implementer, err := claim.NewToken(project, child, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: child,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
+	}
+	queued := readBootAdmission(t, pool)
+	if len(queued.owed) != 1 || queued.owed[0].Issue != child {
+		t.Fatalf("the starts owed before the first boot = %#v, want the child's queued start alone", queued.owed)
 	}
 
 	handlers := bootHandlers(t, records, 1)
@@ -137,14 +145,15 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	if len(first.slots) != 1 || first.slots[0].Issue != root {
 		t.Fatalf("slots after the first boot = %#v, want the root's alone while its architect writes the spec", first.slots)
 	}
-	if len(first.owed) != 1 || first.owed[0].Issue != child {
-		t.Fatalf("the starts owed after the first boot = %#v, want the resumed child's alone", first.owed)
+	if !reflect.DeepEqual(first.owed, queued.owed) {
+		t.Fatalf("the starts owed after the first boot = %#v, want the start the child had queued before it, %#v: a boot moves no issue's place in the line",
+			first.owed, queued.owed)
 	}
 	if !reflect.DeepEqual(first.waiting, []string{child}) {
 		t.Fatalf("admission.waiting after the first boot = %#v, want the child whose start waits", first.waiting)
 	}
 	if got := deliverableStarts(t, pool, child); got != 1 {
-		t.Fatalf("the child holds %d start rows carrying a task after the first boot, want one", got)
+		t.Fatalf("the child holds %d start rows carrying a task after the first boot, want the one queued before it: no worker starts twice", got)
 	}
 
 	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-2", intake.DaemonBooted{Boot: 2}, handlers...); err != nil {
@@ -187,6 +196,8 @@ const workerEventsFenceMigration = 20261223023410
 const flowRunsMigration = 20261223063823
 
 const idleReleaseRemovedMigration = 20261225235258
+
+const issueStoppedByMigration = 20261228153509
 
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
@@ -305,7 +316,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 		}

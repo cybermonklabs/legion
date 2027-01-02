@@ -47,9 +47,9 @@ func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy
 		t.Errorf("%s: the stream holds %d such wake reports %v on %s, want one under %s", what, len(wakes), wakes, bus.LegionWakeTopic, key)
 		return
 	}
-	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != keyedEventID(key) {
+	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != id.Keyed(key) {
 		t.Errorf("%s: the stream holds the wake report %v, want it under msg id and dedupe key %s with event %s",
-			what, wake, key, keyedEventID(key))
+			what, wake, key, id.Keyed(key))
 	}
 }
 
@@ -179,7 +179,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 
 	t.Run("a repeat whose read of the stored copy fails", func(t *testing.T) {
 		const sender, target = "ses_repeat_wake_unread_sender", "ses_repeat_wake_unread_target"
-		server, uri := testnats.StartConfig(t, listenerGrant("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -199,7 +199,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 		if ids := heardWakeIDs(t, unread.wakes, wakeKindAgent, target, 2); ids[0] != key || ids[1] != key {
 			t.Errorf("the send's and the unread repeat's wake reports crossed the bus under msg ids %q, want both under %s", ids, key)
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("grant the read: %v", err)
 		}
 		requireOneKeyedWake(t, "the wakes of a send and its unread repeat", storedWakeCopies(t, client, wakeKindAgent, target), key)
@@ -317,7 +317,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 
 	t.Run("a refusal of the publish wakes under the request's dedupe key and costs one", func(t *testing.T) {
 		const sender, target = "ses_exit_denied", "ses_exit_denied_target"
-		_, uri := testnats.StartConfig(t, listenerGrant(contracts.LegacyAgentSubject(target)), []string{"-js"}, false)
+		_, uri := testnats.StartConfig(t, listenerGrantConfig(contracts.LegacyAgentSubject(target)), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -430,7 +430,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 			t.Fatalf("the stream holds the role wake reports %v naming %s, want the kept send's one", roleWakes, awayRole)
 		}
 		if wake := roleWakes[0]; !strings.HasPrefix(wake.msgID, "legion.wake.") || strings.HasPrefix(wake.msgID, "legion.wake.role.") ||
-			wake.item.DedupeKey != wake.msgID || wake.item.EventID != keyedEventID(wake.msgID) {
+			wake.item.DedupeKey != wake.msgID || wake.item.EventID != id.Keyed(wake.msgID) {
 			t.Errorf("the kept send's role wake is %v, want a key legion.wake.<id> of its own as its msg id and dedupe key, with the event id made of it", wake)
 		}
 	})

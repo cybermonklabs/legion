@@ -6,7 +6,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type issuePage struct {
@@ -17,29 +19,29 @@ type issuePage struct {
 
 func parseIssuePage(query url.Values) (*issuePage, error) {
 	if query.Has("cursor") {
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, core.Errorf(apicode.InvalidQuery,
 			"cursor is not a query parameter of GET /api/v1/issues, which pages with limit and offset")
 	}
 	if !query.Has("limit") && !query.Has("offset") && !query.Has("after") {
 		return nil, nil
 	}
 	page := &issuePage{limit: contracts.DefaultIssuePageLimit}
-	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
+	if limit, present, valid := apiform.QueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
 		if !valid {
-			return nil, errorf(apicode.InvalidQuery,
+			return nil, core.Errorf(apicode.InvalidQuery,
 				"limit must be one integer from 1 to %d", contracts.MaxIssuePageLimit)
 		}
 		page.limit = limit
 	}
-	if offset, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
+	if offset, present, valid := apiform.QueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
-			return nil, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
+			return nil, core.Errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
 		}
 		page.offset = offset
 	}
 	if query.Has("after") {
 		if page.offset != 0 {
-			return nil, errorf(apicode.InvalidQuery,
+			return nil, core.Errorf(apicode.InvalidQuery,
 				"after and an offset of %d name two starts of one page: send after alone, or offset alone", page.offset)
 		}
 		after, err := parsePriorityPageCursor(query["after"])
@@ -49,12 +51,6 @@ func parseIssuePage(query url.Values) (*issuePage, error) {
 		page.after = after
 	}
 	return page, nil
-}
-
-func (p issuePage) of(issues []displaymodel.IssueSummary) displaymodel.IssueSummaryPage {
-	start := min(p.offset, len(issues))
-	end := min(start+p.limit, len(issues))
-	return p.holding(issues[start:end], len(issues))
 }
 
 func (p issuePage) holding(issues []displaymodel.IssueSummary, total int) displaymodel.IssueSummaryPage {

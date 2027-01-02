@@ -13,6 +13,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
+  reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
+  writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 
@@ -68,6 +70,13 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
       .map((row) => `${row.method} ${row.pattern}`)
       .sort()
   );
+});
+
+test("the shared conversation write route offers both authoring commands", () => {
+  expect(writeRoute("POST", "/api/v2/issues/CORE-1/node-operations")?.commands).toEqual([
+    "requirement",
+    "check",
+  ]);
 });
 
 test("settings write routes name dispatch config", () => {

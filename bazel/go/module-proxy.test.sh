@@ -3,6 +3,7 @@ set -uo pipefail
 
 script=$PWD/bazel/go/module-proxy.sh
 pinned=$PWD/bazel/tools/go-module-pinned.sh
+check=$PWD/bazel/go/check-go-work-sum.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 failures=0
@@ -11,9 +12,16 @@ mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${XDG_CONFIG_HOME:-}" != "$HOME/.config" ] || [ "$(cat "$XDG_CONFIG_HOME/go/telemetry/mode" 2>/dev/null)" != off ]; then
+  echo "stand-in go: go $* ran with no telemetry mode file under the scratch HOME (XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-unset}, HOME=$HOME)" >&2
+  exit 2
+fi
 if [ "$*" = "list -m -f {{.Dir}}" ]; then
   sed -n 's|^use \./\(.*\)$|\1|p' go.work | while IFS= read -r dir; do printf '%s\n' "$PWD/$dir"; done
   exit 0
+fi
+if [ -n "${GRAPH_TEST_EDIT:-}" ]; then
+  command=$* bash -euc "$GRAPH_TEST_EDIT"
 fi
 zip=yes named=no
 case "$*" in
@@ -24,12 +32,26 @@ case "$*" in
   fi
   versions=(example.com/m@v1.0.0)
   ;;
-"mod download "*)
+"mod download all" | "mod tidy -diff" | "work sync")
+  exit 0
+  ;;
+"work edit -json go.work")
+  sed -n 's|^use \(.*\)$|\t\t\t"DiskPath": "\1"|p' go.work
+  exit 0
+  ;;
+"work edit -dropuse="*)
   shift 2
+  for flag in "$@"; do
+    sed -i "\\|^use ${flag#-dropuse=}\$|d" go.work
+  done
+  exit 0
+  ;;
+"mod download -- "*)
+  shift 3
   versions=("$@") named=yes
   ;;
-"list -m -json "*)
-  shift 3
+"list -m -json -- "*)
+  shift 4
   versions=("$@") named=yes zip=no
   ;;
 *)
@@ -97,6 +119,66 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
 
+run_graph() {
+  local name=$1 want=$2 text=$3 edit=$4 drops=${5--dropuse=./b} use=${6:-} status=0 out case_dir
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  mkdir -p "$case_dir/tree/a" "$case_dir/tree/b" "$case_dir/tree/unused" "$case_dir/skeleton/a"
+  printf 'go 1.24\n\nuse ./a\nuse ./b\n' > "$case_dir/tree/go.work"
+  [ -z "$use" ] || printf 'use %s\n' "$use" >> "$case_dir/tree/go.work"
+  printf 'example.com/m v1.0.0 h1:abc=\n' | tee "$case_dir/tree/go.work.sum" "$case_dir/tree/unused/go.sum" > "$case_dir/tree/a/go.sum"
+  printf 'module example.com/a\n' > "$case_dir/tree/a/go.mod"
+  printf 'module example.com/b\n' > "$case_dir/tree/b/go.mod"
+  printf 'module example.com/unused\n' > "$case_dir/tree/unused/go.mod"
+  printf 'package a\n' > "$case_dir/skeleton/a/a.go"
+  printf '%s\n' "$drops" > "$case_dir/drops"
+  cp -R "$case_dir/tree" "$case_dir/committed"
+  out=$(
+    exec 2>&1
+    GRAPH_TEST_EDIT=$edit TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" \
+      "$case_dir/tree" "$case_dir/out" module_proxy_test graph "$case_dir/skeleton" "$case_dir/drops" || exit
+    cd "$case_dir/committed" && bash "$check" "$case_dir/out" "$case_dir/drops"
+  ) || status=$?
+  if [ "$status" != "$want" ] || [[ $out != *"$text"* ]]; then
+    echo "FAIL: $name: exit $status, want $want and '$text'; output: $out"
+    failures=$((failures + 1))
+  else
+    echo "ok: $name (exit $status)"
+  fi
+}
+
+# shellcheck disable=SC2016
+{
+  run_graph "graph: committed files that no command changes pass" 0 "" \
+    '[ "$command" != "mod tidy -diff" ] || [ "$GOWORK:$(cat a.go)" = "off:package a" ] || [ "${PWD##*/}" = unused ]'
+  run_graph "graph: a checksum that the root workspace lacks is named" 1 "+example.com/n v1.0.0 h1:x=" \
+    '[ "$command" != "mod download all" ] || ! grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
+  run_graph "graph: a checksum that only the worker image workspace lacks is named" 1 "go.work.sum (worker image workspace)" \
+    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
+  run_graph "graph: a module that is not tidy is named with its diff" 1 $'-require example.com/n v1.0.0\n./a: GOWORK=off go mod tidy' \
+    '[ "$command" != "mod tidy -diff" ] || { echo "-require example.com/n v1.0.0"; exit 1; }'
+  run_graph "graph: a tidy that fails with no diff fails the action" 1 "go mod tidy -diff in ./a failed with no diff" \
+    '[ "$command" != "mod tidy -diff" ]'
+  run_graph "graph: a module that go.work does not use fails the action where its tidy fails" 1 "go mod tidy -diff in ./unused failed" \
+    '[ "$command" != "mod tidy -diff" ] || [ "${PWD##*/}" != unused ]'
+  run_graph "graph: a go.mod that go work sync changes is named" 1 "b/go.mod: go work sync changed this file" \
+    '[ "$command" != "work sync" ] || echo "require example.com/n v1.0.0" >> b/go.mod'
+  run_graph "graph: a go work sync that fails fails the action" 1 "go work sync could not finish" \
+    '[ "$command" != "work sync" ]'
+  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish" \
+    '[ "$command" != "mod download all" ]'
+  run_graph "graph: a -dropuse flag that names no used module is refused" 1 "a -dropuse flag did not remove a module" "" -dropuse=./c
+  run_graph "graph: a dropped module that a module of the worker image needs fails the action" 1 "could not finish in the worker workspace" \
+    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ -f b/go.mod ]'
+  run_graph "graph: a module that go.work does not use fails the action where its own download fails" 1 "GOWORK=off go mod download all could not finish in ./unused" \
+    '[ "$command" != "mod download all" ] || [ "$GOWORK:${PWD##*/}" != off:unused ]'
+  mkdir "$work/outside"
+  printf 'module example.com/outside\n' > "$work/outside/go.mod"
+  run_graph "graph: an absolute use path is refused where its directory exists" 1 "go.work: use path must stay inside the workspace: $work/outside" \
+    "" -dropuse=./b "$work/outside"
+  run_graph "graph: a use path with .. is refused" 1 "go.work: use path must stay inside the workspace: ./a/../b" \
+    "" -dropuse=./b ./a/../b
+}
+
 run_sums() {
   local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
   case_dir=$(mktemp -d "$work/case.XXXXXX")
@@ -127,6 +209,19 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/tree/sub"
+printf 'example.com/m v1.0.0 h1:abc=\n-modfile=other v1.0.0 h1:def=\n' > "$case_dir/tree/sub/go.sum"
+status=0
+out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+  "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+if [ "$status" != 1 ] || [[ $out != *"no go.sum line"*"-modfile=other v1.0.0 h1:def="* ]] || [ -e "$case_dir/out" ]; then
+  echo "FAIL: sums: a line whose module starts with - is refused: exit $status, want 1 naming the line and no tree; output: $out"
+  failures=$((failures + 1))
+else
+  echo "ok: sums: a line whose module starts with - is refused (exit $status)"
+fi
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"

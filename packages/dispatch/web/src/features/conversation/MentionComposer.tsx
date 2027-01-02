@@ -15,6 +15,7 @@ import {
   type SubmitEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -37,6 +38,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
@@ -60,11 +62,7 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  type DraftUpload,
-  DraftUploadStatus,
-  uploadErrorMessage,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -84,13 +82,14 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  endedWithoutVerdict,
+  mayStandUnderAnotherKey,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
@@ -354,6 +353,7 @@ export interface OutlineAnswers {
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
     readonly stopped: {
+      readonly doubted: string;
       readonly expired: string;
       readonly unconfirmed: { readonly after: string; readonly before: string };
     };
@@ -392,16 +392,13 @@ function outlineRefusalMessage(
   return answers.refused.other;
 }
 
-function outlineUploadMessage(
-  upload: Pick<DraftUpload<number>, "error" | "method">,
-  words: OutlineAnswers["upload"]
-): string {
-  if (endedStopped(upload)) {
-    if (!retriesUnderItsKey(upload.error)) return words.stopped.expired;
-    const { after, before } = words.stopped.unconfirmed;
-    return `${before}${KEY_HOURS}${after}`;
+function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
+  if (error !== null && endedWithoutVerdict(error)) {
+    const { doubted, expired, unconfirmed } = words.stopped;
+    if (mayStandUnderAnotherKey(error)) return doubted;
+    if (retriesUnderItsKey(error)) return `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`;
+    return error instanceof SendStoppedError ? expired : doubted;
   }
-  const { error } = upload;
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
@@ -546,7 +543,7 @@ interface MentionComposerProps {
   readonly mutationKey?: MutationKey;
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: (byReader: boolean) => void;
+  readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
   readonly onSent: (answer: unknown) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
@@ -745,16 +742,14 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
-  const pillsHold = useRef<(() => void) | undefined>(undefined);
+  const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
   const seedKey = useMemo(
     () => [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n"),
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  useLayoutEffect(() => {
-    if (seededFor.current === seedKey) return;
-    seededFor.current = seedKey;
+  const takeSeed = useEffectEvent(() => {
     if (hostDraft === undefined) {
       replaceDraft({ body: seededDraft(seedMentions, body, owner) });
     } else {
@@ -762,6 +757,11 @@ export function MentionComposer({
       hostSeeds.current = seed.seeds;
       replaceDraft({ body: seed.body });
     }
+  });
+  useLayoutEffect(() => {
+    if (seededFor.current === seedKey) return;
+    seededFor.current = seedKey;
+    takeSeed();
   }, [seedKey]);
   const changedSave =
     edit !== undefined &&
@@ -769,9 +769,12 @@ export function MentionComposer({
     waitsBesideComment(outgoing.held.refusal)
       ? outgoing.held.id
       : undefined;
-  useEffect(() => {
-    if (changedSave === undefined || owner.kind === "session") return;
+  const rereadCommentList = useEffectEvent(() => {
+    if (owner.kind === "session") return;
     void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
+  });
+  useEffect(() => {
+    if (changedSave !== undefined) rereadCommentList();
   }, [changedSave]);
   const editRead = useEditBlocks({
     changedSave,
@@ -869,8 +872,8 @@ export function MentionComposer({
   cancelReplyNow.current = cancelReply;
   const endTargetNow = useRef(endTarget);
   endTargetNow.current = endTarget;
-  const closeOrAskNow = useRef(closeOrAsk);
-  closeOrAskNow.current = closeOrAsk;
+  const closeOrAskNow = useRef(() => closeOrAsk("escape"));
+  closeOrAskNow.current = () => closeOrAsk("escape");
   const appendToField = useAppendToField(field, setBody, previousBody);
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -935,6 +938,7 @@ export function MentionComposer({
     composerFootInsetActive(dormant, docked, frame !== undefined),
     "page"
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });
@@ -1152,7 +1156,13 @@ export function MentionComposer({
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
-      onDropOffered={dropOffered}
+      onDropOffered={() => {
+        if (box === "margin-composer") {
+          setConfirmingDiscard(false);
+          field.current?.textarea()?.focus({ preventScroll: true });
+        }
+        dropOffered();
+      }}
       onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
       onTakeGone={takeAway}
       refusedKind={refusedKind}
@@ -1341,7 +1351,7 @@ export function MentionComposer({
             urgency,
           }}
           cancelReply={cancelReply}
-          closeOrAsk={closeOrAsk}
+          closeOrAsk={() => closeOrAsk()}
           compact={compact}
           controls={controls}
           docked={docked}
@@ -1368,11 +1378,9 @@ export function MentionComposer({
 function outlineUploadRefusal(outline: OutlineLook, homes: DraftHomes): string | undefined {
   const { pastedElsewhere, upload } = homes;
   if (pastedElsewhere !== undefined || !upload.isError) return;
-  if (outline.answers !== undefined) return outlineUploadMessage(upload, outline.answers.upload);
-  return (
-    stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made) ??
-    uploadErrorMessage(upload.error)
-  );
+  return outline.answers === undefined
+    ? uploadFailureNote(upload.error)
+    : outlineUploadMessage(upload.error, outline.answers.upload);
 }
 
 function composerUploadStatus(

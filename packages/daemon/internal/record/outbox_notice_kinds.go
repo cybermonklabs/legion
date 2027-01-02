@@ -4,20 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 type NoticeKind string
 
-const (
-	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
-	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
-	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-)
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
+const CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -40,7 +31,7 @@ func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
 		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
 	}
 	return nil
@@ -55,8 +46,8 @@ const (
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
-	TreeStalledNotice         NoticeKind = "tree-stalled"
 	ArchitectStalledNotice    NoticeKind = "architect-stalled"
+	TreeStalledNotice         NoticeKind = "tree-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
 	ProjectPausedNotice       NoticeKind = "project-paused"
@@ -71,41 +62,7 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-type ArchitectStallArm string
-
-const (
-	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
-	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
-	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
-)
-
-func (a ArchitectStallArm) Words() string {
-	switch a {
-	case ArchitectTookNothing:
-		return "the architect took nothing"
-	case ArchitectClaimUnreachable:
-		return "the architect's claim cannot be reached"
-	case ArchitectSlowBeforeGate:
-		return "the root is slow before its gate"
-	}
-	return string(a)
-}
-
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
-}
-
 const AgentDecisionNotice NoticeKind = "agent-decision"
-
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == TreeStalledNotice
-}
-
-const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"
 
@@ -116,10 +73,6 @@ const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
-
-const WorkspaceKeptNotice NoticeKind = "workspace-kept"
-
-const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)

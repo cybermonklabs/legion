@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -16,8 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -59,39 +56,13 @@ type rulesServerEvent struct {
 	github    *rulesGitHubEvent
 	listener  *rulesListenerEvent
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    *pgx.Conn
 	env       map[string]string
 	bun, cli  string
 }
 
 func startRulesServerEvent(t *testing.T) *rulesServerEvent {
-	t.Helper()
-	return startRulesServerOnEvent(t, "", "")
-}
-
-const (
-	rulesBaseDispatchBinEnvEvent = "RESULTS_RULES_BASE_DISPATCH_BIN"
-	rulesBaseListenerBinEnvEvent = "RESULTS_RULES_BASE_LISTENER_BIN"
-)
-
-func rulesBaseBinariesEvent(t *testing.T) (dispatch, listener string) {
-	t.Helper()
-	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnvEvent), os.Getenv(rulesBaseListenerBinEnvEvent)
-	var unset []string
-	for name, value := range map[string]string{rulesBaseDispatchBinEnvEvent: dispatch, rulesBaseListenerBinEnvEvent: listener} {
-		if value == "" {
-			unset = append(unset, name)
-		}
-	}
-	if len(unset) > 0 {
-		slices.Sort(unset)
-		t.Fatalf("%s unset: each names a build of the pull request's base commit, which this test compares with", strings.Join(unset, " and "))
-	}
-	return dispatch, listener
-}
-
-func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string) *rulesServerEvent {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
@@ -100,33 +71,18 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 	github := newRulesGitHubEvent(t)
 	github.counter = githubtest.NewCounter(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	githubURL := github.counter.URL()
-	var database *store.Store
-	var databaseURL string
-	if dispatchBinary == "" {
-		database = storetest.Open(t)
-		databaseURL = database.Pool.Config().ConnString()
-	} else {
-		databaseURL = storetest.Empty(t)
-	}
+	database := storetest.Open(t)
+	databaseURL := database.Pool.Config().ConnString()
 	leases := holdBackgroundLeasesEvent(t, databaseURL)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKeyEvent})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKeyEvent})
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	if database == nil {
-		opened, err := store.Open(t.Context(), databaseURL)
-		if err != nil {
-			t.Fatalf("open the database %s migrated: %v", dispatchBinary, err)
-		}
-		t.Cleanup(opened.Pool.Close)
-		database = opened
-	}
 	cieventstest.ServeForTest(t, database.Pool)
-	listener := startRulesListenerFromEvent(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -532,7 +488,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepoEvent, "commit="+mapped)
+		imported := server.process.linesMatching(logLine("dispatch: imported the CI checks map", "repo", rulesRepoEvent, "commit", mapped))
 		t.Logf("the process's lines of the import: %q", imported)
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepoEvent, mapped)

@@ -2,6 +2,7 @@ package testnatsstream
 
 import (
 	"fmt"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,10 +13,11 @@ type Settings struct {
 	Replicas    int
 	MaxBytes    int64
 	Environment func(string) (string, bool)
+	RequestWait time.Duration
 }
 
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
-	opts := make([]bus.ConnectOption, 0, 3)
+	opts := make([]bus.ConnectOption, 0, 4)
 	if s.Replicas != 0 {
 		opts = append(opts, bus.WithReplicas(s.Replicas))
 	}
@@ -24,6 +26,9 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	}
 	if s.Environment != nil {
 		opts = append(opts, bus.WithEnvironment(s.Environment))
+	}
+	if s.RequestWait != 0 {
+		opts = append(opts, bus.WithRequestWait(s.RequestWait), bus.WithStartHangGuard(s.RequestWait))
 	}
 	client, err := bus.ConnectOwningStream(urls, opts...)
 	if err != nil {
@@ -36,4 +41,9 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 		return natsgo.StreamConfig{}, fmt.Errorf("read the provisioned %s configuration: %w", bus.Stream, err)
 	}
 	return info.Config, nil
+}
+
+// Subjects are the subjects the notification stream carries, as the listener provisions it.
+func Subjects() []string {
+	return bus.StreamCarriedSubjects()
 }

@@ -9,8 +9,10 @@ import {
   hashKey,
   notifyManager,
   type Query,
+  type QueryCache,
   type QueryCacheNotifyEvent,
   QueryClient,
+  type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -77,6 +79,28 @@ export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknow
   return query === undefined ? undefined : fetchOut(query);
 }
 
+const lastReadFailed = new WeakMap<QueryCache, WeakMap<Query, boolean>>();
+
+function lastReads(cache: QueryCache): WeakMap<Query, boolean> {
+  const known = lastReadFailed.get(cache);
+  if (known !== undefined) return known;
+  const ended = new WeakMap<Query, boolean>();
+  lastReadFailed.set(cache, ended);
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || !answersAFetch(event)) return;
+    const { action } = event;
+    if (action.type === "error" && action.error instanceof CancelledError) return;
+    ended.set(event.query, action.type === "error");
+  });
+  return ended;
+}
+
+export function readFailed(client: QueryClient, queryKey: QueryKey): boolean {
+  const ended = lastReads(client.getQueryCache());
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query !== undefined && (query.state.status === "error" || ended.get(query) === true);
+}
+
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
   if (event.type === "removed") return true;
   if (event.type !== "updated") return false;
@@ -117,10 +141,78 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
   };
 }
 
+function isAskListKey(key: QueryKey): boolean {
+  return key[0] === "asks" || (key.length === 3 && key[0] === "artifact" && key[2] === "asks");
+}
+
+interface AskListReadStart {
+  readonly startedAt: number;
+  readonly startedOrder: number;
+}
+
+interface AskListReadTime extends AskListReadStart {
+  readonly landedAt: number;
+  readonly landedOrder: number;
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
+  #askEventOrder = 0;
+  readonly #askReads = new WeakMap<Query, AskListReadStart>();
+  readonly #askDataReads = new WeakMap<Query, AskListReadTime>();
+  readonly #askAnswerOrders = new WeakMap<Query, ReadonlyMap<string, number>>();
+
+  constructor(config?: QueryClientConfig) {
+    super(config);
+    lastReads(this.getQueryCache());
+    this.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (!isAskListKey(event.query.queryKey)) return;
+      if (event.action.manual === true) return;
+      const started = this.#askReads.get(event.query);
+      if (started === undefined) {
+        this.#askDataReads.delete(event.query);
+        return;
+      }
+      this.#askDataReads.set(event.query, {
+        ...started,
+        landedAt: event.query.state.dataUpdatedAt,
+        landedOrder: ++this.#askEventOrder,
+      });
+      const answers = this.#askAnswerOrders.get(event.query);
+      if (answers !== undefined) {
+        const stillStale = new Map(
+          [...answers].filter(([, order]) => order > started.startedOrder)
+        );
+        if (stillStale.size === 0) this.#askAnswerOrders.delete(event.query);
+        else this.#askAnswerOrders.set(event.query, stillStale);
+      }
+    });
+  }
+
+  askListReadTime(queryKey: QueryKey): AskListReadTime | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askDataReads.get(query);
+  }
+
+  askListAnswers(queryKey: QueryKey): ReadonlyMap<string, number> | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askAnswerOrders.get(query);
+  }
+
+  recordAskAnswer(queryKey: QueryKey, askId: string): void {
+    const order = ++this.#askEventOrder;
+    for (const query of this.getQueryCache().findAll({
+      queryKey,
+      predicate: (candidate) => isAskListKey(candidate.queryKey),
+    })) {
+      const answers = new Map(this.#askAnswerOrders.get(query));
+      answers.set(askId, order);
+      this.#askAnswerOrders.set(query, answers);
+    }
+  }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
@@ -161,10 +253,17 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
-      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
+      const query = this.getQueryCache().get(queryHash);
+      const run = firstAttemptFunction(query, queryFn);
+      const send = () => {
+        if (query !== undefined && isAskListKey(query.queryKey)) {
+          this.#askReads.set(query, { startedAt: Date.now(), startedOrder: ++this.#askEventOrder });
+        }
+        return run(context);
+      };
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
-      return holdEnded(holds, context).then(() => run(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
+      return holdEnded(holds, context).then(send);
     };
     this.#told.add(telling);
     if (defaulted === options) return { ...defaulted, queryFn: telling };
@@ -352,6 +451,18 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
     if (out === undefined) return;
     await out.catch(() => undefined);
   }
+}
+
+const readerReadRemovers = new Set<(client: QueryClient) => void>();
+
+/** Adds a step removeReaderReads takes after it removes the reader's queries, for read state a module keeps beside the query cache. */
+export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
+  readerReadRemovers.add(remove);
+}
+
+export function removeReaderReads(client: QueryClient): void {
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  for (const remove of readerReadRemovers) remove(client);
 }
 
 export function replaceQueryData<T>(

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +31,14 @@ import (
 )
 
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
+
+func withHTTPClient(httpClient *http.Client) Option {
+	return func(c *Client) { c.httpClient = httpClient }
+}
+
+func withLogger(logger *slog.Logger) Option {
+	return func(c *Client) { c.logger = logger }
+}
 
 func identityTokenFile(t *testing.T) (path, token string) {
 	t.Helper()
@@ -341,7 +351,7 @@ func (h *handedTransport) requests() []string {
 
 func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	transport := &handedTransport{}
-	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
+	client := New("http://"+testport.Refused(t), withHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
 		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
@@ -543,7 +553,7 @@ func TestInterestReturnsOneSessionsTopics(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	interest, err := New(listener.URL).Interest(context.Background(), "s1")
+	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +576,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session)
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -574,17 +584,184 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	}
 }
 
-func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
-	var body struct {
-		SessionID string   `json:"session_id"`
-		Topics    []string `json:"topics"`
+const unaskedSessionLine = "dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused"
+
+// A listener that honours the interest read's subject= but not the session read's ids=, as the
+// listeners before ids= do, answers the session read with its whole list, which holds sessions the
+// read did not ask for. The read refuses that answer as ErrUnavailable and returns no session,
+// with one Error line naming the route, the first session it did not ask for and how many it asked
+// for.
+func TestTheSessionsReadRefusesASessionItDidNotAskFor(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"session_id":"asked","state":"live"},{"session_id":"unasked","state":"live"},{"session_id":"also-unasked","state":"live"}]`))
+	}))
+	defer listener.Close()
+	var logs logtest.Buffer
+	client := New(listener.URL, withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+
+	sessions, err := client.SessionsByID(context.Background(), []string{"asked", "gone"})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRefilling) || sessions != nil {
+		t.Fatalf("the sessions read of a listener that ignores ids = %+v, %v, want no session and ErrUnavailable", sessions, err)
 	}
+	if strings.Contains(err.Error(), "unasked") {
+		t.Errorf("the refusal %q exposes a session the read did not ask for", err)
+	}
+	fields := map[string]any{"route": "GET /v1/sessions", "session": "unasked", "asked": float64(2)}
+	if n, all := logLines(&logs, "ERROR", unaskedSessionLine, fields), strings.Count(logs.String(), `"level":"ERROR"`); n != 1 || all != 1 {
+		t.Fatalf("the refused read wrote %d Error lines %q naming %v, and %d Error lines in all, want one:\n%s", n, unaskedSessionLine, fields, all, logs.String())
+	}
+}
+
+// The three filtered reads, the session read by ids and the interest reads by subject, decode what a
+// real listener answered them (testdata, captured by testdata/capture.sh) and send exactly the query
+// each asks with.
+func TestTheFilteredReadsDecodeTheListenersFixtures(t *testing.T) {
+	const subject = "notifications.dispatch.issue.T-1.marker"
+	var mu sync.Mutex
+	queries := map[string]string{}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixture := map[string]string{
+			"/v1/sessions":                "sessions-by-ids.json",
+			"/v1/interests/":              "interests-by-subject.json",
+			"/v1/interests/ses_fixture_a": "interest-of-session-by-subject.json",
+		}[r.URL.Path]
+		if r.Method != http.MethodGet || fixture == "" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		queries[r.URL.Path] = r.URL.RawQuery
+		mu.Unlock()
+		body, err := os.ReadFile(filepath.Join("testdata", fixture))
+		if err != nil {
+			t.Errorf("read %s: %v", fixture, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer listener.Close()
+	client := New(listener.URL)
+	asked := func(path string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return queries[path]
+	}
+
+	sessions, err := client.SessionsByID(context.Background(), []string{"ses_fixture_a", "ses_fixture_b"})
+	if err != nil {
+		t.Fatalf("the sessions read by ids: %v", err)
+	}
+	if got, want := asked("/v1/sessions"), "ids=ses_fixture_a%2Cses_fixture_b&include=unresponsive"; got != want {
+		t.Errorf("the sessions read sent ?%s, want ?%s", got, want)
+	}
+	wantSessions := []Session{
+		{SessionID: "ses_fixture_a", MachineID: "fixture-listener", Host: "fixture-listener", Roles: []string{}, Capabilities: []string{}, LastSeen: 1796250110736, State: StateLive},
+		{SessionID: "ses_fixture_b", MachineID: "fixture-listener", Host: "fixture-listener", Roles: []string{}, Capabilities: []string{}, LastSeen: 1796250110780, State: StateLive},
+	}
+	if !reflect.DeepEqual(sessions, wantSessions) {
+		t.Errorf("the sessions read decodes %+v, want %+v", sessions, wantSessions)
+	}
+
+	interests, err := client.ListInterests(context.Background(), subject)
+	if err != nil {
+		t.Fatalf("the interest read by subject: %v", err)
+	}
+	if got, want := asked("/v1/interests/"), "subject="+subject; got != want {
+		t.Errorf("the interest read sent ?%s, want ?%s", got, want)
+	}
+	wantInterests := []listenerwire.InterestRow{
+		{Interest: listenerwire.Interest{SessionID: "ses_fixture_a", MachineID: "fixture-listener", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 1796250110736}, LastSeen: 1796250110736},
+		{Interest: listenerwire.Interest{SessionID: "ses_fixture_b", MachineID: "fixture-listener", Topics: []string{"notifications.dispatch.issue.*.marker"}, UpdatedAt: 1796250110779}, LastSeen: 1796250110780},
+	}
+	if !reflect.DeepEqual(interests, wantInterests) {
+		t.Errorf("the interest read decodes %+v, want %+v", interests, wantInterests)
+	}
+
+	interest, err := client.Interest(context.Background(), "ses_fixture_a", subject)
+	if err != nil {
+		t.Fatalf("the one session's interest read by subject: %v", err)
+	}
+	if got, want := asked("/v1/interests/ses_fixture_a"), "subject="+subject; got != want {
+		t.Errorf("the one session's interest read sent ?%s, want ?%s", got, want)
+	}
+	if !reflect.DeepEqual(interest, wantInterests[0]) {
+		t.Errorf("the one session's interest read decodes %+v, want %+v", interest, wantInterests[0])
+	}
+}
+
+// The listener takes at most listenerwire.MaxSessionQueryIDs ids in one session read, so 201 ids are
+// read in two, of 200 ids and of 1, in their order, and the answer holds every row of both. No ids
+// make no read.
+func TestTheSessionsReadAsksInGroupsOfTheListenersBound(t *testing.T) {
+	var mu sync.Mutex
+	var groups [][]string
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		if r.URL.Path != "/v1/sessions" || r.URL.Query().Get("include") != StateUnresponsive || len(ids) > listenerwire.MaxSessionQueryIDs {
+			t.Errorf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		mu.Lock()
+		groups = append(groups, ids)
+		mu.Unlock()
+		rows := make([]listenerwire.SessionInfo, len(ids))
+		for index, id := range ids {
+			rows[index] = listenerwire.SessionInfo{SessionID: id, State: StateLive}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer listener.Close()
+	client := New(listener.URL)
+
+	ids := make([]string, listenerwire.MaxSessionQueryIDs+1)
+	for index := range ids {
+		ids[index] = fmt.Sprintf("ses_%03d", index)
+	}
+	sessions, err := client.SessionsByID(context.Background(), ids)
+	if err != nil {
+		t.Fatalf("the sessions read of %d ids: %v", len(ids), err)
+	}
+	got := make([]string, len(sessions))
+	for index, session := range sessions {
+		got[index] = session.SessionID
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("the sessions read of %d ids answers %d sessions %v, want every id in order", len(ids), len(got), got)
+	}
+	mu.Lock()
+	sizes := make([]int, len(groups))
+	for index, group := range groups {
+		sizes[index] = len(group)
+	}
+	mu.Unlock()
+	if !slices.Equal(sizes, []int{listenerwire.MaxSessionQueryIDs, 1}) {
+		t.Errorf("the sessions read of %d ids sent reads of %v ids, want %d and 1", len(ids), sizes, listenerwire.MaxSessionQueryIDs)
+	}
+
+	if none, err := client.SessionsByID(context.Background(), nil); err != nil || len(none) != 0 {
+		t.Errorf("the sessions read of no ids = %+v, %v, want no session and no error", none, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(groups) != len(sizes) {
+		t.Errorf("the sessions read of no ids sent the listener a read, want none")
+	}
+}
+
+func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
+	var body []byte
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/interests/unsubscribe" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request body: %v", err)
+		var err error
+		if body, err = io.ReadAll(r.Body); err != nil {
+			t.Errorf("read request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"removed":["notifications.dispatch.issue.T-1.>"]}`))
@@ -592,13 +769,13 @@ func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
 	defer listener.Close()
 
 	removed, err := New(listener.URL).Unsubscribe(
-		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"},
+		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"}, Asker{SessionID: "s1"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body.SessionID != "s1" || !reflect.DeepEqual(body.Topics, []string{"notifications.dispatch.issue.T-1.>"}) {
-		t.Fatalf("request body = %#v", body)
+	if want := `{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.\u003e"]}`; string(body) != want {
+		t.Fatalf("request body = %s, want %s", body, want)
 	}
 	if !reflect.DeepEqual(removed, []string{"notifications.dispatch.issue.T-1.>"}) {
 		t.Fatalf("removed = %#v", removed)
@@ -611,7 +788,7 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}); !errors.Is(err, ErrUnavailable) {
+	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}, Asker{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -1270,6 +1447,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
+	topic := subjectnamestest.RoleTopic(role)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -1280,17 +1458,17 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	}{
 		{
 			name: "a live holder took it", status: http.StatusOK,
-			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
+			body: `{"event_id":"envelope-1","topic":"` + topic + `","holder":"s1","holder_state":"live"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
 		},
 		{
 			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
-			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			body: `{"event_id":"handed-off-1","topic":"` + topic + `","recipient":"stopped-2"}`,
 			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
 		},
 		{
 			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
-			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			body: `{"event_id":"envelope-3","topic":"` + topic + `"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-3"},
 		},
 		{
@@ -1343,7 +1521,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 				ExpectsReply:   "optional",
 			})
 			want := map[string]any{
-				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"topic": topic, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
 				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
@@ -1433,7 +1611,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	const refusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
 	var logs logtest.Buffer
-	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	logger := withLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 	for i, client := range []*Client{New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)} {
 		_, err := client.PublishToRole(context.Background(), publish)
 		if !errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
@@ -1449,7 +1627,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	}
 
 	var identityLogs logtest.Buffer
-	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&identityLogs, nil)))).PublishToRole(context.Background(), publish)
+	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&identityLogs, nil)))).PublishToRole(context.Background(), publish)
 	if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "for role legion-planner") {
 		t.Fatalf("a publish whose identity token the listener refused on two tries = %v, want ErrUnavailable naming role legion-planner, not ErrUnreachable", err)
 	}
@@ -1493,7 +1671,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"unsubscribe": func(client *Client) error {
-			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"})
+			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"}, Asker{})
 			return err
 		},
 		"send": func(client *Client) error {

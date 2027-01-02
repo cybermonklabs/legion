@@ -22,8 +22,8 @@ workspace_sources(
 )
 
 workspace_sources(
-    name = "go_validations",
-    kind = "go_validation",
+    name = "go_files_tree",
+    kind = "go_files",
 )
 
 workspace_sources(
@@ -100,9 +100,13 @@ tool_harness_test(
         "worker_omp_pin_test",
     ],
     data = [
+        "docker/claude-code/package.json",
+        "docker/claude-code/package-lock.json",
         "docker/worker.Dockerfile",
         "docker/worker_omp_pin_test.py",
+        "//:.claude-code-pin",
         "//:.github/ci-tools.yaml",
+        "//bazel/tools:tools.MODULE.bazel",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
@@ -113,6 +117,7 @@ harness_test(
     size = "small",
     src = "docker/worker-notice-sources-test.py",
     data = [
+        "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
@@ -129,6 +134,21 @@ harness_test(
         "block-network",
         "x86_64",
     ],
+)
+
+# The worker image's system rc, docker/bazel.bazelrc, read by the pinned Bazel: its startup line
+# reaches the server's JVM, and JAVA_TOOL_OPTIONS reaches no server.
+harness_test(
+    name = "bazel_rc_test",
+    size = "small",
+    src = "docker/bazel-rc.test.sh",
+    data = [
+        "docker/bazel.bazelrc",
+        "//bazel/tools:bazel",
+    ],
+    deadline = 60,
+    env = {"BAZEL_RC_BAZEL": "$(rlocationpath //bazel/tools:bazel)"},
+    tags = ["block-network"],
 )
 
 # keep
@@ -186,7 +206,18 @@ exports_files(
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/bazel.bazelrc",
+    ],
+    visibility = [
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 

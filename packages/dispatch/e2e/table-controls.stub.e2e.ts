@@ -1,6 +1,7 @@
 /** @stack stub Opening a row keeps the Inbox reading pane alongside the list, and using
  *  the controls on each surface does not move the first row. */
 import { expect } from "@playwright/test";
+import { expectOpeningWidths, inboxPane } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
@@ -15,7 +16,7 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/8bd7fa9b-9381-4750-9ebc-7b028a1b4570/text",
+    request: "GET //stub/api/v1/artifacts/e474ab7a-3bfc-4154-916a-e5d68cc35553/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
@@ -24,8 +25,13 @@ const abortsUnanswered = knownMisses(
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
+    project: "stub",
+    request: "GET //stub/api/v1/asks/750c5993-ed6d-44fc-82d6-0c2dc875125e",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/c2edefbe-5c00-4078-8092-a4c2bb7132f9/text",
+    request: "GET //stub/api/v1/artifacts/abd6100f-e642-4fa1-b630-d7dee88ac022/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
@@ -38,8 +44,6 @@ const abortsUnanswered = knownMisses(
 const test = stubbed(seedSurfaces);
 
 test.use({ abortsUnanswered });
-
-const PANE_SHARE = 0.6;
 
 // If this test fails because it is brittle, delete it.
 test("the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width", async ({
@@ -60,19 +64,8 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   expect(marked, "an Inbox row holds table cells").toEqual(marked.map(() => 0));
 
   await rows.first().locator("time").first().click();
-  const pane = page.getByTestId("inbox-pane");
-  await expect(pane, "opening an item opened no reading pane").toBeVisible();
-  const share = await pane.evaluate((node) => {
-    const columns = node.closest<HTMLElement>("div.grid");
-    const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
-  });
-  expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+  await expect(inboxPane(page), "opening an item opened no reading pane").toBeVisible();
+  await expectOpeningWidths(page);
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 

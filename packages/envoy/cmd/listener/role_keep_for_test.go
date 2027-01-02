@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,10 +128,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if cursor := readCursor(); sweep.from != copy.Sequence || cursor.Kept >= copy.Sequence || len(rig.expiryNotices(role)) != 0 {
 						t.Fatalf("the sweep did not leave the walk at the copy still inside its keep: from %d, cursor %+v, copy %d", sweep.from, cursor, copy.Sequence)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, listener.cfg, lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
 						t.Fatalf("copy's wake at 2h30m = %t, %v; want true", wakes, err)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, listener.cfg, lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
 						t.Fatalf("copy's wake at 2h41m = %t, %v; want false", wakes, err)
 					}
 					if end == "forward" {
@@ -267,15 +265,7 @@ func TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused(t *testing.T) {
 	issuer := newClusterIssuer(t)
 	dispatchToken := issuer.token(t, rigDispatchPrincipal)
 	otherToken := issuer.token(t, listenerListedSubject)
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, client)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says("session-broker-token", sessionAnswer("ses_keep_for_broker", "ada@example.com", caller.JKT()))
 	mux := messageRoutesMux(t, d, issuer, tokens)
@@ -411,6 +401,12 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 			}
 			return bus.ErrUnacknowledged
 		})
-		assertStopped(t, liveRole, publish(contracts.RoleTopicPrefix+liveRole, true))
+		answer := publish(contracts.RoleTopicPrefix+liveRole, true)
+		var got listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != http.StatusServiceUnavailable || got.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("publish = %d %s (%v), want 503 with code %q: the forward was not acknowledged", answer.Code, answer.Body.String(), err, listenerwire.CodeMaybeStored)
+		}
+		assertNothingKept(t, client, liveRole)
+		requireNoWake(t, d.wakes, wakes, wakeKindRole, liveRole)
 	})
 }

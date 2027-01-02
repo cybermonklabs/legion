@@ -211,11 +211,6 @@ func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session st
 	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
 }
 
-func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	s.noteRead("ReadClaim(%s)", token)
-	return s.store.ReadClaim(ctx, token)
-}
-
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr
@@ -255,6 +250,40 @@ type harness struct {
 
 type lockedLog struct {
 	testlog.Buffer
+	mu      sync.Mutex
+	changed chan struct{}
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n, err := l.Buffer.Write(p)
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
+	return n, err
+}
+
+func (l *lockedLog) waitLines(t *testing.T, ctx context.Context, parts ...string) []string {
+	t.Helper()
+	for {
+		l.mu.Lock()
+		if lines := l.lines(parts...); len(lines) != 0 {
+			l.mu.Unlock()
+			return lines
+		}
+		if l.changed == nil {
+			l.changed = make(chan struct{})
+		}
+		changed := l.changed
+		l.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for log line containing %q: %v", parts, ctx.Err())
+		}
+	}
 }
 
 func (l *lockedLog) lines(parts ...string) []string {
@@ -389,11 +418,13 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 	case string:
 		reader = bytes.NewBufferString(body)
 	default:
-		encoded, err := json.Marshal(body)
-		if err != nil {
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(body); err != nil {
 			h.t.Fatalf("encode the request body: %v", err)
 		}
-		reader = bytes.NewReader(encoded)
+		reader = &encoded
 	}
 	req := httptest.NewRequest(method, target, reader)
 	for name, values := range header {

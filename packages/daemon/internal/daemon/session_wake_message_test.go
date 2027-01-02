@@ -82,6 +82,18 @@ func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 	return architect
 }
 
+func (r *idleWakeRig) awaitNoLiveRoleHolder(role string) {
+	r.t.Helper()
+	lookup := notify.New(r.listener.url, "")
+	var last string
+	idleRigEventually(r.t, "the listener reading no live holder of role "+role, func() bool {
+		holder, err := lookup.RoleHolder(r.t.Context(), role)
+		last = fmt.Sprintf("holder %q, state %q, error %v", holder.Session, holder.State, err)
+		return err == nil && (holder.Session == "" || holder.State != notify.StateLive)
+	})
+	r.t.Logf("the listener reads no live holder of role %s (%s)", role, last)
+}
+
 func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, message string) {
 	t.Helper()
 	recorded := func(text string) int {
@@ -127,6 +139,7 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		c := rig.api.claim(token)
 		return claimHeldIn(c, supervise.StateQueued, nil) && c.Session == held.Session && c.Locator == nil
 	})
+	rig.awaitNoLiveRoleHolder(string(token))
 
 	message := "a decision for the root architect whose own exit ended its session"
 	status, published := rig.listener.publish(map[string]any{

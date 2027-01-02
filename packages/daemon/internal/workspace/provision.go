@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -59,37 +61,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
-	if exists {
-		steps.Begin("update-stale")
-		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
-		}
-	}
-	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
-	if err != nil {
-		return Workspace{}, err
-	}
-	source.stepClock = steps
-	source.origin = request.Origin
-	source.env = request.Origin.trust(source.env)
-	defer func() {
-		_ = source.remove()
-	}()
-	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
-		return Workspace{}, err
-	}
-	if source.issue != nil {
-		if err := migrateIssueAgentMaintenance(ctx, run, workspace); err != nil {
-			return Workspace{}, err
-		}
-	}
-	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
-		return Workspace{}, err
-	}
-	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
-		return Workspace{}, err
-	}
-	if err := source.remove(); err != nil {
+	if err := updateCopyAndClone(ctx, run, request, workspace, exists, steps); err != nil {
 		return Workspace{}, err
 	}
 
@@ -145,6 +117,98 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		}
 	}
 	return workspace, nil
+}
+
+func updateCopyAndClone(ctx context.Context, run Runner, request Request, workspace Workspace, exists bool, steps Steps) error {
+	if !exists {
+		return updateClone(ctx, run, request, workspace, steps, false)
+	}
+	stale := updateStale(ctx, run, workspace, steps)
+	if stale == nil {
+		return updateClone(ctx, run, request, workspace, steps, false)
+	}
+	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
+		return stale
+	}
+	request.Log("update-stale failed; bringing the clone up to date and trying it once more: " + flatLine(stale))
+	if err := updateClone(ctx, run, request, workspace, steps, lacksObject(stale.Error())); err != nil {
+		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", stale, err)
+	}
+	if err := updateStale(ctx, run, workspace, steps); err != nil {
+		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", stale, err)
+	}
+	return nil
+}
+
+func updateStale(ctx context.Context, run Runner, workspace Workspace, steps Steps) error {
+	steps.Begin("update-stale")
+	_, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"})
+	return err
+}
+
+var objectLacked = regexp.MustCompile(`Object ([0-9a-f]+) of type \w+ not found`)
+
+func lacksObject(said string) bool {
+	return slices.ContainsFunc(objectLacked.FindAllStringSubmatch(said, -1), func(match []string) bool {
+		return commitid.Valid(match[1])
+	})
+}
+
+func updateClone(ctx context.Context, run Runner, request Request, workspace Workspace, steps Steps, refetch bool) error {
+	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	source.stepClock = steps
+	source.origin = request.Origin
+	source.env = request.Origin.trust(source.env)
+	defer func() {
+		_ = source.remove()
+	}()
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
+		return err
+	}
+	if source.issue != nil {
+		source.issue.refetch = refetch
+		if err := migrateIssueAgentMaintenance(ctx, run, workspace); err != nil {
+			return err
+		}
+	}
+	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
+		return err
+	}
+	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
+		return err
+	}
+	return source.remove()
+}
+
+const (
+	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
+	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+)
+
+// A pod can start several roles for the same outside repository. Hold the existing working
+// copy lock even before its repository has a git directory of its own to lock.
+func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	place, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
+		return Workspace{}, err
+	}
+	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlock()
+	unprovisioned, err := Unprovisioned(ctx, run, place)
+	if err != nil || unprovisioned == "" {
+		return place, err
+	}
+	request.StoreLock = CloneLock(place.Clone)
+	return Provision(ctx, run, request)
 }
 
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
@@ -507,6 +571,25 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	} else if !cloned {
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
+	}
+	if restore {
+		if exists, err := pathExists(task.Dir); err != nil {
+			return Workspace{}, err
+		} else if !exists {
+			rows, err := readBookmark(ctx, run, task, task.Bookmark)
+			if err != nil {
+				return Workspace{}, err
+			}
+			if !rows.origin.present {
+				return Workspace{}, nil
+			}
+			if err := workspaceBookmarkRefusal(task, rows); err != nil {
+				return Workspace{}, err
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
 	}
 
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)

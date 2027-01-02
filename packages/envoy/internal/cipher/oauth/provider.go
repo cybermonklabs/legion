@@ -42,6 +42,9 @@ type Config struct {
 	Airlock         *AirlockSettings
 	Approve         *ApproveSettings
 	DispatchSignIn  bool
+
+	Paths PathSettings
+	Uses  *UseSettings
 }
 
 type Provider struct {
@@ -60,6 +63,9 @@ type Provider struct {
 	verificationURL string
 
 	dispatchSignIn bool
+
+	paths PathSettings
+	uses  *useSender
 
 	grantTypes        []string
 	subjectTokenTypes []string
@@ -206,6 +212,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		reservations:      reservations,
 		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
+		paths:             c.Paths,
+		uses:              newUseSender(c.Uses, store, c.Exchange.Registry.Policy()),
 	}
 	if store != nil {
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {

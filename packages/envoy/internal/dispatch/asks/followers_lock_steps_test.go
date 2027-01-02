@@ -9,9 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,11 +38,8 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("hold %s: %v", hold.Name, err)
 		}
 		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
-			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent)
-			if err != nil {
-				return err
-			}
-			return graphstore.Caused(ctx, tx, followed.Uncaused, followLockEvent)
+			_, err := follow(ctx, tx, ask, who, followLockAt, followLockEvent)
+			return err
 		})
 		if queued := lockstep.Follow(t, database, "Follow", pid, done, []*lockstep.Hold{hold}); len(queued) != 1 {
 			t.Fatalf("the follow queued behind %s, want the session's node row", lockstep.HoldNames(queued))
@@ -61,11 +60,8 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("hold the session's node row: %v", err)
 		}
 		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
-			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt.Add(time.Hour), graphstore.NoEvent)
-			if err != nil {
-				return err
-			}
-			return graphstore.Caused(ctx, tx, followed.Uncaused, followLockEvent)
+			_, err := follow(ctx, tx, ask, who, followLockAt.Add(time.Hour), followLockEvent)
+			return err
 		})
 		answer := testwait.Until(t, "the follow of a known session to answer while its node row is held", func() (error, bool) {
 			select {
@@ -93,24 +89,34 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 
 func seedFollowLockAsk(t *testing.T, database *store.Store) string {
 	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('FLOCK', 'Follow lock order', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank)
-		 values ('FLOCK-1', 'FLOCK', 1, 'The follows', '{"kind":"user","id":"alice"}', 'n')`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the ask's issue: %v", err)
-		}
-	}
+	seedIssues(t, database)
 	var ask string
-	if err := database.Pool.QueryRow(ctx, `
+	if err := database.Pool.QueryRow(context.Background(), `
 		insert into asks (issue_key, author, question)
 		values ('FLOCK-1', '{"kind":"user","id":"alice"}', 'Who follows?') returning id::text
 	`).Scan(&ask); err != nil {
 		t.Fatalf("seed the ask: %v", err)
 	}
 	return ask
+}
+
+func follow(ctx context.Context, tx pgx.Tx, ask string, who model.Actor, at time.Time, event int64) (Following, error) {
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner("FLOCK-1"))
+	if err != nil {
+		return Following{}, err
+	}
+	following, err := Follow(ctx, NewUnsent(writes, text.Origins{}), lock, ask, who.ID, who, at)
+	if err != nil {
+		return Following{}, err
+	}
+	if err := writes.Queue(func(b *store.WriteBatch) error {
+		following.QueueCaused(b, event)
+		return nil
+	}); err != nil {
+		return Following{}, err
+	}
+	return following, writes.Send(ctx)
 }
 
 func startFollow(t *testing.T, database *store.Store, write func(context.Context, pgx.Tx) error) (uint32, <-chan error) {

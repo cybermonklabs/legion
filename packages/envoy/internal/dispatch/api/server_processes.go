@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -12,18 +13,18 @@ type serverProcess struct {
 }
 
 type serverProcessesQuery struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listServerProcesses(w http.ResponseWriter, r *http.Request) {
-	live, err := processes.Live(r.Context(), s.deps.Store.Pool)
+	live, err := processes.Live(r.Context(), s.Deps.Store.Pool)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	items := make([]serverProcess, len(live))
 	for index, process := range live {
 		items[index] = serverProcess{ID: process.ID, Commit: process.Commit}
 	}
-	WriteJSON(w, http.StatusOK, pageOf(items, v2Query[serverProcessesQuery](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(items, core.V2Query[serverProcessesQuery](r).PageQuery))
 }

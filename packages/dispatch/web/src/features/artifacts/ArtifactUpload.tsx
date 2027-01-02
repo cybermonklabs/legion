@@ -1,5 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { Button, Field, Input, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -28,27 +29,17 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
-import {
-  dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
 
@@ -141,21 +132,61 @@ export const UPLOAD_BASE_REQUIRED_REFUSAL =
 export const UPLOAD_BASE_UNREADABLE_REFUSAL =
   "Could not read the document this upload would replace, so nothing was uploaded.";
 
-export function uploadErrorMessage(error: unknown): string {
+const UPLOAD_AGAIN_REFUSAL = "Upload the file again.";
+const PRESS_UPLOAD_AGAIN_REFUSAL = "Press Upload again.";
+const ANOTHER_UPLOAD_NOTE =
+  "Uploading the file again is a new upload, which Dispatch may store a second time.";
+
+const NO_REASON_TEXT = "Dispatch gave no reason.";
+
+function namesTheVersionThatStands(error: ApiError): boolean {
+  const current = error.body.current;
+  return typeof current === "object" && current !== null && "document" in current;
+}
+
+function uploadErrorMessage(error: unknown, uploadAgain = UPLOAD_AGAIN_REFUSAL): string {
   if (error instanceof UploadBaseUnreadableError) {
     const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
     return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
   }
   if (error instanceof ApiError) {
+    const reason = error.message.trim();
     if (error.code === "PRECONDITION_FAILED") {
-      return UPLOAD_BASE_REFUSAL;
+      return namesTheVersionThatStands(error)
+        ? UPLOAD_BASE_REFUSAL
+        : `${uploadAgain} ${reason || NO_REASON_TEXT}`;
     }
     if (error.code === "PRECONDITION_REQUIRED") {
       return UPLOAD_BASE_REQUIRED_REFUSAL;
     }
-    return error.message;
+    return reason || UPLOAD_FAILED_TEXT;
   }
   return UPLOAD_FAILED_TEXT;
+}
+
+const UPLOAD_METHOD = "POST";
+
+export function uploadFailureNote(
+  error: Error | null,
+  words: {
+    readonly decided?: string;
+    readonly doubted?: { readonly again: string } | { readonly anew: string };
+    readonly name?: string;
+  } = {}
+): string {
+  const { decided, doubted, name } = words;
+  if (error === null || !endedWithoutVerdict(error)) {
+    const reason = uploadErrorMessage(error, decided);
+    return name ? `${name}: ${reason}` : reason;
+  }
+  const { made, what } = STOPPED_UPLOAD_WORDS;
+  return stoppedWriteNote(
+    name ? `${what} of ${name}` : what,
+    made,
+    doubted !== undefined && "anew" in doubted
+      ? doubted
+      : { ...doubted, method: UPLOAD_METHOD, stopped: error }
+  );
 }
 
 const REPLACING_UPLOAD_NOTE =
@@ -170,20 +201,27 @@ export function ReplacingUploadNote(): ReactNode {
   );
 }
 
+function artifactListKey(owner: ArtifactOwner): readonly string[] {
+  if ("issue" in owner) return ["artifacts", owner.issue];
+  if ("project" in owner) return ["project", owner.project, "artifacts"];
+  return ["agent-artifacts", owner.session];
+}
+
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
   owner: ArtifactOwner
 ): Promise<void> {
-  if ("issue" in owner) {
-    return Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] }),
-      queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
-    ]).then(() => undefined);
-  }
-  if ("project" in owner) {
-    return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
-  }
-  return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
+  const list = queryClient.invalidateQueries({ queryKey: artifactListKey(owner) });
+  if (!("issue" in owner)) return list;
+  return Promise.all([
+    list,
+    queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+  ]).then(() => undefined);
+}
+
+function readListAfterDoubt(queryClient: QueryClient, owner: ArtifactOwner, error: Error): void {
+  if (!endedWithoutVerdict(error)) return;
+  void queryClient.invalidateQueries({ exact: true, queryKey: artifactListKey(owner) });
 }
 
 export function uploadedFileText(
@@ -211,7 +249,7 @@ export interface DraftUpload<Draft = void> {
   take(files: readonly File[], owner: ArtifactOwner, draft: Draft): void;
   selectFiles(event: ChangeEvent<HTMLInputElement>, owner: ArtifactOwner, draft: Draft): void;
   pending: number;
-  error: unknown;
+  error: Error | null;
   method: WriteMethod | undefined;
   isError: boolean;
   isPending: boolean;
@@ -257,7 +295,7 @@ export function useDraftUploadWithCounter<Draft = void>({
       uploadSource?: UploadSource;
     }
   >({
-    method: "POST",
+    method: UPLOAD_METHOD,
     write: ({ base, file, owner, uploadSource }, bounds) =>
       uploadFile(owner, file, { base, uploadSource }, bounds),
     file: ({ file }) => file,
@@ -266,6 +304,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
     },
+    onError: (error, { owner }) => readListAfterDoubt(queryClient, owner, error),
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
       retryGuard.release();
@@ -275,12 +314,13 @@ export function useDraftUploadWithCounter<Draft = void>({
     files: readonly File[],
     owner: ArtifactOwner,
     draft: Draft,
-    uploadSource?: UploadSource
+    uploadSource?: UploadSource,
+    ending?: Error | null
   ): Promise<void> => {
     add(files.length, draft);
     for (const file of files) {
       const base = await captureUploadBase(owner, file);
-      upload.mutate({ base, draft, file, owner, uploadSource });
+      upload.anew({ base, draft, file, owner, uploadSource }, ending);
     }
   };
   const take = (
@@ -327,7 +367,7 @@ export function useDraftUploadWithCounter<Draft = void>({
           ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.uploadSource);
+          void send([last.file], last.owner, last.draft, last.uploadSource, upload.error);
           return;
         }
         add(1, last.draft);
@@ -362,14 +402,13 @@ export function DraftUploadStatus<Draft>({
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
-        <QueryError
-          message={
-            stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
-            uploadErrorMessage(upload.error)
-          }
-          onRetry={offerRetry ? upload.retry : undefined}
-          retrying={upload.isPending}
-        />
+        <div className="wrap-anywhere">
+          <QueryError
+            message={uploadFailureNote(upload.error)}
+            onRetry={offerRetry ? upload.retry : undefined}
+            retrying={upload.isPending}
+          />
+        </div>
       ) : null}
       {upload.madeUnanswered === null ? null : (
         <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
@@ -391,12 +430,11 @@ export interface ArtifactUpload {
   cancel(): void;
   confirm(): void;
   dropTarget: ArtifactDropTarget;
-  error: unknown;
+  error: Error | null;
   fileInputRef: RefObject<HTMLInputElement | null>;
   isError: boolean;
   isPending: boolean;
   madeUnanswered: string | null;
-  method: WriteMethod | undefined;
   openPicker(): void;
   pendingFile: File | null;
   refusal: string | null;
@@ -414,6 +452,22 @@ interface UploadPress {
   summary: string | undefined;
 }
 
+interface StagedUpload {
+  readonly base: Promise<UploadBase> | undefined;
+  readonly file: File | null;
+  readonly passedError: Error | null;
+  readonly pressed: boolean;
+  readonly summary: string;
+}
+
+const NOTHING_STAGED: StagedUpload = {
+  base: undefined,
+  file: null,
+  passedError: null,
+  pressed: false,
+  summary: "",
+};
+
 export function useArtifactUpload(
   owner: ArtifactOwner,
   {
@@ -430,38 +484,48 @@ export function useArtifactUpload(
 ): ArtifactUpload {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [summary, setSummary] = useState("");
+  const [staged, setStaged] = useState(NOTHING_STAGED);
+  const { file: pendingFile, summary } = staged;
+  const setSummary = (value: string) => setStaged((current) => ({ ...current, summary: value }));
   const [isDragging, setIsDragging] = useState(false);
-  const chosenBase = useRef<Promise<UploadBase> | undefined>(undefined);
   const pressGuard = useSubmitGuard();
   const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
-    method: "POST",
+    method: UPLOAD_METHOD,
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    onSettled: () => pressGuard.release(),
+    onSettled: () => {
+      setStaged((current) => ({ ...current, pressed: false }));
+      pressGuard.release();
+    },
+    onError: (error) => readListAfterDoubt(queryClient, owner, error),
     onMutate: pressOfWrite,
-    onSuccess: async (result, _input, press) => {
+    onSuccess: async (result, { file }, press) => {
       void refreshOwnerArtifacts(queryClient, owner);
       if (onReplaced !== undefined) {
         await onReplaced(press);
       } else if (result !== null) {
         void queryClient.invalidateQueries({ queryKey: ["artifact", result.artifact.id] });
       }
-      setPendingFile(null);
-      setSummary("");
+      setStaged((current) =>
+        current.file === null || current.file === file ? NOTHING_STAGED : current
+      );
     },
   });
+  const passed =
+    pendingFile !== null &&
+    pendingFile !== upload.variables?.file &&
+    upload.error === staged.passedError;
   const held =
     pendingFile === null
       ? undefined
       : upload.stopped((variables) => variables.file === pendingFile);
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
-    upload.mutate({ base: await base, file, name, summary: said === "" ? undefined : said });
+    const ending = upload.variables?.file === file ? upload.error : undefined;
+    upload.anew({ base: await base, file, name, summary: said === "" ? undefined : said }, ending);
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {
@@ -472,16 +536,20 @@ export function useArtifactUpload(
     if (immediate) {
       void send(file, base);
     } else {
-      chosenBase.current = base;
-      setPendingFile(file);
+      setStaged((current) => ({
+        base,
+        file,
+        passedError: upload.error,
+        pressed: false,
+        summary: current.pressed ? "" : current.summary,
+      }));
     }
   };
 
   return {
     cancel: () => {
-      chosenBase.current = undefined;
-      setPendingFile(null);
-      setSummary("");
+      setStaged(NOTHING_STAGED);
+      if (upload.isError && !endedWithoutVerdict(upload.error)) upload.reset();
     },
     confirm: () => {
       const file = pendingFile;
@@ -490,14 +558,17 @@ export function useArtifactUpload(
       }
       pressGuard.guard(() => {
         const stopped = upload.stopped((variables) => variables.file === file);
-        const chosen = chosenBase.current;
-        chosenBase.current = undefined;
+        setStaged((current) => ({
+          ...current,
+          base: undefined,
+          pressed: true,
+          summary: stopped === undefined ? current.summary : (stopped.variables.summary ?? ""),
+        }));
         if (stopped !== undefined) {
-          setSummary(stopped.variables.summary ?? "");
           upload.again(stopped);
           return;
         }
-        void send(file, chosen ?? captureUploadBase(owner, file, name));
+        void send(file, staged.base ?? captureUploadBase(owner, file, name));
       });
     },
     dropTarget: {
@@ -515,14 +586,13 @@ export function useArtifactUpload(
     },
     error: upload.error,
     fileInputRef,
-    isError: upload.isError,
+    isError: upload.isError && !passed,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined
         ? null
         : (upload.unanswered.variables.name ??
           (upload.unanswered.variables.file.name || "the file")),
-    method: upload.method,
     openPicker: () => {
       if (refusal === null) fileInputRef.current?.click();
     },
@@ -541,25 +611,32 @@ export function useArtifactUpload(
 
 export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload }): ReactNode {
   const ownRefusalId = useId();
-  if (upload.pendingFile !== null) return <ArtifactUploadStaging upload={upload} />;
+  const tooltips = useTooltips();
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        className="min-h-11 shrink-0"
-        look="secondary-compact"
-        onPress={upload.openPicker}
-        refusal={upload.refusal}
-        refusalShownBy={upload.refusal === null ? undefined : ownRefusalId}
-      >
-        Upload
-      </RefusableButton>
-      {upload.refusal === null ? null : (
-        <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
-          {upload.refusal}
-        </span>
+    <PaletteScope name={tooltips ? null : "page"}>
+      {upload.pendingFile !== null ? (
+        <ArtifactUploadStaging upload={upload} />
+      ) : (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+          <Button
+            data-acts-at-once=""
+            onClick={heldPress(false, upload.openPicker).onClick}
+            refused={
+              upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
+            }
+            variant="secondary-compact"
+          >
+            Upload
+          </Button>
+          {upload.refusal === null ? null : (
+            <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
+              {upload.refusal}
+            </span>
+          )}
+          <ArtifactUploadStatus upload={upload} />
+        </div>
       )}
-      <ArtifactUploadStatus upload={upload} />
-    </div>
+    </PaletteScope>
   );
 }
 
@@ -571,6 +648,7 @@ export function ArtifactUploadStaging({
   readonly upload: ArtifactUpload;
 }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
+  const summaryHeldId = useId();
   const noteFocus = useFocusPlace(
     () => line.current,
     () => handBack?.() ?? null
@@ -588,34 +666,46 @@ export function ArtifactUploadStaging({
       <span className={`min-w-0 truncate text-sm ${textMutedOnSurface}`}>
         {upload.pendingFile.name}
       </span>
-      <input
-        aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
-        disabled={upload.summaryHeld}
-        onChange={(event) => upload.setSummary(event.target.value)}
-        placeholder="Summary (optional)"
-        value={upload.summary}
-      />
-      <button
-        className={`min-h-11 shrink-0 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        {...heldPress(upload.isPending, upload.confirm)}
-        type="button"
+      <div className="min-w-40 flex-1 touch-floor:min-w-11">
+        <Field
+          describedBy={upload.summaryHeld ? summaryHeldId : undefined}
+          label="Summary (optional)"
+          labelHidden
+        >
+          <Input
+            {...heldField(upload.summaryHeld)}
+            onChange={(event) => upload.setSummary(event.target.value)}
+            placeholder="Summary (optional)"
+            value={upload.summary}
+          />
+        </Field>
+      </div>
+      <Button
+        onClick={heldPress(upload.isPending, upload.confirm).onClick}
+        pending={upload.isPending}
+        variant="secondary-compact"
       >
         Upload
-      </button>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        {...heldPress(upload.isPending, upload.cancel)}
-        type="button"
+      </Button>
+      <Button
+        onClick={heldPress(upload.isPending, upload.cancel).onClick}
+        pending={upload.isPending}
+        variant="link"
       >
         Cancel
-      </button>
+      </Button>
+      {upload.summaryHeld ? (
+        <p className={`w-full text-xs ${textMutedOnSurface}`} id={summaryHeldId}>
+          {SUMMARY_HELD_TEXT}
+        </p>
+      ) : null}
       {status}
     </div>
   );
 }
 
 export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): ReactNode {
+  const staged = upload.pendingFile !== null && upload.pendingFile === upload.refusedFile;
   if (upload.isPending) {
     return (
       <p className={`w-full text-sm ${textMutedOnSurface}`} role="status">
@@ -624,21 +714,14 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
     );
   }
   if (upload.isError) {
-    const staged = upload.pendingFile !== null && upload.pendingFile === upload.refusedFile;
-    const stopped = endedStopped(upload)
-      ? stoppedWriteNote(
-          "the upload",
-          "stored",
-          staged
-            ? { again: "Upload", method: upload.method, stopped: upload.error }
-            : {
-                anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
-              }
-        )
-      : undefined;
     return (
-      <p className={`w-full text-sm ${dangerText}`} role="alert">
-        {stopped ?? uploadErrorMessage(upload.error)}
+      <p className={`w-full wrap-anywhere text-sm ${dangerText}`} role="alert">
+        {uploadFailureNote(
+          upload.error,
+          staged
+            ? { decided: PRESS_UPLOAD_AGAIN_REFUSAL, doubted: { again: "Upload" } }
+            : { doubted: { anew: ANOTHER_UPLOAD_NOTE }, name: upload.refusedFile?.name }
+        )}
       </p>
     );
   }

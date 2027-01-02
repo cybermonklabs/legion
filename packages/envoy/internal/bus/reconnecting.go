@@ -18,16 +18,9 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 type reconnectingSend struct {
 	refusal error
 	conn    *nats.Conn
-	seen    string
 }
 
-func (e reconnectingSend) Error() string {
-	if e.seen == "" {
-		return "bus: " + ErrReconnecting.Error()
-	}
-	return "bus: " + e.seen
-}
-
+func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
 func Reconnecting(err error) error {
@@ -42,36 +35,10 @@ func reconnectingOn(conn *nats.Conn, err error) error {
 	if errors.As(err, &named) {
 		return err
 	}
-	if unsentRefusal(err) {
+	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
 		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
-}
-
-func unsentRefusal(err error) bool {
-	return refusedWhileReconnecting(err) || errors.Is(err, ErrNoServerVersion)
-}
-
-func refusedWhileReconnecting(err error) bool {
-	return errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting)
-}
-
-func refusedBeforeSending(err error) bool {
-	var named reconnectingSend
-	return errors.As(err, &named) && unsentRefusal(named.refusal)
-}
-
-func serverAnsweredRequest(err error) bool {
-	return apiAnswered(err) || errors.Is(err, ErrPublishDenied)
-}
-
-func serverAnswered(err error) bool {
-	return !unanswered(err) && apiAnswered(err)
-}
-
-func apiAnswered(err error) bool {
-	var apiErr *nats.APIError
-	return errors.As(err, &apiErr)
 }
 
 type namedRequests struct {
@@ -79,6 +46,7 @@ type namedRequests struct {
 	conn             *nats.Conn
 	bucketCreateWait time.Duration
 	unwatched        bool
+	opts             *[]nats.JSOpt
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -88,6 +56,7 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 }
 
 func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	opts = slices.Clone(opts)
 	if bucketCreateWait != 0 {
 		opts = append(opts, nats.MaxWait(bucketCreateWait))
 	}
@@ -95,7 +64,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &opts}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
@@ -126,6 +95,30 @@ func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {
 		return wrapped
 	}
 	return js
+}
+
+var errNoTraceOptions = errors.New("the bus holds no options to build a traced copy of it")
+
+func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (nats.JetStreamContext, error) {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		if wrapped.opts != nil {
+			traced, err := wrapped.conn.JetStream(append(slices.Clone(*wrapped.opts), trace)...)
+			if err != nil {
+				return nil, err
+			}
+			wrapped.JetStreamContext = traced
+			return wrapped, nil
+		}
+	case contextRequests:
+		traced, err := tracedJetStream(wrapped.JetStreamContext, trace)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.JetStreamContext = traced
+		return wrapped, nil
+	}
+	return nil, fmt.Errorf("bus: JetStream context %T: %w", js, errNoTraceOptions)
 }
 
 func jetStreamUnwatched(js nats.JetStreamContext) bool {
@@ -222,24 +215,21 @@ func requestContext[O any](opts []O) context.Context {
 }
 
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
-	if err == nil || conn == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || unsentRefusal(err) {
-		return reconnectingOn(conn, err)
+	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
+		return Reconnecting(err)
 	}
-	beforeAnsweredStateRead(conn, err)
-	if serverAnsweredRequest(err) {
-		return err
+	unsent := func() bool {
+		switch conn.Status() {
+		case nats.CONNECTED:
+			return errors.Is(err, ErrNoServerVersion)
+		case nats.DRAINING_SUBS, nats.DRAINING_PUBS, nats.CLOSED:
+			return false
+		default:
+			return true
+		}
 	}
-	ended := ctx.Err() != nil && errors.Is(err, ctx.Err())
-	reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) })
-	switch {
-	case answered && !reconnecting:
-		return err
-	case !answered && ended:
-		return reconnectingSend{refusal: err, conn: conn, seen: "the wait ended before NATS's connection state answered: " + err.Error()}
-	case !answered:
-		return reconnectingSend{refusal: err, conn: conn, seen: "NATS's connection state did not answer: " + err.Error()}
-	case ended:
-		return reconnectingSend{refusal: err, conn: conn, seen: ErrReconnecting.Error() + ": " + err.Error()}
+	if reconnecting, answered := readWithin(ctx, unsent); answered && !reconnecting {
+		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err, conn: conn}
 }
@@ -272,6 +262,21 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
 		return j.JetStreamContext.UpdateStream(cfg, opts...)
 	})
+}
+
+func (j namedRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })
+}
+
+func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if !settings.allowBatched {
+		return j.UpdateStream(cfg, opts...)
+	}
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (*nats.StreamInfo, error) { return updateStreamAllowingBatches(ctx, j.conn, cfg) })
 }
 
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
@@ -354,29 +359,19 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
-		return keyValueOnVersion(j.conn, func() (nats.KeyValue, error) { return j.JetStreamContext.KeyValue(bucket) })
+		if j.conn != nil {
+			if _, err := ServerVersion(j.conn); err != nil {
+				return nil, err
+			}
+		}
+		return j.JetStreamContext.KeyValue(bucket)
 	})
 }
 
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
-		return keyValueOnVersion(j.conn, func() (nats.KeyValue, error) { return j.JetStreamContext.CreateKeyValue(cfg) })
+		return j.JetStreamContext.CreateKeyValue(cfg)
 	})
-}
-
-func keyValueOnVersion(conn *nats.Conn, call func() (nats.KeyValue, error)) (nats.KeyValue, error) {
-	if err := keyValueServer(conn); err != nil {
-		return nil, err
-	}
-	kv, err := call()
-	return kv, noServerVersionRefusal(err)
-}
-
-func noServerVersionRefusal(err error) error {
-	if err == nil || serverAnsweredRequest(err) || err.Error() != errKeyValueServerTooOld.Error() {
-		return err
-	}
-	return fmt.Errorf("%w: %w", ErrNoServerVersion, err)
 }
 
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {

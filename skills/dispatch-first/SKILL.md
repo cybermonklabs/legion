@@ -1,6 +1,8 @@
 ---
 name: dispatch-first
 description: "Use when the Dispatch command is available."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Dispatch first
@@ -12,7 +14,8 @@ description: "Use when the Dispatch command is available."
    If Dispatch rejects the search input, correct the input and run the search again.
 
 2. **Reach people through Dispatch only.**
-   Read `skill://dispatch-decision-support` in a fresh reader before asking a person, and put its linked list into the ask; `dispatch ask` and `dispatch issue` print a pointer to it.
+   Read `skill://dispatch-decision-support` in a fresh reader before asking a person.
+   `dispatch ask` and `dispatch issue` print a pointer to it.
    Read `skill://asking-well` before asking a person.
    Use an ask when work needs their answer or approval.
    A terminal `ask` form holds the session's turn until someone answers it at that terminal.

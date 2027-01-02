@@ -1,4 +1,3 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -44,6 +43,7 @@ go_test(
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
+        "task_by_command_test.go",
     ],
     data = [
         "//packages/pi-legion:tree",  # keep
@@ -54,14 +54,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/plan",
     ],
-)
-
-# keep
-go_control_test(
-    name = "control_composed_workflows_v87_drop_owner_hint",
-    driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":prompts",
-    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
 )
 
 # keep

@@ -10,9 +10,14 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { routeLayoutSockets } from "./layout-sockets";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const test = stubbed(async () => {
+  const seeded = await seedLayoutStress({ boundMs: expectTimeout });
+  await markIssuesRead([seeded.issue]);
+  return seeded;
+});
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -26,9 +31,10 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(header.getByTestId("issue-claim")).toBeVisible();
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
-  await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
-    10
-  );
+  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+  await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 5" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
 }
 
 // If this test fails because it is brittle, delete it.

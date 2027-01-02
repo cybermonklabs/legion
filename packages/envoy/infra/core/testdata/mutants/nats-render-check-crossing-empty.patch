@@ -5,8 +5,8 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/info/into-clients
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -263,12 +263,6 @@
- // in's consumers and captures, and reviewed's family rows.
+@@ -215,12 +215,6 @@
+ 
  func deliveryInputs(in verify.Input) checkInputs {
  	var crossing []string
 -	for _, s := range in.Layout.ContextSourceServices {

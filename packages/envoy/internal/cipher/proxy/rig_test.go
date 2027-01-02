@@ -280,6 +280,11 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 	if !ok {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
+	if conn.Paused != nil {
+		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
+		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
+		return conn, *conn.Paused
+	}
 	return conn, nil
 }
 
@@ -828,14 +833,19 @@ type called struct {
 // goroutine fails nothing itself, since only the test's own goroutine may end it; the row reads
 // err once it has received the outcome.
 func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
-	ctx := testwait.Context(r.t)
+	request, err := newRequest(testwait.Context(r.t), method, target, body, headers...)
+	if err != nil {
+		done := make(chan called, 1)
+		done <- called{err: err}
+		return done
+	}
+	return sendInBackground(client, request)
+}
+
+// sendInBackground is callInBackground for a request the row made itself.
+func sendInBackground(client *http.Client, request *http.Request) <-chan called {
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(ctx, method, target, body, headers...)
-		if err != nil {
-			done <- called{err: err}
-			return
-		}
 		answer, err := client.Do(request)
 		if err != nil {
 			done <- called{err: err}
@@ -870,12 +880,12 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
 // once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the next moment of its grid
-// (publishCarried), so an arm one interval from now says the last read has returned; a row that
-// counts the reads of the tick it made still waits on the count, since the move returns before
-// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
-// rather than for any timer: the value cache arms one of its own on the same clock once it holds
-// a grant's values (valueCache), at that grant's end or an hour on.
+// after a read has returned and its calls are checked, at the first moment of its grid after that
+// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
+// row that counts the reads of the tick it made still waits on the count, since the move returns
+// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds a
+// grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
@@ -950,6 +960,19 @@ func (r *rig) clientAs(addr, user, password string) *http.Client {
 func (r *rig) get(client *http.Client, target string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
 	return r.do(client, http.MethodGet, target, "", headers...)
+}
+
+// getWatchEnded waits until the proxy finishes watching a completed request, so moving
+// the fake clock does not wake a watcher and add a read that the test did not request.
+func (r *rig) getWatchEnded(t *testing.T, client *http.Client, target string, headers ...string) {
+	t.Helper()
+	if answer, body := r.get(client, target, headers...); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call to %s answered %d %q; want 200, a call the proxy forwarded and watched", target, answer.StatusCode, body)
+	}
+	testwait.Until(t, "the watches of the call to "+target+" to stop", func() (int, bool) {
+		watches := len(watchedGrantIDs(r.proxy))
+		return watches, watches == 0
+	})
 }
 
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.

@@ -32,7 +32,24 @@
       },
       "type": "array"
     },
+    "plan_needs": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
+    },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "subtree_done": {

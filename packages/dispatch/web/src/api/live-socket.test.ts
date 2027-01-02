@@ -398,6 +398,82 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
   }
 });
 
+test("a view refused after its answer is subscribed again without what the page held", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const { unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    socket.receive({ type: "error", sub, code: "RESTRICTED_MEMBER", message: "full members only" });
+    expect(queryClient.getQueryState(key)?.status).toBe("error");
+
+    socket.drop(1006);
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
+    again.receive(snapshot(sub));
+    await settle();
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+  } finally {
+    random.mockRestore();
+    unsubscribe();
+  }
+});
+
+test("a view that is read again and refused as hidden loses the data that the page held", async () => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    expect(observer.getCurrentResult().data).toEqual(body);
+
+    void observer.refetch();
+    await settle();
+    const again = socket.subscribed("timeline").sub;
+    expect(again).not.toBe(sub);
+    socket.receive({ type: "error", sub: again, code: "NOT_FOUND", message: "not found" });
+    await settle();
+    expect(observer.getCurrentResult()).toMatchObject({
+      error: { code: "NOT_FOUND" },
+      status: "error",
+    });
+    expect(observer.getCurrentResult().data).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a delta after an error brings the view back, and the next subscribe resumes from it", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const { unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    socket.receive({ type: "error", sub, code: "DELIVERY_NOT_CONFIGURED", message: "no settings" });
+    expect(queryClient.getQueryState(key)?.status).toBe("error");
+
+    socket.receive(merged(sub, "41"));
+    await settle();
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+
+    socket.drop(1006);
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("timeline").resume).toMatchObject({ seq: "41" });
+  } finally {
+    random.mockRestore();
+    unsubscribe();
+  }
+});
+
 test("an INVALID_FRAME for a subscription the page holds opens a new socket", async () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.625);
