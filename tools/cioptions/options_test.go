@@ -11,8 +11,11 @@
 package cioptions
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,7 +136,9 @@ func buildAndTestScript(file, text string) (string, error) {
 	return scripts[0], nil
 }
 
-func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
+var droppingAnalysis = []string{"--notrack_incremental_state", "--discard_analysis_cache", "--nokeep_state_after_build"}
+
+func appendsOnlyExecutionFlags(call *syntax.CallExpr, testAlone bool) bool {
 	if len(call.Args) != 0 || len(call.Assigns) != 1 {
 		return false
 	}
@@ -146,7 +151,10 @@ func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
 		if elem.Index != nil || elem.Value == nil {
 			return false
 		}
-		if flag := elem.Value.Lit(); flag != "--nokeep_going" && flag != "--notest_keep_going" {
+		switch flag := elem.Value.Lit(); {
+		case flag == "--nokeep_going", flag == "--notest_keep_going":
+		case testAlone && slices.Contains(droppingAnalysis, flag):
+		default:
 			return false
 		}
 	}
@@ -183,6 +191,64 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 		}
 	}
 
+	source := func(node syntax.Node) string { return script[node.Pos().Offset():node.End().Offset()] }
+	isBazel := func(word *syntax.Word) bool {
+		executable := filepath.Base(shellWord(word))
+		return executable == "bazel" || executable == "bazelisk"
+	}
+	bazelArgs := func(call *syntax.CallExpr) ([]*syntax.Word, error) {
+		i := slices.IndexFunc(call.Args, isBazel)
+		if i < 0 {
+			return nil, nil
+		}
+		switch prefix := call.Args[:i]; {
+		case len(prefix) == 0,
+			len(prefix) == 1 && shellWord(prefix[0]) == "command",
+			len(prefix) == 2 && shellWord(prefix[0]) == "command" && shellWord(prefix[1]) == "--":
+			return call.Args[i:], nil
+		}
+		return nil, fmt.Errorf("cannot read the Bazel command at %s", call.Args[i].Pos())
+	}
+	phasesLoop := func(loop *syntax.ForClause) bool {
+		iter, ok := loop.Loop.(*syntax.WordIter)
+		return ok && len(iter.Items) == 1 && source(iter.Items[0]) == `"${phases[@]}"`
+	}
+	testAlone := map[*syntax.CallExpr]bool{}
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		branch, ok := node.(*syntax.IfClause)
+		if !ok {
+			return true
+		}
+		for i, stmt := range branch.Then {
+			call, ok := stmt.Cmd.(*syntax.CallExpr)
+			if !ok || i == 0 || source(branch.Then[i-1]) != "phases=(test)" {
+				continue
+			}
+			alone := true
+			syntax.Walk(tree, func(node syntax.Node) bool {
+				if !alone || node == nil || (branch.Else != nil && node == syntax.Node(branch.Else)) {
+					return false
+				}
+				switch n := node.(type) {
+				case *syntax.Assign:
+					if n.Name != nil && n.Name.Value == "phases" && n.Pos().After(call.Pos()) &&
+						source(n) != "phases=(test)" && source(n) != "phases=()" {
+						alone = false
+					}
+				case *syntax.CallExpr:
+					if args, _ := bazelArgs(n); n.Pos().After(call.Pos()) && args != nil {
+						alone = false
+					}
+				case *syntax.ForClause:
+					return !phasesLoop(n)
+				}
+				return true
+			})
+			testAlone[call] = alone
+		}
+		return true
+	})
+
 	var calls []workflowInvocation
 	expandedArgs := map[*syntax.Word]bool{}
 	syntax.Walk(tree, func(node syntax.Node) bool {
@@ -207,21 +273,11 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 				err = fmt.Errorf("cannot account for use of %s at %s", n.Value, n.Pos())
 			}
 		case *syntax.CallExpr:
-			// These flags affect execution. A Bash declaration can shadow the array instead.
-			if appendsOnlyFailFastFlags(n) {
+			if appendsOnlyExecutionFlags(n, testAlone[n]) {
 				return false
 			}
-			args := n.Args
-			if len(args) > 0 && shellWord(args[0]) == "command" {
-				args = args[1:]
-				if len(args) > 0 && shellWord(args[0]) == "--" {
-					args = args[1:]
-				}
-			}
-			if len(args) == 0 {
-				break
-			}
-			if executable := filepath.Base(shellWord(args[0])); executable != "bazel" && executable != "bazelisk" {
+			var args []*syntax.Word
+			if args, err = bazelArgs(n); err != nil || args == nil {
 				break
 			}
 			var verb string
@@ -536,6 +592,80 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 	}
 }
 
+// This test checks what the candidate's option generator installs while pull-request CI
+// still uses the comparison base's setup-bazel. The canary checks what the sandbox mounts.
+// The fixture names no runner, so the sandbox must give each action a hostname that the fixture
+// maps to a loopback address in a row musl's resolver reads: musl takes the address from the
+// row's first byte and needs whitespace after the name, so a row that starts with a space maps
+// nothing, and a row that ends without a newline does not map its last name. This test asks
+// every row that names the hostname to end with a newline. Else, where git has no identity
+// configured, its lookup of the hostname goes to a nameserver that no action in a network
+// namespace reaches, and Bazel's musl git waits out a 5 s resolver timeout. Every line that names
+// the hostname option is compared, so a later negation of it fails the test.
+func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
+	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
+	mountDir := t.TempDir()
+	t.Setenv("LEGION_NAME_FILES_DIR", mountDir)
+	fixture, err := os.ReadFile(filepath.Join(actionDir, "name-files", "hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("hosts fixture is empty")
+	}
+	mapsLocalhost := false
+	for _, row := range strings.SplitAfter(string(fixture), "\n") {
+		line, _, _ := strings.Cut(row, "#")
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], "localhost") {
+			continue
+		}
+		if !strings.HasPrefix(line, fields[0]) || !strings.HasSuffix(row, "\n") {
+			t.Fatalf("hosts fixture row %q starts with a space or ends without a newline, so musl's resolver may skip it", row)
+		}
+		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
+			t.Fatalf("hosts fixture maps localhost to %q, which is no loopback address", fields[0])
+		}
+		mapsLocalhost = true
+	}
+	if !mapsLocalhost {
+		t.Fatal("hosts fixture does not map localhost, the hostname --sandbox_fake_hostname gives each sandboxed action")
+	}
+	sum := sha256.Sum256(fixture)
+	digest := fmt.Sprintf("%x", sum[:6])
+	installed := filepath.Join(mountDir, "hosts-"+digest)
+	expectedLines := []string{
+		"build --sandbox_fake_hostname",
+		"build --test_env=LEGION_SANDBOX_HOSTNAME=localhost",
+		"build --sandbox_add_mount_pair=" + installed + ":/etc/hosts",
+		"build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=" + digest,
+	}
+	out, err := exec.Command("bash", filepath.Join(actionDir, "sandbox-rc.sh")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run sandbox-rc.sh: %v\n%s", err, out)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		for _, option := range []string{"sandbox_fake_hostname", "LEGION_SANDBOX_HOSTNAME", "--sandbox_add_mount_pair=", "--test_env=LEGION_SANDBOX_HOSTS_DIGEST="} {
+			if strings.Contains(line, option) {
+				lines = append(lines, line)
+				break
+			}
+		}
+	}
+	if !slices.Equal(lines, expectedLines) {
+		t.Fatalf("sandbox-rc.sh wrote hostname and hosts options %q, want %q", lines, expectedLines)
+	}
+	contents, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatalf("read emitted mount source %s: %v", installed, err)
+	}
+	installedSum := sha256.Sum256(contents)
+	if installedDigest := fmt.Sprintf("%x", installedSum[:6]); installedDigest != digest || !bytes.Equal(contents, fixture) {
+		t.Errorf("emitted mount source %s differs from the hosts fixture. Its digest is %s, want %s from the mount path and marker", installed, installedDigest, digest)
+	}
+}
+
 func TestAnAdditionalBuildPhaseUsesTheSameAnalysisOptions(t *testing.T) {
 	workflow := ciWorkflows[0]
 	files := readCIFiles(t)
@@ -644,8 +774,71 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 	}
 }
 
+func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) {
+	const alone = "phases=(test)\n"
+	const before = "phases=(test-build test build)\n"
+	const dropping = "bazel_flags+=(--notrack_incremental_state --discard_analysis_cache --nokeep_state_after_build)"
+	const afterLoop = "if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then\n"
+	const loop = "for phase in \"${phases[@]}\"; do\n"
+	const ownBuild = `bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual`
+	const ownBuildEnd = "|| status=$?"
+	for _, workflow := range ciWorkflows {
+		files := readCIFiles(t)
+		text := files[workflow]
+		if strings.Count(text, alone) != 1 || strings.Count(text, before) != 1 || strings.Count(text, dropping) != 1 ||
+			strings.Count(text, afterLoop) != 1 || strings.Count(text, loop) != 1 || strings.Count(text, ownBuild) != 1 {
+			t.Fatalf("%s: could not find the phases, the flags that drop the analysis, the loop over the phases and its build", workflow)
+		}
+		indentOf := func(line string) string {
+			return text[strings.LastIndex(text[:strings.Index(text, line)], "\n")+1 : strings.Index(text, line)]
+		}
+		indent := indentOf(alone)
+		afterIn := func(base, command string) string {
+			return strings.Replace(base, afterLoop, command+"\n"+indentOf(afterLoop)+afterLoop, 1)
+		}
+		after := func(command string) string { return afterIn(text, command) }
+		build := text[strings.Index(text, ownBuild):]
+		build = build[:strings.Index(build, ownBuildEnd)+len(ownBuildEnd)]
+		keeping := strings.Replace(text, indentOf(dropping)+dropping+"\n", "", 1)
+		if keeping == text {
+			t.Fatalf("%s: could not take out the flags that drop the analysis", workflow)
+		}
+		for _, example := range []struct {
+			name, text string
+			wantError  bool
+		}{
+			{"as written", text, false},
+			{"without the flags that drop the analysis", keeping, false},
+			{"without the flags that drop the analysis, before a copy of the loop's build after the loop", afterIn(keeping, build), false},
+			{"after a build", strings.Replace(text, before, before+indent+"bazel_flags+=(--discard_analysis_cache)\n", 1), true},
+			{"before a later build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases=(test build)", 1), true},
+			{"with an unread phase", strings.Replace(text, alone, "phases=(\"$first\")\n", 1), true},
+			{"after phases+=(test)", strings.Replace(text, alone, "phases=(build)\n"+indent+"phases+=(test)\n", 1), true},
+			{"after phases=(test test)", strings.Replace(text, alone, "phases=(test test)\n", 1), true},
+			{"before phases+=(build)", strings.Replace(text, dropping, dropping+"\n"+indent+"phases+=(build)", 1), true},
+			{"before phases[1]=build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases[1]=build", 1), true},
+			{"before a copy of the loop's build after the loop", after(build), true},
+			{"before a timed bazel build after the loop", after("timeout 600s bazel build //..."), true},
+			{"before a bazel build with a kill delay after the loop", after("timeout -k 5s 600s bazel build //..."), true},
+			{"before a bazel build under env after the loop", after("env X=1 bazel build //..."), true},
+			{"before a wrapped bazel build after the loop", after("retry bazel build //..."), true},
+			{"before a timed bazel info after the loop", after("timeout 30s bazel info release"), true},
+			{"with a timed bazel build in the loop", strings.Replace(text, loop, loop+indentOf(loop)+"  timeout 600s bazel build //...\n", 1), true},
+		} {
+			files[workflow] = example.text
+			if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
+				t.Errorf("%s, %s: %v", workflow, example.name, found)
+			}
+		}
+	}
+}
+
 func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
-	out, err := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh")).Output()
+	// The generator installs the hosts fixture where LEGION_NAME_FILES_DIR says, and writes to the
+	// shared /tmp without it, where another run of another session would read what this one wrote.
+	command := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh"))
+	command.Env = append(os.Environ(), "LEGION_NAME_FILES_DIR="+t.TempDir())
+	out, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
 	}

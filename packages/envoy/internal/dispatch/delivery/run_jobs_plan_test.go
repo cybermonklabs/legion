@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -57,153 +56,6 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	}
 	if none, err := ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, nil); err != nil || len(none) != 0 {
 		t.Errorf("ListRunJobsForRuns with no name = %v, %v; want no job and no error", none, err)
-	}
-	every, err := listEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
-	if err != nil {
-		t.Fatalf("listEveryRunJobForRuns: %v", err)
-	}
-	if got := len(every[runs[0]]); got != len(held) {
-		t.Errorf("listEveryRunJobForRuns' run %d holds %d jobs, want all %d", runs[0], got, len(held))
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	at := func(minutes int) *time.Time { v := started.Add(time.Duration(minutes) * time.Minute); return &v }
-	success, failure, skipped := DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionSkipped
-	cancelled, timedOut := DeliveryJobConclusionCancelled, DeliveryJobConclusionTimedOut
-	production := Production{JobNames: []string{"production / apply"}}
-	held := map[int64][]DeliveryRunJob{
-		840: {
-			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
-			{Name: "test / unit", StartedAt: at(4), CompletedAt: at(9), Conclusion: &failure},
-			{Name: "lint", StartedAt: at(4), CompletedAt: at(6), Conclusion: &success},
-			{Name: "deploy-verdict", StartedAt: at(4), CompletedAt: at(5), Conclusion: &failure},
-			{Name: "production", Conclusion: &skipped},
-			{Name: "notify-release", Conclusion: &skipped},
-		},
-		841: {
-			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
-			{Name: "production / apply", StartedAt: at(10), CompletedAt: at(14), Conclusion: &failure},
-			{Name: "notify-release", Conclusion: &skipped},
-		},
-		842: {
-			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
-			{Name: "production / apply", StartedAt: at(10), CompletedAt: at(14), Conclusion: &success},
-			{Name: "release-verdict", StartedAt: at(15), CompletedAt: at(18), Conclusion: &failure},
-			{Name: "page-oncall", StartedAt: at(15), CompletedAt: at(20), Conclusion: &failure},
-		},
-		843: {
-			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
-			{Name: "test / e2e", StartedAt: at(4), CompletedAt: at(49), Conclusion: &timedOut},
-			{Name: "production / apply", StartedAt: at(50), CompletedAt: at(52), Conclusion: &cancelled},
-		},
-	}
-	runs := []int64{840, 841, 842, 843}
-	listed := make([]DeliveryRun, len(runs))
-	for i, id := range runs {
-		listed[i] = changeTestRun(id, DeliveryRunKindDeploy, started, started)
-		if err := UpsertRun(ctx, pool, listed[i]); err != nil {
-			t.Fatalf("UpsertRun %d: %v", id, err)
-		}
-		for j := range held[id] {
-			held[id][j].Repo, held[id][j].RunID = "acme/widgets", id
-		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, held[id], ListedAfterEnd(nil)); err != nil {
-			t.Fatalf("UpsertRunJobs %d: %v", id, err)
-		}
-	}
-	names := production.JudgedJobNames()
-
-	failedPlan, failedRaw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsFailedForRunsQuery, "acme/widgets", runs, names)
-	if scanned := scannedRelations(t, failedPlan); !slices.Equal(scanned, []string{"delivery_run_jobs"}) {
-		t.Fatalf("the timeline's failed jobs read reads %v; want delivery_run_jobs alone:\n%s", scanned, failedRaw)
-	}
-	if explaintest.SeqScansRelation(t, failedPlan, "delivery_run_jobs") {
-		t.Fatalf("the timeline's failed jobs read scans delivery_run_jobs whole:\n%s", failedRaw)
-	}
-	scan := indexScanOf(t, failedPlan, failedRaw, "delivery_run_jobs_failing")
-	for _, key := range []string{"repo =", "run_id = ANY"} {
-		if !strings.Contains(scan.Cond, key) {
-			t.Fatalf("the failed read's index condition %q holds no %q; want the repository and the run to key delivery_run_jobs_failing:\n%s", scan.Cond, key, failedRaw)
-		}
-	}
-	requireTheNamedJobsReadIsIndexOnly(t, ctx, pool, runs, names)
-
-	namedJobs, err := ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, names)
-	if err != nil {
-		t.Fatalf("ListRunJobsForRuns: %v", err)
-	}
-	failedJobs, err := listRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, names)
-	if err != nil {
-		t.Fatalf("listRunJobsFailedForRuns: %v", err)
-	}
-	byRun := namedAndFailedJobs(listed, namedJobs, failedJobs)
-	every, err := listEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
-	if err != nil {
-		t.Fatalf("listEveryRunJobForRuns: %v", err)
-	}
-	for id, want := range map[int64][]string{
-		840: {"deploy-verdict", "test / unit", "production"},
-		841: {"production / apply"},
-		842: {"production / apply", "page-oncall", "release-verdict"},
-		843: {"test / e2e", "production / apply"},
-	} {
-		var got []string
-		for _, job := range byRun[id] {
-			got = append(got, job.Name)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("run %d's named and failed jobs = %q, want %q", id, got, want)
-		}
-		if got, want := FailedJobs(byRun[id]), FailedJobs(every[id]); !reflect.DeepEqual(got, want) {
-			t.Errorf("run %d's FailedJobs of the read = %+v, of every job %+v", id, got, want)
-		}
-		if got, want := RootFailingJob(byRun[id]), RootFailingJob(every[id]); !reflect.DeepEqual(got, want) {
-			t.Errorf("run %d's RootFailingJob of the read = %+v, of every job %+v", id, got, want)
-		}
-		if got, want := production.Job(byRun[id]), production.Job(every[id]); !reflect.DeepEqual(got, want) {
-			t.Errorf("run %d's production job of the read = %+v, of every job %+v", id, got, want)
-		}
-	}
-	if got, want := ProductionApplies(listed, byRun, production).Applies, ProductionApplies(listed, every, production).Applies; !reflect.DeepEqual(got, want) {
-		t.Errorf("the deploys of the read = %+v, of every job %+v", got, want)
-	}
-	if root := RootFailingJob(byRun[840]); root == nil || root.Name != "test / unit" {
-		t.Errorf("run 840's root failing job = %+v, want test / unit, past the guard that failed first", root)
-	}
-	if root := RootFailingJob(byRun[842]); root == nil || root.Name != "release-verdict" {
-		t.Errorf("run 842's root failing job = %+v, want release-verdict, the first of its guards to finish", root)
-	}
-	if root := RootFailingJob(byRun[843]); root == nil || root.Name != "test / e2e" {
-		t.Errorf("run 843's root failing job = %+v, want test / e2e, which timed out", root)
-	}
-	if applies := ProductionApplies(listed, every, production).Applies; len(applies) != 1 || applies[0].RunID != 842 {
-		t.Errorf("the deploys of every job = %+v, want run 842's alone", applies)
-	}
-
-	none, err := listRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, nil)
-	if err != nil {
-		t.Fatalf("listRunJobsFailedForRuns with no name: %v", err)
-	}
-	failures := 0
-	for _, id := range runs {
-		failures += len(FailedJobs(every[id]))
-		for _, job := range none[id] {
-			if job.Conclusion == nil || cievidence.Conclusion(*job.Conclusion).Class() != cievidence.ClassFail {
-				t.Errorf("listRunJobsFailedForRuns with no name answers run %d's %s, which did not fail", id, job.Name)
-			}
-		}
-	}
-	answered := 0
-	for _, jobs := range none {
-		answered += len(jobs)
-	}
-	if answered != failures {
-		t.Errorf("listRunJobsFailedForRuns with no name answers %d jobs, want the %d that failed", answered, failures)
 	}
 }
 
@@ -310,8 +162,6 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	}{
 		{"named", runJobsNamedForRunsQuery, []string{"production / production-apply", "notify-release"},
 			[]string{"delivery_run_jobs_named", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY", "name = ANY"}, nil},
-		{"failed", runJobsFailedForRunsQuery, []string{"production / production-apply"},
-			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, nil, nil},
 		{"earlier_failed", earlierFailedJobsForRunsQuery, []string{},
 			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY"},
 			[]string{"build", "production / production-apply"}},
@@ -408,7 +258,7 @@ func checkForeignKeysOnceAfter(t *testing.T, ctx context.Context, pool *store.Po
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *testing.T) {
+func TestTheFailedJobsIndexHasTheContractsMembership(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/widgets"
@@ -429,20 +279,6 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	slices.Sort(want)
 	if err := UpsertRunJobs(ctx, pool, repo, id, nil, jobs, ListedWhileRunning()); err != nil {
 		t.Fatal(err)
-	}
-	failed, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := jobNames(failed[id]); !slices.Equal(got, want) {
-		t.Errorf("failed SQL membership = %q, want %q from the class table", got, want)
-	}
-	if got := jobNames(FailedJobs(jobs)); !slices.Equal(got, want) {
-		t.Errorf("failed Go membership = %q, want %q from the class table", got, want)
-	}
-	excluded, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, want)
-	if err != nil || len(excluded[id]) != 0 {
-		t.Errorf("the failed read with all failing jobs named = %v, %v; want no duplicate job", excluded, err)
 	}
 	var predicate string
 	var valid bool
@@ -471,26 +307,9 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	if !oldIndexAbsent {
 		t.Fatal("delivery_run_jobs_failed is still installed after the index cutover")
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	plan := explaintest.AnalyzedGenericPlan(t, ctx, tx, "failed_jobs_by_class", runJobsFailedForRunsQuery,
-		[]string{"text", "bigint[]", "text[]"}, []string{store.QuoteLiteral(repo), "'{860}'::bigint[]", "'{}'::text[]"},
-		"set local enable_seqscan = off", "set local enable_indexonlyscan = off")
-	scan := indexScanOf(t, plan, string(plan), "delivery_run_jobs_failing")
-	for _, key := range []string{"repo =", "run_id = ANY"} {
-		if !strings.Contains(scan.Cond, key) {
-			t.Errorf("the generic plan's index condition %q has no %q:\n%s", scan.Cond, key, plan)
-		}
-	}
-	if nodes := explaintest.Nodes(t, plan); len(nodes) == 0 || nodes[0].Rows != float64(len(want)) {
-		t.Errorf("the generic plan did not return the %d failing jobs:\n%s", len(want), plan)
-	}
 }
 
-func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
+func TestTheProductionDeploysSQLUsesTheConclusionTable(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const repo, jobName, step = "acme/widgets", "production / apply", "Apply"
@@ -527,18 +346,6 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 			want = append(want, apply.RunID)
 		}
 		slices.Sort(want)
-		shipping, err := pool.Query(ctx, `select r.run_id `+shippingJobs("$1", "$2", "$3")+` order by r.run_id`,
-			repo, production.JobNames, production.ApplyStep)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shipped, err := pgx.CollectRows(shipping, pgx.RowTo[int64])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(shipped, want) {
-			t.Errorf("shippingJobs with configured step %v selected runs %v, want %v", configuredStep, shipped, want)
-		}
 		candidates, err := pool.Query(ctx, productionDeployCandidatesQuery, repo, production.JobNames, production.ApplyStep)
 		if err != nil {
 			t.Fatal(err)

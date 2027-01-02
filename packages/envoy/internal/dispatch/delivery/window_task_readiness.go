@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,19 +29,48 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 	return err
 }
 
-func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (bool, error) {
-	var moved bool
-	err := tx.QueryRow(ctx, `
-		with tip as (
-			insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
-			values ($1, $2, $3, $4)
-			on conflict (repo, base_ref) do update
-			set sha = excluded.sha, observed_at = excluded.observed_at
-			where held.observed_at < excluded.observed_at
-			returning old.sha is distinct from new.sha as moved
+// RecordTaskBaseTip records sha as the head of base, a branch of repo (lower case), that a read
+// of GitHub which started at at answered, unless a read that started later recorded one first. It
+// reports whether the recorded head is new or moved.
+func RecordTaskBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (bool, error) {
+	var added, changed bool
+	batch := &pgx.Batch{}
+	batch.Queue(`
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+		values ($1, $2, $3, $4)
+		on conflict (repo, base_ref) do nothing`, repo, base, sha, at).Exec(func(tag pgconn.CommandTag) error {
+		added = tag.RowsAffected() == 1
+		return nil
+	})
+	batch.Queue(`
+		with before as (
+			select sha, observed_at from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2
+			for no key update
+		), tip as (
+			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4
+			from before where held.repo = $1 and held.base_ref = $2 and before.observed_at < $4
+			returning before.sha is distinct from $3 as moved
 		)
-		select exists(select from tip where moved)`, repo, base, sha, at).Scan(&moved)
-	return moved, err
+		select exists(select from tip where moved)`, repo, base, sha, at).QueryRow(func(row pgx.Row) error { return row.Scan(&changed) })
+	err := tx.SendBatch(ctx, batch).Close()
+	return added || changed, err
+}
+
+// OweOpenTaskPullIssues owes the check states of each issue other than except (none where it is
+// "") with an open pull request on base, a branch of repo, and a stored task input, where the merge
+// window does not read repo: a carry of theirs at a head of base that Dispatch recorded earlier no
+// longer counts, so their settle must read base again. Inside the window, the trigger
+// check_states_owe_merge_basis does this.
+func OweOpenTaskPullIssues(ctx context.Context, tx pgx.Tx, repo, base, except string) error {
+	_, err := tx.Exec(ctx, `select check_states_owe(owed.issue_key) from (
+		select distinct h.issue_key from pull_request_heads h
+		where lower(h.repo) = lower($1::text) and h.state = 'open' and h.attribution_complete and h.base_ref = $2::text
+		  and h.issue_key is distinct from nullif($3::text, '')
+		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = h.issue_key)
+		  and not exists (select from merge_window_repositories r where r.repo = lower($1::text))
+	) owed`, repo, base, except)
+	return err
 }
 
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {

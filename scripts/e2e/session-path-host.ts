@@ -10,6 +10,11 @@ import {
   BrokerTokenClient,
   sleep,
 } from "../../packages/cipher-client/src/token-client";
+import {
+  ENVOY_HEARTBEAT_VERB,
+  sessionServiceSubject,
+  tokenAnswerContextId,
+} from "../../packages/contracts/src/envoy-native";
 import { natsRefusal } from "../../packages/envoy-client/src/errors";
 import {
   brokerRedialDelays,
@@ -31,7 +36,6 @@ const configSchema = z.object({
   session: z.string(),
   keyFile: z.string(),
   identityFile: z.string(),
-  nativeSubject: z.string(),
   clockRate: z.number(),
   keepsRefusedToken: z.boolean(),
 });
@@ -40,13 +44,23 @@ type HostEvent = "connected" | "refused" | "reconnected" | "closed";
 
 interface Presented {
   readonly path: string;
+  readonly problem: string;
+  readonly listDiffers: string;
   readonly trade: number;
   readonly tradedAtMs: number;
+  readonly heartbeat: string;
 }
 
 const REFUSED = "Authorization Violation";
 
-const NO_TOKEN: Presented = { path: "", trade: 0, tradedAtMs: 0 };
+const NO_TOKEN: Presented = {
+  path: "",
+  problem: "",
+  listDiffers: "",
+  trade: 0,
+  tradedAtMs: 0,
+  heartbeat: "",
+};
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -86,12 +100,22 @@ const client = new BrokerTokenClient({
   sleep: (ms, signal, holdsProcess) => sleep(ms / config.clockRate, signal, holdsProcess),
 });
 const trades = new Map<string, Presented>();
+
+function heartbeatOf({ authority }: BrokerToken): string {
+  if (authority === null) throw new Error("the broker's answer names no authority of the token");
+  const context = tokenAnswerContextId(authority, config.session);
+  return sessionServiceSubject(ENVOY_HEARTBEAT_VERB, config.session, context);
+}
+
 const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
     trades.set(token.accessToken, {
       path: token.path,
+      problem: token.pathProblem,
+      listDiffers: token.listDiffers,
       trade: trades.size + 1,
       tradedAtMs: clientTime(),
+      heartbeat: heartbeatOf(token),
     });
   }
   const renewsAt = client.renewalOf(token);
@@ -135,9 +159,10 @@ const connection = await connectNats(
     ...natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
     reconnectDelayHandler: brokerRedialDelays(broker, () => 0),
   },
-  NATS_DIAL_PLAN,
+  { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
   {
     credential,
+    random: () => 0,
     onRetry: (error) => {
       if (natsRefusal(error) === REFUSED) tell("refused", presented);
     },
@@ -146,7 +171,7 @@ const connection = await connectNats(
 
 async function admission(): Promise<Presented & { readonly publishesNative: boolean | null }> {
   const admitted = presented;
-  const publishesNative = await publishes(connection, config.nativeSubject).catch(() => null);
+  const publishesNative = await publishes(connection, admitted.heartbeat).catch(() => null);
   return { ...admitted, publishesNative };
 }
 
@@ -164,5 +189,6 @@ for await (const status of statuses) {
 }
 await closed;
 client.close();
-tell("closed");
+const { problem, listDiffers } = presented;
+tell("closed", { problem, listDiffers });
 process.exit(0);

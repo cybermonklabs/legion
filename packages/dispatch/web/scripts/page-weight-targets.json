@@ -10,7 +10,6 @@
     "route": "agent-artifact",
     "path": "/agents/{session}/artifacts/{document}"
   },
-  { "id": "machines", "route": "machines", "path": "/machines" },
   { "id": "machine", "route": "machine", "path": "/machines/{machine}" },
   { "id": "issue:spec", "route": "issue", "path": "/issues/{issue}/spec" },
   { "id": "issue:verification", "route": "issue", "path": "/issues/{issue}/verification" },
@@ -23,6 +22,7 @@
   { "id": "issue:decisions", "route": "issue", "path": "/issues/{issue}/decisions" },
   { "id": "issue:dashboard", "route": "issue", "path": "/issues/{issue}/dashboard" },
   { "id": "issue:collaborators", "route": "issue", "path": "/issues/{issue}/collaborators" },
+  { "id": "issue:threads", "route": "issue", "path": "/issues/{issue}/threads?threads=1" },
   { "id": "priorities", "route": "priorities", "path": "/priorities" },
   { "id": "priority", "route": "priority", "path": "/priorities/{priority}" },
   { "id": "project", "route": "project", "path": "/projects/{project}" },

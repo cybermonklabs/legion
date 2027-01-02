@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -102,7 +103,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterWorkspaceRead, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, shimArgument, "host", "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterBroker, ppid: inventoryTesterAgent, exe: agent, args: []string{link, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterHelper, ppid: inventoryTesterBroker, exe: agent, args: []string{link, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterEval, ppid: inventoryTesterAgent, exe: agent, args: []string{link, ompEvalKernel}, ns: testerNamespace},
@@ -203,21 +204,6 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 	for pid, want := range map[int]bool{bridgePID: true, serverPID: true, toolPID: false, lookalikePID: false} {
 		if got := classes[pid]; got.Role != "implementer" || got.Protected != want {
 			t.Errorf("pid %d: class %+v, want implementer and Protected=%t", pid, got, want)
-		}
-	}
-}
-
-func TestControllerClassifierMarksNoAgent(t *testing.T) {
-	t.Parallel()
-	pod := controllerTree(t, nil)
-	m := &manager{role: "controller", child: &child{pid: ctlShim, agent: controllerOmp}}
-	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}, guardSelf).classify(scanTable(t, pod))
-	if !classes[ctlOmp].Protected {
-		t.Fatalf("the controller's Oh My Pi is %+v, want it protected", classes[ctlOmp])
-	}
-	for pid, class := range classes {
-		if class.Agent {
-			t.Errorf("pid %d is %+v, want no agent in the controller's pod", pid, class)
 		}
 	}
 }
@@ -454,5 +440,203 @@ func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *tes
 	}
 	if strings.Contains(stderr.String(), "report dropped") {
 		t.Fatalf("the launcher logged %s, want no report dropped: the guard made no report of an agent", stderr.String())
+	}
+}
+
+const (
+	runInit = 3100 + iota
+	runAdapter
+	runClaude
+	runToolServer
+	runCommand
+	runBuild
+	runClaudeUnderCommand
+	runFakeToolServer
+	runFakeCommandInit
+	runOrphan
+	runOrphanChild
+	runDispatchInit
+	runDispatch
+	runDispatchChild
+	runHeldJJ
+)
+
+const (
+	runAdapterScript = "/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+	runClaudeBinary  = "/legion/scratch/state/tester/claude-code/claude"
+	runNamespace     = "pid:[4026532400]"
+)
+
+// Oh My Pi has no adapter, so what it starts is a command and not the agent.
+func TestTheGuardKnowsOhMyPiOfARunOverACP(t *testing.T) {
+	t.Parallel()
+	const omp = "/opt/omp/bin/omp.real"
+	const (
+		initPID = 3300 + iota
+		ompPID
+		helperPID
+		commandPID
+		orphanPID
+	)
+	exe := launcherExe(t)
+	active := agentRunOf(initPID)
+	active.agent = omp
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: ompPID, ppid: initPID, exe: omp, args: []string{omp, "acp"}, ns: testerNamespace},
+		guardProcess{pid: helperPID, ppid: ompPID, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
+		guardProcess{pid: commandPID, ppid: ompPID, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
+		guardProcess{pid: orphanPID, ppid: initPID, exe: omp, args: []string{omp, "-p", "a question"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		ompPID:     {Role: "tester", Protected: true, Session: true, Agent: true},
+		helperPID:  {Role: "tester", Protected: true},
+		commandPID: {Role: "tester"},
+		orphanPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
+
+// Oh My Pi's start script runs in the place of the agent until it starts Oh My Pi, and the guard must not end it.
+func TestTheGuardSparesTheStartScriptOfOhMyPiOverACP(t *testing.T) {
+	t.Parallel()
+	const (
+		initPID = 3400 + iota
+		scriptPID
+		setupPID
+	)
+	active := agentRunOf(initPID)
+	active.agent = "/opt/omp/bin/omp.real"
+	pod := newGuardPod(t)
+	exe := launcherExe(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: scriptPID, ppid: initPID, exe: "/usr/bin/dash", args: []string{"/bin/sh", "-c", `make setup && exec "$@"`, "legion-start", active.agent, "acp"}, ns: testerNamespace},
+		guardProcess{pid: setupPID, ppid: scriptPID, exe: "/usr/bin/make", args: []string{"make", "setup"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		scriptPID: {Role: "tester", Protected: true, Session: true},
+		setupPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
+
+func agentRunOf(pid int) *child { return &child{pid: pid, runEnded: make(chan struct{})} }
+
+func agentRunTree(t *testing.T, sizes map[int]uint64, controller bool) *guardPod {
+	t.Helper()
+	exe, launcher := launcherExe(t), guardSelf
+	roleInit := func(options ...string) []string {
+		return slices.Concat([]string{exe, "launcher", RoleInitSubcommand, "--roles-dir", "/var/run/roles"}, options)
+	}
+	adapterParent, dispatchParent, namespace, dispatchNamespace := runInit, runDispatchInit, testerNamespace, runNamespace
+	if controller {
+		adapterParent, dispatchParent, namespace, dispatchNamespace = launcher, launcher, "", ""
+	}
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, sizes[launcher])
+	processes := []guardProcess{
+		{pid: runAdapter, ppid: adapterParent, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", runAdapterScript}, ns: namespace},
+		{pid: runClaude, ppid: runAdapter, exe: runClaudeBinary, args: []string{runClaudeBinary, "--output-format", "stream-json"}, ns: namespace},
+		{pid: runToolServer, ppid: runClaude, exe: "/usr/local/bin/bun", args: []string{"/usr/local/bin/bun", "/opt/legion" + claudeMCPServerSuffix}, ns: namespace},
+		{pid: runCommand, ppid: runClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}, ns: namespace},
+		{pid: runBuild, ppid: runCommand, exe: "/usr/local/go/bin/go", args: []string{"go", "test", "./..."}, ns: namespace},
+		{pid: runClaudeUnderCommand, ppid: runCommand, exe: runClaudeBinary, args: []string{runClaudeBinary, "-p", "a question"}, ns: namespace},
+		{pid: runFakeToolServer, ppid: runCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work" + claudeMCPServerSuffix}, ns: namespace},
+		{pid: runFakeCommandInit, ppid: runCommand, exe: exe, args: roleInit("--"+OwnHomeFlag, "--role", "reviewer", "--", "make"), ns: namespace},
+		{pid: runOrphan, ppid: adapterParent, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", runAdapterScript}, ns: namespace},
+		{pid: runOrphanChild, ppid: runOrphan, exe: runClaudeBinary, args: []string{runClaudeBinary}, ns: namespace},
+		{pid: runDispatch, ppid: dispatchParent, exe: "/usr/local/bin/dispatch", args: []string{"dispatch", "resend", "--role", "reviewer"}, ns: dispatchNamespace},
+		{pid: runDispatchChild, ppid: runDispatch, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: dispatchNamespace},
+		{pid: runHeldJJ, ppid: launcher, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "--role", "reviewer"}},
+	}
+	if !controller {
+		processes = append(processes,
+			guardProcess{pid: runInit, ppid: launcher, exe: exe, args: roleInit("--role", "tester", "--", "node", runAdapterScript), ns: namespace},
+			guardProcess{pid: runDispatchInit, ppid: launcher, exe: exe, args: roleInit("--"+OwnHomeFlag, "--role", "tester", "--", "dispatch", "resend", "--role", "reviewer"), ns: dispatchNamespace})
+	}
+	for _, gp := range processes {
+		gp.anon = sizes[gp.pid]
+		pod.add(gp)
+	}
+	return pod
+}
+
+func TestPodClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
+	t.Parallel()
+	pod := agentRunTree(t, nil, false)
+	managers := []*manager{{role: "reviewer"}, {role: "tester", child: agentRunOf(runInit)}}
+	pids := &pidGuard{pids: map[int]bool{runDispatchInit: true, runHeldJJ: true}}
+	classes := newPodClassifier(t.TempDir(), managers, pids, guardSelf).classify(scanTable(t, pod))
+	for _, tc := range []struct {
+		pid  int
+		want memoryguard.Class
+		what string
+	}{
+		{runInit, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the program's role-init"},
+		{runAdapter, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the adapter"},
+		{runClaude, memoryguard.Class{Role: "tester", Protected: true}, "Claude Code, the adapter's child"},
+		{runToolServer, memoryguard.Class{Role: "tester", Protected: true}, "Claude Code's tool server"},
+		{runCommand, memoryguard.Class{Role: "tester"}, "a command that Claude Code started"},
+		{runBuild, memoryguard.Class{Role: "tester"}, "the build under that command"},
+		{runClaudeUnderCommand, memoryguard.Class{Role: "tester"}, "a second Claude Code that the command started"},
+		{runFakeToolServer, memoryguard.Class{Role: "tester"}, "a lookalike of the tool server under the command"},
+		{runFakeCommandInit, memoryguard.Class{Role: "tester"}, "a lookalike of a role-init, naming another role, that the launcher did not start"},
+		{runOrphan, memoryguard.Class{Role: "tester"}, "an orphan the role-init took over, with the adapter's own command line"},
+		{runOrphanChild, memoryguard.Class{Role: "tester"}, "that orphan's Claude Code"},
+		{runDispatchInit, memoryguard.Class{Role: "tester", Protected: true}, "the role-init of a command beside the program"},
+		{runDispatch, memoryguard.Class{Role: "tester", Protected: true}, "a command beside the program"},
+		{runDispatchChild, memoryguard.Class{Role: "tester", Protected: true}, "what that command started"},
+		{runHeldJJ, memoryguard.Class{Protected: true}, "a jj of the launcher's own, for no role"},
+		{guardSelf, memoryguard.Class{Protected: true}, "the launcher"},
+	} {
+		if got := classes[tc.pid]; got != tc.want {
+			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
+		}
+	}
+}
+
+func TestMemoryGuardEndsTheBuildAndNeverTheAgentThatTheLauncherRunsItself(t *testing.T) {
+	t.Parallel()
+	sizes := map[int]uint64{runAdapter: 2000 * guardMiB, runClaude: 1900 * guardMiB, runToolServer: 1800 * guardMiB, runDispatch: 1700 * guardMiB, runBuild: 900 * guardMiB}
+	for _, tc := range []struct {
+		name       string
+		controller bool
+		role       string
+		child      int
+		held       int
+	}{
+		{"the pod of an issue", false, "tester", runInit, runDispatchInit},
+		{"the controller's tree", true, "controller", runAdapter, runDispatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := agentRunTree(t, sizes, tc.controller)
+			pod.setAnon(guardHigh)
+			rig := useGuardPod(t, pod, nil)
+			log := &roleLog{stderr: &lockedBuffer{}}
+			_, own := log.writers(tc.role)
+			m := &manager{role: tc.role, log: log, stderr: own, child: agentRunOf(tc.child)}
+			cfg := Config{selfPID: guardSelf}
+			if !tc.controller {
+				cfg.RolesDir = t.TempDir()
+			}
+			serveControllerGuardOf(t, cfg, m, &pidGuard{pids: map[int]bool{tc.held: true}})
+			rig.started()
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{runBuild}) {
+				t.Fatalf("the guard killed %v, want the build %d alone; its log:\n%s", kills, runBuild, rig.log())
+			}
+		})
 	}
 }

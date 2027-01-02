@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +44,7 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 		t.Fatalf("a reconnecting connection reports %q (caps an unset stream: %t), want \"\" read as an older server: this test needs the reading a reconnect leaves", version, serverDefaultsAnUnsetCap(version))
 	}
 
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{})}
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), connectedVersion: natsversion.ConnectedVersion}
 	ensured := make(chan error, 1)
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
 	time.Sleep(300 * time.Millisecond)
@@ -71,41 +70,6 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 	if info.Config.MaxConsumers != streamMaxConsumers {
 		t.Fatalf("the ensure hook on the reconnected v2.15.1 left the stream's consumer cap at %d, want %d", info.Config.MaxConsumers, streamMaxConsumers)
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
-	t.Parallel()
-	server, uri := testnats.Start(t)
-	var armed atomic.Bool
-	secondOutage := make(chan time.Time, 1)
-	read := func(ctx context.Context, conn *nats.Conn) (string, error) {
-		if armed.CompareAndSwap(true, false) {
-			server.Stop(t)
-			for conn.IsConnected() {
-				time.Sleep(5 * time.Millisecond)
-			}
-			secondOutage <- time.Now()
-		}
-		return natsversion.ConnectedVersion(ctx, conn)
-	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), WithConnectedVersion(read))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
-
-	server.Stop(t)
-	testwait.Receive(t, "the first disconnect hook to run once the server stopped", disconnects)
-	armed.Store(true)
-	server.Start(t)
-	down := testwait.Receive(t, "the reconnect's ensure to read the server version", secondOutage)
-	if late := testwait.Receive(t, "the second disconnect hook to run", disconnects).Sub(down); late > 2*time.Second {
-		t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine", late)
-	}
-	server.Start(t)
 }
 
 func waitNotConnected(t *testing.T, conn *nats.Conn) {

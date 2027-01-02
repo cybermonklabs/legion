@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -257,9 +259,7 @@ func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 	_, url := migratedToOne(t)
 	store := openStoreAt(t, url)
 	const setting = "idle_in_transaction_session_timeout"
-	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`); err != nil {
-		t.Fatalf("make 1h the database's own default: %v", err)
-	}
+	execScript(t, ctx, store, "make 1h the database's own default", `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`)
 	read := func(t *testing.T, name string, want time.Duration, query sessionQuery) {
 		t.Helper()
 		var bound int64
@@ -302,9 +302,7 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 	t.Parallel()
 	ctx := context.Background()
 	first, url := migratedToOne(t)
-	if _, err := first.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`); err != nil {
-		t.Fatalf("make repeatable read the database's own default: %v", err)
-	}
+	execScript(t, ctx, first, "make repeatable read the database's own default", `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`)
 	read := func(t *testing.T, name, want string, query sessionQuery) {
 		t.Helper()
 		var isolation string
@@ -502,10 +500,13 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	separate("document rooms", s.Pool.Rooms)
+	separate("document rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Rooms) })
+	separate("document checks", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.DocumentChecks) })
 	separate("document room appends", s.Pool.RoomAppends)
-	separate("document compaction", s.Pool.Compaction)
+	separate("document compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Compaction) })
+	separate("background index builds", s.Pool.IndexBuilds)
 	separate("event horizon", s.Pool.Horizon)
+	separate("event wakes", s.Pool.EventWakes)
 	separate("health", s.Pool.healthPool)
 	separate("GitHub targeted GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(false) })
 	separate("GitHub bulk GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(true) })

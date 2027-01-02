@@ -28,7 +28,7 @@ import (
 
 func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 	t.Parallel()
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1"}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	createScratchDispatchIssue(t, scratch.base)
 	database, err := pgxpool.New(context.Background(), scratch.database)
 	if err != nil {
@@ -43,7 +43,11 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 	}
 	for _, fault := range []string{"keyed_handler_refusal", "router_no_route", "render_failure", "decoder_metadata"} {
 		t.Run(fault, func(t *testing.T) {
-			for _, kind := range []string{"notice", "status"} {
+			kinds := []string{"notice", "status"}
+			if fault == "router_no_route" {
+				kinds = append(kinds, "legacy_display_reason")
+			}
+			for _, kind := range kinds {
 				t.Run(kind, func(t *testing.T) {
 					run := fixture.scenario(t, kind, fault == "decoder_metadata" && kind == "notice")
 					switch fault {
@@ -87,7 +91,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						run.retained(2)
 						wantStatus := "in_progress"
 						if kind == "notice" {
-							wantStatus = "testing"
+							wantStatus = "todo"
 						}
 						run.status(wantStatus)
 						run.laterPending()
@@ -228,7 +232,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					testwait.Eventually(t, "the unchanged permanent reason refusal to allow the statuses", func() bool {
 						return !run.exists(run.later.id)
 					})
-					run.status("testing")
+					run.status("todo")
 				}
 				calls = run.transport.forMarker(run.row.marker())
 				refusal := &dispatch.Error{Status: calls[0].status, Code: calls[0].code, Message: calls[0].message}
@@ -266,23 +270,6 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 				run.requestKey(http.StatusCreated)
 			})
 		}
-	})
-	t.Run("set_back_fence", func(t *testing.T) {
-		run := fixture.scenario(t, "set_back", false)
-		run.transport.setFault("router_no_route")
-		run.start()
-		run.retained(1)
-		run.unchangedContent()
-		run.noKey()
-		run.status("in_progress")
-		calls := run.transport.forMarker(run.row.marker())
-		run.answer(calls, 0, http.StatusNotFound, "NO_ROUTE", "")
-		run.body = strings.TrimSuffix(calls[0].body, "\n\n"+run.row.marker())
-		run.escaped = run.body
-		run.transport.setFault("")
-		run.retry()
-		run.finished(false)
-		run.repeatedOnce()
 	})
 }
 
@@ -334,6 +321,7 @@ type retentionRun struct {
 	publisher                  *outboxPublisher
 	runner                     *outbox
 	before                     retentionContent
+	statusEvents               []string
 	eventFloor                 int64
 	stop                       func()
 }
@@ -350,31 +338,35 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	}
 	run := &retentionRun{
 		t: t, fixture: fixture, issue: issue.Key, kind: kind, clock: microClock(),
-		body:       "Legacy raw intent: " + strings.Repeat("dispatch://role/a ", 1750) + "end.",
-		escaped:    "Legacy raw intent: " + strings.Repeat(`dispatch\://role/a `, 1750) + "end.",
-		annotation: artifact,
-		publisher:  &outboxPublisher{},
+		body:         "Legacy raw intent: " + strings.Repeat("dispatch://role/a ", 1750) + "end.",
+		escaped:      "Legacy raw intent: " + strings.Repeat(`dispatch\://role/a `, 1750) + "end.",
+		annotation:   artifact,
+		publisher:    &outboxPublisher{},
+		statusEvents: []string{"retro", "todo"},
 	}
 	payload := map[string]any{"body": run.body}
 	rowKind := record.OutboxKindDispatchMessage
 	switch {
-	case kind == "status":
-		payload = map[string]any{"kind": "ordinary", "status": "needs_review", "observedStatus": "in_progress", "reason": run.body}
-		rowKind = record.OutboxKindDispatchStatus
-	case kind == "set_back":
-		reading, err := dispatch.New(fixture.scratch.base, api.DaemonAPIVersion(), fixture.signed).IssueRow(context.Background(), run.issue)
-		if err != nil {
-			t.Fatal(err)
+	case kind == "status" || kind == "legacy_display_reason":
+		status := "retro"
+		if kind == "legacy_display_reason" {
+			status = "needs_review"
+			run.kind = "status"
+			run.statusEvents = []string{"todo"}
 		}
-		payload = map[string]any{"kind": "reassert", "status": "in_progress", "observedStatus": "testing", "observedSeq": reading.LastSeq}
+		payload = map[string]any{"kind": "ordinary", "status": status, "observedStatus": "in_progress", "reason": run.body}
 		rowKind = record.OutboxKindDispatchStatus
 	case artifact:
 		payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "The original supplementary list."}
 	}
 	run.row = run.seed(run.issue, rowKind, payload)
-	if kind == "status" {
+	if run.kind == "status" {
+		observed := "retro"
+		if kind == "legacy_display_reason" {
+			observed = "in_progress"
+		}
 		run.later = run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "testing", "observedStatus": "needs_review"})
+			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": observed})
 	}
 	run.transport = &retentionTransport{
 		t: t, base: fixture.signed, key: run.row.key(), marker: run.row.marker(),
@@ -456,11 +448,15 @@ func (run *retentionRun) laterPending() {
 	}
 }
 
+func laneWaitingLocked(runner *outbox, key record.LaneKey) bool {
+	lane := runner.lanes[key]
+	return lane != nil && lane.waiting
+}
+
 func (run *retentionRun) laneIdle() bool {
 	run.runner.mu.Lock()
 	defer run.runner.mu.Unlock()
-	lane, ok := run.runner.lanes[record.LaneKey{Issue: run.issue, Lane: record.LaneBoard}]
-	return ok && lane.waiting
+	return laneWaitingLocked(run.runner, record.LaneKey{Issue: run.issue, Lane: record.LaneBoard})
 }
 
 func (run *retentionRun) retry() {
@@ -576,9 +572,9 @@ func (run *retentionRun) independentWork() {
 	var statuses []retentionRow
 	if run.kind == "notice" {
 		statuses = append(statuses, run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "needs_review", "observedStatus": "in_progress"}))
+			map[string]string{"kind": "ordinary", "status": "retro", "observedStatus": "in_progress"}))
 		run.later = run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "testing", "observedStatus": "needs_review"})
+			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": "retro"})
 		statuses = append(statuses, run.later)
 	}
 	run.runner.wake(run.issue, record.OutboxKindDispatchMessage)
@@ -598,7 +594,7 @@ func (run *retentionRun) independentWork() {
 		run.status("in_progress")
 		run.laterPending()
 	} else {
-		run.status("testing")
+		run.status("todo")
 	}
 	var body string
 	if err := run.fixture.database.QueryRow(context.Background(), "select body from comments where issue_key = $1", run.issue).Scan(&body); err != nil ||
@@ -629,7 +625,7 @@ func (run *retentionRun) finished(companions bool) {
 	})
 	wantStatus := "in_progress"
 	if run.kind == "status" || companions {
-		wantStatus = "testing"
+		wantStatus = "todo"
 	}
 	run.status(wantStatus)
 	want := run.escaped
@@ -661,13 +657,13 @@ func (run *retentionRun) finished(companions bool) {
 			run.t.Fatalf("retry changed the original key or raw marker-bearing body: key=%q", call.key)
 		}
 	}
-	if wantStatus == "testing" {
+	if wantStatus == "todo" {
 		var statuses []string
 		if err := run.fixture.database.QueryRow(context.Background(), `
 			select coalesce(array_agg(payload->>'status' order by seq), '{}')
 			from events where issue_key = $1 and id > $2 and type = 'issue.updated' and payload->'changed' ? 'status'`,
-			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, []string{"needs_review", "testing"}) {
-			run.t.Fatalf("status events = %q (%v), want needs_review then testing exactly once", statuses, err)
+			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, run.statusEvents) {
+			run.t.Fatalf("status events = %q (%v), want %q exactly once in order", statuses, err, run.statusEvents)
 		}
 	}
 	run.stop()

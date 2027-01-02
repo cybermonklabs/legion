@@ -1,0 +1,10 @@
+# nats-mailrules-fanout-gap-reverses-open-start: a sure start is made open while every unsure or unknown reason is made sure.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOnlySubagentMailBeforeListGivesAFanoutGapASureStart
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -169,3 +169,3 @@
+ func FanoutGapStart(reason string, entrySince int64) (since int64, openStart bool) {
+-	return entrySince, reason != "subagent_mail_before_list"
++	return entrySince, reason == "subagent_mail_before_list"
+ }

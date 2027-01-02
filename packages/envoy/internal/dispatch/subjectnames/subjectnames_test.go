@@ -2,11 +2,12 @@ package subjectnames_test
 
 import (
 	"os"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -72,23 +73,41 @@ func requireNamed(t *testing.T, reader, subject string, got *string, want string
 	}
 }
 
-// TestOtherAgentFormsNameTheSessionAlone holds the forms a session's answers are read on to names
-// that the one reader gives to that session: ZZ.reader is no session of its own, since its old form
-// is reader's under project ZZ, and no copy is on a subject longer than the bus publishes on.
-func TestOtherAgentFormsNameTheSessionAlone(t *testing.T) {
+func TestRoleTopicNamesTheRolesOwnProject(t *testing.T) {
 	t.Parallel()
-	projects := []string{"TEST", "A1"}
-	want := []string{
-		"notifications.agent._.reader", "notifications.dispatch.agent._.reader",
-		"notifications.agent.TEST.reader", "notifications.dispatch.agent.TEST.reader",
-		"notifications.agent.A1.reader", "notifications.dispatch.agent.A1.reader",
-	}
-	if got := subjectnames.OtherAgentForms("reader", projects); !slices.Equal(got, want) {
-		t.Errorf("the other forms of reader's copy are %q, want %q", got, want)
-	}
-	for _, session := range []string{"ZZ.reader", "ses.dotted.id", "", "*", strings.Repeat("s", contracts.SubjectMaxBytes)} {
-		if got := subjectnames.OtherAgentForms(session, projects); len(got) != 0 {
-			t.Errorf("a session id of %d bytes, %.20q, has the other forms %.80q, want none", len(session), session, got)
+	route := regexp.MustCompile(model.RoleRoutePattern)
+	for _, row := range []struct {
+		role, topic string
+		routable    bool
+	}{
+		{"legion-test-x-planner", "notifications.role.TEST.legion-test-x-planner", true},
+		{"legion-tt-controller", "notifications.role.TT.legion-tt-controller", true},
+		{"lead-reviewer", "notifications.role._.lead-reviewer", true},
+		{"-reviewer", "notifications.role._.-reviewer", true},
+		{"legion-planner", "notifications.role._.legion-planner", true},
+		{"legion-abcdefghijk-x", "notifications.role._.legion-abcdefghijk-x", true},
+		{"PRIV.lead-reviewer", "notifications.role.PRIV.lead-reviewer", false},
+		{"OTHER.legion-test-x-planner", "notifications.role.OTHER.legion-test-x-planner", false},
+	} {
+		topic := subjectnames.RoleTopic(row.role)
+		if topic != row.topic {
+			t.Errorf("RoleTopic(%q) = %q, want %q", row.role, topic, row.topic)
 		}
+		if routable := route.MatchString("role:" + row.role); routable != row.routable {
+			t.Errorf("a route can name role %q: %t, want %t", row.role, routable, row.routable)
+		}
+		if !row.routable {
+			continue
+		}
+		old := contracts.RoleTopicPrefix + row.role
+		if got := subjectnames.OldForm(topic); got != old {
+			t.Errorf("OldForm(%q) = %q, want %q", topic, got, old)
+		}
+		if forms := contracts.TopicForms(old); !slices.Contains(forms, topic) {
+			t.Errorf("the forms of %q are %q, want %q among them", old, forms, topic)
+		}
+	}
+	if got, want := subjectnames.OldForm(subjectnames.RoleTopic("PRIV.lead-reviewer")), "notifications.role.PRIV.lead-reviewer"; got != want {
+		t.Errorf("the old form of a free-form role's topic under a project is %q, want %q", got, want)
 	}
 }

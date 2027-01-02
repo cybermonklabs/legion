@@ -8,7 +8,7 @@
  		return true, s.setPath(ctx, tx, r.Session, newest.To, newest.Link, now)
  	case made != nil:
 -		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
-+		return true, s.setPath(ctx, tx, r.Session, made.To, newLink(), now)
++		return true, s.setPath(ctx, tx, r.Session, made.To, logindb.NewID(), now)
  	case r.From == FromNone:
- 		return true, s.setPath(ctx, tx, r.Session, Legacy, newLink(), now)
+ 		return true, s.setPath(ctx, tx, r.Session, Legacy, logindb.NewID(), now)
  	}

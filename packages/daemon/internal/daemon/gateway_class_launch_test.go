@@ -161,10 +161,10 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 
 func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.t.Helper()
-	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
+	testwait.Eventually(r.t, string(token)+" to spend its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == string(api.ClaimFailedToStart)
+				return c.Budgets.LaunchFailures == r.cfg.LaunchFailureLimit
 			}
 		}
 		return false
@@ -351,9 +351,7 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 				if keys := r.rowKeys(pinned); len(keys) != 1 {
 					t.Fatalf("%d rows pinned to %s, want one coalesced follow-up of the unpinned runs", len(keys), tc.found)
 				}
-				if status, _ := r.d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
-					t.Fatalf("GET the state = %d after the rows ended", status)
-				}
+				r.d.state()
 			})
 		}
 	})

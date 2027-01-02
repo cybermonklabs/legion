@@ -74,9 +74,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if verdict == CIOKCheck && (job.Name == CICheck || job.Name == preparePackagesJob || job.Name == packagePartJob) {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
@@ -100,12 +97,13 @@ func judgeRun(jobs []RunJob, head string) RunState {
 }
 
 type causeCache struct {
-	failures map[runKey]RunFailures
+	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)
+	pushRuns *stagingPushListing
 }
 
-func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache, readBase func() []BaseFile) (Cause, error) {
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
 		return Cause{}, err
@@ -117,11 +115,7 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 			return Cause{}, err
 		}
 	}
-	var base []BaseFile
-	if readBase != nil && failures.hasFailureRecords() {
-		base = readBase()
-	}
-	return failures.StagingCause(changes, base), nil
+	return failures.StagingCause(changes, nil), nil
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
@@ -139,9 +133,9 @@ func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause
 
 func readRunFailures(ctx context.Context, reads CauseReads, repo string, run GroupRun, cache *causeCache) (RunFailures, error) {
 	if cache.failures == nil {
-		cache.failures = map[runKey]RunFailures{}
+		cache.failures = map[stagingEvidenceKey]RunFailures{}
 	}
-	key := runKey{run.ID, max(run.Attempt, 1)}
+	key := stagingEvidenceKey{run: runKey{run.ID, max(run.Attempt, 1)}, head: run.HeadSHA, base: run.BaseSHA}
 	failures, held := cache.failures[key]
 	if !held {
 		var err error
@@ -199,4 +193,9 @@ func causeMemberChanges(ctx context.Context, reads CauseReads, repo string, memb
 		changes = append(changes, change)
 	}
 	return changes, nil
+}
+
+type stagingEvidenceKey struct {
+	run        runKey
+	head, base string
 }

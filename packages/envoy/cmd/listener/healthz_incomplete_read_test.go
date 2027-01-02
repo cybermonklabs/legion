@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -42,7 +43,8 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			t.Parallel()
 			const consumer = "listener-healthz-incomplete-read"
 			client := setupPublishTestClient(t)
-			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			receiver := receivingWithoutALease(t, client, consumer, &logtest.Buffer{})
+			awaitReceiving(t, receiver, "the cache-read health probe's durable")
 			roleClaimsReadAt := time.Now()
 			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)),
 				store.WithClock(func() time.Time { return roleClaimsReadAt }))
@@ -73,7 +75,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 				}
 			}
 			var state atomic.Pointer[listenerDeps]
-			state.Store(holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer}))
+			state.Store(holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, receiver: receiver}))
 			get := func(when string) (int, map[string]any) {
 				t.Helper()
 				recorder := httptest.NewRecorder()
@@ -128,7 +130,8 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	t.Parallel()
 	const consumer = "listener-healthz-known-read"
 	client := setupTestNATS(t)
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	receiver := receivingWithoutALease(t, client, consumer, &logtest.Buffer{})
+	awaitReceiving(t, receiver, "the known-session health probe's durable")
 	roleClaimsReadAt := time.Now()
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return roleClaimsReadAt }))
 	if err != nil {
@@ -179,7 +182,7 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, known: known,
-		caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
+		caches: listenerCaches(registry, sessions, nil, nil), receiver: receiver})
 	var code int
 	var body map[string]any
 	waitFor(t, "/healthz to report the known-session store's reads", func() bool {
@@ -221,7 +224,7 @@ func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now fu
 	}
 	handle := bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams())
 	w := kvwatch.New(name, handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	return w
 }

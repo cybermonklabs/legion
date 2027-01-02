@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -19,44 +20,81 @@ func loginLevelNames() map[string]*int {
 	return map[string]*int{"none": nil, "0": pulumi.IntRef(0), "1": pulumi.IntRef(1)}
 }
 
+type loginSetting struct {
+	level *int
+	judge bool
+}
+
+func loginSettings() map[string]loginSetting {
+	settings := map[string]loginSetting{}
+	for name, level := range loginLevelNames() {
+		settings[name] = loginSetting{level: level}
+		settings[name+"/judge"] = loginSetting{level: level, judge: true}
+	}
+	return settings
+}
+
+// The hub's file is core's text for the same users, level and layout step, byte for byte, and beside it
+// only the entry by which a file with a level or accounts names itself.
 func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 	t.Parallel()
-	for name, level := range loginLevelNames() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			args := accountLayoutArgs()
-			args.ProtectedConsumers, args.SessionUser = nil, nil
-			args.Users = []gcp.NATSUserArgs{
-				{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
-				{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
-				authServiceUser(),
-			}
-			args.LoginLevel = level
-			hub, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err)
+	for name, login := range loginSettings() {
+		level := login.level
+		for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold} {
+			t.Run(fmt.Sprintf("level=%s/step=%s", name, step), func(t *testing.T) {
+				t.Parallel()
+				args := accountLayoutArgs()
+				args.ProtectedConsumers, args.SessionUser = nil, nil
+				args.Users = []gcp.NATSUserArgs{
+					{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
+					{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
+					authServiceUser(),
+				}
+				args.LoginLevel, args.LoginJudge, args.AccountLayout = level, login.judge, string(step)
+				hub, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err)
 
-			host, _ := core.KindGrant(core.KindHost, "example-host-a", false)
-			dispatch, _ := core.KindGrant(core.KindDispatch, "example-dispatch", false)
-			header, _, _ := strings.Cut(hub.AuthConf, "\n")
-			want, err := core.Authorization{
-				Users: []core.User{
-					{Name: "example-host-a", NKey: keyA, HasSeed: true, Kind: core.KindHost, Publish: &host.Publish, Subscribe: &host.Subscribe},
-					{Name: "example-dispatch", NKey: keyC, HasSeed: true, Kind: core.KindDispatch, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe},
-					{Name: "example-auth", NKey: keyAuth, HasSeed: true, Kind: core.KindPermissions,
-						Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-				},
-				Callout:    authCallout().Core(),
-				LoginLevel: level,
-			}.Render([]string{strings.TrimPrefix(header, "# ")})
-			require.NoError(t, err)
-			require.Equal(t, want, hub.AuthConf)
-		})
+				host, _ := core.KindGrant(core.KindHost, "example-host-a", false)
+				dispatch, _ := core.KindGrant(core.KindDispatch, "example-dispatch", false)
+				header, _, _ := strings.Cut(hub.AuthConf, "\n")
+				want, err := core.Authorization{
+					Users: []core.User{
+						{Name: "example-host-a", NKey: keyA, HasSeed: true, Kind: core.KindHost, Publish: &host.Publish, Subscribe: &host.Subscribe},
+						{Name: "example-dispatch", NKey: keyC, HasSeed: true, Kind: core.KindDispatch, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe},
+						{Name: "example-auth", NKey: keyAuth, HasSeed: true, Kind: core.KindPermissions,
+							Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
+					},
+					Callout:    authCallout().Core(),
+					LoginLevel: level,
+					LoginJudge: login.judge,
+					Layout:     step,
+				}.Render([]string{strings.TrimPrefix(header, "# ")})
+				require.NoError(t, err)
+				if level != nil || step != natslayout.StepNone {
+					named, err := natslayout.WithFileEntry(authConfHolder(t, hub.Name, step, want), []byte(want))
+					require.NoError(t, err)
+					want = string(named)
+				}
+				require.Equal(t, want, hub.AuthConf)
+			})
+		}
 	}
+}
+
+func authConfHolder(t *testing.T, hub string, step natslayout.Step, authConf string) string {
+	t.Helper()
+	if step == natslayout.StepNone {
+		return hub + "-config"
+	}
+	name, err := hubfile.ConfigMapName(hub, []byte(authConf))
+	require.NoError(t, err)
+	return name
 }
 
 func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 	t.Parallel()
-	for name, level := range loginLevelNames() {
+	for name, login := range loginSettings() {
+		level := login.level
 		for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold} {
 			for _, held := range []bool{false, true} {
 				t.Run(fmt.Sprintf("level=%s/step=%s/held=%t", name, step, held), func(t *testing.T) {
@@ -64,7 +102,7 @@ func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 					var texts []string
 					for _, declared := range []string{"$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.AUTH envoy-auth"} {
 						args := accountLayoutArgs()
-						args.AccountLayout, args.HeldRender, args.LoginLevel = string(step), held, level
+						args.AccountLayout, args.HeldRender, args.LoginLevel, args.LoginJudge = string(step), held, level, login.judge
 						args.Users[4].Permissions.Subscribe.Allow = []string{declared}
 						hub, err := gcp.ResolveClusteredNatsHub(args)
 						require.NoError(t, err)
@@ -74,9 +112,16 @@ func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 						if set {
 							require.Equal(t, *level, got)
 						}
+						entry, err := natslayout.FileEntryOf([]byte(hub.AuthConf))
+						if level == nil && step == natslayout.StepNone {
+							require.NotContains(t, hub.AuthConf, natslayout.FileEntryKey)
+						} else {
+							require.NoError(t, err)
+							require.True(t, strings.HasPrefix(entry, authConfHolder(t, hub.Name, step, hub.AuthConf)+" "), "%s", entry)
+						}
 						texts = append(texts, hub.AuthConf)
 					}
-					require.Equal(t, level != nil, texts[0] == texts[1], "with a level, the two forms of the login user's entry render one file")
+					require.Equal(t, level != nil || login.judge, texts[0] == texts[1], "with a level or the judge, the two forms of the login user's entry render one file")
 				})
 			}
 		}
@@ -87,9 +132,9 @@ func TestLoginLevelClusteredHubRollsThePods(t *testing.T) {
 	t.Parallel()
 	callouts := map[any]string{}
 	denies := map[any]bool{}
-	for name, level := range loginLevelNames() {
+	for name, login := range loginSettings() {
 		args := accountLayoutArgs()
-		args.LoginLevel = level
+		args.LoginLevel, args.LoginJudge = login.level, login.judge
 		annotations := podAnnotations(chartValues(t, runClusteredHub(t, args)))
 		callout := annotations[core.AuthCalloutAnnotation]
 		require.NotEmpty(t, callout)

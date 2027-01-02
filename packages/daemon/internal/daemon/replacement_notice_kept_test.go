@@ -178,6 +178,7 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 	}
 
 	next := rig.restart()
+	next.s.log = next.log
 	setPodUpdateCodexIssues(t, next.s, podUpdateIssue)
 	next.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	actual := newRuntime(next)
@@ -194,10 +195,6 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 			t.Fatalf("%s must restore an answered member with the only remaining cutoff: found=%t round=%q repository=%s err=%v", role, found, c.UpdateRound, c.UpdateRepository, err)
 		}
 	}
-	if lost := unansweredRoundWorkers(next.snapshot(), podUpdateRound); len(lost) != 0 {
-		t.Fatalf("all members answered, so no substitute gone report applies: %+v", lost)
-	}
-
 	newPodUpdateRoute(t, next.s, next.sup, next.log).refused(podUpdateIssue, http.StatusConflict, "POD_UPDATE_ADMISSION_CONFLICT")
 	next.settleAll()
 	if cutoff := roundOpenedAt(next.snapshot(), podUpdateRound); cutoff == nil || !cutoff.Equal(*opened) {

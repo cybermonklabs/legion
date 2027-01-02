@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window asks GitHub again for the conflict result (`mergeable`) of an approved pull request outside draft 5 seconds after GitHub answered `UNKNOWN`, and then later each time. GitHub drops these results at each push to the default branch and computes them only once it is asked, so in a repository that merges every minute the same pull requests stayed without an answer, and checks that depend on them said "Not judged". The last result also counts after such a push until a newer read replaces it. A pull request that is about to land still needs a read at the new head of the default branch.
+time: 2026-12-31T16:39:42Z
+custom:
+  Issue: INFRA-10216

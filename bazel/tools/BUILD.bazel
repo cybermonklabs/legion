@@ -4,7 +4,6 @@ load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
-load(":prepush_strace.bzl", "prepush_strace")
 load(":quint_home.bzl", "quint_home")
 
 exports_files(
@@ -13,7 +12,6 @@ exports_files(
         "bun-checkout.sh",
         "go-module-pinned.sh",
         "pins.yaml",
-        "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
         "test-docker.sh",
@@ -56,12 +54,21 @@ go_stdlib_cache(
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
         "//tools/moves:__subpackages__",
     ],
+)
+
+go_stdlib_cache(
+    name = "go_stdlib_cache_trimpath",
+    packages = ["std"],
+    trimpath = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 go_cgo_stdlib_cache(
@@ -74,6 +81,7 @@ filegroup(
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
     visibility = [
+        "//bazel:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",
@@ -177,6 +185,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "curl",
+    repository = "alpine_tools",
+    row = False,
+    target = "curl",
+)
+
+linux_tool(
     name = "zig",
     repository = "zig",
     row = False,
@@ -188,22 +203,6 @@ linux_tool(
     repository = "zig",
     row = False,
     target = "lib",
-)
-
-prepush_strace(
-    name = "prepush_strace",
-    patches = [
-        "prepush-strace/hex-table.patch",
-        "prepush-strace/ioctl-const.patch",
-        "prepush-strace/next-event.patch",
-        "prepush-strace/sched-attr.patch",
-        "prepush-strace/sigreturn-unused.patch",
-    ],
-    target = select({
-        "@rules_go//go/platform:linux_arm64": "aarch64-linux-gnu",
-        "//conditions:default": "x86_64-linux-gnu.2.28",
-    }),
-    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -222,6 +221,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
 )
 
 linux_tool(
@@ -275,6 +280,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "oras",
+    repository = "oras",
+    target = "oras",
+)
+
+linux_tool(
     name = "docker",
     repository = "docker",
     target = "docker",
@@ -311,6 +322,36 @@ linux_tool(
 linux_tool(
     name = "lean_toolchain",
     repository = "lean",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
     row = False,
     target = "toolchain",
 )
@@ -429,6 +470,18 @@ linux_tool(
     name = "yq",
     repository = "yq",
     target = "yq",
+)
+
+genrule(
+    name = "codegraph",
+    srcs = [
+        "codegraph-cli.sh",
+        "@codegraph_cli_checkout//:members.txt",
+    ],
+    outs = ["codegraph-cli/codegraph"],
+    cmd = "sed -e 's|@SELF@|_main/bazel/tools/codegraph-cli/codegraph|' -e 's|@MEMBERS@|$(rlocationpath @codegraph_cli_checkout//:members.txt)|' $(execpath codegraph-cli.sh) >$@",
+    executable = True,
+    visibility = ["//visibility:public"],
 )
 
 all_files()

@@ -6,6 +6,7 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -19,7 +20,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
@@ -73,7 +74,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       return Promise.reject(
         sends === 1
           ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-          : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
+          : refusedNamingNoKey(403, "SESSION_SCOPE", "not yours to unfollow")
       );
     },
   });
@@ -82,7 +83,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry sends the same change again, which is the same however often it is made.'
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>
@@ -128,7 +129,7 @@ test.each(["Unfollow", "Unsubscribe"] as const)(
       await act(async () =>
         refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
       );
-      page.getIssueSubscribers.mockResolvedValue([]);
+      page.getIssueSubscribers.mockResolvedValue({ rows: [] });
       page.rerender({ followers: [] });
       await act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
       fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
@@ -275,7 +276,7 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
         return Promise.reject(
           sends === 1
             ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-            : new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })
+            : refusedNamingNoKey(404, "ASK_NOT_FOUND", "ask not found")
         );
       },
     });

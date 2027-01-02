@@ -34,6 +34,7 @@ type Proxy struct {
 	mu             sync.Mutex
 	delay          time.Duration
 	conns          map[net.Conn]struct{}
+	links          map[*proxyConn]struct{}
 	cut            bool
 	gate           chan struct{}
 	serverGate     chan struct{}
@@ -86,6 +87,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		ctx:      ctx,
 		stop:     stop,
 		conns:    map[net.Conn]struct{}{},
+		links:    map[*proxyConn]struct{}{},
 		atGate:   map[string]bool{},
 		changed:  make(chan struct{}),
 	}
@@ -166,11 +168,44 @@ func (p *Proxy) KeepServerEnds() {
 	p.keepServerEnds = true
 }
 
+// ForgetClients ends every connection on the client's side alone, as a gateway does that lost its
+// table. The server's ends stay open, and what a client sent and the proxy still holds is lost.
+func (p *Proxy) ForgetClients() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.links {
+		if c.kept {
+			continue
+		}
+		c.kept, c.forgotten = true, true
+		_ = c.client.Close()
+		delete(p.conns, c.client)
+	}
+}
+
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), w)
+	return w
+}
+
+// WithholdFrom holds the first message a client publishes that Withhold(subject, contains) would hold,
+// and every message published after it on any subject.
+func (p *Proxy) WithholdFrom(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), from: true, held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), w)
+	return w
+}
+
+func (p *Proxy) WithholdDelivery(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
 	return w
 }
 
@@ -199,6 +234,7 @@ type Withheld struct {
 	contains    []byte
 	ackStream   string
 	ackSequence uint64
+	from        bool
 	held        chan struct{}
 
 	mu       sync.Mutex
@@ -227,18 +263,18 @@ func (w *Withheld) Requests() int {
 	return w.requests
 }
 
+// Release passes on what the withhold held, in order and ahead of every message that comes after it.
 func (w *Withheld) Release() {
-	w.proxy.stopWithholding(w)
+	defer w.proxy.stopWithholding(w)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.released {
 		return
 	}
-	w.released = true
 	for _, op := range w.ops {
 		op.queue.put(op.data)
 	}
-	w.ops = nil
+	w.released, w.ops = true, nil
 }
 
 // Drop ends the withhold and discards what it held, as a network that lost those operations.
@@ -248,6 +284,25 @@ func (w *Withheld) Drop() {
 	defer w.mu.Unlock()
 	w.released = true
 	w.ops = nil
+}
+
+func (w *Withheld) mayTake(subject []byte) bool {
+	return w.from || w.subject == "" || w.subject == string(subject)
+}
+
+func (w *Withheld) takes(subject, body []byte) bool {
+	if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) {
+		return true
+	}
+	if !w.from {
+		return false
+	}
+	select {
+	case <-w.held:
+		return true
+	default:
+		return false
+	}
 }
 
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
@@ -401,6 +456,14 @@ func (p *Proxy) join(client net.Conn, number int) {
 		return
 	}
 	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	p.mu.Lock()
+	p.links[c] = struct{}{}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.links, c)
+	}()
 	go p.relay(c, false)
 	p.relay(c, true)
 }
@@ -464,6 +527,7 @@ type proxyConn struct {
 	number         int
 	client, server net.Conn
 	kept           bool
+	forgotten      bool
 	subscriptions  map[string]string
 }
 
@@ -486,6 +550,12 @@ func (p *Proxy) serverEndKept(c *proxyConn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return c.kept
+}
+
+func (p *Proxy) clientForgotten(c *proxyConn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return c.forgotten
 }
 
 func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
@@ -552,6 +622,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 			}
 		}
 		p.pass(serverToClient, "")
+		if !serverToClient && p.clientForgotten(c) {
+			continue
+		}
 		if _, err := dst.Write(chunk.data); err != nil {
 			if serverToClient && p.keepServerEnd(c) {
 				continue
@@ -711,7 +784,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.mayTake(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.body = subject, len(s.line)
 		default:
@@ -735,7 +808,7 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 				continue
 			}
 		}
-		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if w.takes(subject, body) && w.hold(queue, s.message) {
 			return true
 		}
 	}

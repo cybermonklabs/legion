@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -83,11 +84,11 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 {"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", "", "no failed-target file", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
+			zipped := stagingZip(t, "bep.json", []byte(stagedBEP(row.events)), row.extra...)
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
-					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+					_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push"}`, head)
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
@@ -102,7 +103,9 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{
+				ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase, Completed: true, Conclusion: "failure",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +132,7 @@ const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 
 func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 	t.Parallel()
-	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP))
+	zipped := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)))
 	for _, test := range []struct {
 		name, partHead  string
 		staging, native bool
@@ -141,19 +144,23 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs", "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":
 					step := "Build and test"
 					if strings.Contains(r.URL.Path, "/100/") {
 						step = "Run ./.github/actions/setup-bazel"
 					}
+					var later string
+					if strings.Contains(r.URL.Path, "/102/") {
+						later = `,{"name":"Check for runner out-of-memory kills","status":"completed","conclusion":"failure"}`
+					}
 					_, _ = fmt.Fprintf(w, `{"total_count":3,"jobs":[
 						{"name":"prepare-packages","head_sha":%q,"status":"completed","conclusion":"skipped"},
-						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}]},
+						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}%s]},
 						{"name":"package-part","head_sha":%q,"status":"completed","conclusion":"skipped","steps":[]}
-					]}`, head, head, step, test.partHead)
+					]}`, head, head, step, later, test.partHead)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
-				case "/repos/" + repo + "/actions/runs/101/artifacts":
+				case "/repos/" + repo + "/actions/runs/101/artifacts", "/repos/" + repo + "/actions/runs/102/artifacts":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
 					if !test.native {
@@ -163,8 +170,9 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
-				case "/repos/" + repo + "/actions/runs/101":
-					_, _ = fmt.Fprint(w, `{"id":101,"run_attempt":1}`)
+				case "/repos/" + repo + "/actions/runs/101", "/repos/" + repo + "/actions/runs/102":
+					runID := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs/")
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, runID, head)
 				default:
 					githubtest.Unexpected(t, w, r)
 				}
@@ -180,9 +188,20 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 			if err != nil || len(setup.Jobs) != 1 || setup.Jobs[0].SetupOnly != test.native {
 				t.Fatalf("setup evidence = %+v, %v, want setup only = %t", setup, err, test.native)
 			}
-			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1})
+			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
 			if err != nil || len(build.Jobs) != 1 || build.Jobs[0].Name != "ci" || build.Jobs[0].Evidence.Present() != test.native {
 				t.Fatalf("build evidence = %+v, %v, want bazel-bep = %t", build, err, test.native)
+			}
+			extra, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
+			if err != nil || len(extra.Jobs) != 1 || extra.Jobs[0].Evidence.Present() != test.native {
+				t.Fatalf("want selected CI diagnostic after a second failed step = %t, got %+v, %v", test.native, extra, err)
+			}
+			if test.native {
+				file := extra.Jobs[0].Evidence.File
+				if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != "//pkg:x_test" ||
+					!strings.Contains(file.Infrastructure, "The runner memory check failed.") {
+					t.Fatalf("want the original Bazel failure and the later step error: %+v", file)
+				}
 			}
 		})
 	}
@@ -403,4 +422,58 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		}
 	}
 	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
+}
+
+// ChecksAt keeps, of every attempt GitHub lists at the commit, the newest run of each asked name
+// from each App, whatever order the listing gives them in, and the asked contexts' statuses. It
+// lists each asked name alone, so a name it did not ask is never read.
+func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
+	listings := map[string]string{
+		"ci-ok": `{"total_count":3,"check_runs":[` +
+			`{"id":10,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"failure","app":{"id":15368}},` +
+			`{"id":12,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368}},` +
+			`{"id":11,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":99}}]}`,
+		"pr-title": `{"total_count":2,"check_runs":[` +
+			`{"id":13,"name":"pr-title","head_sha":"` + head + `","status":"in_progress","app":{"id":15368}},` +
+			`{"id":9,"name":"pr-title","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368}}]}`,
+		"legion-verdict": `{"total_count":0,"check_runs":[]}`,
+	}
+	var listed []string
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/commits/" + head + "/check-runs":
+			name := r.URL.Query().Get("check_name")
+			body, asked := listings[name]
+			if r.URL.Query().Get("filter") != "all" || !asked {
+				t.Errorf("check runs read without filter=all, or of a name not asked: %s", r.URL)
+			}
+			listed = append(listed, name)
+			_, _ = fmt.Fprint(w, body)
+		case "/repos/acme/widgets/commits/" + head + "/status":
+			_, _ = fmt.Fprint(w, `{"state":"failure","statuses":[`+
+				`{"id":21,"context":"legion-verdict","state":"success"},`+
+				`{"id":22,"context":"coverage","state":"failure"}]}`)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	runs, statuses, err := mergebotgithub.New(client).ChecksAt(t.Context(), repo, head, []string{"ci-ok", "pr-title", "legion-verdict"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ci-ok", "pr-title", "legion-verdict"}; !slices.Equal(listed, want) {
+		t.Fatalf("listed the check runs of %v, want one listing of each asked name %v", listed, want)
+	}
+	wantRuns := []mergewindow.CheckRun{
+		{Name: "ci-ok", Conclusion: "success", App: 99},
+		{Name: "ci-ok", Conclusion: "success", App: 15368},
+		{Name: "pr-title", App: 15368, Running: true},
+	}
+	if !slices.Equal(runs, wantRuns) {
+		t.Fatalf("runs = %+v, want %+v: the newest run of each asked name from each App", runs, wantRuns)
+	}
+	if want := []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}; !slices.Equal(statuses, want) {
+		t.Fatalf("statuses = %+v, want %+v", statuses, want)
+	}
 }

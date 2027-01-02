@@ -1,0 +1,23 @@
+# nats-batch-timing-omits-outside: the report omits time before transport and after body read.
+# package: ./scripts/testdata/revocation-probe/
+# must fail: TestBatchRenewalReportsTimeOutsideTheTransport
+--- a/packages/envoy/scripts/testdata/revocation-probe/holders.go
++++ b/packages/envoy/scripts/testdata/revocation-probe/holders.go
+@@ -749,7 +749,7 @@
+ 	out.status = response.StatusCode
+ 	if !timing.sent.IsZero() {
+ 		out.roundTrip, out.held, out.holdPassed = timing.written.Sub(timing.sent), timing.held, timing.holdPassed
+-		out.beforeTransport = timing.sent.Sub(sent)
++		out.beforeTransport = 0
+ 	}
+ 	var read oauthwire.IntrospectionBatch
+ 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&read) != nil || len(read.Results) != len(tokens) {
+@@ -759,7 +759,7 @@
+ 	arrived := time.Now()
+ 	out.arrived = arrived
+ 	if !timing.written.IsZero() {
+-		out.afterBody = arrived.Sub(timing.written)
++		out.afterBody = 0
+ 	}
+ 	from := sent
+ 	if renewerValidity == "receipt" {

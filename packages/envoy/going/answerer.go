@@ -556,7 +556,7 @@ func readFaultCode(ctx context.Context, err error) string {
 	if isDeadline(ctx, err) {
 		return contracts.GoingErrorServerBusy
 	}
-	return contracts.GoingErrorAnswerFailed
+	return contracts.GoingErrorSearchFailed
 }
 
 func isDeadline(ctx context.Context, err error) bool {

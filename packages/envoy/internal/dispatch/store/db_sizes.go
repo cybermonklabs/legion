@@ -1,15 +1,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -130,9 +130,10 @@ func NewDBSizes(pool *Pool, registry *metrics.Registry, interval time.Duration) 
 	return s
 }
 
-// Run reads at once and then every interval until ctx ends, through runReads.
-func (s *DBSizes) Run(ctx context.Context) {
-	s.RunOn(ctx, clock.Real(), readRetry)
+// Run reads at once and then every interval until ctx ends, and tries a failed or incomplete read
+// again after retry, or after a minute where retry is zero.
+func (s *DBSizes) Run(ctx context.Context, retry time.Duration) {
+	s.RunOn(ctx, clock.Real(), cmp.Or(retry, readRetry))
 }
 
 // RunOn is Run with the supplied clock and retry interval for failed or incomplete reads.
@@ -255,6 +256,5 @@ func (s *DBSizes) read(ctx context.Context) (bool, error) {
 }
 
 func endedAtATimeout(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
+	return ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 }

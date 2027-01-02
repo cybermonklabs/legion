@@ -19,7 +19,7 @@ import (
 func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		service.ServeHTTP(w, r.WithContext(WithSocketCaller(r.Context(), caller)))
+		service.ServeHTTP(w, r.WithContext(WithDecidedSocketCaller(r.Context(), caller, nil)))
 	}))
 	testcleanup.Add(t, server.Close)
 	return server

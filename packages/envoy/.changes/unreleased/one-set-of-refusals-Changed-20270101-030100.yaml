@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The /api/v2 list of refusal codes names ANSWER_NOT_FOUND, 404 there and 409 under /api/v1 as
+  before, and INVALID_INPUT, 400. No route answers ANSWER_NOT_FOUND under /api/v2 yet.
+time: 2027-01-01T03:01:00Z
+custom:
+    Issue: INFRA-10465

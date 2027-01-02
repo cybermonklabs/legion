@@ -2,13 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
+import { sameObjects } from "../../lib/same-objects";
+import { compareTimestamps } from "../../lib/timestamps";
 import {
   type AgentRow,
   cachedAgentStates,
   type RegistryNames,
   useAgentStates,
 } from "../refs/agent-registry";
-import { isUnread, sameObjects } from "./conversation-model";
 
 export interface TabValues {
   readonly agents: readonly AgentRow[] | undefined;
@@ -83,6 +84,10 @@ export function TabAgents({
 export function useTabAgents(): TabValues["agents"] {
   const store = useContext(TabValuesContext);
   return useSyncExternalStore(store.subscribeAgents, store.agents);
+}
+
+export function isUnread(at: string, unreadFrom: string | undefined): boolean {
+  return unreadFrom !== undefined && compareTimestamps(at, unreadFrom) >= 0;
 }
 
 export function useUnread(at: string): boolean {

@@ -136,8 +136,8 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	if state := holders.EntryState(entry); state != session.Unresponsive {
 		t.Fatalf("a holder that last registered 10m ago reads %s, want unresponsive on the package's windows", state)
 	}
-	if seen := holders.LastSeen("ses_stalled"); seen != 0 {
-		t.Fatalf("LastSeen is %d, want 0: Dispatch remembers no session whose record has gone", seen)
+	if seen := holders.LastSeenEntry(context.Background(), "ses_stalled"); seen.UpdatedAt != 0 {
+		t.Fatalf("LastSeenEntry is dated %d, want 0: Dispatch remembers no session whose record has gone", seen.UpdatedAt)
 	}
 	for _, tc := range []struct {
 		name    string

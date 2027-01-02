@@ -190,7 +190,7 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"search", "issues", "is:open"}, Env: ghRepoAcme},
 	{Argv: []string{"api", "-X", "GET", "https://api.github.com/orgs/Acme/teams"}, Owner: "acme"},
 	{Argv: []string{"pr", "-R", "sjawhar/legion", "view", "1"}, Owner: "sjawhar"},
-	{Argv: []string{"pr", "create", "--fill", "-R", "github.com/Acme/widgets"}, Owner: "acme"},
+	{Argv: []string{"pr", "create", "--fill", "--title", "t", "--body", "b", "-R", "github.com/Acme/widgets"}, Owner: "acme"},
 	{Argv: []string{"repo", "clone", "sjawhar/legion", "--", "--depth=1", "--branch", "acme/w"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "create", "sjawhar/new", "--private"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "create", "newrepo", "--private"}},
@@ -294,145 +294,6 @@ var RefusalAdvice = map[string]string{
 	"api search/issues?q=(repo:a/b)": "name it in the endpoint",
 }
 
-func sentBy(steps ...func(*leakguard.GhSent)) *leakguard.GhSent {
-	sent := &leakguard.GhSent{}
-	for _, step := range steps {
-		step(sent)
-	}
-	return sent
-}
-
-func sentNames(option, path, field string, use leakguard.StdinUse) func(*leakguard.GhSent) {
-	return func(sent *leakguard.GhSent) { sent.Names(option, path, field, use) }
-}
-
-func sentUsesStdin(use leakguard.StdinUse) func(*leakguard.GhSent) {
-	return func(sent *leakguard.GhSent) { sent.UsesStdin(use) }
-}
-
-type SentFileCall struct {
-	Name string
-	Argv []string
-	Want *leakguard.GhSent
-}
-
-var SentFileCalls = []SentFileCall{
-	{
-		Name: "a short cluster whose last letter is the option",
-		Argv: []string{"pr", "create", "-R", "acme/widgets", "-dF", "body.md"},
-		Want: sentBy(sentNames("--body-file", "body.md", "", leakguard.StdinText)),
-	},
-	{
-		Name: "a short option with its value attached by an equals sign",
-		Argv: []string{"pr", "create", "-R", "acme/widgets", "-F=body.md"},
-		Want: sentBy(sentNames("--body-file", "body.md", "", leakguard.StdinText)),
-	},
-	{
-		Name: "a separate --body-file",
-		Argv: []string{"pr", "comment", "1", "-R", "acme/widgets", "--body-file", "body.md"},
-		Want: sentBy(sentNames("--body-file", "body.md", "", leakguard.StdinText)),
-	},
-	{
-		Name: "gh api's field read from a file",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "--method", "PATCH", "-F", "body=@body.md"},
-		Want: sentBy(sentNames("--field", "body.md", "body", leakguard.StdinField)),
-	},
-	{
-		Name: "gh api's request body",
-		Argv: []string{"api", "repos/acme/widgets/pulls", "--input", "request.json"},
-		Want: sentBy(sentNames("--input", "request.json", "", leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "a raw field, which sends its value literally",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-f", "body=@body.md"},
-		Want: sentBy(),
-	},
-	{
-		Name: "a field given a literal value",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-F", "body=text"},
-		Want: sentBy(),
-	},
-	{
-		Name: "a body option whose value is standard input",
-		Argv: []string{"pr", "comment", "1", "-R", "acme/widgets", "--body-file", "-"},
-		Want: sentBy(sentNames("--body-file", "-", "", leakguard.StdinText)),
-	},
-	{
-		Name: "a short option whose value is standard input",
-		Argv: []string{"pr", "create", "-R", "acme/widgets", "-F", "-"},
-		Want: sentBy(sentNames("--body-file", "-", "", leakguard.StdinText)),
-	},
-	{
-		Name: "a field read from standard input",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-F", "body=@-"},
-		Want: sentBy(sentNames("--field", "-", "body", leakguard.StdinField)),
-	},
-	{
-		Name: "a GraphQL query read from standard input",
-		Argv: []string{"api", "graphql", "-F", "query=@-"},
-		Want: sentBy(sentNames("--field", "-", "query", leakguard.StdinField)),
-	},
-	{
-		Name: "a GraphQL query read from standard input beside a request body on it",
-		Argv: []string{"api", "graphql", "--input", "-", "-F", "query=@-"},
-		Want: sentBy(sentNames("--field", "-", "query", leakguard.StdinField),
-			sentNames("--input", "-", "", leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "gh workflow run's field read from standard input",
-		Argv: []string{"workflow", "run", "ci.yaml", "-R", "acme/widgets", "-F", "notes=@-"},
-		Want: sentBy(sentNames("--field", "-", "notes", leakguard.StdinField)),
-	},
-	{
-		Name: "gh api's request body on standard input",
-		Argv: []string{"api", "repos/acme/widgets/pulls", "--input", "-"},
-		Want: sentBy(sentNames("--input", "-", "", leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "gh workflow run's inputs as JSON on standard input",
-		Argv: []string{"workflow", "run", "ci.yaml", "-R", "acme/widgets", "--json"},
-		Want: sentBy(sentUsesStdin(leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "gh workflow run's --json=true, which sends standard input as its inputs",
-		Argv: []string{"workflow", "run", "ci.yaml", "-R", "acme/widgets", "--json=true"},
-		Want: sentBy(sentUsesStdin(leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "gh workflow run's --json whose last value is false",
-		Argv: []string{"workflow", "run", "ci.yaml", "-R", "acme/widgets", "--json", "--json=false"},
-		Want: sentBy(),
-	},
-	{
-		Name: "gh workflow run's --json beside a field read from standard input",
-		Argv: []string{"workflow", "run", "ci.yaml", "-R", "acme/widgets", "--json", "-F", "notes=@-"},
-		Want: sentBy(sentNames("--field", "-", "notes", leakguard.StdinField),
-			sentUsesStdin(leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "another command's --json, which names the fields to print",
-		Argv: []string{"pr", "list", "-R", "acme/widgets", "--json", "number"},
-		Want: sentBy(),
-	},
-	{
-		Name: "two fields read from standard input",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-F", "title=@-", "-F", "body=@-"},
-		Want: sentBy(sentNames("--field", "-", "title", leakguard.StdinField),
-			sentNames("--field", "-", "body", leakguard.StdinField)),
-	},
-	{
-		Name: "two different options naming standard input",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "--input", "-", "-F", "body=@-"},
-		Want: sentBy(sentNames("--field", "-", "body", leakguard.StdinField),
-			sentNames("--input", "-", "", leakguard.StdinRequestBody)),
-	},
-	{
-		Name: "the same file named twice",
-		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-F", "body=@body.md", "--input", "body.md"},
-		Want: sentBy(sentNames("--field", "body.md", "body", leakguard.StdinField)),
-	},
-}
-
 const OctocatNotServed = `the role's GitHub App is not installed on "octocat"`
 
 func WriteRoutedBundle(t testing.TB) string {
@@ -468,6 +329,7 @@ func RoutedCalls(root string) []RoutedCall {
 	return []RoutedCall{
 		{Argv: []string{"search", "issues", "owner:octocat", "org:hubot"}, Env: pane, Dir: pane["GH_CONFIG_DIR"]},
 		{Argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", "org=hubot", "-f", "query=query($owner:String!,$org:String!){a:repositoryOwner(login:$owner){login} b:organization(login:$org){login}}"}, Env: pane, Dir: pane["GH_CONFIG_DIR"]},
+		{Argv: []string{"api", "--allow-escape-sequences", "repos/octocat/hello/actions/jobs/1/logs"}, Env: pane, Dir: pane["GH_CONFIG_DIR"]},
 		{Argv: []string{"repo", "view", "octocat/hello", "--json", "name"}, Err: OctocatNotServed},
 		{Argv: []string{"issue", "create", "-R", "octocat/hello", "--title", "t", "--body", "b"}, Env: pane, Err: OctocatNotServed},
 		{Argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", `query=mutation{addStar(input:{starrableId:"x"}){clientMutationId}}`}, Env: pane, Err: OctocatNotServed},

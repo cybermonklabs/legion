@@ -27,6 +27,7 @@ import {
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  JSON_SEQUENCE_MAX,
   pageTake,
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
@@ -103,7 +104,7 @@ export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 export const STREAM_ID_MAX_BYTES = 64;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;
-export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export { JSON_SEQUENCE_MAX };
 
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -112,7 +113,7 @@ const CANONICAL_TIME =
   /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{0,8}[1-9]))?Z$/;
 const DIGITS_U64 = SEQUENCE_MAX.toString().length;
 const NS_PER_SECOND = 1_000_000_000n;
-const INT64_MAX = 2n ** 63n - 1n;
+export const INT64_MAX = 2n ** 63n - 1n;
 
 export type NativeHeaders = readonly (readonly [name: string, value: string])[];
 
@@ -346,8 +347,6 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   checkContextCap(contextCap);
   return SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
 }
-
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {

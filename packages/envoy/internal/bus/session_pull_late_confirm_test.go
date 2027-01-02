@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -45,7 +47,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 	waitForQueued(t, pull, 2)
 	waitForAckPending(t, consumers, session, 2)
 	conn := pull.watch.conn
@@ -82,7 +84,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
-	returned, err := pull.Release(context.Background())
+	returned, err := pull.Release(context.Background(), nil)
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {
 		again := pullSession(t, consumers, session)
@@ -145,4 +147,45 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("ack the marker after the returned messages: %v", err)
 	}
 	waitForAckPending(t, consumers, session, 1)
+}
+
+// The connection came back just before the hand-over, and nats.go has not reported the loss yet: the
+// server confirms the end of the inbox subscription on the new connection alone, and can hold the old
+// one with the request on it.
+func TestAPullDetachedBeforeItsLossIsReportedMayLeaveItsRequest(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_unreported_loss"
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	mine, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
+	}
+	t.Cleanup(mine.Close)
+	pull := pullSession(t, mine, session)
+	pull.watch.life, pull.watch.changed = make(chan struct{}), nil
+
+	conn := pull.watch.conn
+	before := conn.Stats().Reconnects
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	waitUntil(t, "the connection to come back", func() (bool, string) {
+		return conn.IsConnected() && conn.Stats().Reconnects > before, conn.Status().String()
+	})
+	if err := pull.Detach(ctx); err != nil {
+		t.Fatalf("detach on the new connection: %v", err)
+	}
+	if pull.watch.lost() {
+		t.Fatal("the loss was reported, so this row does not hold the report back")
+	}
+	if !pull.MayLeaveRequest() {
+		t.Fatal("the pull says it left no request, while the connection that carried it was replaced")
+	}
 }

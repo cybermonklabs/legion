@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule | removal-rule < request.json | schema | built"
 
 var builtFrom string
 
@@ -56,6 +56,7 @@ type request struct {
 	Slug        string                    `json:"slug"`
 	Role        string                    `json:"role"`
 	Query       string                    `json:"query"`
+	NeedsToken  bool                      `json:"removalNeedsToken"`
 }
 
 type document struct {
@@ -152,6 +153,7 @@ type answer struct {
 	Untyped         bool                          `json:"untyped,omitempty"`
 	Multipart       bool                          `json:"multipart,omitempty"`
 	CheckRule       bool                          `json:"checkRule,omitempty"`
+	RemovalRule     bool                          `json:"removalRule,omitempty"`
 }
 
 func main() {
@@ -192,7 +194,7 @@ func main() {
 		"version-blocks": versionBlocks, "event-query": eventQuery, "ask-state": askState,
 		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
 		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
-		"check-rule": checkRule, "upload": readUpload,
+		"check-rule": checkRule, "removal-rule": removalRule, "upload": readUpload,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -542,7 +544,7 @@ func roundTrip(req request) (answer, error) {
 }
 
 func versionBlocks(req request) (answer, error) {
-	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
+	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.ID, req.Markdown)
 	if err != nil {
 		return refused(err), nil
 	}
@@ -557,6 +559,10 @@ func versionBlocks(req request) (answer, error) {
 
 func checkRule(_ request) (answer, error) {
 	return answer{CheckRule: docs.SkillScenariosCheckBlockRule}, nil
+}
+
+func removalRule(_ request) (answer, error) {
+	return answer{RemovalRule: docs.SkillScenariosRemovalRule}, nil
 }
 
 func eventQuery(req request) (answer, error) {
@@ -621,7 +627,7 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return refused(err), nil
 	}
-	outcome, tree, err := docs.SkillScenariosEdit(live, edits, precondition, req.Tokens)
+	outcome, tree, err := docs.SkillScenariosEdit(live, edits, precondition, req.Tokens, req.NeedsToken)
 	if err != nil {
 		return refused(err), nil
 	}

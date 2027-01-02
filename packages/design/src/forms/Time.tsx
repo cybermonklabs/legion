@@ -3,33 +3,28 @@ import { Tooltip } from "../ui/Tooltip";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import type { TimeValue } from "./types";
 
-export type TimeProps = Omit<ComponentPropsWithRef<"time">, "children" | "dateTime"> & {
+export type TimeProps = Omit<
+  ComponentPropsWithRef<"time">,
+  "children" | "className" | "dateTime"
+> & {
   readonly value: TimeValue;
   readonly compact?: boolean;
-  readonly focusableWhenNoTooltips?: boolean;
 };
 
-export function Time({
-  value,
-  compact = false,
-  focusableWhenNoTooltips = true,
-  className,
-  tabIndex,
-  ...props
-}: TimeProps) {
+export function Time({ value, compact = false, tabIndex, ...props }: TimeProps) {
   const tooltips = useTooltipsOn();
+  const { full } = value;
   const time = (
     <time
       {...props}
       {...value.dataAttributes}
-      aria-description={value.full}
-      className={`text-xs text-text-muted tabular-nums ${className ?? ""}`}
-      data-design-focus=""
+      {...(full === undefined ? {} : { "aria-description": full, "data-design-focus": "" })}
+      className={`whitespace-nowrap ${compact ? "tabular-nums" : ""}`}
       dateTime={value.dateTime}
-      tabIndex={tabIndex ?? (tooltips || focusableWhenNoTooltips ? 0 : undefined)}
+      tabIndex={tabIndex ?? (full === undefined ? undefined : 0)}
     >
       {compact ? (value.compact ?? value.relative) : value.relative}
     </time>
   );
-  return tooltips ? <Tooltip label={value.full}>{time}</Tooltip> : time;
+  return tooltips && full !== undefined ? <Tooltip label={full}>{time}</Tooltip> : time;
 }

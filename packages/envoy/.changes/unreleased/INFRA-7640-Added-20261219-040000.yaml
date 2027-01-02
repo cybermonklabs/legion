@@ -1,0 +1,35 @@
+kind: Added
+body: |-
+  `POST /api/v2/me/capability-checks` tells a caller whether its credential may make one command's
+  call, before it makes the call. Dispatch works out which API requests the command makes and finds
+  the object each one names, as the request itself does. It then runs the checks that each request
+  runs, in one read-only transaction, and writes nothing. The answer is advice and authorizes no
+  call.
+
+  The answer holds the command's decision and a verdict for each request:
+
+  - `allowed`
+  - `denied`, with the code that the request would be refused with
+  - `at-call`, with a reason, where the check leaves the answer to the call
+
+  Each argument takes the forms its tool documents: a document by its id, slug or file name, or left
+  out for the issue's own, an issue by its key or as `owner/repo#n`, and a comment, a message or an
+  ask by its id or its link. A value that only the command finds, such as the owner of a call that
+  names none, is `at-call` with `INPUT_NOT_RESOLVED` and the argument's name. An argument that no
+  request of the command reads is named with `INPUT_NOT_DECLARED`. A verdict is that of the
+  `/api/v2` call that the step names.
+
+  Read-only and other limited caller tokens can ask too. So can the service tokens of the broker's
+  model judge and of Legion's staging publisher, which may now also read `GET /api/v2/openapi`.
+  On both routes the judge's token must still be read-only under project scope `none`, with no named
+  project, and the publisher's token must still be read-only. Their route restrictions remain on
+  every other route and on each advised step outside caller introspection. The route takes no
+  `Idempotency-Key`.
+
+  The `403 READ_ONLY_TOKEN` message now names the reads that refuse a read-only token. It also names
+  the caller-introspection routes, which tell a caller what its own credential may do. The messages
+  that refuse Legion's staging publisher, results-only and approve-only tokens name the
+  caller-introspection routes too.
+time: 2026-12-19T04:00:00Z
+custom:
+    Issue: INFRA-7640

@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
-
-import { snippetSource } from "../../__tests__/display-trees";
+import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -35,6 +36,11 @@ const issue: IssueReferenceSummary = {
   project: "CORE",
   status: "in_progress",
   title: "Design decision",
+};
+
+const pictured: IssueReferenceSummary = {
+  ...issue,
+  documents: [pictureDocument("shot-png")],
 };
 
 type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
@@ -77,6 +83,68 @@ const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 afterEach(() => {
   restoreParseWorker();
   cleanup();
+});
+
+for (const kind of ["comment", "message"] as const) {
+  test(`only the preview with a session author converts the UTC timestamp of a ${kind}`, async () => {
+    const utc = "2026-03-08T06:30:00Z";
+    const markdown = `**Start** at ${utc}.`;
+    const selector = `time[datetime="${utc}"]`;
+    const identity = {
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind,
+    } as const;
+    const session = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: "session" },
+    });
+    const unknown = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: undefined },
+    });
+    try {
+      await waitFor(() => {
+        const time = session.preview().querySelector(selector);
+        expect(time?.textContent).toBeTruthy();
+        expect(time?.textContent).not.toBe(utc);
+        expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
+        expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
+        expect(unknown.preview().querySelector(selector)).toBeNull();
+      });
+    } finally {
+      session.view.unmount();
+      unknown.view.unmount();
+    }
+  });
+}
+
+test("an agent's preview converts a UTC timestamp in plain words and keeps the blocks before it in one run of text", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const { preview, view } = renderPreview({
+    lines: 3,
+    markdown: `- one\n- two\n\nBuilt at ${utc}.`,
+    source: {
+      authorKind: "session",
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind: "comment",
+    },
+  });
+  try {
+    await waitFor(() =>
+      expect(preview().querySelector(`time[datetime="${utc}"]`)?.textContent).toBeTruthy()
+    );
+    expect(preview().firstChild?.textContent).toBe("one two ");
+    expect(words(preview())).toMatch(/^one two Built at .+\.$/);
+    expect(words(preview())).not.toContain(utc);
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a hit inside bold or code text is marked inside the formatting, with no syntax left", async () => {
@@ -239,6 +307,7 @@ test("a trail stands after the text as the app's own mark, and a preview given n
 });
 
 test("a Dispatch picture shows as its thumbnail beside its caption, a link only where its host links", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -247,9 +316,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   try {
     await waitFor(() => expect(preview().querySelector("img")).not.toBeNull());
     const thumbnail = preview().querySelector("img");
-    expect(thumbnail?.getAttribute("src")).toBe(
-      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-    );
+    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
     expect(thumbnail?.className.split(" ")).toEqual(
       expect.arrayContaining(["h-10", "w-10", "object-cover"])
     );
@@ -263,6 +330,41 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
       "/issues/CORE-1/artifacts/shot-png?v=1"
     );
   } finally {
+    getIssueSummary.mockRestore();
+    view.unmount();
+    testWindow.happyDOM.setURL(pageBefore);
+  }
+});
+
+test("a linked picture in a preview inside another control is inert, as a text link there is, and keeps its picture", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
+  const testWindow = window as unknown as HappyDOMWindow;
+  const pageBefore = window.location.href;
+  testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
+  const markdown = [
+    '[![chart](https://example.com/a.png)](https://u.com "lt")',
+    "[![badge](https://example.com/b.png)](dispatch://CORE-1)",
+    "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](https://u.com)",
+    "and [a text link](https://u.com).",
+  ].join(" ");
+  const { preview, view } = renderPreview({
+    host: "control",
+    lines: 2,
+    markdown,
+    tree: displayTree(markdown),
+  });
+  try {
+    await waitFor(() =>
+      expect(
+        preview().querySelector('img[src="/api/v2/artifacts/artifact-shot-png/versions/1"]')
+      ).not.toBeNull()
+    );
+    expect(preview().querySelector('img[src="https://example.com/a.png"]')).not.toBeNull();
+    expect(preview().querySelector('img[src="https://example.com/b.png"]')).not.toBeNull();
+    expect(preview().querySelector("a")).toBeNull();
+    expect(preview().querySelectorAll("[data-markdown-link]")).toHaveLength(4);
+  } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
     testWindow.happyDOM.setURL(pageBefore);
   }
@@ -516,6 +618,202 @@ test.each([
     }
   }
 );
+
+test("a superseded worker paint never takes the timing mark of the text it replaced", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const { preview, rerender, view } = renderPreview({ lines: 2, markdown: prose("First") });
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+
+    rerender({ lines: 2, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(2));
+    rerender({ lines: 2, markdown: prose("Pending") });
+    await act(() => worker.answer(1));
+    await act(() => worker.waitForRequests(3));
+    expect(words(preview())).toBe(prose("Superseded"));
+
+    rerender({
+      lines: 2,
+      markdown: prose("First"),
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+    });
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(2));
+    expect(words(preview())).toBe(prose("Pending"));
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a superseded worker paint clears an existing timing mark without hiding marked pending text", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: prose("First"),
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, markdown: prose("Ignored") });
+    await act(() => worker.waitForRequests(2));
+    rerender(props);
+    await afterFrameAndTasks();
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(1));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    rerender({ ...props, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(3));
+    rerender(props);
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(2));
+    await act(() => worker.waitForRequests(4));
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true, true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an equal tree keeps a preview's timing mark without another paint notification", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "first",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("first");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, elementTiming: "current", tree: structuredClone(props.tree) });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("timing enabled after an unobserved paint marks an equal tree without reporting another paint", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    lines: 2,
+    markdown: "Deploy safely.",
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+
+    rerender({
+      ...props,
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+      tree: structuredClone(props.tree),
+    });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a preview reports changed trees and decoration paints under unchanged Markdown", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const empty = snippetTree("");
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, tree: empty });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, false]);
+
+    rerender({ ...props, lead: "Reply — ", tree: structuredClone(empty) });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Reply — ");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, false, true]);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a body the engine cannot parse shows its literal text, led, and never as HTML", async () => {
   const source = '<span data-dispatch="bogus">alert(1)</span> astrolabe <mark>x</mark>';

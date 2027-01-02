@@ -1,16 +1,17 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import type { Issue, IssueDetails } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderOnQueue } from "../../__tests__/query-provider";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, NetworkError } from "../../api/client";
-import type { Issue, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { leftOpenBy, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 beforeAll(async () => {
@@ -92,6 +93,114 @@ test("the control's Retry after a stopped save goes under that save's key", asyn
     expect(patchIssue.mock.calls.at(-1)?.[2]?.key).toBe(stoppedKey);
     expect(held.assignee).toBe("alice");
     expect(hook.result.current.failed).toBe(false);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("Discard after a stopped save drops the refusal and leaves nothing in Pending changes", async () => {
+  jest.useFakeTimers();
+  const { patchIssue } = dispatchHoldingAssignee();
+  const { client, hook } = renderAssignee();
+
+  try {
+    expect(hook.result.current.discard).toBeUndefined();
+    act(() => hook.result.current.submit("alice"));
+    await stopTheLateWrite(client);
+    expect(hook.result.current.failed).toBe(true);
+    expect(writesOf(client).rows()).toHaveLength(1);
+    const sent = patchIssue.mock.calls.length;
+
+    act(() => hook.result.current.discard?.());
+
+    expect(hook.result.current).toMatchObject({
+      discard: undefined,
+      error: undefined,
+      failed: false,
+      retry: undefined,
+      shown: null,
+    });
+    expect(writesOf(client).rows()).toEqual([]);
+    expect(patchIssue).toHaveBeenCalledTimes(sent);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("a pick that may have been saved keeps its doubt under each new key, and offers no Retry once Dispatch refuses it for good", async () => {
+  jest.useFakeTimers();
+  const patchIssue = answerIssuePatches()
+    .mockImplementation(async () => {
+      throw refusedBeforeKey();
+    })
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-1", new TypeError("Lost")));
+  const { hook } = renderAssignee();
+  const doubt = stoppedWriteNote("the assignee of CORE-1", "saved", {
+    method: "PATCH",
+    stopped: leftOpenBy(refusedBeforeKey(), "elsewhere"),
+  });
+  const retryIt = async () => {
+    act(() => hook.result.current.retry?.());
+    await tick(1_000);
+  };
+
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await tick(2_000);
+    expect(hook.result.current.error).toBe(doubt);
+
+    await retryIt();
+    expect(hook.result.current.error).toBe(doubt);
+    expect(patchIssue.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([
+      patchIssue.mock.calls[0]?.[2].key ?? "",
+      patchIssue.mock.calls[0]?.[2].key ?? "",
+      expect.not.stringMatching(patchIssue.mock.calls[0]?.[2].key ?? ""),
+    ]);
+
+    patchIssue.mockRejectedValue(
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The change is too long" })
+    );
+    await retryIt();
+    expect(hook.result.current).toMatchObject({
+      error:
+        "Dispatch has not confirmed the assignee of CORE-1: it may have been saved. " +
+        'Dispatch\'s last answer: "The change is too long".',
+      retry: undefined,
+    });
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("a pick that may have been saved, with a newer pick behind it, says that the newer one goes after it", async () => {
+  jest.useFakeTimers();
+  const newer = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementation((_key, input) =>
+      input.assignee === "alice" ? Promise.reject(refusedBeforeKey()) : newer.promise
+    )
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-1", new TypeError("Lost")));
+  const { hook } = renderAssignee();
+
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await tick(0);
+    act(() => hook.result.current.submit("bob"));
+    await tick(2_000);
+    expect(hook.result.current).toMatchObject({
+      error: stoppedWriteNote("the assignee of CORE-1", "saved", {
+        anew: "The newer change shown goes to Dispatch after it.",
+        stopped: refusedBeforeKey(),
+      }),
+      pending: true,
+      retry: undefined,
+    });
   } finally {
     hook.unmount();
     patchIssue.mockRestore();

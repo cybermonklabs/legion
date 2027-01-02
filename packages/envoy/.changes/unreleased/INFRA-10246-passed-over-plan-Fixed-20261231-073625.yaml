@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch lets an issue's daemon replace an owner plan with the default steps of `plan_group` `default` while the owner plan is a plan of tasks whose group is `owner` or unset, the write's `passes_over_version` is the owner plan's version, the write's generation is the owner plan's generation, and the issue has no task attempt and no recorded step. If the owner plan has another version or generation, Dispatch keeps it. Before, Dispatch kept the owner plan and answered it, so the daemon could not record the group the issue was drawn into.
+time: 2026-12-31T07:36:25Z
+custom:
+  Issue: INFRA-10246

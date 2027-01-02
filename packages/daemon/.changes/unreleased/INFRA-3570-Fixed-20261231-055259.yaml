@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A new draft of an approved spec or verification no longer closes the design gate that the daemon publishes to Dispatch, so the merge bot keeps a queued Legion pull request in the queue while the approval of the earlier version stands.
+  This holds for the publication of a running daemon and for the publication a restarted daemon makes from its stored gates.
+  A withdrawn approval closes the published gate as before.
+time: 2026-12-31T05:52:59Z
+custom:
+    Issue: INFRA-3570

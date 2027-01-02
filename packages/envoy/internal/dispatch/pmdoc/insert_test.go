@@ -13,7 +13,7 @@ func TestBlockInsertAtParagraphAnchorFollowsEnclosingParagraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "anchor", nil, nil)
+	anchor, err := FindQuote(doc, "anchor", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestBlockInsertAtTableCellAnchorFollowsEnclosingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestTableRowInsertAfterCellAnchorExtendsContainingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestTableRowInsertBeforeCellAnchorExtendsContainingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A12", nil, nil)
+	anchor, err := FindQuote(doc, "A12", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestTableRowInsertRejectsRowsWiderThanContainingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		anchor, err := FindQuote(doc, "A10", nil, nil)
+		anchor, err := FindQuote(doc, "A10", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestTableRowInsertPadsRowsToContainingTableWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestListBoundaryPlacesContentBesideTheAnchoredItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "x", nil, nil)
+	anchor, err := FindQuote(doc, "x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestListBoundaryOfATargetInNoListIsBlockBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "Intro.", nil, nil)
+	anchor, err := FindQuote(doc, "Intro.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ const moveFixture = ":::requirement{#r1}\nThe read succeeds.\n\nWithin a second.
 
 func blockOfText(t *testing.T, doc *Node, text string) (string, Range) {
 	t.Helper()
-	quote, err := FindQuote(doc, text, nil, nil)
+	quote, err := FindQuote(doc, text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 	quote := func(text string) func(*testing.T, *Node) Range {
 		return func(t *testing.T, doc *Node) Range {
 			t.Helper()
-			r, err := FindQuote(doc, text, nil, nil)
+			r, err := FindQuote(doc, text, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,7 +408,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 			if id, _ := blockOfText(t, out, "Moved."); id != moved {
 				t.Errorf("the moved block carries %q, want %q", id, moved)
 			}
-			if err := RefuseMisreadWrite(doc, out); err != nil {
+			if err := RefuseMisreadWrite(doc, out, nil); err != nil {
 				t.Errorf("the moved tree reads back otherwise: %v", err)
 			}
 		})
@@ -550,7 +550,7 @@ func TestListContentIsAFragmentOfListsAlone(t *testing.T) {
 		"> - z\n":         false,
 		"":                false,
 	} {
-		fragment, err := ParseFragment(markdown, false, NewWriteBudget())
+		fragment, err := ParseFragment(markdown, NewWriteBudget())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,7 +565,7 @@ func TestASpliceAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 	quote := func(text string) func(*testing.T, *Node) Range {
 		return func(t *testing.T, doc *Node) Range {
 			t.Helper()
-			r, err := FindQuote(doc, text, nil, nil)
+			r, err := FindQuote(doc, text, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

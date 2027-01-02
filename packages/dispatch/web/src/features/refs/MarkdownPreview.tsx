@@ -1,15 +1,16 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import type { DisplayTree } from "../../api/types";
-import { markdownClassName } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import type { DecorateMarkdown } from "./markdown-anchors";
+import { markdownClassName, plainHeadlineText } from "./markdown-engine";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
-import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { isSessionPost, type TextSource } from "./text-references";
+import { sameDisplayTree } from "./tree-fragment";
+import { MarkdownPortals, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
@@ -65,7 +66,10 @@ export function MarkdownPreview({
     const element = root.current;
     const drawn = paint.current;
     const mark =
-      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+      drawn?.markdown === markdown &&
+      sameDisplayTree(drawn.tree, tree) &&
+      drawn.lead === lead &&
+      drawn.hasWords
         ? (elementTiming ?? null)
         : null;
     if (element === null || element.getAttribute("elementtiming") === mark) return;
@@ -73,7 +77,11 @@ export function MarkdownPreview({
     else element.setAttribute("elementtiming", mark);
   }, [elementTiming, lead, markdown, tree]);
   const textPaint = (current: boolean) => {
-    if (!current) return;
+    if (!current) {
+      paint.current = undefined;
+      syncTiming();
+      return;
+    }
     const element = root.current;
     if (element === null) return;
     const hasWords = Boolean(element.textContent?.trim());
@@ -107,11 +115,11 @@ export function MarkdownPreview({
     root,
     markdown,
     tree,
-    paintInlineMarkdown,
+    isSessionPost(source) ? paintAgentInlineMarkdown : paintInlineMarkdown,
     {
       pictures: "inline",
       decorate,
-      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
+      onRendered: textPaint,
       rawHtml: "text",
       references,
       taskComments,
@@ -131,12 +139,14 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={typeof fullTitle === "string" ? fullTitle : title?.text}
+      title={typeof fullTitle === "string" ? fullTitle : plainHeadlineText(title)}
     >
       {reads}
       {}
       <SearchHighlightClassName.Provider value={highlightClassName}>
-        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        <RecordIssue.Provider value={source?.issue}>
+          <MarkdownPortals {...portals} />
+        </RecordIssue.Provider>
       </SearchHighlightClassName.Provider>
     </span>
   );

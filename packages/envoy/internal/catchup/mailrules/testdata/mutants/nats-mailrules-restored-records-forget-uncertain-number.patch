@@ -1,0 +1,14 @@
+# nats-mailrules-restored-records-forget-uncertain-number: restored records leave the copies that others may have handled without a word.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -74,7 +74,7 @@
+ // RecoverMailbox writes the identity, gap, copy cuts and MaybeUpTo together.
+ // Restored records cut nothing: their places can only be too low.
+ func RecoverMailbox(record MailboxNumbers, f MailboxRecoveryFacts) MailboxRecoveryDecision {
+-	if record.MailboxID == f.MailboxID && !f.RecordsRestored {
++	if record.MailboxID == f.MailboxID {
+ 		return MailboxRecoveryDecision{Record: record}
+ 	}
+ 	out := record

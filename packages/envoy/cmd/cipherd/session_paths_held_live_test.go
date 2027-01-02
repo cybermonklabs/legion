@@ -13,7 +13,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -100,50 +99,11 @@ func (d *databaseReads) take(statement string) *heldRead {
 
 func (d *databaseReads) relay(t *testing.T, databaseURL string, process int) string {
 	t.Helper()
-	address, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	database := address.Host
-	address.Host = listener.Addr().String()
-	query := address.Query()
-	query.Set("sslmode", "disable")
-	address.RawQuery = query.Encode()
-
-	ctx, end := context.WithCancel(context.Background())
-	var passing sync.WaitGroup
-	passing.Go(func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			passing.Go(func() { d.pass(ctx, process, client, database) })
-		}
-	})
-	t.Cleanup(func() {
-		_ = listener.Close()
-		end()
-		passing.Wait()
-	})
-	return address.String()
+	address, _ := storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) { d.pass(ctx, process, client, server) })
+	return address
 }
 
-func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, database string) {
-	defer client.Close()
-	server, err := (&net.Dialer{}).DialContext(ctx, "tcp", database)
-	if err != nil {
-		return
-	}
-	defer server.Close()
-	defer context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = server.Close()
-	})()
+func (d *databaseReads) pass(ctx context.Context, process int, client, server net.Conn) {
 	silent, ended := d.opened()
 	defer ended()
 	var held atomic.Pointer[heldRead]
@@ -280,7 +240,10 @@ func (w *loginWire) listen(t *testing.T, hub string) {
 	}
 }
 
-type signedLogin struct{ asked, ends time.Time }
+type signedLogin struct {
+	asked, ends time.Time
+	user        *jwt.UserClaims
+}
 
 func (w *loginWire) login(t *testing.T, s *pathStand, session string, number int) signedLogin {
 	t.Helper()
@@ -327,7 +290,7 @@ func (w *loginWire) signed(t *testing.T, key nkeys.KeyPair, session string) []si
 			t.Fatal(err)
 		}
 		if user.Name == "session/"+session {
-			logins = append(logins, signedLogin{time.Unix(request.IssuedAt, 0), time.Unix(user.Expires, 0)})
+			logins = append(logins, signedLogin{time.Unix(request.IssuedAt, 0), time.Unix(user.Expires, 0), user})
 		}
 	}
 	return logins
@@ -351,18 +314,15 @@ func awaitTime(t *testing.T, at time.Time) {
 	})
 }
 
-func (p pathSession) admittedInTime(t *testing.T, in signedIn, unread float64) bool {
+func (p pathSession) admittedInTime(t *testing.T, in signedIn, unread float64, held time.Duration) bool {
 	t.Helper()
+	const tokenLimit = time.Second
 	if in.err == nil {
 		t.Cleanup(in.conn.Close)
 		return true
 	}
-	limit := time.Second
-	if p.refusedUnread(t, unread) {
-		limit = hubPathLimit
-	}
-	if in.took < limit {
-		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, limit)
+	if !p.missedItsPath(t, unread, in.took-held) && in.took < tokenLimit {
+		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, tokenLimit)
 	}
 	t.Logf("the held sign-in took %s and got no login (%v): once more with a new session", in.took, in.err)
 	return false
@@ -385,7 +345,7 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 		p = s.session(t, fmt.Sprintf("ses_held_%d", sessions))
 		token, _, _ = p.token(t, s.brokers[0])
 		p.admitted(t, token, "legacy").Close()
-		return p, token, p.unreadPaths(t)
+		return p, token, p.unreadSignIns(t)
 	}
 
 	t.Run("a change is made after the sign-in read the path", func(t *testing.T) {
@@ -404,10 +364,10 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 			awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
 			close(read.goOn)
 			in := testwait.Receive(t, "the end of the held sign-in", signing)
-			if !p.admittedInTime(t, in, unread) {
+			if !p.admittedInTime(t, in, unread, 0) {
 				return "the sign-in was held too long", false
 			}
-			if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
+			if got, err := p.pathOf(in.conn); err != nil || got != "legacy" {
 				t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
 			}
 			if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
@@ -420,13 +380,14 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 	t.Run("the auth process's clock is in the next second when it fixes the end", func(t *testing.T) {
 		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held into the second after its request", func() (string, bool) {
 			p, token, unread := begun(t)
-			read := reads.hold("a.active from oauth_access_tokens a")
-			next := awaitEndOfSecond(t)
+			read := reads.hold("a.active and origin.live as active", "from oauth_access_tokens a")
+			next, began := awaitEndOfSecond(t), time.Now()
 			signing := p.signInMeanwhile(token)
 			testwait.Receive(t, "the sign-in to read its token", read.process)
 			awaitTime(t, next)
+			held := time.Since(began)
 			close(read.goOn)
-			if in := testwait.Receive(t, "the end of the held sign-in", signing); !p.admittedInTime(t, in, unread) {
+			if in := testwait.Receive(t, "the end of the held sign-in", signing); !p.admittedInTime(t, in, unread, held) {
 				return "the sign-in was held too long", false
 			}
 			login := wire.login(t, s, p.name, 2)

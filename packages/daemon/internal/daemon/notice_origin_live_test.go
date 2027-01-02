@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,7 +94,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 		{"another session", "legion-daemon:OTHER", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := credentials.listener.publisher(edge.URL)
+			client := notify.NewWithTransport(edge.URL, credentials.listener.transport, "")
 			if tc.bearer {
 				client = notify.New(edge.URL, r.listenerToken)
 			}
@@ -188,19 +190,20 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 		stood[0].EventID != receipts[0].EventID || stood[0].Topic != reports || !strings.Contains(stood[0].PayloadSummary, "Session "+worker+" took your message to role "+string(implementer)) {
 		t.Fatalf("the listener receipt changed or named another session: before=%+v after=%+v", receipts, stood)
 	}
+	daemonSession := dispatch.DaemonSession(cfg.Project)
 	takes := 0
 	for _, n := range r.storedFor(worker) {
 		var frame listenerwire.Envelope
 		if bytes.Contains(n.data, []byte(marker)) {
-			if json.Unmarshal(n.data, &frame) != nil || frame.EventID != receipts[0].SourceEventID || frame.SourceSession != "" || frame.Source != "agent" {
+			if json.Unmarshal(n.data, &frame) != nil || frame.EventID != receipts[0].SourceEventID || frame.SourceSession != daemonSession || frame.Source != "agent" {
 				t.Fatalf("the receipt did not identify the implementer's exact forwarded frame: %+v vs %+v", frame, receipts[0])
 			}
 			takes++
 		}
 	}
 	cards := rigCards(held.SessionFile, marker)
-	if takes != 1 || len(cards) != 1 || !strings.Contains(cards[0], "from: agent") || strings.Contains(cards[0], "reply_with:") {
-		t.Fatalf("retry left %d stored frames and transcript cards %q, want one original anonymous non-reply card", takes, cards)
+	if takes != 1 || len(cards) != 1 || !cardFrom(cards[0], daemonSession) || strings.Contains(cards[0], "reply_with:") {
+		t.Fatalf("retry left %d stored frames and transcript cards %q, want one original non-reply card from %s", takes, cards, daemonSession)
 	}
 	const absent = "LEGION-10"
 	putOutboxIssue(t, pool, records, record.Issue{
@@ -230,7 +233,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 		t.Fatalf("the listener stored %d controller copies of the implementer's notice", controllerCopies)
 	}
 	vacant := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	hookPublisher := credentials.listener.publisher(edge.URL)
+	hookPublisher := notify.New(edge.URL, r.listenerToken)
 	hook, _, hookPool := hookRunner(t, hookPublisher)
 	hookClock := clock
 	hook.now = func() time.Time { return hookClock }
@@ -265,7 +268,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 		t.Fatal("the original expired hook prompt stayed queued after the fallback")
 	}
 	t.Logf("row %d, retry key %s, broker daemon %s, implementer %s, event %s, receipt %s on %s; 1 holder frame and 0 controller copies",
-		id, key, "legion-daemon:LEGION", worker, receipts[0].SourceEventID, receipts[0].EventID, reports)
+		id, key, daemonSession, worker, receipts[0].SourceEventID, receipts[0].EventID, reports)
 }
 
 func matchingNoticeReceipts(t *testing.T, r *rig, topic, key string) []listenerwire.Envelope {
@@ -281,6 +284,20 @@ func matchingNoticeReceipts(t *testing.T, r *rig, topic, key string) []listenerw
 		}
 	}
 	return receipts
+}
+
+func cardFrom(card, session string) bool {
+	for line := range strings.Lines(card) {
+		from, ok := strings.CutPrefix(strings.TrimSpace(line), "from: ")
+		if !ok {
+			continue
+		}
+		if unquoted, err := strconv.Unquote(from); err == nil {
+			from = unquoted
+		}
+		return from == session || strings.HasPrefix(from, session+" (")
+	}
+	return false
 }
 
 type noticeOriginPublishes struct {

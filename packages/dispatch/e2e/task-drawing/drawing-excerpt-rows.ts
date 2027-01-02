@@ -1,5 +1,6 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
+import { isApiPath } from "../api-path";
 import { type Browser, expect, type TestInfo } from "../test";
 import { textOf } from "../witness/step-edits";
 import {
@@ -79,7 +80,7 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
   const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    const answers = watchAnswers(page, isApiPath);
     await expectCutsHeld(seeded.citing, "the head");
     await page.goto(seeded.target.path);
     const panel = referencedByPanel(page);
@@ -144,7 +145,7 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
   const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    const answers = watchAnswers(page, isApiPath);
     await page.goto(`/issues/${seeded.host}/conversation`);
     const carried: Carried[] = [];
     for (const holder of [
@@ -188,7 +189,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
   const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const listed = await alice.newPage();
-    const listedAnswers = watchAnswers(listed, (path) => path.startsWith("/api/v1/"));
+    const listedAnswers = watchAnswers(listed, isApiPath);
     await expectCutsHeld(seeded.citing, "the head");
     await listed.goto(seeded.target.path);
     const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
@@ -270,7 +271,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     });
 
     const picked = await alice.newPage();
-    const pickedAnswers = watchAnswers(picked, (path) => path.startsWith("/api/v1/"));
+    const pickedAnswers = watchAnswers(picked, isApiPath);
     await picked.goto(`/issues/${seeded.host}/conversation`);
     const holder = documentParts(seeded.citing);
     const pickedTrees: Carried[] = [];
@@ -302,7 +303,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     });
 
     const searched = await alice.newPage();
-    const searchedAnswers = watchAnswers(searched, (path) => path.startsWith("/api/v1/"));
+    const searchedAnswers = watchAnswers(searched, isApiPath);
     const preview = await answerPreview(searched, seeded.answered.id);
     const shown = await shownText(preview, "the answer's start");
     const whole = answerTreeOf(await searchHit(searchedAnswers, "ask", seeded.answered.id));

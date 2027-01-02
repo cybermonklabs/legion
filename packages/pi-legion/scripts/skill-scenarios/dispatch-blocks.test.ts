@@ -28,9 +28,14 @@ import {
   parserDeclarations,
   preparedUploadGlue,
   READ_BACK_GLUE,
+  REMOVAL_RULE_GLUE,
   readBackGlue,
+  removalRuleGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
+  UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
+  uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
@@ -132,11 +137,15 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) { return pmdoc.Range{}, nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
@@ -152,6 +161,9 @@ test(
     );
   }, PARSER_BUILD)
 );
+
+const ARTIFACT_VERSION_BLOCKS_DECLARED =
+  "func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error)";
 
 function fakeBuild(builds: string[], commit: string) {
   return (binary: string) => {
@@ -374,7 +386,7 @@ test("the upload-precondition glue's selected forms build, and the declaring for
 });
 
 function versionBlocksProbeModule(
-  declares: "markdown" | "stored" | false,
+  declares: "markdown" | "stored" | "artifact" | "none",
   form?: VersionBlocksGlue
 ): string {
   const module = fresh();
@@ -410,10 +422,17 @@ function versionBlocksProbeModule(
       '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
       "}",
     ],
+    artifact: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + artifactID + " " + stored.Text, []model.ArtifactBlock{{ID: artifactID}}, nil',
+      "}",
+    ],
   };
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares ? ["", ...bodies[declares]] : []),
+    ...(declares === "none" ? [] : ["", ...bodies[declares]]),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -425,7 +444,7 @@ function versionBlocksProbeModule(
     `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
-    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
+    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("artifact-1", "stored")',
     "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
     "}",
   ]);
@@ -433,26 +452,37 @@ function versionBlocksProbeModule(
 }
 
 test("the version-blocks glue's selected forms build, and the declaring forms require VersionBlocks as they call it", () => {
+  const withArtifact = runProbe(versionBlocksProbeModule("artifact"));
+  expect(withArtifact.exitCode, withArtifact.stderr).toBe(0);
+  expect(JSON.parse(withArtifact.stdout)).toEqual([
+    "rendered artifact-1 stored",
+    [{ id: "artifact-1" }],
+    true,
+    null,
+  ]);
   for (const declares of ["markdown", "stored"] as const) {
     const called = runProbe(versionBlocksProbeModule(declares));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)[2]).toBe(true);
-    expect(JSON.parse(called.stdout)[0]).toBe("rendered stored");
+    expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
   }
 
-  const none = runProbe(versionBlocksProbeModule(false));
+  const none = runProbe(versionBlocksProbeModule("none"));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const { declared, stored } = VERSION_BLOCKS_GLUE.forms;
-  for (const form of [declared.source, stored.source]) {
-    const mismatched = runProbe(versionBlocksProbeModule(false, form));
+  const { declared, stored, artifact } = VERSION_BLOCKS_GLUE.forms;
+  for (const form of [declared.source, stored.source, artifact.source]) {
+    const mismatched = runProbe(versionBlocksProbeModule("none", form));
     expect(mismatched.exitCode).not.toBe(0);
     expect(mismatched.stderr).toContain("undefined: VersionBlocks");
   }
   const crossed = runProbe(versionBlocksProbeModule("markdown", stored.source));
   expect(crossed.exitCode).not.toBe(0);
   expect(crossed.stderr).toContain("cannot use versions.Stored");
+
+  const storedAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
+  expect(storedAlone.exitCode).not.toBe(0);
+  expect(storedAlone.stderr).toContain("too many arguments in call to VersionBlocks");
 });
 
 const STUB_PACKAGES = {
@@ -603,6 +633,8 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
+  refuseIntroducedCIChecksOfTree:
+    "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, introduced []introducedCICheck) error { return nil }",
 } as const;
 
 function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
@@ -654,12 +686,17 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withIntroducedOfTree = layoutModule(
+    "renderTreeWithLayout",
+    "adviseRemovedPreconditionBlock",
+    "refuseIntroducedCIChecksOfTree"
+  );
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withIntroducedOfTree, none].map((module) =>
+      layoutGlue(module, commit)
+    )
+  ).toEqual([declared.source, declared.source, declared.source, undeclared.source]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
@@ -669,6 +706,7 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   for (const [module, answered] of [
     [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [withIntroducedOfTree, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [none, ["renderTree doc", true, "stale", false]],
   ] as const) {
     const called = probe(module, layoutGlue(module, commit));
@@ -678,6 +716,69 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   const mismatched = probe(layoutModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: renderTreeWithLayout");
+});
+
+const REMOVAL_RULE_DECLARATIONS = {
+  refuseUnquotedRemoval:
+    'func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator { return func(tree *batchTree, op model.EditOp) error { return errors.New("judged " + op.Op + " of " + document.Type) } }',
+  applyJudgedBatch:
+    "func applyJudgedBatch(start *batchTree, ops []model.EditOp, judge, validate operationValidator, working stillWorking) (editBatch, error) { return editBatch{}, errors.Join(validate(start, ops[0]), judge(start, ops[0]), working()) }",
+} as const;
+
+function removalRuleModule(...names: (keyof typeof REMOVAL_RULE_DECLARATIONS)[]): string {
+  return plantedModule({
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "var _ = errors.Join",
+      "",
+      "type batchTree struct{ node *pmdoc.Node }",
+      "",
+      "type editBatch struct{}",
+      "",
+      "type operationValidator func(*batchTree, model.EditOp) error",
+      "",
+      "type stillWorking func() error",
+      "",
+      "func notInTransaction() error { return nil }",
+      "",
+      "func skillScenariosBatch(*batchTree, []model.EditOp) (editBatch, error) { return editBatch{}, nil }",
+      ...names.map((name) => REMOVAL_RULE_DECLARATIONS[name]),
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      ...ERROR_TEXT_HELPER,
+      "",
+      "func Probe() []any {",
+      '\t_, err := skillScenariosJudgedBatch(&batchTree{node: &pmdoc.Node{Type: "doc"}}, []model.EditOp{{Op: "delete"}})',
+      "\treturn []any{text(err), SkillScenariosRemovalRule}",
+      "}",
+    ],
+  });
+}
+
+test("the removal-rule glue calls the server's own rule where the docs package declares it, and refuses half of it", () => {
+  const commit = "b".repeat(40);
+  const { declared, undeclared } = REMOVAL_RULE_GLUE.forms;
+  const withRule = removalRuleModule("refuseUnquotedRemoval", "applyJudgedBatch");
+  const without = removalRuleModule();
+  for (const [module, source, answered] of [
+    [withRule, declared.source, ["judged delete of doc", true]],
+    [without, undeclared.source, ["", false]],
+  ] as const) {
+    expect(removalRuleGlue(module, commit)).toBe(source);
+    const called = runProbe(probedModule(module, [[REMOVAL_RULE_GLUE.placed, source]], "docs"));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  expect(() => removalRuleGlue(removalRuleModule("refuseUnquotedRemoval"), commit)).toThrow(
+    "no one form of its removal-rule glue matches"
+  );
 });
 
 const READ_BACK_DECLARATIONS = {
@@ -950,7 +1051,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -990,13 +1091,116 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
     expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
+  }
+});
+
+const UPLOAD_RECOVERY_DECLARATIONS = {
+  withRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
+  withoutRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+  kitsWithRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) { _, _ = w.Write([]byte("documents with recovery")) }',
+  kitsWithoutRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) { _, _ = w.Write([]byte("documents without recovery")) }',
+  other:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+} as const;
+
+function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+  const kits = declaration === "kitsWithRecovery" || declaration === "kitsWithoutRecovery";
+  return plantedModule({
+    "internal/dispatch/api/core/artifacts.go": [
+      "package core",
+      "",
+      ...(kits ? [] : ['import "net/http"', ""]),
+      "type Server struct{}",
+      "type ArtifactTarget struct{}",
+      "type UploadRecovery struct{}",
+      "type RecoveryHandle[T any] struct{}",
+      ...(kits ? [] : ["", UPLOAD_RECOVERY_DECLARATIONS[declaration]]),
+    ],
+    ...(kits
+      ? {
+          "internal/dispatch/api/core/documentkit/artifacts.go": ["package documentkit"],
+          "internal/dispatch/api/documents/artifacts.go": [
+            "package documents",
+            "",
+            `import (\n\t"net/http"\n\n\t"${DISPATCH}/api/core"\n)`,
+            "",
+            "type Server struct{ *core.Server }",
+            "",
+            UPLOAD_RECOVERY_DECLARATIONS[declaration],
+          ],
+        }
+      : {}),
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import (\n\t"net/http"\n\t"net/http/httptest"\n\n\t"${DISPATCH}/api/core"\n)`,
+      "",
+      "type server struct{ *core.Server }",
+      "",
+      "func skillScenariosServer() *server { return &server{Server: &core.Server{}} }",
+      "",
+      "func Probe() string {",
+      "\tanswer := httptest.NewRecorder()",
+      '\tskillScenariosUploadArtifactFor(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
+      "\treturn answer.Body.String()",
+      "}",
+    ],
+  });
+}
+
+test("the upload-recovery glue selects a buildable form for each signature of the split API's upload handler, and refuses another", () => {
+  const commit = "6".repeat(40);
+  const { withRecovery, withoutRecovery, kitsWithRecovery, kitsWithoutRecovery } =
+    UPLOAD_RECOVERY_GLUE.forms;
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.uploadRecoveryGlue).toBe(
+    kitsWithRecovery.source
+  );
+  const other = uploadRecoveryModule("other");
+  expect(() => uploadRecoveryGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal/dispatch/api/core")} declares of UploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
+  for (const [declaration, source, answered] of [
+    ["withRecovery", withRecovery.source, "with recovery"],
+    ["withoutRecovery", withoutRecovery.source, "without recovery"],
+    ["kitsWithRecovery", kitsWithRecovery.source, "documents with recovery"],
+    ["kitsWithoutRecovery", kitsWithoutRecovery.source, "documents without recovery"],
+  ] as const) {
+    const module = uploadRecoveryModule(declaration);
+    expect(uploadRecoveryGlue(module, commit)).toBe(source);
+    const called = probe(module, source);
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("not enough arguments in call");
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
   }
 });
 

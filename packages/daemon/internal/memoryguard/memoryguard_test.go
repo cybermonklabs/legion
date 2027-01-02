@@ -4857,7 +4857,7 @@ func TestMemoryGuardEndsOneKernelForAProtectedRiseThoughItDecidesAtEachReadingAf
 	)
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	settings := ControllerDefaults()
+	settings := ControllerStart()
 	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{
 		ActPercent: settings.ActPercent, FloorPercent: settings.FloorPercent,
 		WaitSeconds: int(settings.Wait / time.Second), IntervalMilliseconds: int(settings.Interval / time.Millisecond),
@@ -5448,6 +5448,159 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardWaitsLongerThanItsIntervalOnlyWhereItIsCalmFarBelowTheBand(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	bandAt16, bandAt4 := bandStart(16*gib, 75), bandStart(4*gib, 75)
+	for _, tc := range []struct {
+		name           string
+		limit, reading uint64
+		interval       time.Duration
+		phase          phase
+		off            bool
+		want           time.Duration
+	}{
+		{name: "far below at 32 GiB", limit: 32 * gib, reading: 6 * gib, interval: 100 * ms, want: 1000 * ms},
+		{name: "1 GiB of 16", limit: 16 * gib, reading: gib, interval: 100 * ms, want: 755 * ms},
+		{name: "2 GiB of 16", limit: 16 * gib, reading: 2 * gib, interval: 100 * ms, want: 664 * ms},
+		{name: "6 GiB of 16", limit: 16 * gib, reading: 6 * gib, interval: 100 * ms, want: 300 * ms},
+		{name: "9 GiB of 16, near the band", limit: 16 * gib, reading: 9 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "10 GiB of 16, near the band", limit: 16 * gib, reading: 10 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "a byte below the band at 16 GiB", limit: 16 * gib, reading: bandAt16 - 1, interval: 100 * ms, want: 100 * ms},
+		{name: "at the band's start at 16 GiB", limit: 16 * gib, reading: bandAt16, interval: 100 * ms, want: 100 * ms},
+		{name: "in the band at 16 GiB", limit: 16 * gib, reading: 11 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "above the mark at 16 GiB", limit: 16 * gib, reading: 13 * gib, interval: 100 * ms, want: 100 * ms},
+
+		{name: "nothing in use at 4 GiB", limit: 4 * gib, interval: 100 * ms, want: 136 * ms},
+		{name: "256 MiB of 4 GiB", limit: 4 * gib, reading: 256 * mib, interval: 100 * ms, want: 114 * ms},
+		{name: "1 GiB of 4, near the band", limit: 4 * gib, reading: gib, interval: 100 * ms, want: 100 * ms},
+		{name: "a byte below the band at 4 GiB", limit: 4 * gib, reading: bandAt4 - 1, interval: 100 * ms, want: 100 * ms},
+		{name: "at the band's start at 4 GiB", limit: 4 * gib, reading: bandAt4, interval: 100 * ms, want: 100 * ms},
+		{name: "in the band at 4 GiB", limit: 4 * gib, reading: 2800 * mib, interval: 100 * ms, want: 100 * ms},
+		{name: "above the mark at 4 GiB", limit: 4 * gib, reading: 3200 * mib, interval: 100 * ms, want: 100 * ms},
+
+		{name: "far below at an interval of 50 ms", limit: 16 * gib, reading: 3 * gib, interval: 50 * ms, want: 623 * ms},
+		{name: "far below at an interval of 300 ms", limit: 16 * gib, reading: 3 * gib, interval: 300 * ms, want: 373 * ms},
+		{name: "near the band at an interval of 300 ms", limit: 16 * gib, reading: 6 * gib, interval: 300 * ms, want: 300 * ms},
+		{name: "far below at an interval of 2 s", limit: 16 * gib, reading: gib, interval: 2000 * ms, want: 2000 * ms},
+		{name: "far below 4 GiB at an interval of 50 ms", limit: 4 * gib, reading: 256 * mib, interval: 50 * ms, want: 164 * ms},
+		{name: "far below 4 GiB at an interval of 300 ms", limit: 4 * gib, reading: 256 * mib, interval: 300 * ms, want: 300 * ms},
+		{name: "far below 4 GiB at an interval of 2 s", limit: 4 * gib, reading: 256 * mib, interval: 2000 * ms, want: 2000 * ms},
+		{name: "in the band at an interval of 50 ms", limit: 16 * gib, reading: 11 * gib, interval: 50 * ms, want: 50 * ms},
+		{name: "in the band at an interval of 2 s", limit: 16 * gib, reading: 11 * gib, interval: 2000 * ms, want: 2000 * ms},
+
+		{name: "waiting on a kill", limit: 16 * gib, reading: gib, interval: 100 * ms, phase: waiting, want: 100 * ms},
+		{name: "stopped for the rise", limit: 16 * gib, reading: gib, interval: 100 * ms, phase: stopped, want: 100 * ms},
+		{name: "off", limit: 16 * gib, reading: gib, interval: 100 * ms, off: true, want: 100 * ms},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := New(Config{Start: Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: tc.interval}})
+			g.lastLimit, g.lastReading, g.phase, g.on = tc.limit, tc.reading, tc.phase, !tc.off
+			if got := g.nextWait().Round(ms); got != tc.want {
+				t.Fatalf("after a reading of %d MiB at a limit of %d MiB the guard waits %s, want %s", tc.reading/mib, tc.limit/mib, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMemoryGuardComesToTheBandInTimeForARiseFromFarBelowIt(t *testing.T) {
+	t.Parallel()
+	const growers, phases = 6, 16
+	settings := Defaults()
+	for _, tc := range []struct {
+		name              string
+		limit, from, rise uint64
+		readings          int
+	}{
+		{"1.5 GiB a second in a pod of 4 GiB", 4 * gib, 512 * mib, 1536 * mib, 2},
+		{"1.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 1536 * mib, 2},
+		{"6 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 6 * gib, 2},
+		{"10.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 10752 * mib, 1},
+	} {
+		band, mark := bandStart(tc.limit, settings.ActPercent), share(tc.limit, settings.ActPercent)
+		anInterval := tc.rise/uint64(time.Second/settings.Interval) + kib
+		for phase := range uint64(phases) {
+			from := tc.from + phase*min(tc.rise, band-tc.from)/phases
+			t.Run(fmt.Sprintf("%s from %d MiB", tc.name, from/mib), func(t *testing.T) {
+				t.Parallel()
+				pod := newFakePod(t)
+				pod.setLimit(strconv.FormatUint(tc.limit, 10))
+				pod.add(agent(from/20), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "idle.py"}, anon: from - from/20})
+				rise := make([]fakeProcess, growers)
+				for i := range rise {
+					rise[i] = fakeProcess{pid: 300 + i, ppid: 100, args: []string{"python3", "grow.py"}}
+					pod.add(rise[i])
+				}
+				pod.setAnon(from)
+				h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: settings, IssuePod: true})
+				var inTheBand []uint64
+				h.g.observe = func(_ time.Time, reading, _ uint64) {
+					if reading >= band && reading < mark {
+						inTheBand = append(inTheBand, reading)
+					}
+				}
+				h.run()
+				for len(h.signal.kills()) == 0 && pod.anon < tc.limit {
+					after := h.clock.Now().Add(h.pending.d).Sub(testStart)
+					grown := uint64(after.Seconds() * float64(tc.rise))
+					for i := range rise {
+						pod.resize(&rise[i], grown/growers)
+					}
+					pod.setAnon(from + grown)
+					h.tick()
+				}
+				if len(inTheBand) < tc.readings || inTheBand[0] > band+anInterval {
+					t.Errorf("before the mark, %d MiB, the guard read %d in the band, want %d or more readings there, the first at most an interval's rise, %d MiB, above its start, %d MiB",
+						mark/mib, inTheBand, tc.readings, anInterval/mib, band/mib)
+				}
+				h.requireKilled(300 + growers - 1)
+				if k := h.killed()[0]; k.ReadingBytes < mark || k.ReadingBytes > mark+anInterval {
+					t.Errorf("the guard ended the grower at a reading of %d MiB, want one at most an interval's rise, %d MiB, above the mark, %d MiB",
+						k.ReadingBytes/mib, anInterval/mib, mark/mib)
+				}
+			})
+		}
+	}
+}
+
+func TestMemoryGuardReadsAQuietPodLessOftenThanEachInterval(t *testing.T) {
+	t.Parallel()
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(16*gib, 10))
+	pod.add(agent(gib))
+	pod.setAnon(gib)
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: Defaults(), IssuePod: true})
+	readings := 0
+	h.g.observe = func(time.Time, uint64, uint64) { readings++ }
+	h.run()
+	for h.clock.Now().Sub(testStart) < time.Minute {
+		h.tick()
+	}
+	if want := 81; readings != want {
+		t.Fatalf("in a quiet minute at 1 GiB of 16 GiB the guard read /proc/meminfo %d times, want %d: at the start and then each 755 ms", readings, want)
+	}
+}
+
+func TestMemoryGuardTakesSettingsThatArriveInALongWaitAtTheWaitsEnd(t *testing.T) {
+	t.Parallel()
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(16*gib, 10))
+	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 6 * gib})
+	pod.setAnon(8200 * mib)
+	settings := Defaults()
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: settings, IssuePod: true}).run()
+	h.requireKilled()
+	if h.pending.d <= settings.Interval || h.pending.d > time.Second {
+		t.Fatalf("at 8200 MiB of 16 GiB the guard waits %s, want more than its interval, %s, and at most 1s", h.pending.d, settings.Interval)
+	}
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 50, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 200}, false)
+	h.tick()
+	h.requireKilled(300)
+	if h.pending.d != 200*time.Millisecond {
+		t.Fatalf("after the kill the guard waits %s, want the new interval, 200ms", h.pending.d)
+	}
+}
+
 func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	pod := newFakePod(t)
 	h := newHarness(t, pod, nil)
@@ -5467,8 +5620,7 @@ func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive
 		got, want Settings
 	}{
 		{"Defaults", Defaults(), Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerDefaults", ControllerDefaults(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerRolesDirStart", ControllerRolesDirStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerStart", ControllerStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)

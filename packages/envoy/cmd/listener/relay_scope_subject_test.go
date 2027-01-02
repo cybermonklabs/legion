@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -38,7 +35,7 @@ func newRelayScopeRig(t *testing.T, configure ...func(*sessionRelays)) *relaySco
 		apply(owner.relays)
 	}
 	addStreamSubject(t, owner.harness.client.JS(), native.NoticePrefix+">")
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 	rig := newRelaySocketReplica(t, owner.url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 	rig.owner = owner
 	return &relayScopeRig{relaySocketRig: rig, cfg: owner.harness.config}
@@ -51,8 +48,9 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	client := rig.openWith(t, sessionID, token)
 	client.subscribeOwn(sessionID)
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
-	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
+	rig.owner.deps.consumers.admissions.admitUnstored(sessionID, relay)()
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
 }
 
@@ -79,10 +77,7 @@ func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Env
 func (rig *relayScopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand %s's message over to %s: %v", previous, successor, err)
 	}
@@ -151,10 +146,11 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		const session = "ses_scope_projected"
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
+		answered, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+		requireHosted(t, client, answered.EventID)
+		tapNext(t, tap)
 		form := formSubject(t, relaySocketProject, session)
-		data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-			Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-		}}), contracts.AgentSubject(relaySocketProject, session), "")
+		data := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), contracts.AgentSubject(relaySocketProject, session))
 		if _, err := rig.owner.harness.client.JS().Publish(form, data); err != nil {
 			t.Fatalf("store the event on %s: %v", form, err)
 		}
@@ -305,18 +301,10 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, alpha))
 		client := rig.openWith(t, session, token)
 		client.subscribeOwn(session)
-		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
+		rig.owner.deps.consumers.admissions.admitUnstored(session, []string{alpha, relaySocketProject})()
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
-		author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-		event := issueEvent(alpha, "comment.created", map[string]any{
-			"id": commentID, "author": author, "body": "Dispatch reopened this issue because " + hidden + " is open.",
-		})
-		event.Actor = author
-		item, _, err := outbox.Envelope(event, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		item.Topic = subject
+		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
+		item := formsEnvelope(t, withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming "+hidden+" in its summary"), subject))
 		if _, err := rig.owner.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 			t.Fatalf("store the comment on %s: %v", subject, err)
 		}
@@ -360,12 +348,10 @@ func TestTheRelaysPauseProbeResendsAFormCopyWithItsScopeSubject(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	form := formSubject(t, "INFRA", sessionID)
 	stored, _ := rig.storeEvent(t, form)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause on the unanswered frame", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	fake.Set(backoff)
 	resend := standIn.receive(t, 1)[0]

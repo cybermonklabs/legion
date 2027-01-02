@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A correction to a note in 102.0.0 on five steps that work on a pull request's head: they take no database connection only while another write of the same process has that head. While a write of another process has it, at most 8 writes and steps of a process wait in PostgreSQL, each with a connection. The steps themselves did not change.
+time: 2027-01-01T22:45:00Z
+custom:
+  Issue: INFRA-7423

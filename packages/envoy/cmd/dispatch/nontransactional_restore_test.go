@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -124,6 +125,18 @@ type restoreWireConnection struct {
 	gated      bool
 }
 
+type flushingReader struct {
+	from io.Reader
+	to   *bufio.Writer
+}
+
+func (r flushingReader) Read(b []byte) (int, error) {
+	if err := r.to.Flush(); err != nil {
+		return 0, err
+	}
+	return r.from.Read(b)
+}
+
 func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, network, upstream string, id int, migration pgmigrate.Migration) {
 	defer client.Close()
 	first, cancelRequest, err := restoreStartup(client)
@@ -169,8 +182,10 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 		client.Close()
 		<-clientDone
 	}()
+	forward := bufio.NewWriter(client)
+	answers := bufio.NewReader(flushingReader{server, forward})
 	for {
-		frame, err := restoreFrame(server)
+		frame, err := restoreFrame(answers)
 		if err != nil {
 			return
 		}
@@ -190,6 +205,9 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 		}
 		state.mu.Unlock()
 		if hold {
+			if err := forward.Flush(); err != nil {
+				return
+			}
 			g.mu.Lock()
 			if g.restoreConn == 0 {
 				g.restoreConn = id
@@ -204,7 +222,7 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 				return
 			}
 		}
-		if _, err := client.Write(frame); err != nil {
+		if _, err := forward.Write(frame); err != nil {
 			return
 		}
 	}
@@ -352,7 +370,7 @@ type pendingRestore struct {
 
 var createdIndex = regexp.MustCompile(`(?im)^create index concurrently if not exists ([a-z_][a-z_0-9]*)\s`)
 
-const pendingRestoreName = "20261120004317_events_created_at.up.sql"
+const pendingRestoreName = "20261223213700_issues_project_status.up.sql"
 
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
@@ -467,7 +485,7 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 			t.Fatalf("Dispatch exited %d after SIGTERM with its restore held, want 1 from migration startup", code)
 		}
-		if !strings.Contains(output, `msg="dispatch: migrate database"`) || !strings.Contains(output, "restore") ||
+		if !process.loggedLine(logLine("dispatch: migrate database")) || !strings.Contains(output, "restore") ||
 			!strings.Contains(output, "context canceled") || strings.Contains(output, "context deadline exceeded") {
 			t.Fatal("Dispatch's output does not fail migration startup on the restore's cancellation by SIGTERM, or names a deadline")
 		}

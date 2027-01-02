@@ -1,5 +1,5 @@
 import type { Artifact } from "@legion/contracts";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient, DocumentArtifact } from "../dispatch-http";
 import { shownPictureLine } from "../dispatch-picture-tools";
 import {
   oversizePictureText,
@@ -7,7 +7,7 @@ import {
   sniffPictureType,
   toolImage,
 } from "../dispatch-pictures";
-import type { DispatchToolResult } from "./context";
+import { type DispatchToolResult, textWithStored } from "./context";
 
 export function newestVersion<T extends { readonly number: number }>(
   versions: readonly T[]
@@ -17,6 +17,21 @@ export function newestVersion<T extends { readonly number: number }>(
     if (newest === undefined || version.number > newest.number) newest = version;
   }
   return newest;
+}
+
+export function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | undefined {
+  return "versions" in artifact ? artifact.versions : undefined;
+}
+
+export function leavesOutVersion(artifact: DocumentArtifact, number: number): boolean {
+  const listed = versionsOf(artifact);
+  if (listed === undefined) return artifact.kind === "doc";
+  const versions = listed ?? [];
+  return (
+    "version_count" in artifact &&
+    artifact.version_count > versions.length &&
+    !versions.some((version) => version.number === number)
+  );
 }
 
 export async function readUploadedFile(
@@ -85,7 +100,10 @@ export async function readUploadedFile(
     };
   }
   return {
-    text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
+    ...textWithStored(
+      `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n`,
+      text
+    ),
     details,
   };
 }

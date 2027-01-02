@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { IDENTITY_KUBERNETES, IDENTITY_OIDC } from "@legion/cipher-client/environment";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { RequestCredential } from "./bearer";
@@ -100,6 +101,8 @@ const nativeReceipt = /* @__PURE__ */ lazySchema("nativeReceipt", () =>
   z.object({ threadId: nativeThread, claimToken: z.string().trim().min(1) })
 );
 
+export const CODEX_ROLE_IDENTITY_REFUSAL = `the Codex role requires a ${IDENTITY_KUBERNETES} or ${IDENTITY_OIDC} machine identity with its token file and key directory, and Dispatch broker settings`;
+
 async function codexPodBroker(
   marker: string,
   env: CodexRoleEnvironment,
@@ -120,17 +123,15 @@ async function codexPodBroker(
       error: "the Codex role requires its native thread UUID and the bridge marker for this launch",
     };
   }
+  const identity = env.AGENT_SECRETS_MACHINE_IDENTITY;
   if (
     env.DISPATCH_TOKEN_BROKER !== "1" ||
-    env.AGENT_SECRETS_MACHINE_IDENTITY !== "kubernetes" ||
+    (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_OIDC) ||
     (env.AGENT_SECRETS_URL ?? "").trim() === "" ||
     !isAbsolute(env.AGENT_SECRETS_MACHINE_TOKEN_FILE ?? "") ||
     !isAbsolute(env.AGENT_SECRETS_KEY_DIR ?? "")
   ) {
-    return {
-      error:
-        "the Codex role requires its projected Kubernetes identity and Dispatch broker settings",
-    };
+    return { error: CODEX_ROLE_IDENTITY_REFUSAL };
   }
   try {
     const started = nativeMarker.parse(await readPrivateBinding(marker, wait));

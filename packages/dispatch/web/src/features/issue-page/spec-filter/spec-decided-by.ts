@@ -4,13 +4,13 @@ import type {
   DecisionEntry,
   DisplayTree,
   IssueDecisions,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
-import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
+import { drawnLine, firstLineOf, firstSentenceOf } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
 import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
@@ -159,12 +159,6 @@ export function specDecidedBy({
   return { groups, others: rows.filter((row) => !isStatement(row)) };
 }
 
-export function firstSentenceOf(text: string): string {
-  const whole = text.replace(/\s+/gu, " ").trim();
-  const length = firstSentenceLength(whole);
-  return length === undefined ? whole : whole.slice(0, length);
-}
-
 function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
   const nodes = new Map<string, TreeNode>();
   const walk = (node: TreeNode): void => {
@@ -269,7 +263,7 @@ function decisionOf(
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
-    chip: references.named(chipWords(line)),
+    chip: chipWords(references.named(line)),
     chose: [],
     id: node?.id ?? decision.ref,
     ...(node === undefined ? {} : { node: node.id }),
@@ -303,7 +297,7 @@ function answerDecision(
   return {
     at: answer.at,
     by: answer.by,
-    chip: references.named(chipWords(line)),
+    chip: chipWords(references.named(line)),
     chose: labels.map((label) => references.named(label)),
     id: ask.id,
     question: namedFirstSentence(lineWordsRaw(ask), lineNames),

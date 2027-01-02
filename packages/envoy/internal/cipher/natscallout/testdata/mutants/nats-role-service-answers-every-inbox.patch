@@ -1,0 +1,31 @@
+# nats-role-service-answers-every-inbox: the role service's grant publishes on every inbox of a session, of a listener, of Dispatch, of a daemon and of an operator, so its message can pass for the stream's confirmation in Dispatch's outbox.
+# package: ./natsgrant/
+# must fail: TestTheRoleServicesGrantIsItsSendsItsHandOverAndItsReplies
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/dispatch-outbox
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/dispatch-outbox-confirmation
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/session-inbox
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/session-inbox-under-its-context
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/listener-store-account
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/listener-inbox-under-its-context
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/daemon-inbox
+# must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/operator-inbox
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -48,11 +48,11 @@
+ 		Publish: []string{
+ 			native.RolePassSubject,
+ 			native.RolePassReadSubject,
+-			ReplyRoot + "." + native.RoleCallerSession + ".*.*." + native.RoleReplyToken + ".>",
+-			ReplyRoot + "." + native.RoleCallerListener + ".*." + native.RoleReplyToken + ".>",
+-			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
+-			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
+-			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
++			ReplyRoot + "." + native.RoleCallerSession + ".*.*.>",
++			ReplyRoot + "." + native.RoleCallerListener + ".*.>",
++			ReplyRoot + "." + native.RoleCallerDispatch + ".*.>",
++			ReplyRoot + "." + native.RoleCallerDaemon + ".*.>",
++			ReplyRoot + "." + native.RoleCallerOperator + ".*.>",
+ 			native.SessionLivePrefix + "*.*",
+ 			LoginSubject,
+ 		},

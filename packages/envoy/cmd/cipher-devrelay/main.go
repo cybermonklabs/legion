@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,14 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 const exitUsageError = 2
@@ -86,8 +84,8 @@ func (c *commonFlags) validate() error {
 	if c.broker.Empty() {
 		return errors.New("--broker (or AGENT_SECRETS_URL) is required")
 	}
-	if cipherclient.ProxiedLocalhost(c.broker.Raw()) {
-		return fmt.Errorf("--broker (or AGENT_SECRETS_URL) %w", cipherclient.ErrProxiedLocalhost)
+	if err := c.broker.RefuseProxiedLocalhost("--broker (or AGENT_SECRETS_URL)"); err != nil {
+		return err
 	}
 	if c.tokenFile == "" {
 		return errors.New("--account-token-file (or AGENT_SECRETS_ACCOUNT_TOKEN_FILE) is required")
@@ -98,7 +96,7 @@ func (c *commonFlags) validate() error {
 	return nil
 }
 
-func (c *commonFlags) client() (*apiClient, error) {
+func (c *commonFlags) client() (*ciphercontrol.Approver, error) {
 	data, err := os.ReadFile(c.tokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("read the account token: %w", err)
@@ -107,59 +105,21 @@ func (c *commonFlags) client() (*apiClient, error) {
 	if token == "" {
 		return nil, fmt.Errorf("the account token file %s is empty", c.tokenFile)
 	}
-	return &apiClient{base: c.broker, http: redirects.Refused(&http.Client{Timeout: 30 * time.Second}), token: token}, nil
+	return ciphercontrol.NewApprover(c.broker.Raw(), func() (string, error) { return token, nil },
+		&http.Client{Timeout: 30 * time.Second}), nil
 }
 
-type apiClient struct {
-	base  cipheraddr.Address
-	token string
-	http  *http.Client
-}
-
-type apiError struct {
-	Status int
-	Answer string
-}
-
-func (e *apiError) Error() string {
-	return fmt.Sprintf("%s (HTTP %d)", e.Answer, e.Status)
-}
-
-func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]byte, error) {
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reader = bytes.NewReader(b)
+// failure says why a call failed and prints no credential of the broker's address, which the
+// broker's own words can repeat.
+func (c *commonFlags) failure(err error) error {
+	refused, ok := errors.AsType[*ciphercontrol.RefusedError](err)
+	if !ok {
+		return c.broker.Error(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base.Raw()+path, reader)
-	if err != nil {
-		return nil, c.base.Error(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, c.base.Error(err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, c.base.Error(err)
-	}
-	if resp.StatusCode/100 != 2 {
-		var envelope struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(raw, &envelope)
-		return nil, &apiError{Status: resp.StatusCode, Answer: c.base.Words(envelope.Code + ": " + envelope.Error)}
-	}
-	return raw, nil
+	// A proxy's refusal can have words and no code, and Refusal is then empty.
+	var said struct{ Code, Error string }
+	_ = json.Unmarshal(refused.Body, &said)
+	return fmt.Errorf("%s (HTTP %d)", c.broker.Words(said.Code+": "+said.Error), refused.Status)
 }
 
 func writeVerbatim(w io.Writer, raw []byte) {
@@ -190,33 +150,34 @@ func cmdMachineApprove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	ctx := context.Background()
-	lookupRaw, err := client.do(ctx, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": *code})
+	found, err := client.MachineLookup(ctx, cipherwire.MachineLookupRequest{Code: *code}, false)
 	if err != nil {
-		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: lookup: %v\n", err)
+		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: lookup: %v\n", c.failure(err))
 		return 1
 	}
-	var rec struct {
-		RecordID string `json:"record_id"`
-		State    string `json:"state"`
-	}
-	if err := json.Unmarshal(lookupRaw, &rec); err != nil {
+	login, err := found.Read()
+	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: decode lookup: %v\n", err)
 		return 1
 	}
-	if rec.State != "pending" {
-		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: code %s names a machine login that is %s, not pending\n", *code, rec.State)
+	if login.State != "pending" {
+		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: code %s names a machine login that is %s, not pending\n", *code, login.State)
 		return 1
 	}
-	action := "approve"
-	if *deny {
-		action = "deny"
-	}
-	decideRaw, err := client.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(rec.RecordID)+"/"+action,
-		map[string]any{"approver": c.login, "code": *code})
+	decided, err := decide(ctx, client, login.RecordID, cipherwire.DecideRequest{Approver: c.login, Code: code}, *deny)
 	if err != nil {
-		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: %v\n", err)
+		fmt.Fprintf(stderr, "agent-secrets-devrelay machine-approve: %v\n", c.failure(err))
 		return 1
 	}
-	writeVerbatim(stdout, decideRaw)
+	writeVerbatim(stdout, decided)
 	return 0
+}
+
+func decide(ctx context.Context, client *ciphercontrol.Approver, recordID string, decision cipherwire.DecideRequest, deny bool) ([]byte, error) {
+	if deny {
+		denied, err := client.Deny(ctx, recordID, decision, false)
+		return denied.Body, err
+	}
+	approved, err := client.Approve(ctx, recordID, decision, false)
+	return approved.Body, err
 }

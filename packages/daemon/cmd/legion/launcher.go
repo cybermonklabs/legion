@@ -6,42 +6,85 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
+var actorTerms = catchActorTerms(os.Args[1:])
+
+func catchActorTerms(args []string) chan os.Signal {
+	if !actorLauncher(args) {
+		return nil
+	}
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	return terms
+}
+
+func releaseActorTerms(ctx context.Context, terms chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	signal.Stop(terms)
+	ctx, cancel := context.WithCancel(ctx)
+	select {
+	case <-terms:
+		cancel()
+	default:
+	}
+	return ctx, func() {
+		cancel()
+		stop()
+	}
+}
+
+var beforeLauncherRun = func() {}
+
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
-	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
+	return newLauncherCommandRunning(stdout, stderr, actorTerms, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
-		return launcher.Run(ctx, cfg)
+		beforeLauncherRun()
+		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT)
+		defer stop()
+		err := launcher.Run(running, cfg)
+		if running.Err() != nil {
+			return nil
+		}
+		return err
 	})
 }
 
-func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
+func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect <tcp://host:port|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
 	clicmd.WordFirst(cmd)
 	flags := cmd.Flags()
-	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
-	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
+	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port, unix:///path or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
+	tokenFile := flags.String("token-file", "", "without --roles-dir: the launcher token file of the one role")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
-	rolesDir := flags.String("roles-dir", "", "an issue pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
+	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private and state directories under <dir>/<slot>, a slot being named for the agent that runs in it; its broker keys are in <dir>/.broker-keys/<slot>, the controller's in <dir>/controller/agent-secrets")
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
-	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials")
+	privateDir := flags.String("private-dir", "", "without --roles-dir: a memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
+	reapOrphans := flags.Bool(shimwire.ReapOrphansFlag, false, "with --token-file, outside a container: adopt every orphan of what this launcher starts, and end every process below it with the agent run (Linux)")
 	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
 	pool := flags.Bool(launcher.PoolFlag, false, "a warm pod's launcher, with --roles-dir: it says hello with the pod's pool token and serves no role until the daemon adopts the pod for an issue, sending the issue's secrets and workspace, which it writes before it provisions the workspace and starts its roles")
 	sessionInstance := flags.String("session-instance", "", "the Cloud SQL instance holding the session database: project:region:instance")
@@ -55,23 +98,56 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	metadataAccount := flags.String("metadata-service-account", "", "Google service account email for the pod-local metadata endpoint to impersonate")
+	actor := flags.Bool(launcher.ActorFlag, false, "PID 1 of an Agent Substrate actor, with --roles-dir: it reads the actor's name and UID from --"+launcher.ActorMetadataFlag+" in place of --sandbox and --pod-uid, says hello with the actor token from --"+launcher.ActorTokenURLFlag+", takes its roles and workspace from the daemon's adoption, and reports SIGTERM to the daemon as a drain while its roles keep running; SIGINT stops it")
+	actorMetadata := flags.String(launcher.ActorMetadataFlag, launcher.DefaultActorMetadataDir, "with --"+launcher.ActorFlag+": the directory of the actor's SystemInfo files actor-name and actor-uid")
+	actorTokenURL := flags.String(launcher.ActorTokenURLFlag, "", "with --"+launcher.ActorFlag+": the https origin of the token route, whose "+launcher.ActorTokenPath+" answers the actor token for the launcher audience")
+	actorTokenCAFile := flags.String(launcher.ActorTokenCAFileFlag, "", "with --"+launcher.ActorFlag+": the PEM bundle the token route's TLS is trusted by (the system's roots when unset)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
-			TestPostgresDisk: *testPostgresDisk,
+			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
 				WriterAudience: *sessionWriterAudience,
 			},
 		}
+		cfg.ProbeAddress = os.Getenv(launcher.ProbeAddressVariable)
+		_ = os.Unsetenv(launcher.ProbeAddressVariable)
 		if flags.Changed("metadata-service-account") && *metadataAccount == "" {
 			fmt.Fprintln(stderr, "launcher: --metadata-service-account requires a Google service account email")
 			return 2
 		}
 		if *metadataPool != "" || *metadataProvider != "" || *metadataAccount != "" {
 			cfg.Metadata = &launcher.MetadataConfig{WorkloadPool: *metadataPool, IdentityProvider: *metadataProvider, ServiceAccount: *metadataAccount}
+		}
+		if *actor {
+			for _, name := range []string{"sandbox", "pod-uid", "token-file", "private-dir", "role", launcher.PoolFlag, launcher.WorkspaceFlag, shimwire.ReapOrphansFlag} {
+				if flags.Changed(name) {
+					fmt.Fprintf(stderr, "launcher: --%s is not an actor's: an actor's launcher reads its name and UID from --%s, and the daemon's adoption names its roles and workspace\n", name, launcher.ActorMetadataFlag)
+					return 2
+				}
+			}
+			if *rolesDir == "" {
+				fmt.Fprintln(stderr, "launcher: --"+launcher.ActorFlag+" runs the roles-dir form: it needs --roles-dir")
+				return 2
+			}
+			cfg.Sandbox, cfg.PodUID = "", ""
+			cfg.Actor, cfg.ActorMetadata, cfg.ActorTokenURL, cfg.ActorTokenCAFile = true, *actorMetadata, *actorTokenURL, *actorTokenCAFile
+			cfg.Terms = terms
+		} else {
+			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag} {
+				if flags.Changed(name) {
+					fmt.Fprintf(stderr, "launcher: --%s is an actor's: it needs --%s\n", name, launcher.ActorFlag)
+					return 2
+				}
+			}
+			if terms != nil {
+				var stop context.CancelFunc
+				ctx, stop = releaseActorTerms(ctx, terms)
+				defer stop()
+			}
 		}
 		if *rolesDir != "" {
 			cfg.RolesDir, cfg.Roles, cfg.TestPostgres = *rolesDir, *roles, *testPostgres
@@ -95,7 +171,19 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 				redact.PrintRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
 				return 1
 			}
-			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir
+			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
+			if *reapOrphans {
+				cfg.PaneDispatch = paneDispatch
+			}
+			if *reapOrphans && *privateDir == "" {
+				own, err := os.MkdirTemp("", "legion-launcher-")
+				if err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				defer func() { _ = os.RemoveAll(own) }()
+				cfg.PrivateDir = own
+			}
 		}
 		if err := run(ctx, cfg); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(stderr, redact.URLCredentials(err.Error()))
@@ -107,7 +195,46 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	return cmd
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
+// paneDispatch is Dispatch with the one login that the environment of a tmux pane has for Claude Code.
+func paneDispatch() (*dispatch.HTTPClient, error) {
+	token, err := config.ReadSecretPointer("DISPATCH_TOKEN_FILE", os.Getenv("DISPATCH_TOKEN_FILE"))
+	if err != nil {
+		return nil, err
+	}
+	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
+}
+
+func stopSignals(args []string) []os.Signal {
+	if actorLauncher(args) {
+		return []os.Signal{os.Interrupt}
+	}
+	return []os.Signal{os.Interrupt, syscall.SIGTERM}
+}
+
+func actorLauncher(args []string) bool {
+	if len(args) < 2 || args[0] != "launcher" || !strings.HasPrefix(args[1], "-") {
+		return false
+	}
+	actor := false
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		name, value, valued := strings.Cut(arg, "=")
+		if name != "--"+launcher.ActorFlag {
+			continue
+		}
+		if !valued {
+			actor = true
+			continue
+		}
+		parsed, err := strconv.ParseBool(value)
+		actor = err == nil && parsed
+	}
+	return actor
+}
+
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] [--preloads] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -123,6 +250,8 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	flags := cmd.Flags()
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	ownHome := flags.Bool(launcher.OwnHomeFlag, false, launcher.OwnHomeFlagUsage)
+	preloads := flags.Bool(launcher.PreloadsFlag, false, launcher.PreloadsFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -141,7 +270,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
+			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Preloads: *preloads, Stdout: stdout, Stderr: stderr,
 		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)
 			return launcher.RoleLeftExit

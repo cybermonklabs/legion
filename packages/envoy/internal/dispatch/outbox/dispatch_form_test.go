@@ -31,7 +31,7 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
 	subagent := contracts.TaskSubagentPrefix + "czE~task1"
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	session := func(id string) model.WriteRecipient {
 		return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}
 	}
@@ -86,7 +86,7 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 	t.Parallel()
 	const owner = "issue:T-1"
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, project := range []string{contracts.NoProject, "TT"} {
 		t.Run("under "+project, func(t *testing.T) {
 			t.Parallel()
@@ -118,9 +118,45 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			}
 
 			publisher := &recordingPublisher{}
-			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func(string) {})
+			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func([]string) {})
 			if got := topicsOf(publisher.all()); !slices.Equal(got, []string{topic}) || later.sends[0].state != reached {
 				t.Fatalf("the batch published %v and left the later event's topic send in state %d, want %s published", got, later.sends[0].state, topic)
+			}
+		})
+	}
+}
+
+// A session's copy is one copy under either of its two subjects: an event that reached the session
+// on one of them plans it no send on the other.
+func TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject(t *testing.T) {
+	t.Parallel()
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
+	legacy, form := contracts.LegacyAgentSubject("s1"), dispatchForm(t, "TT", "s1")
+	for _, row := range []struct {
+		name     string
+		recorded []string
+		listed   string
+		want     []string
+	}{
+		{name: "reached on the form, listed on it", recorded: []string{form}, listed: form, want: []string{topic}},
+		{name: "reached on the agent subject, listed on the form", recorded: []string{legacy}, listed: form, want: []string{topic}},
+		{name: "reached on the form, listed on the agent subject", recorded: []string{form}, listed: legacy, want: []string{topic}},
+		{name: "control: not reached", listed: form, want: []string{topic, form}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			event := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 1}, owner: "issue:T-1", due: true},
+				delivered:      recordedSetOf(row.recorded),
+				destinationsOf: []destination{{subject: topic}, {subject: row.listed}},
+			}
+			planChains([]*batchEvent{event})
+			var planned []string
+			for _, send := range event.sends {
+				planned = append(planned, send.dest.subject)
+			}
+			if !slices.Equal(planned, row.want) {
+				t.Fatalf("planned sends to %v, want %v", planned, row.want)
 			}
 		})
 	}
@@ -129,7 +165,7 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, row := range []struct {
 		name     string
 		recorded func(t *testing.T) []string
@@ -155,18 +191,18 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0300", IssueKey: new("T-1"), Body: "earlier"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0300", IssueKey: new("T-1"), Body: "earlier"}},
 			})
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"}},
 			})
-			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`,
-				earlier.ID, []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created"), s1}); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`,
+				earlier.ID, []string{s1}); err != nil {
 				t.Fatalf("record the earlier event owing its topic alone: %v", err)
 			}
 			recorded := row.recorded(t)
-			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`, event.ID, recorded); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`, event.ID, recorded); err != nil {
 				t.Fatalf("record the event's destinations as %v: %v", recorded, err)
 			}
 
@@ -175,7 +211,7 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			holding(t, deps).scan(ctx, unfenced{})
 			owed, _, _, _ := eventRecord(t, database, event.ID)
 			var published bool
-			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 				t.Fatalf("read whether the event is published: %v", err)
 			}
 			if published || !slices.Equal(owed, row.owed) {
@@ -186,7 +222,7 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			dueNow(t, database, earlier.ID)
 			dueNow(t, database, event.ID)
 			holding(t, deps).scan(ctx, unfenced{})
-			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 				t.Fatalf("read whether the event is published: %v", err)
 			}
 			owed, _, _, _ = eventRecord(t, database, event.ID)
@@ -256,20 +292,20 @@ func TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing(t *testing
 			seedIssue(t, database, "T-1", &route)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0302", IssueKey: new("T-1"), Body: "for s1"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0302", IssueKey: new("T-1"), Body: "for s1"}},
 			})
 			refused, err := json.Marshal(row.refused)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Pool.Exec(ctx, `update events set refused_destinations = $2 where id = $1`, event.ID, refused); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set refused_destinations = $2 where id = $1`, event.ID, refused); err != nil {
 				t.Fatalf("record the event's refused destinations as %s: %v", refused, err)
 			}
 
 			publisher := &recordingPublisher{}
 			holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
 			var published bool
-			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 				t.Fatalf("read whether the event is published: %v", err)
 			}
 			topics := topicsOf(publisher.all())

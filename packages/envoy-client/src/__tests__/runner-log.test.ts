@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { printable, printableJson, printableLine } from "../runner-log";
+import { printable, printableJson, printableLine, visibleControls } from "../runner-log";
 
 describe("printable", () => {
   test("prints each row of Go's Printable as Go prints it", () => {
@@ -84,5 +84,28 @@ describe("printableJson", () => {
   test("leaves JSON that holds none of them as it is", () => {
     const json = JSON.stringify({ landed_without_answer: "IDEMPOTENCY_KEY_COMMITTED", é: "🙂" });
     expect(printableJson(json)).toBe(json);
+  });
+});
+
+describe("visibleControls", () => {
+  test.each([
+    ["an escape sequence", "a\u001b[31mb", "a\\u001b[31mb"],
+    ["a one-character sequence start", "a\u009b31mb", "a\\u009b31mb"],
+    ["a delete and a null", "a\u007fb\u0000", "a\\u007fb\\u0000"],
+    ["a carriage return inside a line", "one\rtwo\r\r\n", "one\\u000dtwo\\u000d\r\n"],
+  ])("shows %s", (_what, text, shown) => {
+    expect(visibleControls(text)).toBe(shown);
+  });
+
+  test("leaves tabs, line ends and every other character as they are", () => {
+    const text = "\tone\ntwo\r\n\u{1f469}\u200d\u{1f4bb} \u0645\u06cc\u200c\u062e \u00a0 \\u001b\n";
+    expect(visibleControls(text)).toBe(text);
+  });
+
+  test("leaves JSON the value it was", () => {
+    const value = { title: "a\u001b\u007f\u009bb\r\n" };
+    const json = visibleControls(JSON.stringify(value, null, 2));
+    expect(json).not.toMatch(/[\u007f-\u009f]/u);
+    expect(JSON.parse(json)).toEqual(value);
   });
 });

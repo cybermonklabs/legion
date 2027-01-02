@@ -48,8 +48,18 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
-	HandedOver   bool
+	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
+	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
+	// any other event, or a payload without the parent key, says nothing about where the issue is.
+	ParentKnown bool
+	// Ancestors is the issue's parent chain as the event carries it, parent first up to the root, with
+	// each key in a project the reader cannot see left out. AncestorsKnown says the event carried the
+	// chain: Dispatch writes it on issue.created, issue.updated and issue.closed, and not on an event
+	// stored before it did. A hidden parent shows as a null parent, but its visible ancestors stay.
+	Ancestors      []string
+	AncestorsKnown bool
+	Rank           string
+	HandedOver     bool
 
 	Priority record.Priority
 
@@ -99,17 +109,27 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
+	ParkSeq int64
+
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
+	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
+	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
+	// the reported commit of each delivered attempt and the head of each merged pull request on a
+	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
+	// the run only where this list holds that head.
+	DeliveredCommits []string `json:"-"`
 
 	FoldedCloseSeq int64
 
 	Listed bool
 
-	TodoMoveSeq int64
+	Recorded bool `json:"-"`
+
+	TodoMoveSeq        int64
+	ListedTodoByPerson bool
 
 	LabelSetter string
 
@@ -123,13 +143,16 @@ type DispatchIssue struct {
 	// current managing architect's proven session: its active child's move to backlog (R35).
 	ManagingParentPark bool
 
+	ExplicitStop bool
+
 	OutdatedBy int64
 }
 
-type TaskCloseRetro struct {
+type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
@@ -322,6 +345,21 @@ type AdoptedChild struct {
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
+
+// TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
+// and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
+// applies no status from: an edit that leaves the parent as it was, or a parent move made together
+// with a status move. It also reads it from a parent-only move whose own apply left the member in its
+// tree, as it does where a listing recorded the event's sequence first. The mirror writes the parent
+// it carries to the Dispatch copy, where Dispatch sent one. Admission applies the evidence as it
+// applies the same evidence in a DispatchIssue, to an issue whose record has not taken the event's
+// sequence, or still holds the event's parent and the legion label. Of a record that took that
+// sequence, it keeps the sequence, title, rank and status. Nothing else of the event is applied.
+type TreeLeave struct {
+	Issue DispatchIssue
+}
+
+func (f TreeLeave) namedIssue() (string, bool) { return f.Issue.Key, true }
 
 type DispatchArtifactKind string
 
@@ -550,11 +588,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -658,6 +695,8 @@ type DispatchResultChanged struct {
 	Commit     string    `json:",omitempty"`
 	RecordedAt time.Time `json:",omitzero"`
 	Retracted  bool      `json:",omitempty"`
+
+	DirectVerification bool `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -667,17 +706,39 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
+const PullRequestFinalizedEventType = "pull_request.finalized"
+
+type DispatchPullRequestFinalized struct {
+	Key         string
+	Repository  string
+	PullRequest int
+	MergeCommit string
+}
+
+func (f DispatchPullRequestFinalized) namedIssue() (string, bool) { return f.Key, true }
+
+// DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
+// stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
+// the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
+// the read: neither says anything of a hold that began later. A consumer that was made again starts
+// its own count, so none of them says anything of a barrier of another source.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	CoveredThrough int64
 	HoldVersion    uint64
 	Idle           bool
+	Source         DispatchSource
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
-func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return max(p.AckFloorStream, p.CoveredThrough) >= target || p.Idle
+// Reached reports whether the consumers have handled every matching message up to barrier. A
+// sequence counts only against a position read through the same source.
+func (p DispatchConsumerPosition) Reached(barrier RecoveryBarrier) bool {
+	if barrier.state == barrierNone {
+		return true
+	}
+	return barrier.ReadThrough(p.Source) && (p.Idle || max(p.AckFloorStream, p.CoveredThrough) >= barrier.sequence)
 }
 
 type IssueStatus struct {
@@ -913,7 +974,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "plan registration",
 		Adopting: f.Adopting}, true
 }
 
@@ -951,7 +1012,7 @@ func (f BackwardMove) Request() (Request, bool) {
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close request"}, f.By != ""
 }
 
 func (f GateRegistered) Request() (Request, bool) {
@@ -999,6 +1060,14 @@ type ClaimFailed struct {
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
 	StartRow int64 `json:",omitzero"`
+
+	// RetroOnly says that the fact only ends the open retro the claim works, and the claim's task observation handles the
+	// rest of the failure: the claim is in task custody (the daemon's failsAnOpenRetro).
+	RetroOnly bool `json:",omitzero"`
+
+	// FailedAt is when the claim failed. It is zero in a fact an earlier release wrote, and for a claim that failed before
+	// claims kept the time.
+	FailedAt time.Time `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1015,8 +1084,18 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
 }
+
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
 
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
@@ -1150,6 +1229,8 @@ func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 // BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
 // sequence: the two run in different projects, and this issue's is routinely the higher.
 //
+// Where Dispatch does not show the stopped issue, By is record.HiddenAncestor and BySeq is Seq.
+//
 // Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
 // against the issue's own events. Zero means unknown, and such a notice applies unconditionally.
 type StopReached struct {
@@ -1259,10 +1340,16 @@ type ListenerWake struct {
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
+func (w ListenerWake) NamesSession() bool {
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
+}
+
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
+	// ListenerWakeReady says that messages reach a session again. It wakes nobody.
+	ListenerWakeReady = listenerwire.DeliveryReadyKind
 )
 
 type KeptNotice struct {
@@ -1289,11 +1376,13 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	Discarded  bool
 }
 
 type Refusal struct {
@@ -1328,12 +1417,6 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
-}
-
-func PlanNotTaken(issue string, group record.Assignment) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
-		" This plan changed nothing."}
 }
 
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {
@@ -1508,6 +1591,14 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
@@ -1519,8 +1610,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	var reread []record.LaunchKey
 	for {
-		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
+		var needed *ReadsNeeded
+		if errors.As(err, &needed) && !joins &&
+			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
+			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
+				"source", source, "event_id", eventID, "launches", needed.Keys)
+			ctx = needed.read(ctx, needed.Keys)
+			reread = append(reread, needed.Keys...)
+			continue
+		}
 		var pending interface{ SettleProcessStart(context.Context) error }
 		if joins || !errors.As(err, &pending) {
 			return result, err
@@ -1531,7 +1632,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1547,12 +1650,30 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+			return err
+		}
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err
 		} else if stale != nil {
 			result = Result{Refusal: stale}
 			return nil
+		}
+		if _, wake := fact.(ListenerWake); wake {
+			discarded, err := discardedCopy(ctx, tx, source, eventID)
+			if err != nil {
+				return err
+			}
+			if discarded != 0 {
+				result = Result{Discarded: true}
+				if err := recordStreamPosition(ctx, tx); err != nil {
+					return err
+				}
+				return endReplay(ctx, func(replay replayClose) (bool, error) {
+					return record.NewStore().FollowIntakeDiscard(ctx, tx, replay.project, replay.id, discarded, replay.by, replay.now())
+				})
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
@@ -1584,6 +1705,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1591,6 +1713,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1604,7 +1733,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
@@ -1652,6 +1787,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }
@@ -1829,7 +1965,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

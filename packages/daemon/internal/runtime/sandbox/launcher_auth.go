@@ -145,7 +145,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil || r.sandboxOf(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
+		return r.launchers.Accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
 
@@ -157,7 +157,7 @@ func keptVolumeSince(s *sandbox) time.Time {
 }
 
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
-	ack := shimwire.LauncherHelloAck{KernelKills: true}
+	ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: r.launchers.AgentRuns != nil}
 	switch kind.(type) {
 	case issuePod:
 		ack.MemoryGuard = r.earlierMemoryGuard
@@ -280,7 +280,7 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	if len(unbound) == 0 {
 		return nil
 	}
-	if err := r.bindLauncherSecrets(ctx, v.sandbox, unbound, string(podUID)); err != nil {
+	if err := r.bindLauncherSecrets(ctx, v.sandbox, unbound, nil, string(podUID)); err != nil {
 		return failed(err)
 	}
 	r.log.Info("sandbox runtime: bound the role launchers of a pod made outside a launch to that pod",

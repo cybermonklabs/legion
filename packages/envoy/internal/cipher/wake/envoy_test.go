@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
+func (*accountTokens) Forget() {}
+
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
 func listenerClient(t *testing.T) *http.Client {
@@ -53,6 +57,7 @@ type listenerStandIn struct {
 	mu       sync.Mutex
 	sends    []listenerSend
 	statuses []int
+	bodies   []string
 }
 
 func startListener(t *testing.T, statuses ...int) *listenerStandIn {
@@ -70,8 +75,12 @@ func startListener(t *testing.T, statuses ...int) *listenerStandIn {
 		if len(l.statuses) > 0 {
 			status, l.statuses = l.statuses[0], l.statuses[1:]
 		}
+		body := `{"event_id":"stored-` + send.IdempotencyKey + `"}`
+		if len(l.bodies) > 0 {
+			body, l.bodies = l.bodies[0], l.bodies[1:]
+		}
 		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"event_id":"stored-` + send.IdempotencyKey + `"}`))
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(l.server.Close)
 	return l
@@ -89,8 +98,8 @@ func (l *listenerStandIn) sent() []listenerSend {
 	return sent
 }
 
-// With no lane named, a wake goes to the listener's send route as the broker's own account, whose
-// token is read for each call, and the broker writes one line with the event the listener stored and
+// With no lane named, a wake goes to the listener's send route under the token that the broker's
+// account gives for that send, and the broker writes one line with the event the listener stored and
 // the session.
 func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
 	t.Parallel()
@@ -128,25 +137,56 @@ func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
 	}
 }
 
-// A listener that failed, was busy or did not admit the broker's token is sent the wake again under
-// the same key. One that refused the wake itself is not: the wake ends with a warning that names it.
+// The repeat after a refused token presents the token that its file holds by then, however soon it
+// follows.
+func TestARepeatAfterARefusedTokenReadsTheTokenAgain(t *testing.T) {
+	t.Parallel()
+	listener, now := startListener(t, http.StatusUnauthorized), time.Now()
+	file := filepath.Join(t.TempDir(), "account-token")
+	w := &Wakes{Pool: storetest.Open(t).Pool, Listener: NewEnvoy(listener.server.URL, "EXAMPLE_TOKEN_FILE", file), Log: slog.New(slog.DiscardHandler)}
+	record(t, w, "sess-123", requestID, "expired", now)
+	write := func(token string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("token-1")
+	if err := w.SendOwed(t.Context(), now); err == nil {
+		t.Fatal("a refused token was reported as a sent wake")
+	}
+	write("token-2")
+	sendOwed(t, w, now.Add(shortestPause))
+	sent := listener.sent()
+	if len(sent) != 2 || sent[0].bearer != "Bearer token-1" || sent[1].bearer != "Bearer token-2" {
+		t.Fatalf("the broker sent %+v; want the wake under token-1 and again under token-2", sent)
+	}
+}
+
+// A listener that failed, was busy, did not admit the broker's token or named no event it stored is
+// sent the wake again under the same key. One that refused the wake itself is not: the wake ends with
+// a warning that names it.
 func TestTheListenersAnswerSaysWhetherAWakeIsSentAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		status int
+		body   string
 		again  bool
 	}{
-		{http.StatusInternalServerError, true},
-		{http.StatusServiceUnavailable, true},
-		{http.StatusTooManyRequests, true},
-		{http.StatusUnauthorized, true},
-		{http.StatusForbidden, true},
-		{http.StatusBadRequest, false},
-		{http.StatusNotFound, false},
+		{http.StatusInternalServerError, "", true},
+		{http.StatusServiceUnavailable, "", true},
+		{http.StatusTooManyRequests, "", true},
+		{http.StatusRequestTimeout, "", true},
+		{http.StatusUnauthorized, "", true},
+		{http.StatusForbidden, "", true},
+		{http.StatusOK, "{}", true},
+		{http.StatusBadRequest, "", false},
+		{http.StatusNotFound, "", false},
 	} {
-		t.Run(http.StatusText(row.status), func(t *testing.T) {
+		t.Run(http.StatusText(row.status)+row.body, func(t *testing.T) {
 			t.Parallel()
 			listener, now := startListener(t, row.status), time.Now()
+			listener.bodies = []string{row.body}
 			capture := &logtest.Recorder{}
 			w := &Wakes{Pool: storetest.Open(t).Pool, Listener: listener.envoy(), Log: slog.New(capture)}
 			record(t, w, "sess-123", requestID, "expired", now)
@@ -216,7 +256,7 @@ func TestABrokerThatNamesNeitherPathOwesNoWake(t *testing.T) {
 
 func TestTheWakeClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
 	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
-		client := NewHTTPClient()
+		client := newHTTPClient()
 		return client, func(ctx context.Context) error {
 			_, _ = (&Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}).send(ctx, owedWake{SessionID: "ses_waiting", RequestID: "request", State: "approved"})
 			return nil

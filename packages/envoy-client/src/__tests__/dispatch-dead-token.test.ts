@@ -58,7 +58,7 @@ test.each([
     }, answer);
     const credential = brokerCredential(podEnvironment(broker.url, dispatch.url), () => session);
     const url = `${dispatch.url}/api/v1/whoami`;
-    const warm = (await credential.headers("GET", url)).Authorization;
+    const warm = (await credential.headers("GET", url))["Authorization"];
     session = "ses-one";
 
     await settled<unknown>(
@@ -68,10 +68,10 @@ test.each([
 
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual(["ses-two", "ses-one"]);
     expect(dispatch.presented).toEqual([broker.trades[1]?.token, broker.trades[0]?.token]);
-    expect((await credential.headers("GET", url)).Authorization).toBe(warm);
+    expect((await credential.headers("GET", url))["Authorization"]).toBe(warm);
     expect(broker.trades).toHaveLength(2);
     session = "ses-one";
-    expect((await credential.headers("GET", url)).Authorization).toBe(
+    expect((await credential.headers("GET", url))["Authorization"]).toBe(
       `DPoP ${broker.trades[2]?.token}`
     );
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual([

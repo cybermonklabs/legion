@@ -29,14 +29,14 @@ test.skipIf(skipped)(
     session.state.asOf = at(-HOUR - 1);
     await session.prompt("First question.");
     const young = session.stepOf(1);
-    expect(young.after.map((read) => read.session)).toEqual([id]);
+    expect(young.start.map((read) => read.session)).toEqual([id]);
+    expect(young.stop).toEqual([]);
     expect(young.turns.map(isReminder)).toEqual([false]);
 
     session.state.asOf = T;
     await session.prompt("Second question.");
     const due = session.stepOf(2);
-    expect(due.between).toHaveLength(2);
-    expect(due.after).toEqual([]);
+    expect(due.stop.map((read) => read.session)).toEqual([id]);
     const reminder = reminderOf(due.turns);
     expect(reminder).toContain(REMINDER_HEAD);
     expect(reminder).toContain(`1d 1h · question · waiting on human · ACME-1: The deploy`);
@@ -45,12 +45,14 @@ test.skipIf(skipped)(
 
     session.state.asOf = at(24 * HOUR - 1);
     await session.prompt("Third question.");
-    expect(session.stepOf(3).after).toHaveLength(1);
+    expect(session.stepOf(3).start).toHaveLength(1);
+    expect(session.stepOf(3).stop).toEqual([]);
     expect(session.stepOf(3).turns.map(isReminder)).toEqual([false]);
 
     await session.restart();
     await session.prompt("Fourth question.");
-    expect(session.stepOf(4).after).toHaveLength(1);
+    expect(session.stepOf(4).start).toHaveLength(1);
+    expect(session.stepOf(4).stop).toEqual([]);
     expect(session.stepOf(4).turns.map(isReminder)).toEqual([false]);
 
     const { entries } = await session.command({ type: "get_entries" });
@@ -69,14 +71,14 @@ test.skipIf(skipped)(
     await session.command({ type: "navigate_tree", entryId: firstId, summarize: false });
     await session.prompt("Fifth question.");
     const moved = session.stepOf(5);
-    expect(moved.after).toHaveLength(1);
+    expect(moved.start).toHaveLength(1);
+    expect(moved.stop).toEqual([]);
     expect(moved.turns.map(isReminder)).toEqual([false]);
     expect(conversationOf((moved.turns[0] as Turn).request)).not.toContain("Second question.");
 
     session.state.asOf = at(24 * HOUR);
     await session.prompt("Sixth question.");
-    expect(session.stepOf(6).between).toHaveLength(2);
-    expect(session.stepOf(6).after).toEqual([]);
+    expect(session.stepOf(6).stop).toHaveLength(1);
     expect(reminderOf(session.stepOf(6).turns)).toContain("2d 1h · question");
 
     await session.end();
@@ -107,8 +109,7 @@ test.skipIf(skipped)(
     session.state.asOf = at(HOUR);
     await session.prompt("Forked turn.");
     const child = session.stepOf(2);
-    expect(child.between).toHaveLength(2);
-    expect(child.after).toEqual([]);
+    expect(child.stop.map((read) => read.session)).toEqual([childId]);
     expect(reminderOf(child.turns)).toContain("1d 2h · question");
 
     await session.end();
@@ -125,7 +126,7 @@ test.skipIf(skipped)(
 );
 
 test.skipIf(skipped)(
-  "(e) two loaded copies make one stop read, one continuation and one stamp",
+  "(e) two loaded copies make one turn-start read, one stop read, one continuation and one stamp",
   async () => {
     const session = await staleSession(binary(), { twoCopies: true });
     const id = String((await session.command({ type: "get_state" })).sessionId);
@@ -133,17 +134,14 @@ test.skipIf(skipped)(
     session.state.asOf = T;
     await session.prompt("First question.");
     const first = session.stepOf(1);
-    expect(first.before).toHaveLength(2);
-    expect(first.between).toHaveLength(3);
-    expect(first.after).toEqual([]);
+    expect(first.reads.map((read) => read.kind)).toEqual(["start", "stop", "continuation"]);
     const reminder = reminderOf(first.turns);
     expect(reminder.split(REMINDER_HEAD)).toHaveLength(2);
 
     session.state.asOf = at(HOUR);
     await session.prompt("Second question.");
     const second = session.stepOf(2);
-    expect(second.before).toHaveLength(2);
-    expect(second.after).toHaveLength(1);
+    expect(second.reads).toHaveLength(1);
     expect(second.turns.map(isReminder)).toEqual([false]);
 
     await session.end();

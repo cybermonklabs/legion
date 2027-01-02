@@ -20,6 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -72,7 +75,8 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
+	registry := identities{}.registry(t)
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}, Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
@@ -88,7 +92,8 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		RefreshLifetime: time.Hour,
 		ProofSkew:       time.Minute,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
+		Exchange:        oauth.ExchangeConfig{Registry: registry},
+		Paths:           oauth.PathSettings{ListDiffers: new(listQuestion).ask},
 	}
 	adjust(&cfg)
 	provider, err := oauth.New(cfg, store)
@@ -120,12 +125,11 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 			return f.refuse
 		})
 	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, hooks)
-	})
-	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
-		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
-	})
+	for _, path := range []string{"/token", cipherclient.TokenPath} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			provider.Token(w, r, hooks)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
@@ -440,6 +444,152 @@ func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 	if status, body := post(next, time.Now().Add(3*time.Minute)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
 		t.Fatalf("refresh with a proof 3 minutes ahead under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
 	}
+}
+
+func TestDeviceAndRefreshAccessExpiryUsesTheSelectedClock(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	f := newFixtureWith(t, func(c *oauth.Config) {
+		c.AccessLifetime = 20 * time.Second
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+	})
+	key := newKey(t)
+	device, user := f.authorize(t, key)
+	if err := f.provider.ApproveDevice(t.Context(), user, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
+		t.Fatal(err)
+	}
+	status, body := f.poll(t, device, key)
+	first := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, first, body, selected.Now().Add(20*time.Second), 20)
+	refresh, _ := body["refresh_token"].(string)
+	_, signature, _ := strings.Cut(refresh, ".")
+	request, err := f.store.GetRefreshTokenSession(t.Context(), signature, &oauth2.DefaultSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expires := request.GetSession().GetExpiresAt(oauth2.RefreshToken); !expires.Before(selected.Now()) || !expires.After(time.Now()) {
+		t.Fatalf("refresh expiry = %s, want the unchanged real-time hour, before selected access time %s", expires, selected.Now())
+	}
+	selected.Advance(10 * time.Second)
+	status, body = f.refresh(t, refresh, key)
+	next := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, next, body, selected.Now().Add(20*time.Second), 20)
+}
+
+func (f *fixture) requireAccessExpiry(t *testing.T, token string, body map[string]any, want time.Time, seconds float64) {
+	t.Helper()
+	_, signature, _ := strings.Cut(token, ".")
+	var column time.Time
+	var raw []byte
+	if err := f.pool.QueryRow(t.Context(), `select expires_at, request from oauth_access_tokens where signature = $1`, signature).Scan(&column, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Session struct {
+			ExpiresAt map[string]time.Time `json:"expires_at"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !column.Equal(want) || !stored.Session.ExpiresAt["access_token"].Equal(want) {
+		t.Fatalf("stored expiry column=%s, session=%s, want %s", column, stored.Session.ExpiresAt["access_token"], want)
+	}
+	if body["expires_in"] != seconds {
+		t.Fatalf("expires_in = %v, want %v", body["expires_in"], seconds)
+	}
+	answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+	if err != nil || !answer.Active || answer.ExpiresAt != want.Unix() {
+		t.Fatalf("introspection = %+v, %v, want active with exp %d", answer, err, want.Unix())
+	}
+}
+
+func TestDefaultAndRealAccessClocksIssueEquivalentLifetimes(t *testing.T) {
+	t.Parallel()
+	for _, controlled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("controlled=%t", controlled), func(t *testing.T) {
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				c.AccessLifetime = time.Hour
+				if controlled {
+					c.AccessTokenNow, c.IntrospectionNow = time.Now, time.Now
+					c.Exchange.Clock = clocktest.WithNow(clock.Real(), time.Now)
+				}
+			})
+			key := newKey(t)
+			check := func(status int, body map[string]any, sent time.Time) {
+				t.Helper()
+				received := time.Now()
+				token := accessTokenOf(t, status, body)
+				expiry := f.storedExpiry(t, token)
+				if expiry.Before(sent.Add(time.Hour-time.Second)) || expiry.After(received.Add(time.Hour)) {
+					t.Fatalf("stored expiry %s outside the real-time one-hour issuance window [%s, %s]", expiry, sent, received)
+				}
+				seconds, ok := body["expires_in"].(float64)
+				if !ok {
+					t.Fatalf("expires_in = %v, want a numeric duration", body["expires_in"])
+				}
+				lifetime := time.Duration(seconds) * time.Second
+				if expiry.Before(sent.Add(lifetime)) || !expiry.Before(received.Add(lifetime+time.Second)) {
+					t.Fatalf("expires_in %v disagrees with stored expiry %s for request [%s, %s]", seconds, expiry, sent, received)
+				}
+				answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+				if err != nil || !answer.Active || answer.ExpiresAt != expiry.Unix() {
+					t.Fatalf("introspection = %+v, %v, want active with stored expiry %d", answer, err, expiry.Unix())
+				}
+			}
+			device, user := f.authorize(t, key)
+			if err := f.provider.ApproveDevice(t.Context(), user, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
+				t.Fatal(err)
+			}
+			sent := time.Now()
+			status, deviceBody := f.poll(t, device, key)
+			check(status, deviceBody, sent)
+			refresh, _ := deviceBody["refresh_token"].(string)
+			sent = time.Now()
+			status, refreshBody := f.refresh(t, refresh, key)
+			check(status, refreshBody, sent)
+			sent = time.Now()
+			status, exchangeBody := f.exchange(t, f.readPodForm(t), key)
+			check(status, exchangeBody, sent)
+		})
+	}
+}
+
+func TestMovingTheAccessClockDoesNotMoveDPoPProofTime(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	f := newFixtureWith(t, func(c *oauth.Config) {
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+	})
+	key := newKey(t)
+	refresh := f.login(t, key)
+	selected.Advance(2 * time.Hour)
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {oauthwire.ClientID}}
+	post := func(at time.Time) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.url+"/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", dpopProofAt(t, key, f.url+"/token", at))
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, body
+	}
+	if status, body := post(selected.Now()); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("proof at access time = %d %v, want invalid_dpop_proof against real proof time", status, body)
+	}
+	status, body := post(time.Now())
+	token := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, token, body, selected.Now().Add(15*time.Minute), 900)
 }
 
 func TestADeniedCodeAnswersAccessDenied(t *testing.T) {

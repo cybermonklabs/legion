@@ -85,8 +85,9 @@ func newProductionCounterRig(t *testing.T, client *bus.Client) *productionCounte
 		session.WithKnownSessionTimers(r.knownClock),
 		session.WithKnownSessionCounters(r.counters.knownSessions()),
 		session.WithKnownSessionBucketWrap(r.knownWrites.wrap),
-		session.WithKnownSessionTouches(session.KnownSessionTouches{Sessions: func() []session.ListedSession {
-			return []session.ListedSession{{SessionID: "ses_counter", UpdatedAt: r.stamp.Now().UnixMilli()}}
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Sessions: func() []session.ListEntry {
+			now := r.stamp.Now().UnixMilli()
+			return []session.ListEntry{{SessionID: "ses_counter", SessionEntry: session.SessionEntry{UpdatedAt: now, CredentialAt: now}}}
 		}, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	var err error
 	r.interests, err = r.client.JS().KeyValue(bus.InterestBucket)
@@ -121,7 +122,7 @@ func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
 	t.Helper()
-	text := metricsScrape(t, met.Handler())
+	text := registryBody(t, met)
 	values := make(map[string]int64, len(productionCounterNames))
 	for field, name := range productionCounterNames {
 		if !strings.Contains(text, "# TYPE "+name+" counter\n") {
@@ -320,5 +321,5 @@ func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Cleanup(func() {
 		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
 	})
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 }
