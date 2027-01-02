@@ -172,6 +172,7 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			time.Sleep(31 * time.Second)
 			harness := unplaceableHarness(t)
 			acks := watchHarnessAcks(t)
 			cfg := harness.config
