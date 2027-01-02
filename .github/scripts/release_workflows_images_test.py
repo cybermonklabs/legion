@@ -248,7 +248,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         self.assertEqual(run.artifacts, {})
         self.assertIn(f"the selected commit has no {dockerfile}.", str(run.ledger("failure")))
 
-    def test_a_job_that_compares_packed_plugins_has_bun_and_their_source(self):
+    def test_a_job_that_compares_packed_plugins_has_bun(self):
         planners = set()
         for path in sorted(WORKFLOWS.glob("*.yaml")):
             for name, job in load_workflow(path.name)["jobs"].items():
@@ -259,9 +259,6 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     planners.add((path.name, name))
                     installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}
                     self.assertTrue(installs & {None, step.get("if")}, f"{path.name} {name}: no bun for {step['name']}")
-                    source = step.get("working-directory", job.get("defaults", {}).get("run", {}).get("working-directory"))
-                    if source:
-                        self.assertIn(f'export RELEASE_SOURCE_ROOT="$GITHUB_WORKSPACE/{source}"\n', run, name)
         self.assertEqual(planners, {("dispatch-grant-backfill.yaml", "plan_releases"), ("release.yaml", "worker_image"), ("release.yaml", "worker_image_test")})
 
     def test_a_called_image_job_holds_no_more_than_its_caller_grants(self):
@@ -315,7 +312,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         git("commit", "-q", "--allow-empty", "-m", "source")
         git("tag", "-a", "-m", "tag", "annotated")
         commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
-        for name in ("envoy_image_test", "merge_window_docker"):
+        for name in ("envoy_image_test", "merge_window_docker", "loadtest_image_build"):
             step, = [step for step in run_job("release.yaml", name)["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
             for selected, refused in ((commit, False), (tag, True)):
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),

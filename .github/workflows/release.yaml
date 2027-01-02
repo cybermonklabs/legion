@@ -803,7 +803,7 @@ jobs:
       name: Listener binary and image
 
   envoy_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'loadtest' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch') && needs.image_source.result == 'success'
     needs: image_source
     uses: ./.github/workflows/release-envoy-image.yaml
     cache-mode: read
@@ -817,7 +817,7 @@ jobs:
     needs: [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'loadtest') ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch')) ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: merge window docker (${{ matrix.arch }})
@@ -844,7 +844,8 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - name: Require the commit itself, not a tag's id
+      - &require_commit
+        name: Require the commit itself, not a tag's id
         run: |
           revision=$(git rev-parse HEAD)
           if [[ $revision != "$RELEASE_SHA" ]]; then
@@ -1207,7 +1208,7 @@ jobs:
       - *image_credential_tripwire
 
   loadtest_image_build:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'loadtest') && needs.image_source.result == 'success'
     needs: image_source
     name: Loadtest image (${{ matrix.arch }})
     strategy: *image_platforms
@@ -1223,6 +1224,7 @@ jobs:
       LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
     steps:
       - *image_checkout
+      - *require_commit
       - name: Check the selected commit for a loadtest Dockerfile
         id: loadtest_recipe
         shell: bash
