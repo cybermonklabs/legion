@@ -66,7 +66,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	}
 	if staging != nil && e.Kind == mergebot.BuildJobLost && e.Name != "" && e.UID != "" {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 for no key update`, e.Repo, e.Staging); err != nil {
+			if err := lockStagingForBoundJob(ctx, tx, e.Repo, e.Staging); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload); err != nil {
@@ -118,6 +118,11 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if err == nil && tag.RowsAffected() == 0 {
 		return mergebot.ErrBuildJobIntentExists
 	}
+	return err
+}
+
+func lockStagingForBoundJob(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) error {
+	_, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 for no key update`, repo, id)
 	return err
 }
 
