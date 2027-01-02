@@ -848,6 +848,8 @@ Three parts of the database keep such a column, and all three call the first:
   For a comment or a question it also refuses a row whose `node_kind` and `node_address` do not name its own node, because the server finds the facts by them.
   It waits for the end because a server of the release before can write a row before its node.
   It first takes a lock on the item's id, and reads the row and the graph in the next statements.
+  For a queued run it first compares what started it: the new row with the derivation, or a new fact about the conversation with the row.
+  It reads the rest only where that differs, because a change of any other part starts a guard of its own.
   Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
   The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
   The guard locks neither of them.
@@ -888,6 +890,7 @@ To add such a column, in two migrations:
    Repair nothing there: a row that differs is a defect of a writer.
 
 5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+   Where the same function has just written the node and its facts, it can give the value that it put there, as `goingrun.Create` does: the fill then reads nothing, and the guard still compares.
 
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
