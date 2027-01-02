@@ -228,11 +228,12 @@ SERVICES = {
     "clickhouse_volume_migrated": struct(
         label = "//bazel/clickhouse:server_volume_migrated",
         env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.http}",
         },
-        data = [],
+        data = ["//bazel/clickhouse:state_migrated"],
     ),
     "clickhouse_volume_timeline": struct(
         label = "//bazel/clickhouse:server_volume_timeline",
@@ -282,12 +283,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_public_views_events_quota": struct(
-        label = "//bazel/clickhouse:server_before_public_views_events_quota",
+    "clickhouse_before_authoritative_read_objects": struct(
+        label = "//bazel/clickhouse:server_before_authoritative_read_objects",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_authoritative_read_objects.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20270102000552",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_authoritative_read_objects.http}",
         },
         data = [],
     ),
