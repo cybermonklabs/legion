@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -18,12 +19,15 @@ func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 	dsn := migratedStoreTemplate.Clone(t, "legion_store_test")
 	open := func() *Store {
 		t.Helper()
-		st, err := Open(ctx, dsn)
+		st, err := OpenGated(ctx, dsn, pg.Gate{Project: "LEGION"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		st.Pool().UseProject(testProject)
 		t.Cleanup(st.Close)
+		if _, err := st.PG().TakeEpoch(ctx); err != nil {
+			t.Fatal(err)
+		}
 		return st
 	}
 	st := open()
@@ -45,7 +49,15 @@ func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	previous := st
 	st = open()
+	if err := previous.RequestExecutionScopeStop(ctx, scope); !errors.Is(err, pg.ErrDeposed) {
+		t.Fatalf("the old project owner can update an execution scope: %v", err)
+	}
+	stored, found, err := st.ReadExecutionScope(ctx, c.Token, scope.Generation)
+	if err != nil || !found || stored.StopRequestedAt.IsZero() || !sameScopeLocator(stored.Locator, scope.Locator) {
+		t.Fatalf("read the stopped generation on the gated pool: %+v, found=%t, %v", stored, found, err)
+	}
 	scopes, err := st.UnresolvedIssueScopes(ctx, c.Project, c.Issue)
 	if err != nil || len(scopes) != 1 || scopes[0].StopRequestedAt.IsZero() ||
 		scopes[0].Generation != scope.Generation || scopes[0].Locator == nil ||

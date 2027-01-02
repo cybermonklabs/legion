@@ -98,9 +98,11 @@ func recordScopedTaskEnds(ctx context.Context, tx pgx.Tx, scope runtime.Executio
 
 // ReadExecutionScope reads the known identity and end of one generation without using the current claim locator.
 func (s *Store) ReadExecutionScope(ctx context.Context, token claim.Token, generation uint64) (runtime.ExecutionScope, bool, error) {
-	row := s.pool.QueryRow(ctx, `select `+executionScopeColumns+` from execution_scopes
-		where claim_token = $1 and generation = $2`, token, generation)
-	scope, err := scanExecutionScope(row)
+	scope, err := ReadOnly(ctx, s.pool, "read execution scope", func(ctx context.Context, tx pgx.Tx) (runtime.ExecutionScope, error) {
+		row := tx.QueryRow(ctx, `select `+executionScopeColumns+` from execution_scopes
+			where claim_token = $1 and generation = $2`, token, generation)
+		return scanExecutionScope(row)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.ExecutionScope{}, false, nil
 	}
