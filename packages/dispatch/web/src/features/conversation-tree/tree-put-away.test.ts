@@ -10,6 +10,7 @@ import type { Line } from "./tree-lines";
 import {
   beginNew,
   beginOf,
+  crash,
   heard,
   hide,
   KINDS,
@@ -42,8 +43,6 @@ afterEach(() => {
 const RETRIES_MS = 60_000;
 
 const WATCHING_MS = WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS;
-
-const crash = (tab: Tab) => (tab.store as unknown as { end: () => void }).end();
 
 async function resting(ms: number, tabs: readonly Tab[]): Promise<void> {
   for (let left = ms; left > 0; left -= 5_000) {

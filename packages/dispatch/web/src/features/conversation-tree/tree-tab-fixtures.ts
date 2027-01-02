@@ -444,6 +444,8 @@ export function openTab(server: Server) {
 
 export type Tab = ReturnType<typeof openTab>;
 
+export const crash = (tab: Tab): void => (tab.store as unknown as { end: () => void }).end();
+
 export const heard = () =>
   window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
 

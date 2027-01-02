@@ -32,7 +32,6 @@ import {
   asSaved,
   asStoredRow,
   createRequest,
-  EARLIER_BUILD_TAB,
   editedRow,
   editLineRequest,
   type FrozenEdit,
@@ -43,8 +42,9 @@ import {
   inPlace,
   isAtRest,
   isLineKey,
+  isNameless,
   keptText,
-  keptTextOfEarlierBuild,
+  keptTextWithoutName,
   type Line,
   type LineKind,
   type LineWords,
@@ -64,6 +64,7 @@ import {
   storedAddress,
   storedFrom,
   storedRowId,
+  typedByNameless,
   underAddress,
   unsaved,
   withOpened,
@@ -274,8 +275,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     for (const line of lines()) {
       if (line.typed?.by === by && isLeftElsewhere(line, undefined)) startPause(line.key, 0);
     }
-  }, NEW_POST_PAUSE_MS);
-  const { awaitGone, heldBy, isWatched, leftMark, tab, watchMs } = life;
+  });
+  const { awaitGone, heldBy, holdNameless, isWatched, leftMark, tab, watchMs } = life;
   const listeners = new Set<() => void>();
   const pages = new Set<{ readonly current: LinesPage }>();
   const flying = new Set<string>();
@@ -416,8 +417,9 @@ function createStore(login: string, issueKey: string): HeldStore {
     const { key, stored, typed } = line;
     const holder = heldBy(line);
     if (typed === undefined || holder === undefined) return;
-    if (holder !== EARLIER_BUILD_TAB) awaitGone(holder);
-    else if (stored !== undefined) startPause(key, typed.at + NEW_POST_PAUSE_MS - Date.now());
+    const waitMs = isNameless(typed) ? typed.at + NEW_POST_PAUSE_MS - Date.now() : 0;
+    if (waitMs <= 0) awaitGone(holder);
+    else if (stored !== undefined) startPause(key, waitMs);
   };
 
   const tookFromOthers = (kept: readonly Line[]) => {
@@ -448,7 +450,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       const before = known.get(line.key);
       if (before === undefined || sameWords(line, before) || !unsaved(line)) return line;
       return isSameMark(line.typed, before.typed)
-        ? { ...line, typed: { at: Date.now(), by: EARLIER_BUILD_TAB } }
+        ? { ...line, typed: typedByNameless(Date.now()) }
         : line;
     });
     tookFromOthers(kept);
@@ -482,13 +484,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       dropRowRecords(login);
       return raw;
     };
-    const asEarlierBuild = () => (raw === null ? null : keptTextOfEarlierBuild(kept));
-    for (const textToKeep of [() => raw, withRoomMade, asEarlierBuild]) {
+    const withoutName = () => (raw === null ? null : keptTextWithoutName(kept, tab));
+    for (const textToKeep of [() => raw, withRoomMade, withoutName]) {
       try {
         const text = textToKeep();
         if (text === null) window.localStorage.removeItem(entry);
         else window.localStorage.setItem(entry, text);
         written = text;
+        const own = text === raw ? [] : kept.filter(({ typed }) => typed?.by === tab);
+        holdNameless(new Set(own.map(({ typed }) => typed?.at ?? 0)));
         return;
       } catch {}
     }

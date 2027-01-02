@@ -579,28 +579,39 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
-export const EARLIER_BUILD_TAB = "";
-
 type KeptLine = Line & { readonly typedAt?: unknown };
+
+export function typedByNameless(at: number): Typed {
+  return { at, by: String(at) };
+}
+
+export function isNameless({ at, by }: Typed): boolean {
+  return by === String(at);
+}
 
 function withTyped({ typedAt, ...line }: KeptLine): Line {
   if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
     return line;
   }
-  return { ...line, typed: { at: typedAt, by: EARLIER_BUILD_TAB } };
+  return { ...line, typed: typedByNameless(typedAt) };
 }
 
 function withTypedAt(line: Line): KeptLine {
   const { typed } = line;
-  return typed === undefined || typed.left === true ? line : { ...line, typedAt: typed.at };
+  if (typed === undefined || typed.left === true) return line;
+  return { ...line, typed: isNameless(typed) ? undefined : typed, typedAt: typed.at };
 }
 
 export function keptText(lines: readonly Line[]): string {
   return JSON.stringify(lines.map(withTypedAt));
 }
 
-export function keptTextOfEarlierBuild(lines: readonly Line[]): string {
-  return JSON.stringify(lines.map((line) => ({ ...withTypedAt(line), typed: undefined })));
+export function keptTextWithoutName(lines: readonly Line[], tab: string): string {
+  return JSON.stringify(
+    lines.map((line) =>
+      line.typed?.by === tab ? { ...withTypedAt(line), typed: undefined } : withTypedAt(line)
+    )
+  );
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {

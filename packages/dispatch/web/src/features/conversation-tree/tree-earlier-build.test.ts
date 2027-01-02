@@ -6,6 +6,7 @@ import { KEY } from "./tree-fixtures";
 import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
 import {
   beginOf,
+  crash,
   KINDS,
   NEW,
   OLD,
@@ -115,6 +116,31 @@ for (const kind of KINDS) {
         await tick(5_000);
         expect(server.rows.get(SAVED)?.text).toBe("Theirs.");
         expect(server.sent).toEqual([]);
+      }, kind)
+    ));
+
+  test(`the words typed in a saved ${kind} without room for the name of the tab are sent by no other tab while that tab is open, and once by another tab after it crashed`, () =>
+    withFullStorage((fill) =>
+      onIssue(async (server, tab) => {
+        const own = tab();
+        const other = tab();
+        const key = openSaved(own);
+        own.type(key, "Half.");
+        fill(5);
+        own.type(key, "Half a thought.");
+        other.hear();
+        other.read();
+        await tick(ALL_WAITS_MS);
+        expect(server.sent.filter(({ by }) => by !== own.name)).toEqual([]);
+        expect(own.page.current.live).toBe(key);
+        own.type(key, "Half a thought..");
+        other.hear();
+        await tick(1_000);
+        const before = server.sent.length;
+        crash(own);
+        await tick(ALL_WAITS_MS);
+        expect(server.sent.slice(before).map(({ by }) => by)).toEqual([other.name]);
+        expect(server.rows.get(SAVED)?.text).toBe("Half a thought..");
       }, kind)
     ));
 }
