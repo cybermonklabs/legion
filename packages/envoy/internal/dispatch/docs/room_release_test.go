@@ -87,7 +87,7 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	}
 	idle.Advance(keptAfterEdit + time.Minute)
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		service.closeIdleRooms(idle.Now())
+		service.closeIdleRooms(idle.Now().Add(service.srv.RoomIdleTimeout))
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
