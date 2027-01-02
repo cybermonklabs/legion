@@ -174,7 +174,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		read.Issue, read.Progress = issue, progress
 		return err
 	})
-	if parts.Progress && !atCut {
+	if parts.Progress && !atCut && core.ContextAPIVersion(ctx) == core.ApiV2 {
 		queueClaimProgress(first, key, &read.Progress)
 	}
 	first.Queue(issuekit.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
