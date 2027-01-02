@@ -528,6 +528,46 @@ describe("EnvoyClient", () => {
     }
   });
 
+  test("renews the previous session's liveness without asking for delivery", async () => {
+    const sessionID = "ses_before_clear";
+    const clientInstanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a";
+    const proof = "P".repeat(43);
+    const token = fixtureSecret("renew");
+    const recorded = recordFetch([new Response(null, { status: 204 })]);
+    const credential: RequestCredential = {
+      ...bearerCredential(token),
+      headers: (method, url, actingSession) => {
+        expect(method).toBe("POST");
+        expect(url).toBe("http://listener/v1/sessions/renew");
+        expect(actingSession).toBe(sessionID);
+        return { Authorization: `Bearer ${token}` };
+      },
+    };
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch, credential });
+
+    expect(await client.renewLiveness({ sessionID, clientInstanceID, registrationProof: proof })).toBeUndefined();
+    expect(recorded.requests).toHaveLength(1);
+    const request = recorded.requests[0];
+    expect(request?.headers.get("Authorization")).toBe(`Bearer ${token}`);
+    expect(await request?.json()).toEqual({
+      session_id: sessionID,
+      client_instance_id: clientInstanceID,
+      registration_proof: proof,
+    });
+  });
+
+  test("does not fall back to delivery when an older listener has no liveness operation", async () => {
+    const recorded = recordFetch([Response.json({ error: "not found" }, { status: 404 })]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await expect(
+      client.renewLiveness({ sessionID: "ses_before_clear", clientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a" })
+    ).rejects.toBeInstanceOf(EnvoyApiError);
+    expect(recorded.requests.map((request) => new URL(request.url).pathname)).toEqual([
+      "/v1/sessions/renew",
+    ]);
+  });
+
   test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
     const wildcard = "notifications.github.example-org.example-repo.pr.42.>";
     const base = "notifications.github.example-org.example-repo.pr.42";

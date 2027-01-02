@@ -644,6 +644,8 @@
 ["TestListsRefuseAfterTheBoundWhileNATSIsDown"]	270
 ["TestListsRefuseAfterTheBoundWithAStaleCopy"]	270
 ["TestListsRefuseUntilTheirCopiesCompleteAFirstRead"]	270
+["TestLivenessRenewalKeepsRoleThroughClear"]	270
+["TestLivenessRenewalRequiresTheRegisteredProcess"]	270
 ["TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice"]	270
 ["TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber"]	270
 ["TestMergeStateMoveRetainsSentAndQueuedIdentity"]	270

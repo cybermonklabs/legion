@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1434,4 +1435,126 @@ func TestARunningCopyFollowsTheBucketItsLoopReads(t *testing.T) {
 	if code := readRole(secretRole); code != http.StatusForbidden {
 		t.Errorf("the read of SECRET's role once the bucket was made again with it answered %d, want 403", code)
 	}
+}
+
+func TestLivenessRenewalKeepsRoleThroughClear(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		renew  bool
+		take   int
+		holder string
+	}{
+		{"without renewal", false, http.StatusOK, "ses_clear_other"},
+		{"with renewal", true, http.StatusConflict, "ses_clear_before"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				sessionID = "ses_clear_before"
+				nextID    = "ses_clear_after"
+				otherID   = "ses_clear_other"
+				instance  = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+				other     = "0b7a4c1e9d3f5a2b0b7a4c1e9d3f5a2b"
+				role      = "reviewer"
+			)
+			rig := newPrivateRig(t)
+			presence := keepPresence(t, rig.sessionConsumerRig)
+			clk := rig.harness.sessionClock
+			register := func(id, process string) {
+				t.Helper()
+				body := fmt.Sprintf(`{"session_id":%q,"client_instance_id":%q,"topics":[],"delivery":{"consumer":true,"epoch":"before"}}`, id, process)
+				requireStatus(t, rig.callIdentity(t, listenerTestSubject, http.MethodPost, "/v1/interests/subscribe", body), http.StatusOK, "register "+id)
+			}
+			claim := func(id, process string) *httptest.ResponseRecorder {
+				t.Helper()
+				body := fmt.Sprintf(`{"session_id":%q,"client_instance_id":%q,"role":%q,"soft":true}`, id, process, role)
+				return rig.callIdentity(t, listenerTestSubject, http.MethodPost, "/v1/roles/set", body)
+			}
+			register(sessionID, instance)
+			requireStatus(t, claim(sessionID, instance), http.StatusOK, "take the role before /clear")
+			before := storedRoleClaim(t, rig.deps.registry, role)
+			presentAt := presence.storedAt(t, sessionID, instance)
+			requireStatus(t, rig.callIdentity(t, listenerTestSubject, http.MethodDelete,
+				"/v1/sessions/"+sessionID+"?client_instance_id="+instance+"&keep_presence=true", ""),
+				http.StatusOK, "remove the old delivery registration")
+			testwait.Eventually(t, "the old consumer to be deleted", func() bool {
+				_, err := rig.consumers.Info(t.Context(), sessionID)
+				return errors.Is(err, bus.ErrSessionConsumerNotFound)
+			})
+			clk.Advance(session.LiveWindow - time.Minute)
+			called := false
+			if tc.renew {
+				body := fmt.Sprintf(`{"session_id":%q,"client_instance_id":%q}`, sessionID, instance)
+				answer := rig.callIdentity(t, listenerTestSubject, http.MethodPost, "/v1/sessions/renew", body)
+				called = answer.Code == http.StatusNoContent
+				if !called {
+					t.Errorf("renew the process during /clear: status %d (%s), want 204", answer.Code, answer.Body.String())
+				}
+			}
+			if called {
+				if renewed := presence.storedAt(t, sessionID, instance); !renewed.After(presentAt) {
+					t.Errorf("process presence stayed at %v after renewal, want a newer write", presentAt)
+				}
+				standing := storedRoleClaim(t, rig.deps.registry, role)
+				if standing.Revision <= before.Revision || standing.HolderEpoch() != before.HolderEpoch() {
+					t.Errorf("renewal left role revision %d and epoch %d, want a newer revision and the same epoch %d", standing.Revision, standing.HolderEpoch(), before.HolderEpoch())
+				}
+			}
+			for _, id := range []string{sessionID, nextID} {
+				if _, err := rig.deps.sessions.RefreshFromLeader(t.Context(), id); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Errorf("delivery registration of %s after renewal: %v, want none", id, err)
+				}
+				if _, err := rig.consumers.Info(t.Context(), id); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					t.Errorf("consumer of %s after renewal: %v, want none", id, err)
+				}
+			}
+			clk.Advance(2 * time.Minute)
+			register(otherID, other)
+			answer := claim(otherID, other)
+			if answer.Code != tc.take {
+				t.Errorf("competing claim six minutes after the last delivery registration: status %d (%s), want %d", answer.Code, answer.Body.String(), tc.take)
+			}
+			if holder := storedRoleClaim(t, rig.deps.registry, role).HolderSessionID; holder != tc.holder {
+				t.Errorf("holder after the competing claim = %s, want %s", holder, tc.holder)
+			}
+			if called && answer.Code == http.StatusConflict {
+				clk.Advance(session.LiveWindow)
+				register(otherID, other)
+				requireStatus(t, claim(otherID, other), http.StatusOK, "take the role after its last renewal lapses")
+			}
+		})
+	}
+}
+
+func TestLivenessRenewalRequiresTheRegisteredProcess(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_renew_owner"
+		instance  = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		other     = "0b7a4c1e9d3f5a2b0b7a4c1e9d3f5a2b"
+	)
+	rig := newPrivateRig(t)
+	presence := keepPresence(t, rig.sessionConsumerRig)
+	body := fmt.Sprintf(`{"session_id":%q,"client_instance_id":%q,"topics":[],"delivery":{"consumer":true,"epoch":"registered"}}`, sessionID, instance)
+	requireStatus(t, rig.callIdentity(t, listenerTestSubject, http.MethodPost, "/v1/interests/subscribe", body), http.StatusOK, "register the process")
+	before := leaderEntry(t, rig, sessionID)
+	at := presence.storedAt(t, sessionID, instance)
+	renew := func(subject, process string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := fmt.Sprintf(`{"session_id":%q,"client_instance_id":%q}`, sessionID, process)
+		return rig.callIdentity(t, subject, http.MethodPost, "/v1/sessions/renew", body)
+	}
+	requireStatus(t, renew("another-listener-caller", instance), http.StatusForbidden, "renewal by another principal")
+	requireStatus(t, renew(listenerTestSubject, other), http.StatusNotFound, "renewal by a different instance")
+	if after := presence.storedAt(t, sessionID, instance); after != at {
+		t.Errorf("refused caller renewed the process at %v, want the original %v", after, at)
+	}
+	requireStatus(t, renew(listenerTestSubject, instance), http.StatusNoContent, "renewal by the registered process")
+	if after := leaderEntry(t, rig, sessionID); after.UpdatedAt != before.UpdatedAt || after.AdmissionToken != before.AdmissionToken {
+		t.Errorf("renewal changed the delivery registration's time or admission: %d to %d", before.UpdatedAt, after.UpdatedAt)
+	}
+	requireStatus(t, rig.callIdentity(t, listenerTestSubject, http.MethodDelete,
+		"/v1/sessions/"+sessionID+"?client_instance_id="+instance, ""), http.StatusOK, "clean stop")
+	requireStatus(t, renew(listenerTestSubject, instance), http.StatusNotFound, "renewal after a clean stop")
+	presence.requireHeld(t, sessionID, "after the refused renewal", map[string]bool{instance: false})
 }
