@@ -294,7 +294,8 @@ func TestARunsRecordNamesTheSettingsThatItsServersAndItsDatabaseHold(t *testing.
 	if err := os.WriteFile(settings, []byte(`{"deployments": [
 		{"name": "dispatch", "settings": {"DISPATCH_SEARCH_INDEX_JOINS": "steps", "DISPATCH_SEARCH_PAGES_WARM_BYTES": "69793218560"}},
 		{"name": "dispatch-worker", "settings": {"DISPATCH_SEARCH_INDEX_JOINS": "not set", "DISPATCH_SEARCH_PAGES_WARM_BYTES": "not set"}},
-		{"name": "dispatch-wake", "settings": null}]}`), 0o600); err != nil {
+		{"name": "dispatch-wake", "settings": null}],
+		"listener": {"name": "listener", "settings": {"ENVOY_GITHUB_CI_COPIES": "on"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.run(r.clk, "-limit", "30m", "-server-settings", settings); err != nil {
@@ -308,6 +309,7 @@ func TestARunsRecordNamesTheSettingsThatItsServersAndItsDatabaseHold(t *testing.
 		"Deployment dispatch ran with DISPATCH_SEARCH_INDEX_JOINS: steps, DISPATCH_SEARCH_PAGES_WARM_BYTES: 69793218560",
 		"Deployment dispatch-worker ran with DISPATCH_SEARCH_INDEX_JOINS: not set, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set",
 		"Deployment dispatch-wake ran with settings that were not read",
+		"Deployment listener ran with ENVOY_GITHUB_CI_COPIES: on",
 		"pg_textsearch.memtable_pages_threshold: " + threshold,
 	} {
 		if !strings.Contains(lines, want) {

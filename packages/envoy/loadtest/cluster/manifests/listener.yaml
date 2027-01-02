@@ -121,6 +121,10 @@ spec:
             - name: ENVOY_GITHUB_BODIES
               value: "on"
             # @end
+            # @cicopies
+            - name: ENVOY_GITHUB_CI_COPIES
+              value: "on"
+            # @end
           ports:
             - name: http
               containerPort: 9020
