@@ -830,6 +830,7 @@ EOF
             'exec -i') echo "$3 $5" ;;
           esac
         }
+        token_of() { echo "legion-stg-stg-1-$1"; }
         talk "$who" read
       ) || held=failed
       gives "$what" . "$(jq -nc --arg held "$held" '$held')" "\"$wanted\""
