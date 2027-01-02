@@ -21,22 +21,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dispatched is a Dispatch that keeps what the program writes, and never takes a write that has refuses in it.
+// dispatched is a Dispatch that keeps what the program writes, and never takes a write that has refuses in it. writes
+// holds each POST by its route, and every holds each PUT and POST by its method and route.
 type dispatched struct {
 	refuses string
 
 	mu     sync.Mutex
 	writes []string
+	every  []string
 }
 
 func (d *dispatched) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		http.NotFound(w, r)
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.every = append(d.every, r.Method+" "+r.URL.Path+" "+string(body))
+	if r.Method == http.MethodPut {
+		_, _ = io.WriteString(w, "{}")
+		return
+	}
 	d.writes = append(d.writes, r.URL.Path+" "+string(body))
 	if d.refuses != "" && strings.Contains(string(body), d.refuses) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -51,6 +58,12 @@ func (d *dispatched) wrote() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.writes)
+}
+
+func (d *dispatched) all() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.every)
 }
 
 const self = `"actor":{"kind":"session","id":"` + hubSession + `"}`
@@ -70,6 +83,17 @@ func requireWrite(t *testing.T, want, got string) {
 	route, body, _ := strings.Cut(got, " ")
 	require.Equal(t, wantRoute, route)
 	require.JSONEq(t, wantBody, body)
+}
+
+func requireCalls(t *testing.T, want, got []string) {
+	t.Helper()
+	require.Len(t, got, len(want), "%q", got)
+	for i := range want {
+		wantMethod, wantWrite, _ := strings.Cut(want[i], " ")
+		method, write, _ := strings.Cut(got[i], " ")
+		require.Equal(t, wantMethod, method)
+		requireWrite(t, wantWrite, write)
+	}
 }
 
 func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
@@ -217,12 +241,53 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 	p.mu.Unlock()
 	p.startProgram(t)
 	p.awaitConfirmed(t)
-	require.Len(t, dispatch.wrote(), 1)
-	requireWrite(t, "/api/v2/messages/d1/replies {"+self+`,"attempt":2,"body":"!git status\n\n`+"```\\nOn branch main\\n```"+`\n\nThe command ended with exit status 1."}`, dispatch.wrote()[0])
+	requireCalls(t, []string{
+		"PUT /api/v2/messages/d1/deliveries/2/state {" + self + `,"state":"saved"}`,
+		"POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,"body":"!git status\n\n` + "```\\nOn branch main\\n```" + `\n\nThe command ended with exit status 1."}`,
+	}, dispatch.all())
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	require.Equal(t, []string{"d1 person:ana@example.com git status"}, p.runs)
 	require.Zero(t, p.asked, "the command went into the conversation")
+}
+
+func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
+	t.Parallel()
+	post := dispatchFrame(t, "a direct post: the post that starts the session's conversation")
+	postID := readDispatchEvent(post.Payload).Payload.ID
+	toThisSession := func(_, message, delivery map[string]any) {
+		message["direct_session_id"], delivery["mode"], delivery["attempt"] = hubSession, "steer", 2
+	}
+	for _, row := range []struct {
+		name    string
+		e       listenerwire.Envelope
+		change  func(event, message, delivery map[string]any)
+		refused string
+		want    string
+	}{
+		{"a message", fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"), "", "PUT /api/v2/messages/d1/deliveries/2/state {" + self + `,"state":"saved"}`},
+		{"a post to the session", post, toThisSession, "", "PUT /api/v2/comments/" + postID + "/deliveries/2/state {" + self + `,"state":"saved"}`},
+		{"a refused message", fromPerson(t, "d1", "ana@example.com", "/plan this"), asDelivery("steer"), "plan_mode",
+			"POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,"error":"it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dispatch := &dispatched{}
+			p := startPod(t, dispatch)
+			if row.refused != "" {
+				p.mu.Lock()
+				p.never["d1"] = row.refused
+				p.mu.Unlock()
+			}
+			p.begin()
+			p.sendEvent(t, row.e, row.change)
+			if row.refused == "" {
+				p.awaitWaiting(t, 1)
+				p.save()
+			}
+			p.awaitConfirmed(t)
+			requireCalls(t, []string{row.want}, dispatch.all())
+		})
+	}
 }
 
 func TestWhatRunsNoCommandGoesInAsWords(t *testing.T) {

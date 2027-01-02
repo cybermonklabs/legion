@@ -32,15 +32,18 @@ const gapText = "The notification stream no longer holds some messages published
 
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
 // the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
-// message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Run does what a sender asks beside the conversation, and answers false when the
-// program ends before the sender has the result; without it, each message goes into the conversation. Shell reports
-// whether the launcher runs a person's command. Names is the file in which the names of the messages stay, or empty.
+// message why it never goes in, and answers false when the program ends before that. Reported tells Dispatch the
+// same of a person's message, or that the conversation has it, and answers false when the program ends before that;
+// without it, Dispatch hears neither. Reply answers a frame with one of the bus.RelayReply words. Run does what a
+// sender asks beside the conversation, and answers false when the program ends before the sender has the result;
+// without it, each message goes into the conversation. Shell reports whether the launcher runs a person's command.
+// Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
 	Put        func(m Message, settled func(refused string))
 	Refused    func(e listenerwire.Envelope, reason string) bool
+	Reported   func(errand Errand, refused string) bool
 	Reply      func(subject, word string)
 	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(topics []string)
@@ -253,18 +256,26 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
-		if e := d.envelope; refused != "" && refused != "taken_back" {
-			if fromAgent(e) {
-				go func() {
-					if m.cfg.Refused(e, refused) {
-						m.mu.Lock()
-						defer m.mu.Unlock()
-						m.close(d)
-					}
-				}()
-				return
-			}
+		failed := refused != "" && refused != "taken_back"
+		var tell func() bool
+		switch e := d.envelope; {
+		case m.cfg.Reported != nil && d.event.personsMessage() && (failed || d.event.byPersonFor(m.cfg.Session, handedOver(e))):
+			errand := d.event.errand()
+			tell = func() bool { return m.cfg.Reported(errand, refused) }
+		case failed && fromAgent(e):
+			tell = func() bool { return m.cfg.Refused(e, refused) }
+		case failed:
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
+		}
+		if tell != nil {
+			go func() {
+				if tell() {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.close(d)
+				}
+			}()
+			return
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
