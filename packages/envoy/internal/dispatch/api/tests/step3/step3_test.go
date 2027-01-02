@@ -1550,116 +1550,36 @@ func TestStep3Explain(t *testing.T) {
 	step3Measure(t)
 }
 
-// step3Sent keeps the statements that the server sends, with what it sends them with.
-type step3Sent struct {
-	mu   sync.Mutex
-	all  []storetest.RecordedStatement
-	took map[string][]float64
-}
-
-type step3Began struct {
-	at   time.Time
-	name string
-}
-
-// step3BeganKey is the place in a context where a statement's start is kept until its end.
-type step3BeganKey struct{}
-
-func step3Begin(ctx context.Context, name string) context.Context {
-	words := strings.Join(strings.Fields(name), " ")
-	return context.WithValue(ctx, step3BeganKey{}, step3Began{time.Now(), words[:min(70, len(words))]})
-}
-
-func (r *step3Sent) end(ctx context.Context) {
-	if began, is := ctx.Value(step3BeganKey{}).(step3Began); is {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.took != nil {
-			r.took[began.name] = append(r.took[began.name], float64(time.Since(began.at).Microseconds())/1000)
-		}
-	}
-}
-
-// timed starts a new list of times, and gives the one before.
-func (r *step3Sent) timed() map[string][]float64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	before := r.took
-	r.took = map[string][]float64{}
-	return before
-}
-
-func (r *step3Sent) keep(sql string, args []any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.all = append(r.all, storetest.RecordedStatement{SQL: sql, Args: slices.Clone(args)})
-}
-
-func (r *step3Sent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.keep(data.SQL, data.Args)
-	return step3Begin(ctx, data.SQL)
-}
-
-func (r *step3Sent) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	r.end(ctx)
-}
-
-func (r *step3Sent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if data.Batch != nil {
-		for _, queued := range data.Batch.QueuedQueries {
-			r.keep(queued.SQL, queued.Arguments)
-		}
-		if len(data.Batch.QueuedQueries) > 0 {
-			return step3Begin(ctx, fmt.Sprintf("batch of %d, last: %s", len(data.Batch.QueuedQueries), data.Batch.QueuedQueries[len(data.Batch.QueuedQueries)-1].SQL))
-		}
-	}
-	return ctx
-}
-
-func (r *step3Sent) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (r *step3Sent) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
-	r.end(ctx)
-}
-
-// largest is the longest statement over the documents since the last call: the search itself.
-func (r *step3Sent) largest() (found storetest.RecordedStatement) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, one := range r.all {
-		if strings.Contains(one.SQL, "document_search") && len(one.SQL) > len(found.SQL) {
-			found = one
-		}
-	}
-	r.all = nil
-	return found
-}
-
-// step3Explained reads what EXPLAIN says of a statement: the pages read or found by each table and index, and while planning.
-func step3Explained(raw []byte) (planning, running float64, pages map[string]float64, err error) {
-	type node map[string]any
-	var plans []struct {
-		Plan          node
-		Planning      map[string]any
-		PlanningTime  float64 `json:"Planning Time"`
-		ExecutionTime float64 `json:"Execution Time"`
-	}
+// step3Explained reads what EXPLAIN says of a statement: for each table and index, and while planning, the pages read or found
+// and the milliseconds.
+func step3Explained(raw []byte) (pages, ms map[string]float64, err error) {
+	var plans []map[string]any
 	if err = json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		return 0, 0, nil, fmt.Errorf("read the plan: %w", err)
+		return nil, nil, fmt.Errorf("read the plan: %w", err)
 	}
-	of := func(one map[string]any) float64 {
-		hit, _ := one["Shared Hit Blocks"].(float64)
-		read, _ := one["Shared Read Blocks"].(float64)
-		return hit + read
+	number := func(one map[string]any, name string) float64 {
+		value, _ := one[name].(float64)
+		return value
 	}
-	pages = map[string]float64{"while planning": of(plans[0].Planning)}
+	below := func(one map[string]any, name string) map[string]any {
+		value, _ := one[name].(map[string]any)
+		return value
+	}
+	read := func(one map[string]any) float64 {
+		return number(one, "Shared Hit Blocks") + number(one, "Shared Read Blocks")
+	}
+	took := func(one map[string]any) float64 {
+		return number(one, "Actual Total Time") * number(one, "Actual Loops")
+	}
+	pages = map[string]float64{"planning": read(below(plans[0], "Planning"))}
+	ms = map[string]float64{"planning": number(plans[0], "Planning Time"), "running": number(plans[0], "Execution Time"), "compiling": number(below(below(plans[0], "JIT"), "Timing"), "Total")}
 	var walk func(one map[string]any)
 	walk = func(one map[string]any) {
-		own := of(one)
+		blocks, time := read(one), took(one)
 		children, _ := one["Plans"].([]any)
 		for _, child := range children {
 			if child, is := child.(map[string]any); is {
-				own -= of(child)
+				blocks, time = blocks-read(child), time-took(child)
 				walk(child)
 			}
 		}
@@ -1667,33 +1587,30 @@ func step3Explained(raw []byte) (planning, running float64, pages map[string]flo
 		if index, _ := one["Index Name"].(string); index != "" {
 			name = strings.TrimSpace(name + " by " + index)
 		}
-		pages[cmp.Or(name, "other steps")] += own
+		if name == "" {
+			name, _ = one["Node Type"].(string)
+		}
+		pages[name] += blocks
+		ms[name] += time
 	}
-	walk(plans[0].Plan)
-	return plans[0].PlanningTime, plans[0].ExecutionTime, pages, nil
+	walk(below(plans[0], "Plan"))
+	return pages, ms, nil
 }
 
-// explained runs a statement two times as the server would, and gives what EXPLAIN says of the second time, and how long the server
-// took to read the statement before. It writes the arguments into the statement, so it is for made-up data alone.
-func (b *step3Bench) explained(conn *pgxpool.Conn, statement storetest.RecordedStatement, cold bool) (raw []byte, prepared float64, err error) {
+// explained runs a words query two times as the server would, and gives what EXPLAIN says of the second time, and how long the
+// server took to read the statement before. It writes the arguments into the statement, so it is for made-up data alone.
+func (b *step3Bench) explained(conn *pgxpool.Conn, query string, arguments []any, cold bool) (raw []byte, prepared float64, err error) {
 	b.t.Helper()
 	ctx := b.t.Context()
-	arguments := slices.DeleteFunc(slices.Clone(statement.Args), func(one any) bool {
-		switch one.(type) {
-		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
-			return true
-		}
-		return false
-	})
-	types, literals := apitest.StatementLiterals(b.t, conn, statement.SQL, arguments)
+	types, literals := apitest.StatementLiterals(b.t, conn, query, arguments)
 	prepare, execute := "prepare step3_explained", "execute step3_explained"
 	if len(types) > 0 {
 		prepare, execute = prepare+"("+strings.Join(types, ", ")+")", execute+"("+strings.Join(literals, ", ")+")"
 	}
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		for _, setting := range searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, time.Minute) {
+		for _, setting := range append(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, time.Minute), searchkit.SearchWordsMemory) {
 			if _, err := tx.Exec(ctx, setting); err != nil {
-				return err
+				return fmt.Errorf("a setting: %w", err)
 			}
 		}
 		for _, last := range []bool{false, true} {
@@ -1701,15 +1618,15 @@ func (b *step3Bench) explained(conn *pgxpool.Conn, statement storetest.RecordedS
 				b.empty()
 			}
 			started := time.Now()
-			if _, err := tx.Exec(ctx, prepare+" as "+statement.SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
+			if _, err := tx.Exec(ctx, prepare+" as "+query, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return fmt.Errorf("prepare: %w", err)
 			}
 			prepared = float64(time.Since(started).Microseconds()) / 1000
 			if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, pgx.QueryExecModeExec).Scan(&raw); err != nil {
-				return err
+				return fmt.Errorf("explain: %w", err)
 			}
 			if _, err := tx.Exec(ctx, "deallocate step3_explained", pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
+				return fmt.Errorf("deallocate: %w", err)
 			}
 		}
 		return nil
@@ -1717,78 +1634,79 @@ func (b *step3Bench) explained(conn *pgxpool.Conn, statement storetest.RecordedS
 	return raw, prepared, err
 }
 
-func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
+// explain shows where the time and the pages of each form go, for searches with an empty cache and with a warm one.
+func (b *step3Bench) explain(searches []step3Search) {
 	b.t.Helper()
-	seen := &step3Sent{}
-	traced := storetest.Reopened(b.t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = seen })
-	handler, _, _, _ := testserver.NewRegisteredTestServer(b.t, testserver.TestServerOptions{Store: traced, CutStatementBound: time.Minute, Logger: slog.New(slog.DiscardHandler)})
-	kept := b.handler
-	b.handler = handler
-	defer func() { b.handler = kept }()
 	conn, err := b.pool.Acquire(b.t.Context())
 	if err != nil {
 		b.t.Fatal(step3Told(err))
 	}
 	defer conn.Release()
-	for range 2 {
-		for _, form := range step3Forms {
-			searchkit.UseStep3Form(form.form)
-			seen.timed()
-			for range 3 {
-				for _, search := range searches {
-					b.at = search.in(form)
-					b.ask(search, form)
+	query, arguments, queries, took := "", []any(nil), 0, time.Duration(0)
+	searchkit.Step3Words = func(sql string, with []any, spent time.Duration) {
+		query, arguments, queries, took = sql, slices.Clone(with), queries+1, took+spent
+	}
+	defer func() { searchkit.Step3Words = nil }()
+	for _, cold := range []bool{true, false} {
+		whole, words, length := map[string][]float64{}, map[string][]float64{}, map[string]int{}
+		sums := map[bool]map[string]map[string]float64{true: {}, false: {}}
+		add := func(form string, ofMS bool, values map[string]float64) {
+			for name, value := range values {
+				if sums[ofMS][name] == nil {
+					sums[ofMS][name] = map[string]float64{}
 				}
-			}
-			took := seen.timed()
-			for _, name := range slices.Sorted(maps.Keys(took)) {
-				b.t.Logf("  warm, %s: %d times, half within %.2f ms: %s", form.name, len(took[name]), step3Nearest(took[name], 50), name)
+				sums[ofMS][name][form] += value / float64(len(searches))
 			}
 		}
-	}
-	for _, cold := range []bool{true, false} {
-		preparing, planning, running, sums := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}, map[string]map[string][]float64{}
+		for round := range 3 {
+			for _, search := range searches {
+				for _, form := range step3Ordered(search, round) {
+					b.at = search.in(form)
+					searchkit.UseStep3Form(form.form)
+					if cold {
+						b.empty()
+					}
+					queries, took = 0, 0
+					run := b.ask(search, form)
+					if queries != 1 {
+						b.t.Fatalf("%s: %d words queries, want one", b.at, queries)
+					}
+					whole[form.name], words[form.name] = append(whole[form.name], run.ms), append(words[form.name], float64(took.Microseconds())/1000)
+					length[form.name] = len(query)
+				}
+			}
+		}
 		for _, search := range searches {
 			for _, form := range step3Forms {
 				b.at = search.in(form)
 				searchkit.UseStep3Form(form.form)
-				seen.largest()
 				b.ask(search, form)
-				statement := seen.largest()
-				if statement.SQL == "" {
-					b.t.Fatalf("%s: the server sent no search over the documents", b.at)
-				}
-				raw, prepared, err := b.explained(conn, statement, cold)
+				raw, prepared, err := b.explained(conn, query, arguments, cold)
 				if err != nil {
-					b.t.Fatalf("%s: explain a statement of %d characters with %d arguments: %v, on made-up data: %v", b.at, len(statement.SQL), len(statement.Args), step3Told(err), err)
+					b.t.Fatalf("%s: a statement of %d characters with %d arguments: %v", b.at, len(query), len(arguments), err)
 				}
-				preparing[form.name] = append(preparing[form.name], prepared)
-				plan, run, pages, err := step3Explained(raw)
+				pages, ms, err := step3Explained(raw)
 				if err != nil {
 					b.t.Fatal(err)
 				}
-				planning[form.name], running[form.name] = append(planning[form.name], plan), append(running[form.name], run)
-				for name, count := range pages {
-					if sums[name] == nil {
-						sums[name] = map[string][]float64{}
-					}
-					sums[name][form.name] = append(sums[name][form.name], count)
-				}
+				ms["reading the statement"] = prepared
+				add(form.name, false, pages)
+				add(form.name, true, ms)
 			}
 		}
 		for _, form := range step3Forms {
-			b.t.Logf("cold=%t, %s: reading the statement half within %.2f ms, planning %.2f ms, running %.2f ms", cold, form.name, step3Nearest(preparing[form.name], 50), step3Nearest(planning[form.name], 50), step3Nearest(running[form.name], 50))
+			b.t.Logf("cold=%t, %s: whole search half within %.2f ms, its words query %.2f ms; the query has %d characters", cold, form.name, step3Nearest(whole[form.name], 50), step3Nearest(words[form.name], 50), length[form.name])
 		}
-		for _, name := range slices.Sorted(maps.Keys(sums)) {
-			line := []string{}
-			for _, form := range step3Forms {
-				total := 0.0
-				for _, count := range sums[name][form.name] {
-					total += count
+		for _, ofMS := range []bool{true, false} {
+			for _, name := range slices.Sorted(maps.Keys(sums[ofMS])) {
+				line, most := []string{}, 0.0
+				for _, form := range step3Forms {
+					line, most = append(line, fmt.Sprintf("%s %.2f", form.name, sums[ofMS][name][form.name])), max(most, sums[ofMS][name][form.name])
 				}
-				line = append(line, fmt.Sprintf("%s %.1f", form.name, total/float64(len(searches))))
+				if most >= 0.05 {
+					b.t.Logf("  each search, cold=%t, %s, %s: %s", cold, map[bool]string{true: "ms", false: "pages"}[ofMS], name, strings.Join(line, ", "))
+				}
 			}
-			b.t.Logf("  pages for each search, cold=%t, %s: %s", cold, name, strings.Join(line, ", "))
 		}
 	}
 }
@@ -1923,10 +1841,10 @@ func step3Measure(t *testing.T) (address string) {
 		b.build(workers)
 	}
 	if most := setting("STEP3_EXPLAIN", 0); most > 0 {
-		if address != "" {
+		if os.Getenv("STEP3_DSN") != "" {
 			t.Fatal("STEP3_EXPLAIN writes the words of a search into its statement and its errors: it is for made-up data alone")
 		}
-		round("where the forms read", func() { b.explain(database, searches[:min(most, len(searches))]) })
+		round("where the forms read", func() { b.explain(searches[:min(most, len(searches))]) })
 		return address
 	}
 	for _, cut := range b.plan.pieces {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -284,12 +285,16 @@ func joinedJSON(a, b json.RawMessage) json.RawMessage {
 func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
 	var words rankedWords
 	batch := &pgx.Batch{}
+	query, arguments, started := searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters), time.Now()
 	batch.Queue(SearchWordsMemory)
-	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
+	batch.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	})
 	batch.Queue(SearchWordsMemoryReset)
 	err := s.SendInOneTrip(ctx, tx, batch).Close()
+	if Step3Words != nil {
+		Step3Words(query, arguments, time.Since(started))
+	}
 	return words, err
 }
 

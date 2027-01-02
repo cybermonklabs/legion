@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -23,6 +24,9 @@ type Step3Form struct {
 const Step3WithoutStarts = "joined without their starts"
 
 var step3Form atomic.Pointer[Step3Form]
+
+// Step3Words, while it is set, is told each words query of a search at a past time, and how long it took.
+var Step3Words func(query string, arguments []any, took time.Duration)
 
 // UseStep3Form sets the form of each search that starts after it.
 func UseStep3Form(form *Step3Form) { step3Form.Store(form) }
