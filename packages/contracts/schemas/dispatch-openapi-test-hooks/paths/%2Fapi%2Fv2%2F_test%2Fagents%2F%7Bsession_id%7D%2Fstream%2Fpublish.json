@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
+    "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay. The body is the frame or the page, read whole without parsing; under ?as=responder it is {\"responding\": bool}.",
     "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
     "parameters": [
       {
@@ -65,7 +65,6 @@
       }
     ],
     "requestBody": {
-      "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
       "content": {
         "application/json": {
           "schema": {

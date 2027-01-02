@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -19,30 +17,12 @@ import (
 
 const lostErrorMessage = "internal server error"
 
-// WriteError answers err as the server's error writer does (Request.ErrorWriter), for a handler
-// outside package api that writes its own answers. A request that reached its handler outside the
-// server's chain has no such writer: its error is answered 500 INTERNAL, whatever it is, and logged
-// by its type alone, since its text can hold a document's.
-func WriteError(w http.ResponseWriter, r *http.Request, err error) {
-	if request, ok := RequestOf(r.Context()); ok && request.ErrorWriter != nil {
-		request.ErrorWriter(w, r, err)
-		return
-	}
-	site := ""
-	if _, file, line, known := runtime.Caller(1); known {
-		site = file + ":" + strconv.Itoa(line)
-	}
-	slog.Error("dispatch: a handler's error reached no error writer of its server",
-		"method", r.Method, "route", r.Pattern, "error_type", fmt.Sprintf("%T", err), "site", site)
-	WriteJSON(w, apicode.InternalError.Status(), lostErrorBody())
-}
-
 // ProblemFor is the refusal that answers err where a typed handler returned it, with the status,
 // headers and body that the server's writer answers it with. Huma asks for it (the process's error
 // constructor, humaconfig.SetErrors) once the handler has returned: operation, the operation's ID,
 // stands in for the handler as the error line's site, and ctx carries the server whose request it
 // is, in its request value. An error on a context that carries none is answered 500 INTERNAL,
-// whatever it is, and logged by its type alone, as WriteError does.
+// whatever it is, and logged by its type alone, since its text can hold a document's.
 func ProblemFor(ctx context.Context, operation string, err error) *Problem {
 	if request, ok := RequestOf(ctx); ok && request.Problem != nil {
 		return request.Problem(ctx, operation, err)

@@ -23,7 +23,6 @@ type RouteShape struct {
 	Refusals           []routing.StatusBody
 	Opaque             string
 	OpaqueContentTypes []string
-	OpaqueRequest      string
 	NoETag             string
 	TaggedAtV1         string
 }

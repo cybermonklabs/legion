@@ -12,6 +12,7 @@ go_library(
         "connections.go",
         "link_flow.go",
         "owner_rules.go",
+        "repository_names_testhooks.go",
         "repository_observations.go",
         "snippets.go",
         "testhooks.go",

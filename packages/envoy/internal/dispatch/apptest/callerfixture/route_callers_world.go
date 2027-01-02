@@ -170,7 +170,6 @@ type CallerWorld struct {
 	Database                       *store.Store
 	Deps                           core.Deps
 	Served                         *api.ServerForTest
-	Beside                         []core.ApiRouteForTest
 	broker                         *ciphertokentest.StubBroker
 	Key                            *testserver.BrokerCaller
 	cookies                        map[string]*http.Cookie
@@ -489,8 +488,11 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 		selected = &copy
 		w.SignIns[name] = selected
 	}
-	if served, ok := mount.ServedBy(testserver.ServedRoutes(selected.Served)); ok {
-		return selected, served
+	for _, route := range testserver.ServedRoutes(selected.Served) {
+		if route.Method == mount.Method && route.Pattern == mount.Pattern {
+			mount.Route = route
+			return selected, mount
+		}
 	}
 	t.Fatalf("the concrete %s server mounts no %s", name, mount.Name())
 	return nil, CallerMount{}
@@ -738,7 +740,6 @@ func (w *CallerWorld) PersonalToken(t *testing.T, scopes ...string) string {
 
 func (w *CallerWorld) Brokered(t *testing.T, send CallerSend, token string) *http.Request {
 	t.Helper()
-	send = send.AtItsCase(t)
 	signed := w.Key.Caller.Signed(t, send.Method, apitest.TestServerURL+send.Target, token)
 	return send.Request(t, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
 }
@@ -767,10 +768,9 @@ func (w *CallerWorld) projectsOf(t *testing.T) []string {
 
 func (w *CallerWorld) servedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
 	t.Helper()
-	routes := slices.Concat(api.ServerRoutesForTest(w.Served), w.Beside)
-	method, pattern, _ := mount.Address()
+	routes := api.ServerRoutesForTest(w.Served)
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == method && route.Pattern == pattern
+		return route.Method == mount.Method && route.Pattern == mount.Pattern
 	})
 	if at < 0 {
 		t.Fatalf("the served server mounts no %s", mount.Name())

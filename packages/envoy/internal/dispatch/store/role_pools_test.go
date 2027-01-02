@@ -545,7 +545,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 }
 
 func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
-	dsn, err := url.Parse(testDatabaseURL(t))
+	dsn, err := url.Parse(openTestStore(t).Pool.Config().ConnConfig.ConnString())
 	if err != nil {
 		t.Fatal("the test database URL does not parse")
 	}
@@ -593,7 +593,7 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			registry := openTestPool(t, func() (*pgxpool.Pool, error) { return pgxpool.NewWithConfig(t.Context(), config) })
 			t.Cleanup(registry.Close)
 			checkSessionApplicationName(t, prefixed("dispatch-registry"), registry.QueryRow)
-			request, err := openRequestPool(t.Context(), p, keepingRole, 1)
+			request, err := OpenRequestPool(t.Context(), p, 1)
 			if err != nil {
 				t.Fatalf("open the request pool: %v", err)
 			}

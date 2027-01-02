@@ -64,7 +64,6 @@ type CallerSend struct {
 	ContentType    string
 	Header         http.Header
 	BearerActor    bool
-	At             *MountedCase
 }
 
 func (s CallerSend) WithBearerActor(session string) CallerSend {
@@ -80,7 +79,6 @@ func (s CallerSend) WithBearerActor(session string) CallerSend {
 
 func (s CallerSend) Request(t *testing.T, authorization, dpop string) *http.Request {
 	t.Helper()
-	s = s.AtItsCase(t)
 	payload, contentType := s.Raw, s.ContentType
 	if s.Raw == nil && s.Body != nil {
 		encoded, err := json.Marshal(s.Body)

@@ -32,24 +32,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scratchRows serves each scratch operation that a row could serve as a row of package api's table, so that
-// a test can compare the two forms: the server mounts it behind the layers of a row, and form.Row writes the answer that
-// Huma writes for the operation.
-func scratchRows() app.Module {
-	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
-		var rows []core.Route
-		for _, form := range scratchhandlers.Forms(scratchHooks) {
-			if form.Row == nil {
+func scratchRows(serve func(...apptest.Option) http.Handler) http.Handler {
+	var background api.Background
+	module := scratchModule()
+	build := module.Build
+	module.Build = func(deps core.Deps) app.Built {
+		built := build(deps)
+		built.Background = func(composed *api.Background) { background = *composed }
+		return built
+	}
+	serve(apptest.WithModule(module))
+	server, rows := &api.ServerForTest{Server: background.Server}, http.NewServeMux()
+	routes := api.ServerRoutesForTest(server)
+	for _, form := range scratchhandlers.Forms(scratchHooks) {
+		if form.Row == nil {
+			continue
+		}
+		for _, route := range routes {
+			if route.Ref != core.OperationRouteRef(form.Binding.Facts()) {
 				continue
 			}
-			routes := api.OperationRoutes(form.Binding.AtServedAddress())
-			for index := range routes {
-				routes[index].Route.Handler = form.Row
+			route.Handler = func(w http.ResponseWriter, r *http.Request) {
+				form.Row(background.Server, w, r.WithContext(routing.WithRequest(r.Context(), background.Request(r))))
 			}
-			rows = append(rows, routes...)
+			rows.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(server, route))
 		}
-		return app.Built{Rows: rows}
-	}}
+	}
+	return rows
 }
 
 const (
@@ -85,7 +94,7 @@ func newScratchForms(t *testing.T) scratchForms {
 	}
 	return scratchForms{
 		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
-		rows:       serve(apptest.WithModule(scratchRows())),
+		rows:       scratchRows(serve),
 		caller:     caller,
 	}
 }

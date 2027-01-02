@@ -228,14 +228,7 @@ func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 			mux.Handle(name, api.ServerMountedForTest(served))
 			continue
 		}
-		if !route.HasCases() {
-			route.Handler = g.watched("its handler", route.Handler)
-		}
-		route.Entries = slices.Clone(route.Entries)
-		for index := range route.Entries {
-			entry := &route.Entries[index].Route
-			entry.Handler = g.watched("its handler", entry.Handler)
-		}
+		route.Handler = g.watched("its handler", route.Handler)
 		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)

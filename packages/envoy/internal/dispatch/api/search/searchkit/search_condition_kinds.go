@@ -68,7 +68,7 @@ func (p SearchParameters) conditionRowsByKind(ctx context.Context, tx pgx.Tx, en
 		for _, item := range items {
 			found.add(name, item)
 		}
-		if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+		if err := setSearchRemainingBound(ctx, tx, p, deadline); err != nil {
 			return found, err
 		}
 	}
@@ -85,7 +85,7 @@ func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, eng
 	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != SearchCommentKind {
 		return items, 0, err
 	}
-	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, p, deadline); err != nil {
 		return nil, 0, err
 	}
 	err = tx.QueryRow(ctx, searchConditionStatusCommentsSQL(p.projectScope(), params), arguments...).Scan(&apart)

@@ -1,13 +1,10 @@
 package wirekit
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"mime"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -117,32 +114,4 @@ func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 		return Errorf(apicode.JSONContentType, "JSON mutations require Content-Type application/json")
 	}
 	return nil
-}
-
-type cutParametersKey struct{}
-
-// WithCutParameters notes on a request the parameters that a route with cases took out of its
-// query, so the entry that answers it can still name the query that was sent.
-func WithCutParameters(r *http.Request, cut url.Values) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), cutParametersKey{}, cut))
-}
-
-// SentQuery is the query of a request as its sender wrote it, which a list keeps in the address of
-// its next page and in the digest of its filters. The query that the handler decodes lacks what a
-// route with cases took out of it to choose the case, such as the issue that a list is of.
-func SentQuery(r *http.Request) url.Values {
-	query := r.URL.Query()
-	if decoded, ok := DecodedV2(r); ok {
-		query = decoded.Values
-	}
-	cut, _ := r.Context().Value(cutParametersKey{}).(url.Values)
-	if len(cut) == 0 {
-		return query
-	}
-	sent := maps.Clone(query)
-	if sent == nil {
-		sent = url.Values{}
-	}
-	maps.Copy(sent, cut)
-	return sent
 }

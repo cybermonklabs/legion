@@ -25,7 +25,10 @@ func V2Page(r *http.Request) *keyset.Page {
 // the query names its page in the list's own form. The decoder opens the page of each list that it reads
 // with it, and an operation's binding that of a list whose query Huma read.
 func OpenPage(r *http.Request, own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error) {
-	sent := SentQuery(r)
+	sent := r.URL.Query()
+	if decoded, ok := DecodedV2(r); ok {
+		sent = decoded.Values
+	}
 	if own != nil && own(sent) {
 		return nil, nil
 	}

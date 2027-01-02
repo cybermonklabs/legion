@@ -31,10 +31,9 @@ type CallerMount struct {
 	Socket          bool
 	Hook            bool
 	Whole           bool
-	At              *MountedCase
 }
 
-func (mount CallerMount) Name() string { return CallerMountName(mount.Address()) }
+func (mount CallerMount) Name() string { return mount.Method + " " + mount.Pattern }
 
 type CallerDocumentService struct{ docs.API }
 
@@ -55,16 +54,10 @@ func CallerMounts(t *testing.T) []CallerMount {
 	listed := map[string]bool{}
 	var mounts []CallerMount
 	for _, route := range apptest.ReadOnlyTable() {
-		name := route.Method + " " + route.Pattern
-		listed[name] = true
-		if testserver.MadeUp(route) {
-			continue
-		}
-		if route.AtSecondAddress() {
-			continue
-		}
-		for _, mount := range CallerMountsOf(route) {
-			mount.Hook = !deployed[name]
+		mount := CallerMount{Method: route.Method, Pattern: route.Pattern, Route: route}
+		mount.Hook = !deployed[mount.Name()]
+		listed[mount.Name()] = true
+		if !route.AtSecondAddress() {
 			mounts = append(mounts, mount)
 		}
 	}

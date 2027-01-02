@@ -249,8 +249,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy says neither OnlyV2 nor OnlyInternal, and nothing served its address before: /api/v1 has none of the codes that Huma's refusals take, so a new address is /api/v2's alone or /api/internal's alone")
 	case facts.Policy.Undecoded:
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
-	case facts.Generated:
-		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.RequestBody != nil:
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
 	case facts.Body.Kind == BodyUpload:

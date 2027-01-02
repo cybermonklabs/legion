@@ -1677,6 +1677,28 @@ func meaningAndKeywordStatements() (meaning, keyword string) {
 	return searchkit.SearchStatementsMeaningEveryForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
 }
 
+// meaningStatementEndsAt ends the meaning statement of a search of every project at bound, with a
+// reranker or without one, and fails a test in which it ended none.
+func meaningStatementEndsAt(t *testing.T, bound time.Duration) *apitest.StatementTrace {
+	t.Helper()
+	trace := &apitest.StatementTrace{}
+	meaning, _ := meaningAndKeywordStatements()
+	reranked := searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Rerank: true})))
+	trace.BoundStart(meaning, bound)
+	trace.BoundStart(reranked, bound)
+	t.Cleanup(func() {
+		if t.Skipped() {
+			return
+		}
+		if !slices.ContainsFunc(trace.Recorded(), func(event apitest.StatementTraceEvent) bool {
+			return event.Ended && event.Err != nil && (event.Sql == meaning || event.Sql == reranked)
+		}) {
+			t.Errorf("no meaning statement ended at its bound of %s, so the test shows nothing", bound)
+		}
+	})
+	return trace
+}
+
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
 	t.Helper()
 	if answer.Code != http.StatusOK {

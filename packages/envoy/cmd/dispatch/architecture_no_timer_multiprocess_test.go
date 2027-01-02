@@ -32,7 +32,6 @@ func TestAnArchitectureSourceReadAtStartIsNotReadAgainWithoutAPush(t *testing.T)
 	}
 	_, natsURL := testnats.Start(t)
 	env := githubAppEnv(t, github.server.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)

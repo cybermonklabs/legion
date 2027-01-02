@@ -36,6 +36,29 @@ type itemOwnInputs struct {
 	Inputs  AttributionInputs `json:"inputs"`
 }
 
+// ListObservedUnreadPullRequests returns up to limit observed pull requests whose words are still
+// to be read: never read whole, or changed since by a push or an edit. One that waits for a retry
+// comes after every other. Without everyWord it returns only those that no head row
+// is stored of, since any other head is read by its events and the pass over the stale heads.
+func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit int, now time.Time, everyWord bool) ([]PullRequestKey, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := pool.Query(ctx, `
+		select i.repo, i.number
+		from pull_request_items i
+		where (i.item_claims_unread or i.own_words_owed_head is not null or $3 and i.item_words_unread)
+			and ($3 or not exists (select from pull_request_heads h
+				where regexp_replace(lower(h.repo), '\.git$', '') = i.repo and h.number = i.number))
+			and (i.item_claims_retry_after is null or i.item_claims_retry_after <= $2)
+		order by i.item_claims_retry_after nulls first, i.repo collate "C", i.number
+		limit $1`, limit, now, everyWord)
+	if err != nil {
+		return nil, fmt.Errorf("list observed unread pull requests: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
+}
+
 func (r *Reconcile) reconcileObservedItemClaims(ctx context.Context, now time.Time) error {
 	unread, err := ListObservedUnreadPullRequests(ctx, r.pool, attributionBackfillRows, now, r.readsEveryWord)
 	if err != nil {
@@ -166,7 +189,7 @@ const (
 )
 
 func keepReadWords(ctx context.Context, tx pgx.Tx, item string, head PullRequestHead) error {
-	inputs := head.itemEvidence.ownInputs(itemAnswerOf(head, false).head).Inputs
+	inputs := head.itemEvidence.ownInputs(head).Inputs
 	encoded, err := json.Marshal(inputs)
 	if err != nil {
 		return err
@@ -215,7 +238,7 @@ func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error 
 	if head.itemWordsRefused {
 		return refuseItemWords(ctx, tx, item, settle, head.Number, time.Now())
 	}
-	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, evidence.ownInputs(itemAnswerOf(head, false).head))
+	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, evidence.ownInputs(head))
 	if err != nil || !stored {
 		return err
 	}

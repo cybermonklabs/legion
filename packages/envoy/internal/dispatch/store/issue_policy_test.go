@@ -67,7 +67,7 @@ func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 	system := storeWithPool(t, database.Pool.Config().ConnConfig.ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
 	})
-	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	request, err := OpenRequestPool(ctx, system.Pool, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
-	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	request, err := OpenRequestPool(ctx, system.Pool, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

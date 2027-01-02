@@ -120,15 +120,11 @@ func searchWithinBound(ctx context.Context, parameters SearchParameters, deadlin
 	return nil
 }
 
-func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, statementLimit time.Duration) error {
+func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time) error {
 	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 		return err
 	}
-	left := deadline.Sub(parameters.boundClock().Now())
-	if statementLimit > 0 {
-		left = min(left, statementLimit)
-	}
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now())))
 	return err
 }
 
@@ -145,7 +141,7 @@ func (s *Server) StartSearch(ctx context.Context, parameters SearchParameters) (
 		return parameters, nil
 	}
 	if _, atCut := asof.CutFrom(ctx); !atCut && parameters.Versions == nil {
-		if err := s.DrainSearchItemsBeforeSearch(ctx); err != nil {
+		if err := s.Deps.TestHooks.BeforeSearchForAPI(ctx, s.Deps.Store); err != nil {
 			return parameters, err
 		}
 	}

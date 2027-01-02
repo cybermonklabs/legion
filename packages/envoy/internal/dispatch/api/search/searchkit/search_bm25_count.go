@@ -98,7 +98,7 @@ func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters,
 	}
 	clock := parameters.boundClock()
 	started := clock.Now()
-	err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, 0)
+	err := setSearchRemainingBound(ctx, tx, parameters, read.deadline)
 	if err == nil {
 		read, err = countBM25(ctx, tx, parameters, read)
 	}

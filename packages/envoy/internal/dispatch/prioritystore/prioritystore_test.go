@@ -179,7 +179,7 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 
 	goneAt := start.Add(4 * time.Minute)
 	beforeDelete := wholeLog(t, pool)
-	writeOnce(t, pool, func(tx pgx.Tx) error { return SetState(ctx, tx, id, StateGone, bob, goneAt) })
+	writeOnce(t, pool, func(tx pgx.Tx) error { return SetGone(ctx, tx, id, bob, goneAt) })
 	assertOnlyAppended(t, beforeDelete, wholeLog(t, pool), 1)
 	if node, held, err = Read(ctx, pool, id); err != nil || !held {
 		t.Fatalf("read the deleted priority: held %t, %v", held, err)
@@ -241,7 +241,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		if err := Create(ctx, tx, "retired", Attributes{Title: "retired", Rank: key}, alice, at); err != nil {
 			return err
 		}
-		return SetState(ctx, tx, "retired", StateGone, bob, at.Add(2*time.Minute))
+		return SetGone(ctx, tx, "retired", bob, at.Add(2*time.Minute))
 	})
 	assertListed(t, pool, []string{"first", "third", "second"})
 

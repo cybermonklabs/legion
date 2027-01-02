@@ -30,11 +30,6 @@ func GitHubItemNamed(url string) string {
 	return "regexp_replace(" + GitHubItemOfLink(url) + `, '\.git(/(?:issues|pull)/[0-9]+)$', '\1')`
 }
 
-// FoundSQL returns the SQL condition that query, which selects one column, finds a row. It reads the whole answer. An EXISTS
-// stops at the first row, and the planner expects many rows of a text that it cannot know. So it would read a large table from
-// its start until a row comes, which is the whole table where none does.
-func FoundSQL(query string) string { return "(array(" + query + ") <> '{}')" }
-
 var (
 	repositoryOpenings = []repositoryLink{
 		{rows: "public.projects naming_project", project: "naming_project.key", repository: "naming_project.default_repo"},
@@ -128,15 +123,4 @@ func (l repositoryLink) pairs(repositories string) string {
 func RepositoryNamingSQL(repositories string) string {
 	return "naming (project, repository) as (" +
 		armsOf(repositoryNamings, func(l repositoryLink) string { return l.pairs(repositories) }) + "\n\t)"
-}
-
-// RepositoryNamedByHiddenSQL returns the SQL condition that one of the projects hidden names one of names by a live
-// link. Both are SQL text[] expressions, which can read the query around the condition; a name is in lower case, once
-// without a .git suffix and once with it.
-func RepositoryNamedByHiddenSQL(names, hidden string) string {
-	links := make([]string, len(repositoryNamings))
-	for index, l := range repositoryNamings {
-		links[index] = "exists (select from " + l.rows + l.where(l.repository+" = any(("+names+")::text[])", l.project+" = any(("+hidden+")::text[])") + ")"
-	}
-	return "(" + strings.Join(links, "\n\t\tor ") + ")"
 }

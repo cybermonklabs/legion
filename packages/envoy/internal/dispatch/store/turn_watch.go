@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type turnWatch struct {
@@ -50,11 +51,23 @@ func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
 
-func watchOpened(ctx context.Context, conn *pgx.Conn, readOnly bool) (forget func()) {
+type watchedOpening struct {
+	watch   *turnWatch
+	conn    *pgconn.PgConn
+	opening *turnOpening
+}
+
+func (w watchedOpening) forget() {
+	if w.watch != nil {
+		w.watch.openers.CompareAndDelete(w.conn, w.opening)
+	}
+}
+
+func watchOpened(ctx context.Context, conn *pgx.Conn, readOnly bool) watchedOpening {
 	if watch := watchedTurns.Load(); watch != nil {
 		return watch.opened(conn, turnRepeatOf(ctx) != nil && !readOnly)
 	}
-	return nil
+	return watchedOpening{}
 }
 
 func watchUnchecked(tx pgx.Tx) {
@@ -144,7 +157,7 @@ func (l *queuedLocks) sent(tx pgx.Tx) {
 	l.owners = nil
 }
 
-func (w *turnWatch) opened(conn *pgx.Conn, repeats bool) (forget func()) {
+func (w *turnWatch) opened(conn *pgx.Conn, repeats bool) watchedOpening {
 	opening := new(turnOpening)
 	opening.opener, opening.test = turnOpener(turnFrames)
 	if repeats {
@@ -154,7 +167,7 @@ func (w *turnWatch) opened(conn *pgx.Conn, repeats bool) (forget func()) {
 		}
 	}
 	w.openers.Store(conn.PgConn(), opening)
-	return func() { w.openers.CompareAndDelete(conn.PgConn(), opening) }
+	return watchedOpening{watch: w, conn: conn.PgConn(), opening: opening}
 }
 
 func (w *turnWatch) locks(q any, owners []Owner) {

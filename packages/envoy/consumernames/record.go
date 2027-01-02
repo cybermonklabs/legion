@@ -120,15 +120,9 @@ func (r Record) abandon(candidate string, until time.Time) Record {
 	return r
 }
 
-func (r Record) DropRetired(name string, deleted bool, now time.Time) (Record, bool) {
-	return r.dropRetired(name, deleted, now, defaultSettleAge)
-}
-
-func (r Record) dropRetired(name string, deleted bool, now time.Time, skew time.Duration) (Record, bool) {
+// DropRetired takes name, whose consumer the caller deleted, out of the retired names. It says whether name was one of them.
+func (r Record) DropRetired(name string) (Record, bool) {
 	if !slices.Contains(r.Retired, name) {
-		return r, false
-	}
-	if until, ok := r.abandonedUntil(name); ok && !deleted && now.Before(until.Add(skew)) {
 		return r, false
 	}
 	r.Retired = slices.DeleteFunc(slices.Clone(r.Retired), func(retired string) bool { return retired == name })
@@ -140,6 +134,13 @@ func (r Record) dropRetired(name string, deleted bool, now time.Time, skew time.
 		r.Abandoned = nil
 	}
 	return r, true
+}
+
+func (r Record) dropAbsent(name string, now time.Time, settle time.Duration) (Record, bool) {
+	if until, ok := r.abandonedUntil(name); ok && now.Before(until.Add(settle)) {
+		return r, false
+	}
+	return r.DropRetired(name)
 }
 
 func (r Record) abandonedUntil(name string) (time.Time, bool) {

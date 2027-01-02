@@ -181,7 +181,7 @@ type transactionState struct {
 	committed     func()
 	turnRequest   *turnRequest
 	itemClaims    *itemClaimCommit
-	forget        func()
+	watched       watchedOpening
 	release       func()
 	releaseConn   func()
 	readOnly      bool
@@ -249,9 +249,7 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
-	if s.forget != nil {
-		s.forget()
-	}
+	s.watched.forget()
 	s.release()
 	s.releaseConn()
 }

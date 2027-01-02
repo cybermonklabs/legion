@@ -173,23 +173,6 @@ const deleteObsoleteFileItemQuery = `
 
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 
-// DrainSearchItemsQueue drains the queue in batches, each a transaction of its own, until none leaves
-// rows behind (SearchItemsBatch's More), and answers how many rows it took in all. Its batches are
-// sized as the worker's are, and share their sizes and turns (TryDrainSearchItemsQueue). It waits for
-// the search items lock whoever holds it, and tries for no lease, as its caller must: a search where
-// no worker runs drains the queue before it reads (api's DrainSearchItemsBeforeSearch), and has to
-// see the queue empty whoever else drains it.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
-	drained := 0
-	for {
-		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false, nil)
-		drained += taken
-		if err != nil || !more {
-			return drained, err
-		}
-	}
-}
-
 const searchItemsWorkerLease = "search-items-worker"
 
 // SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
@@ -256,7 +239,13 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // where a test sets one) before it tries for the lease, so no moment of it holds the lease without
 // the timeout.
 func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form, beside ...SearchItemKey) (taken int, more, held bool, err error) {
-	return s.drainSizedSearchItemsBatch(ctx, form, true, beside)
+	ask := s.nextSearchItemsAsk(beside)
+	batch, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, ask)
+	if !held {
+		return 0, false, false, err
+	}
+	taken, more, err = s.settleSearchItemsBatch(ctx, ask, batch, took, err)
+	return taken, more, true, err
 }
 
 // RetrySearchItem runs one batch of the search items worker that takes every queue row of item and no
@@ -266,27 +255,29 @@ func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form
 // the sizes of that one's batches as they were. After a text file it gives the other rows the turn, as
 // a batch of files does.
 func (s *Store) RetrySearchItem(ctx context.Context, form versions.Form, item SearchItemKey) (held bool, err error) {
-	batch, held, _, err := s.drainSearchItemsQueueBatch(ctx, form, SearchItemsAsk{only: item}, true)
+	batch, held, _, err := s.drainSearchItemsQueueBatch(ctx, form, SearchItemsAsk{only: item})
 	if batch.files > 0 {
 		s.searchItemsQueueFilesFirst.Store(false)
 	}
 	return held, err
 }
 
-func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool, beside []SearchItemKey) (taken int, more, held bool, err error) {
-	ask := SearchItemsAsk{
+func (s *Store) nextSearchItemsAsk(beside []SearchItemKey) SearchItemsAsk {
+	return SearchItemsAsk{
 		Rows:       max(int(s.searchItemsQueueRows.Load()), 1),
 		Files:      max(int(s.searchItemsQueueFiles.Load()), 1),
 		FilesFirst: s.searchItemsQueueFilesFirst.Load(),
 		Beside:     beside,
 	}
-	batch, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, ask, worker)
-	if !held || err != nil && (batch.Taken == 0 || !endedByAServerLimit(ctx, err)) {
+}
+
+func (s *Store) settleSearchItemsBatch(ctx context.Context, ask SearchItemsAsk, batch SearchItemsBatch, took time.Duration, err error) (taken int, more bool, failed error) {
+	if err != nil && (batch.Taken == 0 || !endedByAServerLimit(ctx, err)) {
 		if batch.Taken > 0 {
 			s.searchItemsQueueFilesFirst.Store(batch.files == 0)
 			s.searchItemsQueueFiles.Store(1)
 		}
-		return 0, false, held, err
+		return 0, false, err
 	}
 	size, asked := &s.searchItemsQueueRows, ask.Rows
 	if batch.files > 0 {
@@ -304,12 +295,12 @@ func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Fo
 	var alone *SearchItemEndedAloneError
 	switch {
 	case errors.As(err, &alone):
-		return 0, false, true, err
+		return 0, false, err
 	case err != nil:
 		slog.Warn(searchItemsBatchEndedLine, "rows", batch.Taken, "files", batch.files, "held", took, "next", next, "error", err)
-		return 0, true, true, nil
+		return 0, true, nil
 	}
-	return batch.Taken, batch.More, true, nil
+	return batch.Taken, batch.More, nil
 }
 
 func endedByAServerLimit(ctx context.Context, err error) bool {
@@ -323,36 +314,39 @@ func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
 	return NextTimedBatch(taken, SearchItemsQueueBatch, held, SearchItemsQueueBatchTarget, false)
 }
 
-func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, ask SearchItemsAsk, worker bool) (batch SearchItemsBatch, held bool, took time.Duration, err error) {
+func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, ask SearchItemsAsk) (batch SearchItemsBatch, held bool, took time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return SearchItemsBatch{}, false, 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if worker {
-		idle := cmp.Or(s.SearchItemsWorkerIdle, SearchItemsWorkerIdleTimeout)
-		if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, strconv.FormatInt(idle.Milliseconds(), 10)); err != nil {
-			return SearchItemsBatch{}, false, 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
-		}
-		if held, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !held {
-			return SearchItemsBatch{}, false, 0, err
-		}
+	idle := cmp.Or(s.SearchItemsWorkerIdle, SearchItemsWorkerIdleTimeout)
+	if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, strconv.FormatInt(idle.Milliseconds(), 10)); err != nil {
+		return SearchItemsBatch{}, false, 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
 	}
+	if held, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !held {
+		return SearchItemsBatch{}, false, 0, err
+	}
+	batch, took, err = s.drainSearchItemsBatchIn(ctx, tx, form, ask)
+	return batch, true, took, err
+}
+
+func (s *Store) drainSearchItemsBatchIn(ctx context.Context, tx pgx.Tx, form versions.Form, ask SearchItemsAsk) (batch SearchItemsBatch, took time.Duration, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
-		return SearchItemsBatch{}, true, 0, err
+		return SearchItemsBatch{}, 0, err
 	}
 	locked := s.clk().Now()
 	defer func() { took = s.clk().Now().Sub(locked) }()
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return SearchItemsBatch{}, true, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
+		return SearchItemsBatch{}, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
 	}
 	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, s.FileSearch != FileSearchOff, ask)
 	switch {
 	case failed == nil:
 		if err := savepoint.Commit(ctx); err != nil {
-			return SearchItemsBatch{}, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
+			return SearchItemsBatch{}, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
 	case batch.items == 1 && endedByAServerLimit(ctx, failed):
 		err := savepoint.Rollback(ctx)
@@ -360,21 +354,21 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.Kind, batch.first.ID)
 		}
 		if err != nil {
-			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.Kind, batch.first.ID, err)
+			return SearchItemsBatch{}, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.Kind, batch.first.ID, err)
 		}
 		if batch.files > 0 {
 			if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, batch.first.ID); err != nil {
-				return SearchItemsBatch{}, true, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.ID, err)
+				return SearchItemsBatch{}, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.ID, err)
 			}
 		}
 		failed = &SearchItemEndedAloneError{Item: batch.first, err: failed}
 	default:
-		return batch, true, 0, failed
+		return batch, 0, failed
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return SearchItemsBatch{}, true, 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
+		return SearchItemsBatch{}, 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
 	}
-	return batch, true, 0, failed
+	return batch, 0, failed
 }
 
 // SearchItemsAsk is what one batch of the search items worker may take: at most Rows queue rows that

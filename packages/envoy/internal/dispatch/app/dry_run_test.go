@@ -14,8 +14,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -65,8 +66,8 @@ func newTriedRemarks(t *testing.T) *triedRemarks {
 	broker := ciphertokentest.NewStubBroker(t)
 	broker.Says(ofACME, ciphertoken.Introspection{
 		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: served.caller.JKT(),
-		Person: "alice@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scope: "dispatch.write",
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: served.caller.JKT(),
+		Person: "alice@example.com", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}, Scope: "dispatch.write",
 	})
 	broker.SaysRaw(mayOnlyCompute, apitest.DelegationWireAnswer(t, served.caller.JKT(), "a-session"))
 

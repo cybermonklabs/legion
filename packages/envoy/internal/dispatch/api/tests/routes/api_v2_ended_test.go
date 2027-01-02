@@ -38,7 +38,7 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	for _, name := range slices.Concat(servedRoutes(t, "/api/v2"), servedRoutes(t, "/api/internal")) {
 		served[name] = nil
 	}
-	for _, route := range api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks()), nil) {
+	for _, route := range api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks())) {
 		if name := route.Method + " " + route.Pattern; strings.HasPrefix(route.Pattern, "/api/v2") {
 			served[name] = testserver.DeclaredQueryKeys(route)
 		}

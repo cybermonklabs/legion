@@ -151,32 +151,18 @@ func routesUnderViewer(t *testing.T, served, answering *api.ServerForTest, rest 
 			}
 			return r.WithContext(ctx)
 		}
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, AnsweredBy(route, answer, seeing)))
+		route.Handler = func(w http.ResponseWriter, r *http.Request) { answer.Handler(w, seeing(r)) }
+		if authorize := answer.AuthorizeRequestKey; authorize != nil {
+			route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+				return authorize(w, seeing(r))
+			}
+		}
+		if authorize := answer.AuthorizeStoredSuccess; authorize != nil {
+			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+				return authorize(w, seeing(r), stored)
+			}
+		}
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
 	}
 	return mux
-}
-
-// AnsweredBy is route with the handler of answer, the same row on another server, and with its two checks of a kept
-// answer, each on what seeing makes of the request. A route with cases takes them for the entry of each case.
-func AnsweredBy(route, answer core.ApiRoute, seeing func(*http.Request) *http.Request) core.ApiRoute {
-	if route.HasCases() {
-		route.Entries = slices.Clone(route.Entries)
-		for index := range route.Entries {
-			entry := &route.Entries[index]
-			entry.Route = AnsweredBy(entry.Route, answer.Entries[index].Route, seeing)
-		}
-		return route
-	}
-	route.Handler = func(w http.ResponseWriter, r *http.Request) { answer.Handler(w, seeing(r)) }
-	if authorize := answer.AuthorizeRequestKey; authorize != nil {
-		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
-			return authorize(w, seeing(r))
-		}
-	}
-	if authorize := answer.AuthorizeStoredSuccess; authorize != nil {
-		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-			return authorize(w, seeing(r), stored)
-		}
-	}
-	return route
 }

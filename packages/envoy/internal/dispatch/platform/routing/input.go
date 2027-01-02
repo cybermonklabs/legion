@@ -8,10 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-
-	"github.com/danielgtaylor/huma/v2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
 // Chain is what the policy layer knows of a request beside its parameters and its body. An input
@@ -34,11 +30,6 @@ func (chain *Chain) Version() int { return chain.of().Version }
 
 // Address is the request's URL as it was sent.
 func (chain *Chain) Address() *url.URL { return chain.of().address }
-
-// Page is the page that the request asks for of a list whose policy declares its orders (Policy.Orders): its
-// rows are read from behind Page.After, and keyset.Cut gives the address of the next page. It is nil where
-// the query names its page in the list's own form (Policy.OwnPage).
-func (chain *Chain) Page() *keyset.Page { return chain.of().Page }
 
 // Raw is the request's body as it was sent.
 func (chain *Chain) Raw() []byte { return chain.of().Raw }
@@ -71,28 +62,6 @@ func (chain *Chain) ReadInput() (any, error) {
 // field declares.
 type PastTime struct {
 	AsOf string `query:"as_of"`
-}
-
-// Optional is a query key or a header that the request can leave out. Set says that the request gave
-// it, with an empty value too where the field's tag allows one (allowEmptyValue:"true"). An input takes
-// it where a row's query has a pointer, which Huma refuses as a parameter.
-type Optional[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (optional *Optional[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(&optional.Value).Elem()
-}
-
-func (optional *Optional[T]) OnParamSet(set bool, _ any) { optional.Set = set }
-
-func (Optional[T]) Schema(registry huma.Registry) *huma.Schema {
-	return registry.Schema(reflect.TypeFor[T](), true, "")
-}
-
-func (optional *Optional[T]) optionalParts() (set *bool, value reflect.Value) {
-	return &optional.Set, optional.Receiver()
 }
 
 // optionalParameter is an Optional of any type.

@@ -18,7 +18,6 @@ import (
 type Owner struct {
 	IssueKey   *string
 	ArtifactID *string
-	ProjectKey *string
 	SessionID  *string
 }
 
@@ -35,7 +34,7 @@ func OwnerOf(issueKey, artifactID *string) Owner {
 }
 
 func (o Owner) Event(actor model.Actor) model.Event {
-	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {

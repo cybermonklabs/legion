@@ -69,26 +69,14 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"ask"}, []string{"lock-wait"})
 	}
-	var primaryBound int64
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
-		between    *int64
 	}{
 		{name: "an owner (LockOwner)", hold: lock(owners.issueA), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwner(ctx, tx, owners.issueA)
 		}},
 		{name: "several owners (LockOwners)", hold: lock(owners.issueB), wait: lock(owners.all()...)},
-		{name: "queued primary owners and their retake", hold: lock(owners.issueA), between: &primaryBound, wait: func(ctx context.Context, tx pgx.Tx) error {
-			return RunWrite(ctx, tx, func(b *WriteBatch) error {
-				QueueLockOwners(b, "", owners.issueB, owners.issueA, owners.issueB)
-				b.Queue("read the bound after primary owners", `select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
-					return row.Scan(&primaryBound)
-				})
-				QueueLockOwner(b, owners.issueA)
-				return nil
-			})
-		}},
 		{name: "an owner, shared (LockOwnersShared)", hold: lock(owners.issueA), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwnersShared(ctx, tx, owners.issueA)
 		}},
@@ -126,9 +114,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
 				t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: the wait lifts the session's default statement_timeout",
 					err, lockWaitPastTheDefault, lockWaitRoleDefault)
-			}
-			if row.between != nil && *row.between != lockWaitRoleDefault.Milliseconds() {
-				t.Fatalf("the statement after primary acquisition ran under %d ms, want %d", *row.between, lockWaitRoleDefault.Milliseconds())
 			}
 			if after := lockWaitTimeoutIn(t, waiter); after != lockWaitRoleDefault {
 				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, lockWaitRoleDefault)
@@ -189,12 +174,14 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 				})
 			}
 		}},
-		{name: "queued primary owners and their retake", hold: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "several owners and the retake of one", hold: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwners(ctx, tx, owners.issueA)
-		}, want: "record attribution: lock owners [issue:FLT-2 issue:FLT-1]: ", wait: func(string) func(context.Context, pgx.Tx) error {
+		}, want: "lock owners [issue:FLT-2 issue:FLT-1]: ", wait: func(string) func(context.Context, pgx.Tx) error {
 			return func(ctx context.Context, tx pgx.Tx) error {
+				if err := LockOwners(ctx, tx, owners.issueB, owners.issueA); err != nil {
+					return err
+				}
 				return RunWrite(ctx, tx, func(b *WriteBatch) error {
-					QueueLockOwners(b, "record attribution", owners.issueB, owners.issueA)
 					QueueLockOwner(b, owners.issueA)
 					return nil
 				})
@@ -350,9 +337,11 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			_, err := tx.Exec(ctx, `lock table public.text in access exclusive mode`)
 			return err
 		}, wait: func(ctx context.Context, tx pgx.Tx) error {
+			owner := Owner{Kind: "(issue", Key: "cold-primary)"}
+			if err := LockOwners(ctx, tx, owner); err != nil {
+				return err
+			}
 			return RunWrite(ctx, tx, func(b *WriteBatch) error {
-				owner := Owner{Kind: "(issue", Key: "cold-primary)"}
-				QueueLockOwners(b, "", owner)
 				QueueLockOwner(b, owner)
 				b.Queue("read the restored bound", boundInForce).QueryRow(func(row pgx.Row) error {
 					var bound int64

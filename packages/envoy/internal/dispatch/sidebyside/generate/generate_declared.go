@@ -13,7 +13,6 @@ const (
 	BodyNone BodyKind = iota
 	BodyJSON
 	BodyForm
-	BodyBytes
 )
 
 // Declared is what a route's declaration says of the requests it takes.

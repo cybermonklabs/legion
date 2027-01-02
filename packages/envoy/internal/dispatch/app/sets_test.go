@@ -21,8 +21,8 @@ import (
 )
 
 // TestAnOperationThatNoBindingBindsIsRefused composes the scratch module with one binding left out,
-// for a typed operation, a generated one and a test hook: the composition names the module and the
-// operation, with the test-hooks flag and without it.
+// for an operation of both versions and a test hook: the composition names the module and the operation,
+// with the test-hooks flag and without it.
 func TestAnOperationThatNoBindingBindsIsRefused(t *testing.T) {
 	t.Parallel()
 	sets := []*routing.Set{scratchops.Operations}
@@ -36,12 +36,12 @@ func TestAnOperationThatNoBindingBindsIsRefused(t *testing.T) {
 		return app.BuildSets(append(app.Modules(), module), sets, deps).Faults
 	}
 	for _, deps := range []core.Deps{{}, everyRouteDeps} {
-		testHooks := deps.TestHooks.On()
+		testHooks := deps.TestHooks.Enabled
 		if faults := faultsWithout("", deps); len(faults) > 0 {
 			t.Errorf("with every operation bound, and test hooks %t, the composition refused %s", testHooks, strings.Join(faults, "; "))
 		}
 		for _, left := range []string{
-			"GET /scratch/paints/{name}", "POST /projects/{key}/scratch-varnishes", "POST /scratch/_test/strip",
+			"GET /scratch/paints/{name}", "POST /scratch/_test/strip",
 		} {
 			want := "module scratch declares " + left + ", which no binding binds"
 			if faults := faultsWithout(left, deps); !slices.Equal(faults, []string{want}) {

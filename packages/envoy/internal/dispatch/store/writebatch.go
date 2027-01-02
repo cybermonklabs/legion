@@ -17,7 +17,6 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	locks  queuedLocks
-	owners []Owner
 	rows   []*pgx.QueuedQuery
 
 	ownerRules []ownerrule.Rule
@@ -165,16 +164,10 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	owners, rows := b.owners, b.rows
-	b.owners, b.rows = nil, nil
+	rows := b.rows
+	b.rows = nil
 	turn := openingTurn(tx)
-	if turn == nil {
-		return b.send(ctx, tx)
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
-		return err
-	}
-	if len(rows) == 0 {
+	if turn == nil || len(rows) == 0 {
 		return b.send(ctx, tx)
 	}
 	for _, row := range rows {

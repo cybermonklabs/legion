@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/followrows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -423,6 +424,44 @@ func AnswerEvents(columns, from, filter string) string {
 		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
 		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
 		order by ` + key + `, e.id asc`
+}
+
+var askStateTypes = `('` + strings.Join(asof.AskStateTypes(), `', '`) + `')`
+
+// EventsOf is the from item e of one ask's events of types, a SQL list, by the ask's id, which the
+// expression ask gives. The inner select names every type of events_ask_state, and offset 0 keeps
+// types and the caller's tests of the issue and the actor out of it. Inside, they would prove the
+// predicate of another partial index, as answers alone prove that of events_issue_ask_turns, and a
+// plan can AND that index with the ask's and read all of it for each ask. Every event passes the
+// test of created_at, which proves the rest of the predicate of events_ask_state. Written as
+// `created_at is not null`, PostgreSQL drops it, as the column is not null, and then proves nothing.
+func EventsOf(ask, types string) string {
+	return `(
+			select * from (
+				select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+				where e.payload->>'id' = ` + ask + `::text and e.type in ` + askStateTypes + ` and e.created_at > '-infinity'
+				offset 0
+			) e
+			where e.type in ` + types + `
+		) e`
+}
+
+// PersonRepliesOf is a select, to stand in a FROM, of the events that created a person's replies to the ask
+// whose id the expression ask gives, each of which left the ask waiting on its agent. It finds them through
+// the comments. The index of events by a reply's ask, events_workflow_person_ask_reply, needs the issue and
+// the kind of actor, and those two also prove the predicate of events_issue_person_events, which a plan can
+// then read whole for each ask. Each offset 0 keeps every test but the key and the type out of its select,
+// for the same reason. The author and the turn of the comment spare the events of an agent's replies.
+func PersonRepliesOf(ask string) string {
+	return `(
+			select e.* from (
+				select c.id, c.author, c.turn from comments c where c.ask_id = ` + ask + ` offset 0
+			) c cross join lateral (
+				select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+				where e.payload->>'id' = c.id::text and e.type = 'comment.created' offset 0
+			) e
+			where c.author->>'kind' = 'user' and c.turn = 'agent'
+		) e`
 }
 
 // RowOpenAsksUnchecked is a select, to stand in a FROM, of the asks that are open by their row, for the

@@ -338,7 +338,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchLiveMean = boot.SearchLiveMean
 	built.SearchConditionStops = boot.SearchConditionStops
-	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck

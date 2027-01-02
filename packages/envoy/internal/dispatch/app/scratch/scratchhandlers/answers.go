@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package scratchhandlers
 
 import (
@@ -9,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -20,12 +23,11 @@ func readPalette(_ context.Context, in *scratchops.ReadPaletteInput) (*routing.R
 	return paletteOf(in.Name, in.Download)
 }
 
-func readPaletteRow(w http.ResponseWriter, r *http.Request) {
+func readPaletteRow(server *core.Server, w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	in := scratchops.ReadPalette.Input(request)
-	palette, err := paletteOf(in.Name, in.Download)
+	palette, err := paletteOf(r.PathValue("name"), queryField[bool](request, "Download"))
 	if err != nil {
-		routing.WriteError(w, r, err)
+		server.WriteHandlerError(w, r, err)
 		return
 	}
 	for name, value := range map[string]string{
@@ -66,12 +68,10 @@ func watchCoats(_ context.Context, in *scratchops.WatchCoatsInput) (*routing.Str
 	}}, nil
 }
 
-func watchCoatsRow(w http.ResponseWriter, r *http.Request) {
-	request, _ := routing.RequestOf(r.Context())
-	in := scratchops.WatchCoats.Input(request)
-	coats, err := coatsAfter(in.Name, in.LastEventID)
+func watchCoatsRow(server *core.Server, w http.ResponseWriter, r *http.Request) {
+	coats, err := coatsAfter(r.PathValue("name"), r.Header.Get("Last-Event-ID"))
 	if err != nil {
-		routing.WriteError(w, r, err)
+		server.WriteHandlerError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

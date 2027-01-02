@@ -89,7 +89,7 @@ func (c callerCredential) Sees(project string, private bool) bool {
 	if c.person && project != c.own && !slices.Contains(c.personSees, project) {
 		return false
 	}
-	return c.browser || c.Credential.Sees(project, private)
+	return c.browser || CredentialCovers(c.Credential, project, private)
 }
 
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
@@ -199,7 +199,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 			compared++
 			goForm, sqlForm := cred.Sees(project, private[project]), slices.Contains(viewer.Sees, project)
 			if goForm != sqlForm {
-				t.Errorf("%s, %s (private %t): Credential.Sees = %t, VisibleProjectsSQL = %t", c.name, project, private[project], goForm, sqlForm)
+				t.Errorf("%s, %s (private %t): CredentialCovers = %t, VisibleProjectsSQL = %t", c.name, project, private[project], goForm, sqlForm)
 			}
 			if argument := slices.Contains(argued, project); argument != sqlForm {
 				t.Errorf("%s, %s (private %t): ResolveArgumentSQL = %t, VisibleProjectsSQL = %t", c.name, project, private[project], argument, sqlForm)

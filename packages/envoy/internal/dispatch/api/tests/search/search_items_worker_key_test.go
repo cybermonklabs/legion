@@ -75,7 +75,7 @@ func holdTheSearchItemsLock(t *testing.T, database *store.Store) pgx.Tx {
 	return holder
 }
 
-// A search where no worker runs drains the queue before it reads (drainSearchItemsBeforeSearch),
+// A search where no worker runs drains the queue before it reads (core.TestHooks.BeforeSearchForAPI),
 // and that drain waits for the search items lock whoever holds it, so the search reads every write
 // committed before its drain took the lock, as the live tables hold it then. The test's
 // transaction holds the lock. A keyword search for a word no item holds yet, sent through a handler
@@ -89,7 +89,7 @@ func TestASearchWaitsForTheSearchItemsLockAndFindsTheNewerRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	w := newSearchIndexWorld(t, "SRLKW")
-	if api.ServerDepsForTest(w.served).SearchItemsWorkerRuns {
+	if api.ServerDepsForTest(w.served).TestHooks.SearchItemsWorkerRuns {
 		t.Fatal("the test server runs a search items worker, so its search drains nothing")
 	}
 	comment := w.searchAtCutWorld.Comment(t, "The comment the search waits to read.")

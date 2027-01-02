@@ -465,6 +465,10 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	type closedSetWithAnEnum struct {
 		State string `query:"state" enum:"open" closedset:"ask_state"`
 	}
+	type pinnedNote struct {
+		Pinned *bool   `json:"pinned"`
+		Text   *string `json:"text"`
+	}
 	person := routing.Scopes{"person"}
 	for name, broken := range map[string]struct {
 		change func(*core.RouteRowForTest)
@@ -518,6 +522,11 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
 		}, "names no member or key, or not one of a scope and Anyone"},
+		"a change of a field without a right": {func(row *core.RouteRowForTest) {
+			row.Method = http.MethodPatch
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: pinnedNote{}}
+			row.Authorities = routing.AnyoneChanges("text")
+		}, "it lists who may change a field and not who may change pinned"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)

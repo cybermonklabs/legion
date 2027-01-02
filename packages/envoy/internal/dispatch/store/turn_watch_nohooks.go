@@ -8,7 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func watchOpened(context.Context, *pgx.Conn, bool) (forget func()) { return nil }
+type watchedOpening struct{}
+
+func (watchedOpening) forget() {}
+
+func watchOpened(context.Context, *pgx.Conn, bool) watchedOpening { return watchedOpening{} }
 
 func watchUnchecked(pgx.Tx) {}
 

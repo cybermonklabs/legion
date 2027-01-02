@@ -855,7 +855,6 @@ func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 			if row.cited {
 				url = "https://github.com/acme/widgets/issues/797"
 				final.itemEvidence = &itemHeadEvidence{
-					check:       headAttributionCheck{facts: attributionFacts{Repo: deliveryRepo}},
 					inputs:      AttributionInputs{CitedIssues: []string{url}, HeadRepo: new(deliveryRepo)},
 					commitsRead: true, whole: true,
 				}

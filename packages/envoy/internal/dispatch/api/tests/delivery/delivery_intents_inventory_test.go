@@ -46,7 +46,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	rig := newInventoryRig(t)
 	rows := apitest.JoinRows("deliveryIntentRows", func(row apitest.InventoryRow) string { return row.Name },
 		rig.VersionRows("v1"), apitest.RowsFor(&deliveryIntentRowsByModule, rig)...)
-	visits := apptest.VisitsOfEntries(t, false, makesADelivery)
+	visits := apptest.VisitsOf(t, false, makesADelivery)
 	for exempt := range deliveryExemptions {
 		visits.AddNamed(exempt)
 	}

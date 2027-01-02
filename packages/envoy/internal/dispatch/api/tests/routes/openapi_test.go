@@ -109,7 +109,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := renderedRoutes()
+	routes := apptest.ReadOnlyTable()
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
@@ -779,16 +779,12 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
 		t.Fatal(err)
 	}
-	hooks := slices.DeleteFunc(renderedRoutes(), func(route core.ApiRouteForTest) bool {
+	hooks := slices.DeleteFunc(apptest.ReadOnlyTable(), func(route core.ApiRouteForTest) bool {
 		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
 	})
 	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
 		t.Fatal("no test hook is a keyed write, so this test read no header")
 	}
-}
-
-func renderedRoutes() []core.ApiRouteForTest {
-	return slices.DeleteFunc(apptest.ReadOnlyTable(), testserver.MadeUp)
 }
 
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
@@ -938,13 +934,13 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		return found
 	}
 	rows, members := 0, 0
-	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue
 		}
 		rows++
-		answer := apitest.OpenAPIAt(document, "paths", served.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
 		for _, field := range route.AbsentFields {
 			holders := resolve(answer)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")

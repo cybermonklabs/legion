@@ -27,7 +27,13 @@ func RequestAsReleased(t testing.TB, database *store.Store) *store.Store {
 func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *store.Store {
 	t.Helper()
 	AskAsStepTwo(t, database)
-	return beside(t, database, store.OpenRequestPool, atEnd)
+	request, _ := database.Pool.SharedParts()
+	pool, err := store.OpenRequestPool(context.Background(), database.Pool, min(request, int(database.Pool.Config().MaxConns)))
+	if err != nil {
+		t.Fatalf("storetest: open request pool: %v", err)
+	}
+	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
+	return database.RequestStore(pool)
 }
 
 // AskAsStepTwo has the requests of a build of step 1 ask database for their role as a build of step 2, which works as
@@ -54,15 +60,4 @@ func AskAsStepTwo(t testing.TB, database *store.Store, applications ...string) {
 			grant execute on function public.dispatch_role_for_build(integer) to dispatch_open;
 		end if;
 	end $ask$`)
-}
-
-func beside(t testing.TB, database *store.Store, open func(context.Context, *store.Pool, int) (*store.Pool, error), atEnd func(func())) *store.Store {
-	t.Helper()
-	request, _ := database.Pool.SharedParts()
-	pool, err := open(context.Background(), database.Pool, min(request, int(database.Pool.Config().MaxConns)))
-	if err != nil {
-		t.Fatalf("storetest: open request pool: %v", err)
-	}
-	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
-	return database.RequestStore(pool)
 }

@@ -38,7 +38,7 @@ import (
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
 // enforce: every row of the route table, with the test hooks off and on, at each version it mounts
-// at, a route with cases by the entries of its cases, and each socket of socketMounts, on a server whose document service serves the document
+// at, and each socket of socketMounts, on a server whose document service serves the document
 // socket. It fails for a row or a socket that states no rule or one register cannot mount
 // (CallerRuleRefusals), for a mount register makes that no declaration names, and for a row or a
 // socket nothing mounts. It logs each row and each socket with its rule, and how many routes state
@@ -48,16 +48,13 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("test hooks %t", hooks), func(t *testing.T) {
 			routes := apptest.Table(hooks)
-			rows := core.RoutesAndEntries(routes)
-			if refused := usecases.CallerRuleRefusalsForTest(rows, core.SocketMountsForTest); len(refused) > 0 {
+			if refused := usecases.CallerRuleRefusalsForTest(routes, core.SocketMountsForTest); len(refused) > 0 {
 				t.Fatalf("%d declarations state no caller rule the router can enforce:\n\t%s", len(refused), strings.Join(refused, "\n\t"))
 			}
 			declared := map[string]bool{}
 			kinds := map[string]int{}
 			for _, route := range routes {
 				declared[route.Method+" "+route.Pattern] = true
-			}
-			for _, route := range rows {
 				kinds[requestkit.CallerKindNameForTest(route.Caller.Kind)]++
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}

@@ -410,7 +410,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
 	caller, _ := model.SocketReader(d.ctx)
 	related := func(event events.RelayedEvent) bool {
-		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+		return contracts.DispatchEventNamesProjects(event.Event.Type)
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil

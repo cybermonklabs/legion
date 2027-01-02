@@ -72,10 +72,9 @@ func approveOnlyStateRefusal(credential *model.Credential, route *core.ApiRoute,
 		return nil
 	}
 	if state, outside := decoded.StateOutside(route.ApproveStates); outside {
-		method, pattern := route.CalledAddress()
 		return core.Errorf(apicode.ApproveOnlyToken,
 			"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-			method, pattern, strings.Join(route.ApproveStates, " or "), state)
+			route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state)
 	}
 	return nil
 }

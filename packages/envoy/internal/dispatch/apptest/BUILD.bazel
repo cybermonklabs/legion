@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/app/humadoc",

@@ -4,12 +4,9 @@ package testserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,35 +16,15 @@ import (
 )
 
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
-	if route.HasCases() {
-		return slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return RowAnswersAsOf(entry.Route) })
-	}
 	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
-	return asOfProbe(route, route.Method, ReadOnlyProbePath(route.Pattern), query, RouteProbeBody(route), reader)
-}
-
-// AsOfProbeAt is AsOfProbe sent to the address where table serves route (AtPublicAddress).
-func AsOfProbeAt(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest, query, reader string) *http.Request {
-	t.Helper()
-	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), json.RawMessage(RouteProbeBody(route)))
-	body, err := json.Marshal(asked.Body)
-	if err != nil {
-		t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)
-	}
-	return asOfProbe(route, asked.Method, asked.Target, query, string(body), reader)
-}
-
-func asOfProbe(route core.ApiRouteForTest, method, target, query, body, reader string) *http.Request {
-	switch {
-	case query != "" && strings.Contains(target, "?"):
-		target += "&" + query
-	case query != "":
+	target := ReadOnlyProbePath(route.Pattern)
+	if query != "" {
 		target += "?" + query
 	}
-	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	request := httptest.NewRequest(route.Method, target, strings.NewReader(RouteProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
 	switch route.Caller.Kind {
 	case core.CallerProjectRepositoryReaderForTest:

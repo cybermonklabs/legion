@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "scratchhandlers",
     srcs = [
@@ -8,6 +10,7 @@ go_library(
         "past.go",
         "requests.go",
         "scratchhandlers.go",
+        "strip.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers",
     visibility = [
@@ -16,6 +19,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app/scratch/scratchops",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",

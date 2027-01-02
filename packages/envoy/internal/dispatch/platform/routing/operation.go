@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -42,10 +41,9 @@ type Operation[I, O any] struct {
 	Body    BodyForm
 	Answers AnswerForm
 
-	module    string
-	defaults  Policy
-	generated bool
-	shape     *inputShape
+	module   string
+	defaults Policy
+	shape    *inputShape
 }
 
 // BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union with
@@ -71,12 +69,6 @@ type AnswerForm struct {
 	Opaque             string
 	OpaqueContentTypes []string
 	NoETag, TaggedAtV1 string
-}
-
-// Generated marks op as an operation whose handler code is generated; only it sets the mark.
-func Generated[I, O any](op Operation[I, O]) Operation[I, O] {
-	op.generated = true
-	return op
 }
 
 // OperationRef names one operation: a module declares at most one operation for a method and an
@@ -116,7 +108,6 @@ type OperationFacts struct {
 	Body     RequestBody
 	Answers  AnswerSet
 
-	Generated    bool
 	ServedBefore bool
 	HumaReadsV2  bool
 	Reader       Reader
@@ -144,7 +135,7 @@ func (op Operation[I, O]) Facts() OperationFacts {
 	}
 	shape := op.input()
 	facts := OperationFacts{
-		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Generated: op.generated,
+		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults,
 		Register: func(api huma.API, facts OperationFacts) {
 			register(api, facts, shape, func(context.Context, *I) (*O, error) { return nil, nil }, func(context.Context) (*O, error) { return nil, nil })
 		},
@@ -230,7 +221,7 @@ func (op Operation[I, O]) input() inputShape {
 	if op.shape != nil {
 		return *op.shape
 	}
-	shape, err := shapeOf(reflect.TypeFor[I](), op.Policy.Undecoded || op.Policy.TestHook)
+	shape, err := shapeOf(reflect.TypeFor[I](), op.Policy.Undecoded || op.Policy.TestHook.Marked())
 	if err == nil {
 		err = shape.fits(op.Huma.Path)
 	}
@@ -242,14 +233,6 @@ func (op Operation[I, O]) input() inputShape {
 
 func (op Operation[I, O]) refuse(err error) {
 	panic(fmt.Sprintf("module %s: %s %s: %v", op.module, op.Huma.Method, op.Huma.Path, err))
-}
-
-// Input is op's input as the server's decoder read it into request, for a handler that takes the
-// request itself.
-func (op Operation[I, O]) Input(request *Request) *I {
-	input := new(I)
-	_ = op.input().fill(reflect.ValueOf(input).Elem(), request)
-	return input
 }
 
 // At is the operation as it is served at version, with its registration as Huma's operation and its
@@ -278,24 +261,16 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 func (facts OperationFacts) Decoded() bool { return facts.Reader == ReadByDecoder }
 
 func (facts OperationFacts) readByModule() bool {
-	return facts.Policy.Undecoded || facts.Policy.TestHook
+	return facts.Policy.Undecoded || facts.Policy.TestHook.Marked()
 }
 
 func (facts OperationFacts) needsReader() bool {
-	return facts.Policy.Undecoded || facts.Policy.TestHook && (facts.Query != nil || facts.Body.Kind != BodyNone)
-}
-
-// TestHookV2Pattern is the pattern at which /api/v2 serves the test hook that /api/v1 serves at
-// pattern.
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
+	return facts.Policy.Undecoded || facts.Policy.TestHook.Marked() && (facts.Query != nil || facts.Body.Kind != BodyNone)
 }
 
 func servedPath(policy Policy, path string, version int) string {
-	if policy.TestHook && version == 2 {
-		return TestHookV2Pattern("/api/v1" + path)
+	if twin, served := policy.TestHook.servedAt(path, version); served {
+		return twin
 	}
 	if policy.Versions == OnlyInternal {
 		return InternalRoot + path
@@ -304,10 +279,9 @@ func servedPath(policy Policy, path string, version int) string {
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
-// document gives that path and its own tags and body, and false where the operation is not served at
-// that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's own path without
-// its _test segment. An operation of Dispatch's own programs (OnlyInternal) has one address, under
-// InternalRoot, and is in everything else an operation of version 2.
+// document gives that path and its own tags and body, and false where the operation is
+// not served at that version. An operation of Dispatch's own programs (OnlyInternal) has one address,
+// under InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
 	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) {
 		return huma.Operation{}, false
@@ -347,7 +321,7 @@ var undeclaredQueryKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, 
 // not state its types.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
-	if op.Policy.Versions != 0 && !op.Policy.Undecoded && !op.Policy.TestHook {
+	if op.Policy.Versions != 0 && !op.Policy.Undecoded && !op.Policy.TestHook.Marked() {
 		op.Policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredQueryKey}, op.Policy.Refusals)
 	}
 	op.module, op.defaults = set.module, set.defaults

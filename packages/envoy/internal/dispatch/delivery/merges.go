@@ -332,8 +332,7 @@ func (a HoldAnswer) String() string {
 }
 
 // CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
-// commit. A stored answer answers first. Else the merge window's Git store answers where it holds
-// both commits (StoreReads.Holds), with no GitHub request and no token. Else GitHub's compare of commit
+// commit. A stored answer answers first. Else GitHub's compare of commit
 // with merge (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical`
 // say the commit holds the merge) is asked. Either answer is stored in commit_holds and kept for
 // good, a no as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it
@@ -346,11 +345,11 @@ func (a HoldAnswer) String() string {
 // the store read's error answers instead of githubapp.ErrNoAppKey, since that read decided the
 // answer. The repository is lowercased in the key, as branch_commits keys its own
 // (readBranchCommit), since one repository reaches here under GitHub's spelling and under the
-// lowercased one an issue's repository is stored under. Nil reads are no store.
+// lowercased one an issue's repository is stored under.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time,
 ) (HoldAnswer, error) {
-	return ReadStoredHold(ctx, pool, reads, repoFull, commit, merge).Answer(ctx, pool, client, now, readOnly)
+	return ReadStoredHold(ctx, pool, nil, repoFull, commit, merge).Answer(ctx, pool, client, now, false)
 }
 
 // HoldRead is a read of CommitHolds in its three parts, for a caller that asks GitHub about several
@@ -363,7 +362,7 @@ type HoldRead struct {
 }
 
 // ReadStoredHold reads whether commit's history holds merge from commit_holds, and else from the
-// merge window's Git store. It asks GitHub nothing and writes nothing.
+// merge window's Git store, where reads names one. It asks GitHub nothing and writes nothing.
 func ReadStoredHold(ctx context.Context, pool *store.Pool, reads *StoreReads, repoFull, commit, merge string) *HoldRead {
 	read := &HoldRead{repo: repoFull, commit: commit, merge: merge}
 	err := pool.QueryRow(ctx, `

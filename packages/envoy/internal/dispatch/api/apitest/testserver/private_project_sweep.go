@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,18 +79,17 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 	return nil
 }
 
-// SweepSend sends to the address where the route is served so the walk reaches its access policy.
-func (rig *PrivateProjectRig) SweepSend(t *testing.T, token string, table []core.ApiRouteForTest, route core.ApiRouteForTest, path string) apitest.SweepAnswer {
+func (rig *PrivateProjectRig) SweepSend(t *testing.T, token, method, path string) apitest.SweepAnswer {
 	t.Helper()
 	body := map[string]any{}
-	switch route.Method + " " + route.Pattern {
-	case "PUT /api/v2/issues/{key}/claim-plan":
+	switch address, _, _ := strings.Cut(path, "?"); {
+	case method != http.MethodPut || !strings.HasPrefix(address, "/api/v2/issues/"):
+	case strings.HasSuffix(address, "/claim-plan"):
 		body = TourClaimPlanBody()
-	case "PUT /api/v2/issues/{key}/claim-steps/{task}/state":
+	case strings.Contains(address, "/claim-steps/") && strings.HasSuffix(address, "/state"):
 		body["action"] = "start"
 	}
-	asked := AtPublicAddress(t, table, route, path, body)
-	response := rig.Send(t, token, asked.Method, asked.Target, asked.Body)
+	response := rig.Send(t, token, method, path, body)
 	code := ""
 	if response.Code >= http.StatusBadRequest {
 		var body struct {
