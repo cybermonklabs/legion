@@ -275,8 +275,8 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	}
 	rewrite := record.Text
 	rewrite.Options = []model.AskOption{{Label: "A", Description: "one store"}, {Label: "B", Description: "wait for the memo"}}
-	if got := Preserve(record, "", rewrite); got == nil || got.Rule != KeepOptionLines {
-		t.Errorf("Preserve = %+v, want the option line the document holds more of", got)
+	if got, err := keepOptionLines(t.Context(), record, rewrite); err != nil || got == nil || got.Rule != KeepOptionLines {
+		t.Errorf("keepOptionLines = %+v, %v, want the option line the document holds more of", got, err)
 	}
 }
 
@@ -354,7 +354,9 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, Document{Markdown: test.markdown, BlockID: test.blockID})
+		if err := blockQuestion(t.Context(), doctext.Go(), &text, Document{Markdown: test.markdown, BlockID: test.blockID}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if text.Body != test.want {
 			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
 		}

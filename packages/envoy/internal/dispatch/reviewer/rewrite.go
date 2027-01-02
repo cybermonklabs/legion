@@ -58,7 +58,11 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 		return rewritten, err
 	}
 	rewritten.Text = ofKind(reply.Text, kind)
-	rewritten.NotApplied = Preserve(record, answer.Text, rewritten.Text)
+	if rewritten.NotApplied = Preserve(record, answer.Text, rewritten.Text); rewritten.NotApplied == nil {
+		if rewritten.NotApplied, err = keepOptionLines(ctx, record, rewritten.Text); err != nil {
+			return rewritten, err
+		}
+	}
 	if instructions != "" {
 		rewritten.Kept = keptOf(kind, reply.Kept)
 	}

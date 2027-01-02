@@ -1,47 +1,58 @@
 package docs
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
-	merged := mergeAskOptions(list, options, lines)
-	if len(merged) == 0 {
+func (e editedAsk) sentOptions(held *pmdoc.Node) (items, list *sentBody) {
+	if len(e.merged) == 0 {
 		return nil, nil
 	}
+	if sent := callerSentItems(e.merged); len(sent.Children) > 0 {
+		items = &sentBody{field: "options", blocks: []*pmdoc.Node{sent}}
+	}
+	written := &pmdoc.Node{Type: "bullet_list", Children: make([]*pmdoc.Node, 0, len(e.merged))}
+	if held != nil {
+		written.Attrs = held.Attrs
+	}
+	for _, option := range e.merged {
+		written.Children = append(written.Children, option.written)
+	}
+	return items, &sentBody{field: "options", blocks: []*pmdoc.Node{written}}
+}
+
+func optionTexts(options []model.AskOption) []string {
 	texts := make([]string, 0, 2*len(options))
 	for _, option := range options {
 		texts = append(texts, option.Label, option.Description)
 	}
-	if err := budget.RefusePlainText(texts...); err != nil {
+	return texts
+}
+
+func (e editedAsk) editedOptionList(held *pmdoc.Node, spent int, items, list *sentBody) (*pmdoc.Node, error) {
+	if len(e.merged) == 0 {
+		return nil, nil
+	}
+	if err := pmdoc.RefusePlainText(spent, optionTexts(e.options)...); err != nil {
 		return nil, err
 	}
-	if sent := callerSentItems(merged); len(sent.Children) > 0 {
-		if _, refusal, err := parsedBlockBody([]*pmdoc.Node{sent}, budget); err != nil {
+	if items != nil {
+		if _, err := items.read(); err != nil {
 			return nil, err
-		} else if refusal != "" {
-			return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
 		}
 	}
-	written := &pmdoc.Node{Type: "bullet_list", Children: make([]*pmdoc.Node, 0, len(merged))}
-	if list != nil {
-		written.Attrs = list.Attrs
-	}
-	for _, option := range merged {
-		written.Children = append(written.Children, option.written)
-	}
-	rebuilt, refusal, err := parsedBlockBody([]*pmdoc.Node{written}, pmdoc.NewWriteBudget())
+	rebuilt, err := list.read()
 	if err != nil {
 		return nil, err
-	}
-	if refusal != "" {
-		return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
 	}
 	if len(rebuilt) != 1 || rebuilt[0].Type != "bullet_list" {
 		return nil, &ErrAskBlockUnrepresentable{
@@ -49,7 +60,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 			Reason: "the options do not read back as one bullet list",
 		}
 	}
-	return restoreOptionItems(rebuilt[0], list, merged)
+	return restoreOptionItems(rebuilt[0], held, e.merged)
 }
 
 func callerSentItems(merged []mergedOption) *pmdoc.Node {
@@ -72,12 +83,8 @@ type mergedOption struct {
 	line    *pmdoc.Node
 }
 
-func mergeAskOptions(list *pmdoc.Node, options []model.AskOption, lines lineWriter) []mergedOption {
-	var items []*pmdoc.Node
-	if list != nil {
-		items = list.Children
-	}
-	held, stored := heldAskOptions(items), heldOptionLines(items)
+func mergeAskOptions(items []*pmdoc.Node, stored []string, options []model.AskOption, lines lineWriter) []mergedOption {
+	held := heldAskOptions(items)
 	merged := make([]mergedOption, 0, len(options))
 	for sent, match := range pairedAskOptions(held, stored, options) {
 		option := options[sent]
@@ -132,49 +139,60 @@ func heldAskOptions(items []*pmdoc.Node) []model.AskOption {
 	return held
 }
 
-func heldOptionLines(items []*pmdoc.Node) []string {
+func heldOptionLines(ctx context.Context, codec doctext.Codec, items []*pmdoc.Node) ([]string, error) {
 	lines := make([]string, len(items))
+	var at []int
+	var paragraphs [][]*pmdoc.Node
 	for index, item := range items {
-		if len(item.Children) == 0 || item.Children[0].Type != "paragraph" {
-			continue
-		}
-		if markdown, err := renderBlock(item.Children[0]); err == nil {
-			lines[index] = strings.TrimSpace(markdown)
+		if len(item.Children) > 0 && item.Children[0].Type == "paragraph" {
+			at, paragraphs = append(at, index), append(paragraphs, item.Children[:1])
 		}
 	}
-	return lines
+	written, err := writeEach(ctx, codec, paragraphs...)
+	if err != nil {
+		return nil, err
+	}
+	for index, line := range written {
+		if line.refused == nil {
+			lines[at[index]] = strings.TrimSpace(line.markdown)
+		}
+	}
+	return lines, nil
 }
 
-func refuseLostOptionWords(current askBlock, edit AskBlockEdit) error {
-	edit = withoutUnchanged(current, edit)
-	if edit.Options == nil {
+func (e editedAsk) refuseLostOptionWords(ctx context.Context) error {
+	list := optionListOf(askBlockLists(e.node))
+	if e.options == nil || list == nil {
 		return nil
 	}
-	list := optionListOf(askBlockLists(current.node))
-	if list == nil {
-		return nil
-	}
-	merged := mergeAskOptions(list, normalizeAskOptions(*edit.Options), edit.lines())
-	paired := make(map[*pmdoc.Node]struct{}, len(merged))
-	for _, option := range merged {
+	paired := make(map[*pmdoc.Node]struct{}, len(e.merged))
+	var rewritten, lines, dropped []*pmdoc.Node
+	for _, option := range e.merged {
 		if option.held == nil {
 			continue
 		}
 		paired[option.held] = struct{}{}
-		if option.whole || len(option.held.Children) == 0 {
-			continue
+		if !option.whole && len(option.held.Children) > 0 {
+			rewritten, lines = append(rewritten, option.held), append(lines, option.held.Children[0])
 		}
-		if line := option.held.Children[0]; !writesNothingButItsText(line) {
-			return refuseRewrittenOptionLine(line, optionOfItem(option.held))
-		}
+	}
+	plain, err := writeNothingButTheirText(ctx, e.codec, lines)
+	if err != nil {
+		return err
+	}
+	if index := slices.Index(plain, false); index >= 0 {
+		return refuseRewrittenOptionLine(ctx, e.codec, lines[index], optionOfItem(rewritten[index]))
 	}
 	for _, item := range list.Children {
-		if _, held := paired[item]; held || holdsOnlyItsOptionLine(item) {
-			continue
+		if _, held := paired[item]; !held {
+			dropped = append(dropped, item)
 		}
-		return refuseDroppedOptionItem(list, item, optionOfItem(item))
 	}
-	return nil
+	lost, err := firstHoldingMoreThanItsLine(ctx, e.codec, dropped)
+	if err != nil || lost == nil {
+		return err
+	}
+	return refuseDroppedOptionItem(ctx, e.codec, list, lost, optionOfItem(lost))
 }
 
 func restoreOptionItems(parsed, list *pmdoc.Node, merged []mergedOption) (*pmdoc.Node, error) {
@@ -208,8 +226,8 @@ func restoreOptionItems(parsed, list *pmdoc.Node, merged []mergedOption) (*pmdoc
 	return parsed, nil
 }
 
-func refuseDroppedOptionItem(list, item *pmdoc.Node, option model.AskOption) error {
-	markdown, err := renderBlock(&pmdoc.Node{Type: "bullet_list", Attrs: list.Attrs, Children: []*pmdoc.Node{item}})
+func refuseDroppedOptionItem(ctx context.Context, codec doctext.Codec, list, item *pmdoc.Node, option model.AskOption) error {
+	markdown, err := blockMarkdown(ctx, codec, &pmdoc.Node{Type: "bullet_list", Attrs: list.Attrs, Children: []*pmdoc.Node{item}})
 	if err != nil {
 		return fmt.Errorf("render the list item of a dropped option: %w", err)
 	}
@@ -241,36 +259,38 @@ func itemContent(item *pmdoc.Node) []*pmdoc.Node {
 	return item.Children[1:]
 }
 
-func holdsOnlyItsOptionLine(item *pmdoc.Node) bool {
-	if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
-		return false
+func firstHoldingMoreThanItsLine(ctx context.Context, codec doctext.Codec, items []*pmdoc.Node) (*pmdoc.Node, error) {
+	var single, asWritten, asLines []*pmdoc.Node
+	for _, item := range items {
+		if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
+			break
+		}
+		single, asWritten = append(single, item), append(asWritten, itemInAListOfItsOwn(item))
+		asLines = append(asLines, itemInAListOfItsOwn(&pmdoc.Node{
+			Type:     "list_item",
+			Attrs:    item.Attrs.WithoutTaskChecked(),
+			Children: []*pmdoc.Node{{Type: "paragraph", Children: textAndBreaksOf(item.Children[0])}},
+		}))
 	}
-	attrs := item.Attrs.WithoutTaskChecked()
-	return rendersTheSame(itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
-		Type:     "list_item",
-		Attrs:    attrs,
-		Children: []*pmdoc.Node{{Type: "paragraph", Children: textAndBreaksOf(item.Children[0])}},
-	}))
+	plain, err := writtenAlike(ctx, codec, asWritten, asLines)
+	if err != nil {
+		return nil, err
+	}
+	if index := slices.Index(plain, false); index >= 0 {
+		return single[index], nil
+	}
+	if len(single) < len(items) {
+		return items[len(single)], nil
+	}
+	return nil, nil
 }
 
 func itemInAListOfItsOwn(item *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{item}}
 }
 
-func rendersTheSame(left, right *pmdoc.Node) bool {
-	leftMarkdown, err := renderBlock(left)
-	if err != nil {
-		return false
-	}
-	rightMarkdown, err := renderBlock(right)
-	if err != nil {
-		return false
-	}
-	return leftMarkdown == rightMarkdown
-}
-
-func refuseRewrittenOptionLine(line *pmdoc.Node, option model.AskOption) error {
-	markdown, err := renderBlock(line)
+func refuseRewrittenOptionLine(ctx context.Context, codec doctext.Codec, line *pmdoc.Node, option model.AskOption) error {
+	markdown, err := blockMarkdown(ctx, codec, line)
 	if err != nil {
 		return fmt.Errorf("render the line of a rewritten option: %w", err)
 	}

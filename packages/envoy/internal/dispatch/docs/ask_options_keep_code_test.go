@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -225,7 +226,7 @@ func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	if changed != 1 {
 		t.Fatalf("changed %d text nodes, want the one of the first option", changed)
 	}
-	if wrote, err := writeDecidedWording(ask, decided); err != nil || !wrote {
+	if wrote, err := writeDecidedWording(t.Context(), doctext.Go(), ask, decided); err != nil || !wrote {
 		t.Fatalf("writeDecidedWording = %t, %v, want the decided wording written back", wrote, err)
 	}
 	if restored, err := parseAskBlock(ask); err != nil || !restored.asks(decided.Previous()) {
