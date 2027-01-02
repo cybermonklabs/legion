@@ -1,0 +1,27 @@
+{
+  "name": "no-plugin-data",
+  "hook": "session-end",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-end"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex"
+  },
+  "files": [
+    {
+      "path": "pd/codex-sessions/${PPID}.json",
+      "text": "{\"codex_executable\":null,\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"startup\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\"}"
+    }
+  ],
+  "note": "spec-codex E3: silent",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

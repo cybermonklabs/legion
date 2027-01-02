@@ -140,6 +140,7 @@ type scenarioFile struct {
 	Timing         bool              `json:"timing,omitempty"`
 	Parent         *parentSpec       `json:"parent,omitempty"`
 	StderrCrash    bool              `json:"stderrCrash,omitempty"`
+	Codex          *codexScenario    `json:"codex,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	Recorded       *outcome          `json:"recorded,omitempty"`
 }
@@ -345,7 +346,7 @@ func parseMode(raw string, fallback fs.FileMode) fs.FileMode {
 
 func (s *sandbox) write(t testing.TB, files []fileSpec) {
 	for _, file := range files {
-		path := filepath.Join(s.root, filepath.FromSlash(file.Path))
+		path := filepath.Join(s.root, filepath.FromSlash(s.expand(file.Path)))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -568,6 +569,10 @@ func (s *sandbox) run(t testing.TB, sc *scenarioFile, record bool) runResult {
 	cmd.Stdin = strings.NewReader(s.expand(sc.Stdin))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if file := s.codexStdout(t, sc); file != nil {
+		defer file.Close()
+		cmd.Stdout = file
+	}
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
@@ -670,6 +675,7 @@ func (s *sandbox) normaliser(sc *scenarioFile, pid int) normaliser {
 	pairs := []rule{
 		{Pattern: s.root, Replace: "${ROOT}"},
 		{Pattern: s.repo, Replace: "${REPO}"},
+		{Pattern: s.self, Replace: "${SELF}"},
 		{Pattern: s.dispatch.server.URL, Replace: "${DISPATCH_URL}"},
 		{Pattern: strings.TrimPrefix(s.dispatch.server.URL, "http://"), Replace: "${DISPATCH_HOST}"},
 	}
@@ -766,6 +772,7 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 	before := snapshot(t, root)
 	result := box.run(t, sc, record)
 	box.settle(t, sc)
+	box.codexAfterRun(t, sc)
 	after := snapshot(t, root)
 	if !record && sc.MaxElapsedMs > 0 && result.elapsed > time.Duration(sc.MaxElapsedMs)*time.Millisecond {
 		t.Errorf("%s: the hook took %s, past its bound of %d ms", sc.Name, result.elapsed, sc.MaxElapsedMs)

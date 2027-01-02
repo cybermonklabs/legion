@@ -1,0 +1,39 @@
+{
+  "name": "tool-bad-rollout-impossible-time",
+  "hook": "tool",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-tool-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\", \"turn_id\": \"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\", \"transcript_path\": \"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2025-01-03T24-00-00-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\", \"tool_use_id\": \"call-1\"}",
+  "env": {
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json",
+      "text": "{\"content\":\"hi\"}"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:(\"hook\":\\{\"pid\":\\d+,\"started\":\")\\d+\"",
+      "replace": "$1${HOOK_START}\""
+    },
+    {
+      "pattern": "re:\\{\"at\":\\d+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

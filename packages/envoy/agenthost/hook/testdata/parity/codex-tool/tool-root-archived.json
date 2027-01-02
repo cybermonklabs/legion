@@ -1,0 +1,80 @@
+{
+  "name": "tool-root-archived",
+  "hook": "tool",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-tool-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\", \"turn_id\": \"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\", \"transcript_path\": \"${ROOT}/home/.codex/archived_sessions/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\", \"tool_use_id\": \"call-1\"}",
+  "env": {
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json",
+      "text": "{\"content\":\"hi\"}"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:(\"hook\":\\{\"pid\":\\d+,\"started\":\")\\d+\"",
+      "replace": "$1${HOOK_START}\""
+    },
+    {
+      "pattern": "re:\\{\"at\":\\d+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"additionalContext\":\"Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\\n\\nhi\",\"hookEventName\":\"PostToolUse\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/contexts": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/contexts/6b67b62bf06c6657ec6329aa5b4a645be85be24c80625716e472c447580c5419.json": {
+        "text": "{\"items\":[{\"content\":\"hi\"}]}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/finished": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/finished/${UUID}.json": {
+        "text": "{\"at\":${MS}}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/taken": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/taken/000000000000001-aaaaaaaa.json": {
+        "text": "{\"content\":\"hi\"}",
+        "mode": "0644"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes/000000000000001-aaaaaaaa.json": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes/000000000000001-aaaaaaaa.json/${UUID}.json": {
+        "text": "{\"hook\":{\"pid\":${PID},\"started\":\"${HOOK_START}\"},\"codex\":{\"pid\":${PPID},\"started\":\"${PARENT_START}\"},\"turnId\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"toolUseId\":\"call-1\"}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json": {
+        "mode": "",
+        "deleted": true
+      }
+    },
+    "requests": null
+  }
+}
