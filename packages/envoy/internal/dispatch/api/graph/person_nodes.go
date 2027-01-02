@@ -153,8 +153,9 @@ var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
 // personPageShownHidingQuery asks for a node that the reader sees by the rules of personNodesHidingQuery, so that a person
 // whose every node is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too.
-// A comment and a message go by the row of the comment, since the node of a direct post doesn't name the session that wrote it.
-// The node of any other kind stores all that its own rule asks for.
+// A comment goes by its own row, and a direct one shows nobody, because it is on no list. A message goes by the row of its comment,
+// since the node of a direct post doesn't name the session that wrote it. The node of any other kind stores all that its own
+// rule asks for.
 var personPageShownHidingQuery = personNodeTies("$4") + `
 	select exists (
 		select 1 from graph_nodes
@@ -165,7 +166,10 @@ var personPageShownHidingQuery = personNodeTies("$4") + `
 		` + tieStoredJoin + `
 		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
 		  and ` + personNodeNotGone + `
-		  and (case when tie.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `')
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
 		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.PostClause("c", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `

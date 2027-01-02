@@ -68,7 +68,10 @@ func replacedPersonPageShown(hides bool) string {
 	sight := ""
 	if hides {
 		sight = `
-		  and (case when tie.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `')
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
 		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.PostClause("c", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `

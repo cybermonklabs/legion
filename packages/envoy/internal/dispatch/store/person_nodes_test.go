@@ -832,17 +832,11 @@ func TestTheFillAddsEachDeliveryOfThePastThatLeftNoLink(t *testing.T) {
 	const carried = "7292c000-0000-4000-8000-000000000301"
 	execFixture(t, ctx, s, "the session of alice and a copy with no link", tieOf("session", "ses_a", "alias_of", "alice", true)+`;
 		`+eventAbout(nodeOnIssue)+`; `+sendingTo(eventJustWritten, "ses_a"))
-	execFixture(t, ctx, s, "a message from before the bridge", `
-		select set_config('dispatch.mirroring', 'on', true);
+	execFixture(t, ctx, s, "a message and its attempt, which the bridge carries into a comment", `
 		insert into messages (id, issue_key, author, body, target, created_at)
 		values ('`+carried+`', 'PNODE-1', '{"kind":"user","id":"alice"}', 'A message', 'session:ses_a', '2026-12-01T10:30:00Z');
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		values ('`+carried+`', 1, 'btw', 'ses_a', 'sent', '2026-12-01T10:30:00Z');
-		delete from comments where id = '`+carried+`';
-		update moved_posts_copy set done = false`)
-	if _, err := CopyMovedPosts(ctx, s.Pool, MovedPostsCopy{}); err != nil {
-		t.Fatalf("carry the message into a comment: %v", err)
-	}
+		values ('`+carried+`', 1, 'btw', 'ses_a', 'sent', '2026-12-01T10:30:00Z')`)
 	migrateAbove(t, s, migrationBefore(t, reachedAtVersion), noDeliveryNotesVersion)
 
 	filled, err := FillPersonNodes(ctx, s.Pool)
