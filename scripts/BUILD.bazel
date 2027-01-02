@@ -581,7 +581,7 @@ bun_build(
 [
     with_tools_test(
         name = "dispatch_delivery_intents_" + case.replace("-", "_") + "_test",
-        size = "small",
+        size = "large" if case == "all" else "small",
         args = ["scripts/e2e/dispatch-delivery-intents.sh"],
         data = [
             "e2e/dispatch-delivery-intents.sh",
@@ -590,10 +590,10 @@ bun_build(
             "//packages/envoy:delivery_intents_binaries",
             "//scripts/e2e/lib:reads_delivery_intents",
         ],
-        deadline = 60,
+        deadline = 1500 if case == "all" else 60,
         env = {
             "DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)",
-            "DELIVERY_INTENTS_E2E_CASE": case,
+            "DELIVERY_INTENTS_E2E_CASE": "" if case == "all" else case,
             "DELIVERY_INTENTS_E2E_DECLARED_CASES": " ".join(DELIVERY_INTENTS_CASES),
             "DELIVERY_INTENTS_E2E_DRIVER": "$(rlocationpath :delivery_intents_driver_bundle)/dispatch-delivery-intents.js",
         },
@@ -606,7 +606,7 @@ bun_build(
             "source_tree",
         ],
     )
-    for case in DELIVERY_INTENTS_CASES
+    for case in DELIVERY_INTENTS_CASES + ["all"]
 ]
 
 test_suite(
