@@ -153,6 +153,28 @@ func TestStagingBoundRunThatAnotherBotReadsWhileGitHubDoesNotAnswerIsNotLost(t *
 	}
 }
 
+// A cancelled job of the bound run that GitHub names "start" is lost work like any other: the bot,
+// which has just read the run with a good read, stores it and pushes the commit again. The store's
+// refusal of a first lost work "start" within 31 minutes of a good read holds only where GitHub's
+// answer holds no run of the bound id, which the bot tells the store, and not by the work's name.
+func TestStagingBoundRunWhoseJobNamedStartIsCancelledRunsAgain(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Pushes[0].BuildReadAt.IsZero() {
+		t.Fatalf("UNKNOWN: the push did not bind its running run with a good read, so the test reads nothing: %+v", s)
+	}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "start", Status: "completed", Conclusion: "cancelled"}, {Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 2 || !slices.Equal(got.Pushes[0].Cancelled, []string{"start"}) ||
+		got.Pushes[1].Reason != mergebot.PushOutsideCancel || !maps.Equal(got.Cancels, map[string]int{"start": 1}) {
+		t.Fatalf("a bound run whose job named start was cancelled, with a good read a moment ago, did not run again: cancels %v, pushes %+v, verdict %q; logs %s",
+			got.Cancels, got.Pushes, got.Verdict, r.logs.String())
+	}
+}
+
 // The control: a push whose run GitHub never listed, so none is bound, is lost as the work "start"
 // once StagingRunGrace has passed after its send, and the push runs again as an outside cancel's.
 func TestStagingUnboundPushWithNoRunIsLostAsStartAfterTheGrace(t *testing.T) {

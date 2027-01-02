@@ -808,3 +808,41 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 		t.Fatalf("departure log lines %v; want #1's %q, none for #2, and #3's with U+FFFD for the NUL", logs, line)
 	}
 }
+
+// TestObserveCancelsStoresNoLostWorkOfAStagingWithItsVerdict: a staging that passed in land mode
+// stays in flight to land, and a pod that read its push before the verdict stores no lost work for
+// that push, whether its bound run is no longer listed or a job of it was cancelled, so the staging
+// runs no further push. The control, with no verdict, stores the lost work.
+func TestObserveCancelsStoresNoLostWorkOfAStagingWithItsVerdict(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		verdict bool
+		works   []string
+	}{
+		{"a bound run no longer listed after a passing verdict", true, []string{"start"}},
+		{"a cancelled job after a passing verdict", true, []string{"shard (x86-64-3)"}},
+		{"control: a bound run no longer listed with no verdict", false, []string{"start"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, p, g := pushStaging(t)
+			if tc.verdict {
+				if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+					t.Fatalf("UNKNOWN: EndStaging = %v, %v", ok, err)
+				}
+				if got, _, active, err := s.InFlightStaging(t.Context(), g.Repo); err != nil || !active || got.Verdict != mergebot.StagingPassed {
+					t.Fatalf("UNKNOWN: the passed staging is not in flight to land, so the row tests nothing: %+v %v %v", got, active, err)
+				}
+			}
+			_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, tc.works, []int{}, mergebot.PushOutsideCancel)
+			var stored int
+			if scanErr := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&stored); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if err != nil || ok == tc.verdict || (stored > 0) == tc.verdict {
+				t.Fatalf("ObserveCancels = %v, %v with %d lost works stored; want stored %v", ok, err, stored, !tc.verdict)
+			}
+		})
+	}
+}

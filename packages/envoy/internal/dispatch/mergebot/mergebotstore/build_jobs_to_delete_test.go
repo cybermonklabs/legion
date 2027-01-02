@@ -15,9 +15,10 @@ import (
 // that ended with no pass or failure: a push that a newer push replaced, a push whose lost work is
 // stored, a push of a staging that ended stalled or that has its verdict with no pass. It lists the
 // intent of a create that got no answer, whose Job only the manager can name, until the journal
-// binds a UID to it or refuses it. It lists no Job of the newest push of a staging in flight, of a
-// run that passed or failed, or of a landed staging's main build, whose push comes after the
-// staging's last, and no Job whose delete or refused delete the journal holds.
+// binds a UID to it, refuses it or deletes its Job by the create's answer. It lists no Job of the
+// newest push of a staging in flight, of a run that passed or failed, or of a landed staging's main
+// build, whose push comes after the staging's last, and no Job whose delete or refused delete the
+// journal holds.
 func TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft(t *testing.T) {
 	t.Parallel()
 	type fixture func(*testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging, int)
@@ -117,6 +118,8 @@ func TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft(t *testing.T) {
 			want: []string{mergebot.BuildJobLost}},
 		{name: "a replaced push whose unanswered create the journal refused", start: replaced, events: []mergebot.BuildEvent{intent, unknown,
 			{Kind: mergebot.BuildRefusal, Job: "part-1", Reason: "the manager holds no Job with the run token of this create"}}},
+		{name: "a replaced push whose refused create's Job the bot deleted by its answer", start: replaced, events: []mergebot.BuildEvent{intent,
+			{Kind: mergebot.BuildJobDeleted, Job: "part-1", Name: "part-1-x0001", UID: "uid-1"}}},
 		{name: "the newest push of a staging in flight whose create got no answer", start: sent(func(*testing.T, *mergebotstore.Store, mergebot.Staging) {}),
 			events: []mergebot.BuildEvent{intent, unknown}},
 	} {
