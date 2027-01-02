@@ -370,6 +370,15 @@ def reattach_preserves_reserved_lock(args, loader):
     print("reattach preserved the old generation's reserved lock across processes")
 
 
+def reject_retired_update(db, generation):
+    try:
+        db.execute("UPDATE t SET generation=? WHERE id=1", (generation,))
+    except sqlite3.OperationalError as exc:
+        assert exc.sqlite_errorcode == sqlite3.SQLITE_READONLY, exc
+    else:
+        raise AssertionError("retired WAL write succeeded")
+
+
 def retirement_child(args):
     load(args.extension).close()
     writer = sqlite3.connect(args.db, isolation_level=None)
@@ -378,6 +387,9 @@ def retirement_child(args):
     reader = sqlite3.connect(args.db, isolation_level=None)
     print("ready", flush=True)
     assert sys.stdin.readline() == "read\n"
+    assert reader.execute("SELECT generation FROM t WHERE id=1").fetchone() == (77,)
+    reject_retired_update(writer, 88)
+    reject_retired_update(reader, 99)
     assert reader.execute("SELECT generation FROM t WHERE id=1").fetchone() == (77,)
     writer.close()
     reader.close()
@@ -407,7 +419,7 @@ def retirement(args, loader):
     current = sqlite3.connect(pointer)
     assert current.execute("SELECT generation FROM t WHERE id=1").fetchone() == (0,)
     current.close()
-    print("reattach preserved a live old generation and its WAL across processes, then reaped both")
+    print("reattach preserved old reads, refused old WAL writes, and reaped both retired files")
 
 
 def replaced_pointer_wal(directory, loader):
@@ -442,7 +454,7 @@ def replaced_pointer_wal(directory, loader):
             before = file_digest(mirror)
             size = mirror.stat().st_size
             assert size > old_wal.stat().st_size
-            execute_step(old, "UPDATE t SET generation=2 WHERE id=1")
+            reject_retired_update(old, 2)
             checkpoint(old)
             assert file_digest(mirror) == before, f"old generation changed the new WAL size from {size} to {mirror.stat().st_size}"
             assert current.execute("SELECT count(*) FROM rows").fetchone() == (300,)
