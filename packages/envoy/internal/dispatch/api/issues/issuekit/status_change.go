@@ -66,6 +66,15 @@ func ReadStatusChange(ctx context.Context, q core.Queryer, key string, change co
 	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.Named.Status, &read.Named.Parent); err != nil {
 		return core.StatusChangeRead{}, err
 	}
+	if edit := change.CloseEdit; edit != nil {
+		var links []string
+		if edit.Links != nil {
+			links = *edit.Links
+		}
+		if err := refuseOtherRepositories(ctx, q, edit.Repo, links, heldByIssue(key)); err != nil {
+			return core.StatusChangeRead{}, err
+		}
+	}
 	if change.IncludeChildren || change.UnlinkChildren {
 		descendants, err := refs.IssueDescendantRows(ctx, q, key)
 		if err != nil {

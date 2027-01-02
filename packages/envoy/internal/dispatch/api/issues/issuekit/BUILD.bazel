@@ -60,6 +60,7 @@ go_library(
         "issue_write_apply.go",
         "issue_write_decide.go",
         "issue_write_scope.go",
+        "limited_member_repositories.go",
         "list_answers.go",
         "named_people_payload.go",
         "opening_pull_request.go",
