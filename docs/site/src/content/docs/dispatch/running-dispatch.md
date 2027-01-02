@@ -296,7 +296,7 @@ No two addresses of Dispatch share a host name: the canonical address, the serve
 Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise, on either list without a canonical address, and on either list with `DISPATCH_DEV_SIGNIN=1`.
 It also refuses a former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry.
 The web app reads the list from `GET /auth/whoami`, which names the canonical address, each served address and each former address, in that order.
-The `dispatch` command reads the same list from `GET /api/v1/whoami`, so a link at any of them is the same reference.
+The `dispatch` command reads the same list from `GET /api/v2/me`, so a link at any of them is the same reference.
 Each line of the access log names the `Host` of its request in `host`, so you see which addresses callers still use before you remove one.
 
 To move from one address to another, such as from a tailnet address to a load balancer's, serve both for a while and then the new one alone:

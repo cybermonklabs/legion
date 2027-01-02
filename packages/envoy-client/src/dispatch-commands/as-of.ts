@@ -1,4 +1,4 @@
-import type { WhoamiResponse } from "@legion/contracts";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
 import {
@@ -203,16 +203,16 @@ export class ReadCut implements AsOfRead {
 }
 
 export interface Reading {
-  readonly identity: WhoamiResponse;
+  readonly identity: MeV2;
   readonly cut: ReadCut | undefined;
 }
 
 export async function readAtCut(
   session: SessionContext,
-  whoami: () => Promise<WhoamiResponse>
+  whoami: () => Promise<MeV2>
 ): Promise<Reading> {
   const identity = await whoami();
-  const tokenCut = identity.kind === "agent" ? (identity.cut ?? null) : null;
+  const tokenCut = identity.cut;
   const { tool } = session.input;
   if (
     tokenCut !== null &&

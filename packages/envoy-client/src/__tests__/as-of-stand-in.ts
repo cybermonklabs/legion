@@ -6,9 +6,8 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   type SearchResult,
   type SessionAnswer,
-  type WhoamiAgent,
 } from "@legion/contracts";
-import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStateRow, MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
@@ -31,7 +30,7 @@ import { fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
-export const OWNER = WHOAMI_NO_CUT.owner;
+export const OWNER = WHOAMI_NO_CUT.person;
 const HOLDER = "ses-holder";
 export const HOLDER_TITLE = "Implementer";
 
@@ -90,7 +89,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v2/credential-requests",
 ];
 
-const WHOAMI_ROUTE = "/api/v1/whoami";
+const WHOAMI_ROUTE = "/api/v2/me";
 
 interface MatchedRoute {
   readonly route: string;
@@ -753,7 +752,7 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
         return Response.json({
           ...WHOAMI_NO_CUT,
           cut: options.whoamiCut ?? null,
-        } satisfies WhoamiAgent);
+        } satisfies MeV2);
       }
       const tokenCut = options.whoamiCut;
       if (tokenCut !== undefined && kind === "no history") {
@@ -876,7 +875,7 @@ export function callsAtCutProblems(run: Run, cut: string): string[] {
   return [
     ...(first?.kind === "caller now"
       ? []
-      : [`the first call was ${first?.text ?? "none"}, not GET /api/v1/whoami`]),
+      : [`the first call was ${first?.text ?? "none"}, not GET /api/v2/me`]),
     ...run.calls.flatMap((call) => {
       if (call.method !== "GET") return [`${call.text}: a read command wrote`];
       if (call.kind === "no history") return [`${call.text}: a route that holds no history`];
