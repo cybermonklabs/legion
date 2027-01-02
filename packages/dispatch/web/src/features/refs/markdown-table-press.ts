@@ -57,10 +57,8 @@ export function tablePress(
           });
           return;
         }
-        default: {
-          const exhaustive: never = press;
-          return exhaustive;
-        }
+        default:
+          throw new Error(`Unknown table press: ${String(press satisfies never)}`);
       }
     },
   };

@@ -102,6 +102,8 @@ test("frames the table returned by a worker parse", async () => {
 
 test("frames a table attached after the first batch of a sliced paint", () => {
   const fixture = stored("table-five");
+  const { content } = fixture.latest;
+  if (!Array.isArray(content)) throw new Error("The table-five fixture has no content array.");
   const paragraphs = Array.from({ length: ATTACH_BATCH + 1 }, (_, index) => ({
     content: [{ text: `Paragraph ${index + 1}.`, type: "text" }],
     type: "paragraph",
@@ -116,7 +118,7 @@ test("frames a table attached after the first batch of a sliced paint", () => {
           finished = true;
         }}
         taskComments={WHOLE_TEXT}
-        tree={{ ...fixture.latest, content: [...paragraphs, ...(fixture.latest.content ?? [])] }}
+        tree={{ ...fixture.latest, content: [...paragraphs, ...content] }}
       />
     );
     const paragraphsInBody = () => container.querySelectorAll(".dispatch-markdown > p");
@@ -136,11 +138,11 @@ test("frames a table attached after the first batch of a sliced paint", () => {
 test.each([
   [
     "an inline MarkdownBody",
-    <MarkdownBody markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
+    <MarkdownBody key="inline" markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
   ],
   [
     "a MarkdownPreview",
-    <MarkdownPreview lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
+    <MarkdownPreview key="preview" lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
   ],
 ] as const)("%s keeps the table words visible without a frame", (_surface, content) => {
   const { container } = renderWithQueries(content);
@@ -167,8 +169,7 @@ test("a 51-row post table opens at 50 rows and turns the page without building a
 
   await reader.click(controls.getByRole("button", { name: /Next/ }));
   await controls.findByText("Page 2 of 2");
-  const shown = () =>
-    frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
+  const shown = () => frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
   expect(shown()).toHaveLength(1);
   expect(shown()[0].querySelector("td")?.textContent).toBe("Last");
   expect(markdownTableModelsBuilt() - before).toBe(0);

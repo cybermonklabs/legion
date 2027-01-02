@@ -24,11 +24,15 @@ import { PageControls } from "../../components/Pager";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors } from "./DispatchPicture";
 import { citedReferences } from "./markdown-engine";
-import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
 import { MarkdownPortals } from "./markdown-portals";
 import { readMarkdownTable } from "./markdown-table-cells";
-import { registerTableCopies, type TableClipboardEngine, tableProjection } from "./markdown-table-copy";
+import {
+  registerTableCopies,
+  type TableClipboardEngine,
+  tableProjection,
+} from "./markdown-table-copy";
 import { needsTableControls } from "./markdown-table-press";
+import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
 
 const ROWS = { many: "rows", one: "row" };
 const NOUN: RowNoun = { ...ROWS, group: { many: "groups", one: "group" }, line: ROWS };
@@ -357,7 +361,11 @@ export function MarkdownTableFrames({
     [copyOrders]
   );
   useLayoutEffect(() => {
-    return registerTableCopies(frames.map(({ frame }) => frame), engine, copyOrders);
+    return registerTableCopies(
+      frames.map(({ frame }) => frame),
+      engine,
+      copyOrders
+    );
   }, [copyOrders, engine, frames]);
   return frames.map(({ frame, stateKey }) => {
     const view = views.read(stateKey);
