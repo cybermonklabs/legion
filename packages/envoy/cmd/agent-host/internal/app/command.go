@@ -19,7 +19,7 @@ type Streams struct {
 type commands struct {
 	detectHost func() agentsession.Harness
 	serve      func(context.Context, agentsession.Harness) error
-	hook       func(context.Context, string, agentsession.Harness) error
+	hook       func(context.Context, []string, agentsession.Harness) error
 }
 
 func newProgram(version string, streams Streams, services commands) *clikit.Program {
@@ -82,13 +82,19 @@ func addServe(program *clikit.Program, services commands) {
 func addHook(program *clikit.Program, services commands) {
 	var host string
 	cmd := &cobra.Command{
-		Use: "hook <name>", Short: "Run a Claude Code or Codex hook",
+		Use: "hook <name> [<args>...]", Short: "Run a Claude Code or Codex hook",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) == 0 || args[0] == "" {
+				return clikit.Usage("Name one hook.")
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selected := agentsession.Harness(host)
 			if selected != agentsession.ClaudeCode && selected != agentsession.Codex {
 				return clikit.Usage("--host must be claude or codex.")
 			}
-			return services.hook(cmd.Context(), args[0], selected)
+			return services.hook(cmd.Context(), args, selected)
 		},
 	}
 	cmd.Flags().StringVar(&host, "host", "", "Host that invoked the hook (required).")
@@ -96,9 +102,14 @@ func addHook(program *clikit.Program, services commands) {
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Protocol, Source: "local", Right: clikit.NoRight,
 		Description: "Run one hook with the input and output format of its host.",
-		Arguments:   []clikit.Argument{{Name: "hook", Binding: "name", Description: "The hook to run.", Required: true}},
-		Flags:       map[string]clikit.FlagDetails{"host": {Values: []string{"claude", "codex"}}},
-		Input:       "The host's hook event on stdin.", Output: "The hook result on stdout and diagnostics on stderr.",
-		Errors: "A hook needs one name and a supported host.", Authority: "The terminal session that invoked the hook.",
+		Arguments: []clikit.Argument{
+			{Name: "hook", Binding: "name", Description: "The hook to run.", Required: true},
+			{Name: "args", Binding: "args", Description: "Arguments for the hook, in order."},
+		},
+		Flags:     map[string]clikit.FlagDetails{"host": {Values: []string{"claude", "codex"}}},
+		Input:     "Hook arguments and the host's hook event on stdin.",
+		Output:    "The hook result on stdout and diagnostics on stderr.",
+		Errors:    "A hook needs a name and a supported host.",
+		Authority: "The terminal session that invoked the hook.",
 	})
 }

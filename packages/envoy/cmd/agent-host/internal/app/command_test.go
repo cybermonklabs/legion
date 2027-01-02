@@ -22,6 +22,7 @@ func TestAgentHostCommand(t *testing.T) {
 		{name: "serve invalid", args: []string{"serve", "--host", "other"}, wantError: "--host must be omp, claude, or codex"},
 		{name: "serve blank", args: []string{"serve", "--host="}, wantError: "--host must be omp, claude, or codex"},
 		{name: "hook", args: []string{"hook", "session-title", "--host", "claude"}, wantCall: "hook:claude:session-title"},
+		{name: "detached answers refresh", args: []string{"hook", "session-hook", "answers-refresh", "session-1", "/dir with spaces", "--host", "codex"}, wantCall: "hook:codex:session-hook:answers-refresh:session-1:/dir with spaces"},
 		{name: "hook host required", args: []string{"hook", "session-title"}, wantError: "--host must be claude or codex"},
 		{name: "hook host invalid", args: []string{"hook", "session-title", "--host", "omp"}, wantError: "--host must be claude or codex"},
 		{name: "hook missing name", args: []string{"hook", "--host", "codex"}, wantError: "Name one hook"},
@@ -38,8 +39,8 @@ func TestAgentHostCommand(t *testing.T) {
 					call = "serve:" + string(host)
 					return nil
 				},
-				hook: func(_ context.Context, name string, host agentsession.Harness) error {
-					call = "hook:" + string(host) + ":" + name
+				hook: func(_ context.Context, args []string, host agentsession.Harness) error {
+					call = "hook:" + string(host) + ":" + strings.Join(args, ":")
 					return nil
 				},
 			})
