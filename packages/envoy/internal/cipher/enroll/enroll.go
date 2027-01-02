@@ -545,7 +545,8 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.admitCreate(ctx, tx, cred, in); err != nil {
+	origins, err := s.admitCreate(ctx, tx, cred, in)
+	if err != nil {
 		return Enrollment{}, false, err
 	}
 	taken, err := s.bindSessionName(ctx, tx, in)
@@ -577,6 +578,9 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		paired = s.Sessions.PairedWith(*in.name)
 	}
 	if err := s.adopt(ctx, tx, in, paired, record.LauncherActor(cred.ID.String())); err != nil {
+		return Enrollment{}, false, err
+	}
+	if err := serviceends.RefuseEnded(ctx, tx, origins...); err != nil {
 		return Enrollment{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -868,7 +872,7 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.admitCreate(ctx, tx, cred, in); err != nil {
+	if _, err := s.admitCreate(ctx, tx, cred, in); err != nil {
 		return Enrollment{}, false, err
 	}
 	var existing Enrollment

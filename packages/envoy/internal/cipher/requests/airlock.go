@@ -242,9 +242,8 @@ func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollm
 // again on every call until someone fixes it, often for hours, and that line is where an operator
 // learns whose it is. A kept placeholder opens nothing, since every read of one checks its
 // grant's liveness first (AirlockConnection), and its row is no more of a secret than a live
-// grant's. The end of a pod or of a Google account keeps none of its sessions' (enroll's EndService):
-// a call goes by its password also while somebody holds the session's row, and a session of the
-// account can get its grants back.
+// grant's. The end of a pod or of a Google account keeps none of its sessions' (enroll's EndService),
+// since a session of the account can get its grants back.
 const endedPlaceholdersKept = 24 * time.Hour
 
 // deleteSpentPlaceholders deletes the placeholders of every grant that was revoked or expired

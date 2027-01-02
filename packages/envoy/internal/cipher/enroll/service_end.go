@@ -121,14 +121,15 @@ func (s *Service) admitLogin(ctx context.Context, tx pgx.Tx, id uuid.UUID, origi
 	return live, nil
 }
 
-func (s *Service) admitCreate(ctx context.Context, tx pgx.Tx, cred Credential, in Enrollment) error {
+func (s *Service) admitCreate(ctx context.Context, tx pgx.Tx, cred Credential, in Enrollment) (origins []serviceends.Origin, err error) {
 	live, err := s.admitLogin(ctx, tx, cred.ID, func(login serviceends.Origin) []serviceends.Origin {
-		return []serviceends.Origin{login, runtimeOrigin(in.Kind, in.RuntimeID)}
+		origins = []serviceends.Origin{login, runtimeOrigin(in.Kind, in.RuntimeID)}
+		return origins
 	})
 	if err == nil && !live {
-		return ErrUnauthenticated
+		err = ErrUnauthenticated
 	}
-	return err
+	return origins, err
 }
 
 func runtimeOrigin(kind, runtimeID string) serviceends.Origin {

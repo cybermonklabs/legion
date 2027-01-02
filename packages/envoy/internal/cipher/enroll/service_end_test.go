@@ -249,6 +249,11 @@ func rightWriters() []rightWriter {
 				cred := r.login(t, launcherAccount, daemonsPod)
 				return cred, r.podEnrollment(t, cred, workerPodAccount, endingPod)
 			})},
+		{name: "an enrollment of another pod by the launcher of an ended one", end: podEnd(daemonsPod), table: "enrollments", refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
+			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
+				cred := r.login(t, launcherAccount, daemonsPod)
+				return cred, r.podEnrollment(t, cred, workerPodAccount, "started-pod")
+			})},
 		{name: "the answer that an enrollment exists", end: accountEnd(), table: "enrollments", atConflict: true, refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
 			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
 				cred := r.machine(t)
