@@ -26,6 +26,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -104,8 +105,8 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
 	reflect.TypeOf(graph.GraphReferencesRead{}):             "GraphReferences",
 	reflect.TypeOf(documentkit.HandoffRead{}):               "Handoff",
-	reflect.TypeOf(apiissues.IssueReferencesRead{}):         "IssueReferences",
-	reflect.TypeOf(apiissues.ReferenceLinkRead{}):           "ReferenceLink",
+	reflect.TypeOf(nodes.IssueReferencesRead{}):             "IssueReferences",
+	reflect.TypeOf(nodes.ReferenceLinkRead{}):               "ReferenceLink",
 	reflect.TypeOf(apiissues.ProposedExcerptRead{}):         "GraphExcerpt",
 
 	reflect.TypeOf(documents.ArtifactReferencesRead{}):  "ArtifactReferences",
@@ -118,9 +119,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(apiissues.CollaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(apiissues.CollaboratorAgent{}):  "IssueCollaboratorAgent",
-	reflect.TypeOf(apiissues.CollaboratorLegion{}): "IssueCollaboratorLegion",
+	reflect.TypeOf(nodes.CollaboratorPerson{}): "IssueCollaboratorPerson",
+	reflect.TypeOf(nodes.CollaboratorAgent{}):  "IssueCollaboratorAgent",
+	reflect.TypeOf(nodes.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",
@@ -180,6 +181,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},

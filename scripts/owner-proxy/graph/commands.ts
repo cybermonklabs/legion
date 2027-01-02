@@ -152,6 +152,11 @@ export function dispatchApiAnswer(code: number | null, stdout: string, stderr: s
       };
     }
   }
+  const reportedStatus =
+    code === 1 ? /^dispatch: status: ([45]\d\d)$/m.exec(stderr)?.[1] : undefined;
+  if (reportedStatus !== undefined) {
+    return { status: Number(reportedStatus), body: { error: (stdout || stderr).trim() } };
+  }
   const text = (stderr || stdout).trim();
   return {
     status: STATUS_OF_CODE[/^([A-Z_]+):/.exec(text)?.[1] ?? ""] ?? 500,

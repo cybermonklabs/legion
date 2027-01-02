@@ -733,7 +733,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
       .filter((sent) => {
         const url = new URL(sent.path, "http://dashboard");
         return (
-          !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
+          !(sent.method === "GET" && url.pathname === "/api/v2/agents/states") &&
           !namedByR8(seed, sent.method, url)
         );
       })

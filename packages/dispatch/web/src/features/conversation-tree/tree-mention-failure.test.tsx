@@ -85,15 +85,14 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json([])),
-    http.get("/api/v1/agents/known", ({ request }) =>
-      Response.json({
-        sessions: new URL(request.url).searchParams
-          .getAll("id")
-          .filter((id) => id === MARLIN.session)
-          .map((id) => ({ session_id: id, title: MARLIN.title })),
-      })
-    ),
-    http.get("/api/v1/agents/states", () =>
+    http.get("/api/v2/known-sessions", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("id")
+        .filter((id) => id === MARLIN.session)
+        .map((id) => ({ session_id: id, title: MARLIN.title }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    }),
+    http.get("/api/v2/agents/states", () =>
       Response.json({
         items:
           given.capabilities === undefined

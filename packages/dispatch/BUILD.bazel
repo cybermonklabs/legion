@@ -95,6 +95,8 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_LINES_PERSON_TEST = "web/src/features/conversation-tree/tree-lines-person.test.tsx"
+
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
@@ -165,6 +167,7 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
+            _TREE_LINES_PERSON_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
@@ -176,6 +179,7 @@ web_test_shards(
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -261,6 +265,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_first_paint",
+        ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
     ],
@@ -271,6 +276,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_lines_person",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_LINES_PERSON_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
