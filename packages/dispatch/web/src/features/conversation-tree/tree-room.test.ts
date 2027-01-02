@@ -105,11 +105,17 @@ function paneOf({
   renderHook(() => useRowsBelowStill(part, { current: box }, { current: room }));
   return {
     box,
-    resize: (to: number) => {
+    resize: (to: number, { anchored = false } = {}) => {
+      const by = to - high;
       high = to;
+      if (anchored) box.scrollTop = scroll + by;
       act(() => {
         for (const watch of watchers) watch([], {} as ResizeObserver);
       });
+    },
+    readerScrolls: (to: number) => {
+      box.scrollTop = to;
+      box.dispatchEvent(new Event("scroll"));
     },
     rowsAt: () => high - scroll,
   };
@@ -127,6 +133,22 @@ test("a part above the rows that shrinks scrolls its box back by as much", () =>
   const pane = paneOf({ above: 425, below: 900, scrollTop: 200 });
   const before = pane.rowsAt();
   pane.resize(265);
+  expect(pane.rowsAt()).toBe(before);
+});
+
+test("a box the browser's own scroll anchoring already held is not scrolled again", () => {
+  const pane = paneOf({ above: 265, below: 900, scrollTop: 100 });
+  const before = pane.rowsAt();
+  pane.resize(425, { anchored: true });
+  expect(pane.box.scrollTop).toBe(260);
+  expect(pane.rowsAt()).toBe(before);
+});
+
+test("the reader's own scroll before the part grows stands: the rows stay where the reader put them", () => {
+  const pane = paneOf({ above: 265, below: 900 });
+  pane.readerScrolls(100);
+  const before = pane.rowsAt();
+  pane.resize(425);
   expect(pane.rowsAt()).toBe(before);
 });
 
