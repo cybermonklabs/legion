@@ -178,5 +178,22 @@ export function createTrees({
     return null;
   }
 
-  return { ensureCommit, makeCheckout, isAncestor, newestReadyAncestor, home };
+  // The tree ID of a commit in the object store, read with no token and no fetch; null when the store lacks the commit
+  // or the ID names no commit object. A bucket base names the tree it was built from, and only a base of the commit's
+  // own tree is installed.
+  async function treeOf(id, commit) {
+    if (!/^[0-9a-f]{40}$/.test(commit)) return null;
+    const read = await git([
+      "-C",
+      store.objectsPath(id),
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${commit}^{commit}^{tree}`,
+    ]);
+    const tree = read.stdout.toString("utf8").trim();
+    return read.code === 0 && /^[0-9a-f]{40}$/.test(tree) ? tree : null;
+  }
+
+  return { ensureCommit, makeCheckout, isAncestor, newestReadyAncestor, treeOf, home };
 }

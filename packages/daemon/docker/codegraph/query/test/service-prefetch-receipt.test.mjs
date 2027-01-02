@@ -1,7 +1,8 @@
 // The service end to end with f1's bases prefetched: a prefetched copy is used only while the entry the index holds now
 // has the receipt the copy was downloaded under. A change to any field of the entry's manifest object (its name, object
 // generation or size) sends the service down the cold path, which downloads and checks the entry in full, refuses it by
-// the changed field, and builds the commit. An entry whose commit is no commit ID is never prefetched.
+// the changed field, and builds the commit. A copy whose entry and manifest agree on a tree other than the commit's
+// tree in Git is refused by tree. An entry whose commit is no commit ID is never prefetched.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -88,6 +89,19 @@ test("an entry whose commit is no 40-hex commit ID is never prefetched: the newe
   );
   assert.ok(!fs.existsSync(path.join(s.dataRoot, "trees", "base.json")), "trees/ holds no copy");
   assert.deepEqual(fs.readdirSync(path.join(s.dataRoot, "bases", String(ID))), [c3]);
+});
+
+test("a prefetched copy whose entry and manifest agree on a tree other than the commit's tree in Git is refused by tree; the commit is built", async () => {
+  const bucket = "receipt-wrong-tree";
+  f.publish(bucket, { tree: "d".repeat(40) });
+  const s = await prefetched(bucket);
+  s.runJobs = false;
+  const first = await s.query({ repo: LEGION, argv: ["files"] });
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const c3 = await builtOrInstalled(s);
+  assert.equal(s.service.store.readReady(ID, c3), null, "nothing is installed from the copy");
+  assert.deepEqual(refusals(s), [{ state: "refused", field: "tree" }]);
+  assert.ok(s.kube.jobs.has(jobName(ID, c3)), "the commit is built");
 });
 
 test("no token, query text, symbol, path or source appears in the services' logs", () => {

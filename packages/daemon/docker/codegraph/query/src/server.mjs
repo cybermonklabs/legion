@@ -309,8 +309,10 @@ export function createService(settings, deps = {}) {
   }
 
   // A base of exactly this commit from the buckets, used only when its object generations, sizes and digests all match
-  // its index entry. A prefetched copy is used only when its receipt equals the receipt of the entry the index holds
-  // now; any other entry is downloaded and checked in full. Each refusal logs the refused field's name; the next
+  // its index entry, and the entry names this repository, this commit and the commit's own tree in the service's Git
+  // object store (the download checks that the manifest names the same ones as the entry; a prefetched copy's receipt
+  // binds that same manifest). A prefetched copy is used only when its receipt equals the receipt of the entry the index
+  // holds now; any other entry is downloaded and checked in full. Each refusal logs the refused field's name; the next
   // candidate is tried; with none left the commit is built. A generation that either index withdraws is never chosen,
   // and a commit that a withdrawn generation named is built by the service itself (c-r20).
   async function fromBucket(prep) {
@@ -328,6 +330,13 @@ export function createService(settings, deps = {}) {
     } catch {
       log({ event: "bucket", repositoryId: id, commit, state: "unreadable" });
     }
+    // The commit's tree as Git has it: the preparation fetched the commit into the object store before this.
+    const tree = candidates.length ? await trees.treeOf(id, commit) : null;
+    const identity = ({ entry }) => {
+      if (entry.repositoryId !== id) throw new BaseRefused("repositoryId");
+      if (entry.commit !== commit) throw new BaseRefused("commit");
+      if (!tree || entry.tree !== tree) throw new BaseRefused("tree");
+    };
     const refusedByMarks = ({ entry }) => {
       if (marks.isWithdrawn(key, entry.generation))
         log({
@@ -352,6 +361,7 @@ export function createService(settings, deps = {}) {
       for (const found of candidates) {
         if (refusedByMarks(found)) continue;
         try {
+          identity(found);
           let database;
           if (
             cached?.receipt === receiptOf(key, found) &&

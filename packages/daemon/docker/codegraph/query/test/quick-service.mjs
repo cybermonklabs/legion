@@ -180,6 +180,7 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
       repo: LEGION,
       repositoryId: ID,
       commit,
+      tree: git(up.bare, "rev-parse", `${commit}^{tree}`),
       raw: Buffer.from(content),
       ...extra,
     });

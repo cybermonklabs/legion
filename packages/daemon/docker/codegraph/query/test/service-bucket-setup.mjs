@@ -48,13 +48,17 @@ export async function bucketFixture({ realBase = true } = {}) {
     return s;
   };
 
-  // A base of c3 in the bucket, and an index that lists it alone; options as publishBase's (fault, generation).
+  // The tree ID of c3, which a base the service may install names.
+  f.tree = git(f.github.up.bare, "rev-parse", `${c3}^{tree}`);
+
+  // A base of c3 in the bucket, and an index that lists it alone; options as publishBase's (fault, generation, tree).
   f.publish = (bucket, options = {}) => {
     const entry = publishBase(f.gcs, f.engine, {
       bucket,
       repo: LEGION,
       repositoryId: ID,
       commit: c3,
+      tree: f.tree,
       raw: f.raw,
       ...options,
     });

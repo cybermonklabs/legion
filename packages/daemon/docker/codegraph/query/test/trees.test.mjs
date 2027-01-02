@@ -115,6 +115,22 @@ test("the newest ready ancestor of a head is the ready commit nearest to it", as
   assert.equal(await trees.newestReadyAncestor(ID, c3, [c3]), c3);
 });
 
+test("the tree of a fetched commit is read from the object store with no token: git's tree of that commit", async () => {
+  const { c3, pr } = up.commits;
+  await trees.ensureCommit({ repo: REPO, repositoryId: ID, commit: c3, token: TOKEN });
+  assert.equal(await trees.treeOf(ID, c3), git(up.bare, "rev-parse", `${c3}^{tree}`));
+  assert.notEqual(await trees.treeOf(ID, c3), git(up.bare, "rev-parse", `${pr}^{tree}`));
+  assert.equal(await trees.treeOf(ID, "0123456789abcdef0123456789abcdef01234567"), null);
+  assert.equal(await trees.treeOf(ID, `${c3}^{tree}`), null, "only a 40-hex commit ID is read");
+  const tree = git(up.bare, "rev-parse", `${c3}^{tree}`);
+  assert.equal(
+    await trees.treeOf(ID, tree),
+    null,
+    "a tree's ID, in the store too, names no commit"
+  );
+  assert.equal(await trees.treeOf(1418087578, c3), null, "another repository's store");
+});
+
 test("no token is written anywhere under the data root", () => {
   const hits = [];
   const walk = (dir) => {

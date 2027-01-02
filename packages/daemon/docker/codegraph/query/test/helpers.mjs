@@ -414,8 +414,10 @@ export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGenerati
 const sha256hex = (b) => createHash("sha256").update(b).digest("hex");
 
 // One f1 base in a fake GCS (f1-design "Object layout"): the manifest and the zstd database under
-// v1/<repo>/repositories/<id>/engines/<engine hash>/generations/<generation>/, and its index entry. fault makes one
-// field of the entry wrong (database.objectGeneration names a generation the object does not have).
+// v1/<repo>/repositories/<id>/engines/<engine hash>/generations/<generation>/, and its index entry. tree is the tree ID
+// both documents name: the commit's own tree (git rev-parse <commit>^{tree}) for a base the service may install, any
+// other for one it must refuse. fault makes one field of the entry wrong (database.objectGeneration names a generation
+// the object does not have).
 export function publishBase(
   gcs,
   engine,
@@ -424,6 +426,7 @@ export function publishBase(
     repo,
     repositoryId,
     commit,
+    tree,
     raw,
     fault = null,
     corrupt = null,
@@ -431,6 +434,8 @@ export function publishBase(
     generation = randomUUID(),
   }
 ) {
+  if (!/^[0-9a-f]{40}$/.test(tree ?? ""))
+    throw new Error("publishBase needs the tree ID both documents name");
   const prefix = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/`;
   const manifest = Buffer.from(
     JSON.stringify({
@@ -439,7 +444,7 @@ export function publishBase(
       generation,
       parent: null,
       commit,
-      tree: "d".repeat(40),
+      tree,
       engine: engine.engine,
     })
   );
@@ -455,7 +460,7 @@ export function publishBase(
     generation,
     parent: null,
     commit,
-    tree: "d".repeat(40),
+    tree,
     created: "2027-01-02T00:00:00Z",
     runSequence: 1,
     kind: "full",
