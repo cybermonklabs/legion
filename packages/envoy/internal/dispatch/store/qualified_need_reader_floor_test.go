@@ -190,7 +190,7 @@ func TestAnEarlierBuildRegistersWhileNoPlanNeedsAnotherIssue(t *testing.T) {
 // register.
 func TestAPlanNeedIntoItsOwnIssueLeavesTheReaderFloorOpen(t *testing.T) {
 	t.Parallel()
-	pool := store.OpenLatestMigratedTestStore(t).Pool
+	pool := store.OpenTestStore(t).Pool
 	const reference = "dispatch://LEG-1/tasks/default/web"
 	putPlan(t, pool, taskPlanWith("LEG-1", reference, workflowstore.TaskNeed{Reference: reference, Issue: "LEG-1", TaskKey: "default/web"}))
 	requireRegisters(t, pool, 22)
