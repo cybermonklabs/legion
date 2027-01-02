@@ -32,6 +32,9 @@ func programsOnNewServers() []program {
 	besideDispatch := []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_private_projects", "KV_envoy_presence", "KV_envoy_transfers"}
 	fanout := []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
 		"KV_envoy_presence", "KV_envoy_private_projects", "KV_legion_agents"}
+	groupsMoved := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_role_leases", "KV_envoy_role_outcomes", "KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_private_projects"}
+	backedUp := append([]string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_CI_EVENTS", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_transfers",
+		"KV_envoy_role_succession", "KV_envoy_ci_state", "KV_envoy_webhook_redelivery", "KV_envoy_ci_evidence"}, roleMail...)
 	moveTool := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_transfers"}
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
@@ -40,7 +43,7 @@ func programsOnNewServers() []program {
 		{kind: config.NATSRoleStorage, user: "role-storage", account: "ROLE", inbox: natsgrant.RoleStorageInbox,
 			right: natsgrant.RoleStorage(), describes: append(slices.Clone(roleService), "ENVOY_NOTIFICATIONS"), reads: roleService, unsaid: roleMail},
 		{kind: config.NATSRoleMove, user: "role-move", account: "ROLE_MOVE", inbox: natsgrant.RoleMoveInbox,
-			right: natsgrant.RoleMove(), describes: roleService, reads: []string{"KV_envoy_role_leases", "KV_envoy_role_outcomes"}, unsaid: roleMail},
+			right: natsgrant.RoleMove(), describes: append(slices.Clone(groupsMoved), "KV_envoy_role_succession"), reads: groupsMoved, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub",
 			describes: append(slices.Clone(dispatch), "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"), reads: dispatch},
@@ -51,7 +54,7 @@ func programsOnNewServers() []program {
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
 			right: natsgrant.Topology(), describes: slices.Concat(roleService, roleMail, []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_CI_EVENTS",
 				"KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_private_projects",
-				"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_webhook_handled", "KV_envoy_listener", "KV_envoy_transfers"})},
+				"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_webhook_handled", "KV_envoy_listener", "KV_envoy_transfers"}), reads: []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy"}},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
@@ -62,7 +65,7 @@ func programsOnNewServers() []program {
 	for _, account := range storeAccounts() {
 		word := natslayout.AccountWord(account)
 		copied := slices.DeleteFunc(storesOf(account), func(stream string) bool {
-			return !slices.Contains(slices.Concat(readService, []string{"KV_envoy_role_succession", "ENVOY_CI_EVENTS", "KV_envoy_ci_state", "KV_envoy_webhook_redelivery", "KV_envoy_ci_evidence"}, roleMail), stream)
+			return !slices.Contains(backedUp, stream)
 		})
 		backup := natsgrant.Backup()
 		backup.Publish = slices.DeleteFunc(backup.Publish, func(call string) bool {
@@ -193,7 +196,7 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 	s.start(t, s.onBothSets())
 	s.awaitIn(t, s.native.url(), program{kind: config.NATSRoleService, user: "role-service", inbox: natsgrant.RoleServiceInbox})
 	without := []config.NATSServiceKind{
-		config.NATSBrokerWake, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
+		config.NATSBackup, config.NATSBrokerWake, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
 		config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
 	}
 	for _, p := range everyProgramAs() {

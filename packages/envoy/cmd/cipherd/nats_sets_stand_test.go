@@ -393,7 +393,7 @@ func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 			continue
 		}
 		for _, subjects := range store.subjects {
-			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept && !strings.HasSuffix(subjects, ".hold.barrier") {
+			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept && !strings.HasSuffix(subjects, ".hold.barrier") && (entry == subjects || !strings.Contains(subjects, ".cutoff.")) {
 				calls = append(calls, literal.Replace(subject))
 			}
 		}
