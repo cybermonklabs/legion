@@ -149,14 +149,11 @@ func (v latestVersionRow) holdsNow(ctx context.Context, tx pgx.Tx, artifactID, r
 	if v.holds(rendering) {
 		return true, nil
 	}
-	if pmdoc.OtherRenderer(v.rendererVersion) {
-		return false, nil
-	}
 	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, v.docUpdateVersion)
 	if err != nil {
 		return false, err
 	}
-	return !changed && readsAs(v.markdown, v.schemaVersion, rendering), nil
+	return !changed && (pmdoc.OtherRenderer(v.rendererVersion) || readsAs(v.markdown, v.schemaVersion, rendering)), nil
 }
 
 func (v latestVersionRow) stored() versions.Stored {
