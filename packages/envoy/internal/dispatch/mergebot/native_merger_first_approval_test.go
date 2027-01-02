@@ -346,14 +346,14 @@ func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflo
 	requireFirstApproval()
 	apitest.WantStatus(t, "record the producer's result at the pull head",
 		fixture.Submit(t, implementation, binding, worker, report.Facts{
-			Summary: "Implemented the change.", Commit: head, PullRequest: &pull,
+			Summary: "Implemented the change.", Commit: head, PullRequest: &pull, Body: "{}",
 		}), http.StatusOK)
 	check := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, read(), "review"), team)
 	reviewer := fixture.Worker(t, "session-independent-review")
 	binding = fixture.Confirm(t, check, team, reviewer)
 	apitest.WantStatus(t, "record the independent review at the produced head",
 		fixture.Submit(t, check, binding, reviewer, report.Facts{
-			Summary: "Reviewed the produced change.", Commit: head, Verdict: "pass",
+			Summary: "Reviewed the produced change.", Commit: head, Verdict: "pass", Body: "{}",
 		}), http.StatusOK)
 	return implementation
 }

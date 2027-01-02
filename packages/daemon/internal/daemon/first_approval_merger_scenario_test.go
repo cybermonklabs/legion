@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planstep "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -122,7 +122,7 @@ func (s *firstApprovalScenario) boot() {
 	s.r, s.client = newObservedAttestationRig(t, func(r *tasksRig) {
 		r.cfg.Gates.Design = config.DesignGateOff.Steps()
 		if s.arm.origin == "opening" {
-			r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []plan.Step{{Role: "acceptance", Key: "owner"}}}
+			r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []planstep.Step{{Role: "acceptance", Key: "owner"}}}
 		}
 		r.tune = func(o *overrides) {
 			issue, spec := r.key, r.specs[r.key]
