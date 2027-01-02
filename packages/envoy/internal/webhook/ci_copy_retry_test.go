@@ -249,13 +249,8 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	}
 	if row.subject == copyAckDispatchReceiptTopic || row.sessionReceiptRetained {
 		receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-		// An attempt whose copy acknowledgement is lost also withdraws its first receipt.
-		wantReceipts := 1
-		if row.subject == copyAckRawTopic {
-			wantReceipts = 2
-		}
-		if len(receipts) != wantReceipts || slices.ContainsFunc(receipts, func(m *nats.RawStreamMsg) bool { return m.Subject != copyAckDispatchReceiptTopic }) {
-			t.Fatalf("without the acknowledgement want %d retained Dispatch receipts, got %v", wantReceipts, receipts)
+		if len(receipts) != 1 || receipts[0].Subject != copyAckDispatchReceiptTopic {
+			t.Fatalf("without the acknowledgement want one retained Dispatch receipt, got %v", receipts)
 		}
 		receipt := envelopeOf(t, receipts[0])
 		receipt.Topic = copyRetryReceiptTopic
@@ -272,9 +267,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	histogramBefore := registry.Text(copyBytesMetric)
 	initialReceipts := 1
-	// An attempt that reached the copy stored two receipts: its first and its accepted copy's, or, where
-	// the copy's acknowledgement is lost, its first and that receipt's withdrawal.
-	if row.subject == copyAckReferenceTopic || row.subject == copyRetryReceiptTopic || row.subject == copyAckRawTopic {
+	if row.subject == copyAckReferenceTopic || row.subject == copyRetryReceiptTopic {
 		initialReceipts = 2
 	}
 	for attempt, want := range []string{row.result, "duplicate"} {

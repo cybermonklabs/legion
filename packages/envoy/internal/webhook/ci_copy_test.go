@@ -240,9 +240,8 @@ func (p *replacingCopyPublisher) PublishCICopyWithin(ctx context.Context, item c
 }
 
 // Each attempt writes a receipt with the epoch and lower bound it saw before
-// publishing. A failed post-acknowledgement read withdraws that receipt (a
-// receipt marked withdrawn with the same epoch and bound: main stores no receipt
-// there) and returns 503. The redelivery stores its own receipt in the current epoch.
+// publishing. A failed post-acknowledgement read leaves that receipt intact
+// and returns 503. The redelivery stores its own receipt in the current epoch.
 func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
@@ -313,20 +312,20 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 					t.Fatalf("answers %v; a delivery whose copy is not confirmed gets 503", codes)
 				}
 				receipts := rig.receiptsOf(t, delivery)
-				if len(receipts) != 2 || !withoutIDNaming(receipts, original) || receipts[0].RawSequence != 1 || !withdraws(receipts[0], receipts[1]) {
-					t.Fatalf("answers %v left receipts %+v, want the first attempt's receipt at sequence 1 of epoch %d and its withdrawal", codes, receipts, original)
+				if len(receipts) != 1 || !withoutIDNaming(receipts, original) || receipts[0].RawSequence != 1 {
+					t.Fatalf("answers %v left receipts %+v, want the first attempt's receipt at sequence 1 of epoch %d", codes, receipts, original)
 				}
 			}
 			receipts := rig.receiptsOf(t, delivery)
 			copies := rig.copiesOf(t, delivery)
 			if now := live(); row.landsInTheReplacement {
-				if len(receipts) != 2*row.answers || !withoutIDNaming(receipts, now) || len(copies) != 1 ||
-					receipts[2].CopyAccepted || receipts[2].RawEpoch != now || receipts[2].RawSequence != copies[0].Sequence+1 ||
-					!receipts[3].CopyAccepted || receipts[3].RawEpoch != now || receipts[3].RawSequence != copies[0].Sequence {
+				if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) || len(copies) != 1 ||
+					receipts[1].CopyAccepted || receipts[1].RawEpoch != now || receipts[1].RawSequence != copies[0].Sequence+1 ||
+					!receipts[2].CopyAccepted || receipts[2].RawEpoch != now || receipts[2].RawSequence != copies[0].Sequence {
 					t.Fatalf("answers %v left receipts %+v and %d copies; want the redelivery's first receipt after copy %d of epoch %d and a copy_accepted receipt naming it",
 						codes, receipts, len(copies), copies[0].Sequence, now)
 				}
-			} else if len(receipts) != 2*row.answers || !withoutIDNaming(receipts, now) ||
+			} else if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
 				len(copies) != 1 || !bounds(receipts, copies[0], now) {
 				t.Fatalf("answers %v left receipts %+v and %d copies; want one bounded copy in epoch %d",
 					codes, receipts, len(copies), now)

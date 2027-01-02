@@ -96,7 +96,7 @@ func (r awaitedRig) park(guid string, reason string) {
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
 // count. The claim by itself refuses each of those too, except one that the repair passed over, which
 // only the list leaves out. A receipt stored before its copy stands at the copy that the stream
-// accepted, and in no loss range while the stream accepted none.
+// accepted (TestAFirstReceiptWithNoAcceptedCopyIsNeitherAwaitedNorSetAside has one with none).
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
@@ -205,11 +205,6 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 		{"lost in a range that nothing proves", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("unknown", CIReceiptWindowIncomplete)
-		}, awaitedStream, 50, false, false},
-		{"lost, its receipt stored before its copy and no copy accepted", func() {
-			copyAt(awaitedStream, 50, 13*time.Hour)
-			receiptFirst(0)
-			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
 		{"read past, its message gone from the stream", func() { copyAt(awaitedStream, 50, 13*time.Hour) }, awaitedStream, 50, false, false},
 		{"parked, its message not lost", func() {

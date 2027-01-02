@@ -1,18 +1,10 @@
 set local lock_timeout = '1s';
 
--- first_receipt_at, first_receipt_epoch and first_receipt_seq are the publish time and the place in
--- the receipt stream (its epoch, then its sequence) of the newest first receipt a row took: a receipt
--- that the listener stored before it published the copy, with no copy accepted (copy_seq 0). A
--- withdrawal names the first receipts it withdraws by them (ci_receipt_withdrawals). A first receipt
--- alone holds no context (ci_receipt_uncovered).
 alter table ci_receipt_debts
     add column copy_seq bigint,
     add column answered_status_created_at timestamptz,
     add column answered_status_id bigint,
-    add column copy_wait_through bigint not null default 0,
-    add column first_receipt_at timestamptz,
-    add column first_receipt_epoch bigint,
-    add column first_receipt_seq bigint;
+    add column copy_wait_through bigint not null default 0;
 
 -- copy_wait_through is kept for the release before; the pass reads a row as soon as its range is
 -- ready. A constant default adds the column without a rewrite.
@@ -25,36 +17,6 @@ create function ci_receipt_exact_copy_seq(copy_seq bigint, raw_seq bigint) retur
 language sql immutable parallel safe as $$
     select case when copy_seq is null then raw_seq else nullif(copy_seq, 0) end
 $$;
-
--- ci_receipt_withdrawals holds each withdrawal of a first receipt: where the listener stored a
--- receipt before its copy and then stored no receipt of an accepted copy (the copy publish failed,
--- the copy stream's epoch changed or could not be read after the acknowledgement, or that receipt was
--- not stored), it stores a receipt marked withdrawn that names the first receipt's lower bound
--- (raw_seq) and stream epoch. Main stores no receipt in each of those cases. A row keeps the
--- withdrawal's own place in the receipt stream (receipt_epoch, receipt_seq), which the listener
--- publishes after the first receipt of its attempt and before any later attempt of the delivery
--- begins (internal/webhook: the repeat guard holds one attempt of a delivery at a time). The table
--- takes rows alone: a withdrawal changes no ci_receipt_debts row, since the intake can apply it before
--- the receipt it withdraws (one handed back and delivered again), and one debt row stands for every
--- receipt of its delivery in its stream. Its rows go with the receipt rows, 72 hours after the
--- withdrawal's publish (PruneAppliedDeliveries).
-create table ci_receipt_withdrawals (
-    repo text not null,
-    head_sha text not null,
-    kind text not null,
-    object_id bigint not null,
-    context text not null,
-    attempt integer not null,
-    stream_epoch bigint not null,
-    delivery_guid text not null,
-    raw_seq bigint not null,
-    received_at timestamptz not null,
-    receipt_epoch bigint not null,
-    receipt_seq bigint not null,
-    primary key (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid, receipt_epoch, receipt_seq)
-);
-
-create index ci_receipt_withdrawals_received_at on ci_receipt_withdrawals (received_at);
 
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
@@ -89,19 +51,15 @@ where d.raw_seq > d.answered_through
             and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq));
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and
--- ci_receipt_uncovered (20261224052013, 20270101091000), and every column of ci_receipt_withdrawals,
--- which names what a receipt row names; none holds a credential, a key or a token. A grant takes no
--- lock that a read or a write of the table waits on.
+-- ci_receipt_uncovered (20261224052013, 20270101091000); none holds a credential, a key or a token. A
+-- grant takes no lock that a read or a write of the table waits on.
 do $$
 begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through,
-        first_receipt_at, first_receipt_epoch, first_receipt_seq) on public.ci_receipt_debts
-        to dispatch_reader;
+    grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through)
+        on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
-    grant select (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid, raw_seq,
-        received_at, receipt_epoch, receipt_seq) on public.ci_receipt_withdrawals to dispatch_reader;
 end
 $$;

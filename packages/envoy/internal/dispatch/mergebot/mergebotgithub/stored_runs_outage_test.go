@@ -194,11 +194,11 @@ func applyReceipts(t *testing.T, pool *store.Pool, raws []cievents.Raw) {
 }
 
 // In an outage of the copy stream, every copy publish fails: the listener stores a first receipt, the
-// copy is refused, and it withdraws the first receipt; main stores nothing. A first receipt alone holds
-// nothing (main publishes its receipt only after the broker accepts the copy), so the merge bot's OwnCI
-// of each of N heads on each of P passes answers as main does, and sends at most main's requests by
-// each credential (REST and GraphQL, every answer counted), while the first receipts stand and after
-// the withdrawals.
+// copy is refused, and the redelivery stores another first receipt and fails the same way; main stores
+// nothing. A first receipt alone holds nothing (main publishes its receipt only after the broker
+// accepts the copy), so the merge bot's OwnCI of each of N heads on each of P passes answers as main
+// does, and sends at most main's requests by each credential (REST and GraphQL, every answer counted),
+// after the first attempt and after the redelivery.
 // Controls: no first receipt holds its context (the hold check reads the record); on the first pass
 // main reads each head's jobs (the counter sees the requests).
 // Mutants: the view holds a first receipt (a listing for each head on each ask while the first
@@ -236,12 +236,12 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 		}
 	}
 	for pass := 1; pass <= passes; pass++ {
-		var firsts, withdrawals []cievents.Raw
+		var firsts, redelivered []cievents.Raw
 		for i, sha := range heads.shas {
 			delivery := fmt.Sprintf("outage-%d-%d", pass, i)
 			bound := uint64(1000*pass + i)
 			firsts = append(firsts, workflowRunReceipt(t, sha, heads.runs[sha], delivery, contracts.GitHubCIReceiptFirstForCopy, bound, next()))
-			withdrawals = append(withdrawals, workflowRunReceipt(t, sha, heads.runs[sha], delivery, contracts.GitHubCIReceiptWithdrawn, bound, next()))
+			redelivered = append(redelivered, workflowRunReceipt(t, sha, heads.runs[sha], delivery, contracts.GitHubCIReceiptFirstForCopy, bound+100, next()))
 		}
 		applyReceipts(t, headPool, firsts)
 		for _, sha := range heads.shas {
@@ -251,17 +251,17 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 		}
 		ask(pass, "while the first receipts stand")
 		ask(pass, "asked again while the first receipts stand")
-		applyReceipts(t, headPool, withdrawals)
+		applyReceipts(t, headPool, redelivered)
 		for _, sha := range heads.shas {
 			if heldByAReceipt(t, headPool, sha) {
-				t.Errorf("pass %d: after its withdrawal, %s still holds a context for a receipt; main's record holds none", pass, sha[34:])
+				t.Errorf("pass %d: after the redelivery's first receipt, %s holds a context for a receipt; main's record holds none", pass, sha[34:])
 			}
 		}
-		ask(pass, "after the withdrawals")
+		ask(pass, "after the redelivery's first receipts")
 	}
 }
 
-// The control of the copy outage, with no withdrawal: where the broker accepts each copy and the copy
+// The control of the copy outage: where the broker accepts each copy and the copy
 // intake has not applied it, the listener's receipt of the accepted copy stands where main's one receipt
 // stands, and both hold the stored runs. So OwnCI lists each of N heads from GitHub on each of P passes in
 // both arms, with the same requests by each credential and the same answers.

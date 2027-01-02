@@ -329,13 +329,8 @@ func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 				requireFixtureCopyReceipt(t, publisher.published[0], want, false)
 			case row.copyErr != nil:
 				failedTopic = topic
-				// The copy's publish failed, so the listener withdraws its first receipt: main stores no
-				// receipt there.
-				requireWebhookTopics(t, publisher.published, []string{receiptTopic, topic, receiptTopic})
+				requireWebhookTopics(t, publisher.published, []string{receiptTopic, topic})
 				requireFixtureCopyReceipt(t, publisher.published[0], want, false)
-				withdrawn := want
-				withdrawn.Withdrawn = true
-				requireFixtureCopyReceipt(t, publisher.published[2], withdrawn, false)
 			default:
 				requireWebhookTopics(t, publisher.published, []string{receiptTopic, topic, receiptTopic})
 				requireFixtureCopyReceipts(t, publisher.published, want)

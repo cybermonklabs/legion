@@ -9,15 +9,16 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withdrawalEpoch is the copy stream incarnation the receipts below name.
-const withdrawalEpoch int64 = 700
+// receiptFirstEpoch is the copy stream incarnation the receipts below name.
+const receiptFirstEpoch int64 = 700
 
 // checkRunReceiptRaw is a receipt of check run 7 at readerSHA, of delivery, in the copy stream of
-// withdrawalEpoch, naming rawSeq, as the receipt stream holds it at receiptSeq. mark is "" for a first
-// receipt, or the mark it carries besides receipt_first: copy_accepted or withdrawn. A check run's
+// receiptFirstEpoch, naming rawSeq, as the receipt stream holds it at receiptSeq. mark is "" for a first
+// receipt, or the mark it carries besides receipt_first: copy_accepted. A check run's
 // receipt names no context (contracts.GitHubCIReceipt), so its gap names none and touches every name,
 // build too.
 func checkRunReceiptRaw(t *testing.T, delivery string, rawSeq, receiptSeq uint64, mark string) Raw {
@@ -28,12 +29,11 @@ func checkRunReceiptRaw(t *testing.T, delivery string, rawSeq, receiptSeq uint64
 	}
 	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":7,`+
 		`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true%s}`,
-		readerSHA, cievidence.CopiesStream, rawSeq, withdrawalEpoch, marks)
+		readerSHA, cievidence.CopiesStream, rawSeq, receiptFirstEpoch, marks)
 	raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery,
 		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed", Payload: payload,
 		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, 900, receiptSeq)
 	raw.Stream = cievidence.ReceiptsStream
-	// A first receipt holds its context until the intake applies a receipt published a minute after it.
 	raw.PublishedAt = time.Now().UTC()
 	return raw
 }
@@ -72,7 +72,7 @@ func changedHeads(results []Result) []string {
 // Main publishes its one receipt after the broker accepts the copy, so at the place of a first receipt
 // in the receipt stream main's record holds no receipt. A first receipt alone (copy_seq 0) therefore
 // holds no context and changes no head's facts, whatever comes after it that names no accepted copy:
-// a redelivery's first receipt, a withdrawal in either order, or nothing at all. The receipt of the
+// a redelivery's first receipt, in its own batch or the same one, or nothing at all. The receipt of the
 // accepted copy holds build from its commit and marks the head, as main's receipt does, until the copy
 // applies. The readers that choose between the record and GitHub read the same view, so they read the
 // record past a first receipt, as main's read the record with no receipt.
@@ -90,17 +90,14 @@ func TestAFirstReceiptAloneHoldsNoContextAndChangesNoHead(t *testing.T) {
 		batches [][]Raw
 	}{
 		{"a first receipt", [][]Raw{{checkRunReceiptRaw(t, "alone", 5, 1, "")}}},
-		{"a first receipt, then its withdrawal", [][]Raw{
-			{checkRunReceiptRaw(t, "alone", 5, 1, "")}, {checkRunReceiptRaw(t, "alone", 5, 2, "withdrawn")},
-		}},
-		{"a withdrawal, then the first receipt it names", [][]Raw{
-			{checkRunReceiptRaw(t, "alone", 5, 2, "withdrawn")}, {checkRunReceiptRaw(t, "alone", 5, 1, "")},
-		}},
-		{"a first receipt and its withdrawal in one batch", [][]Raw{
-			{checkRunReceiptRaw(t, "alone", 5, 1, ""), checkRunReceiptRaw(t, "alone", 5, 2, "withdrawn")},
-		}},
 		{"a first receipt, then a redelivery's first receipt", [][]Raw{
 			{checkRunReceiptRaw(t, "alone", 5, 1, "")}, {checkRunReceiptRaw(t, "alone", 8, 3, "")},
+		}},
+		{"a redelivery's first receipt, then the first receipt it follows", [][]Raw{
+			{checkRunReceiptRaw(t, "alone", 8, 3, "")}, {checkRunReceiptRaw(t, "alone", 5, 1, "")},
+		}},
+		{"two first receipts in one batch", [][]Raw{
+			{checkRunReceiptRaw(t, "alone", 5, 1, ""), checkRunReceiptRaw(t, "alone", 8, 3, "")},
 		}},
 	} {
 		pool, _ := testPool(t)
@@ -136,27 +133,51 @@ func TestAFirstReceiptAloneHoldsNoContextAndChangesNoHead(t *testing.T) {
 	}
 }
 
-// A withdrawal ends no hold of a receipt of an accepted copy: the listener withdraws a receipt whose
-// copy_accepted receipt it could not store, and where that receipt was stored after all, main's one receipt
-// was too, and holds the context until the copy applies. Here no other copy came between the first
-// receipt and the copy, so the copy's sequence is the first receipt's bound, and the withdrawal's.
-// Control: the first receipt alone is withdrawn (the same withdrawal ends a hold).
-// Mutant: a withdrawal ends the hold of any row of its delivery (build served while the accepted copy is
-// not applied; fails).
-func TestAWithdrawalLeavesTheReceiptOfAnAcceptedCopy(t *testing.T) {
+// A receipt stored before its copy, with no copy accepted (copy_seq 0), is neither in the oldest unread
+// head's age nor set aside, and the repair neither lists nor claims it, also in a ready loss range: main
+// publishes its one receipt only after the broker accepts the copy, so main holds no receipt there.
+// Control: the same receipt at the copy the stream accepted, in the range, is awaited and claimed.
+// Mutant: the view holds a receipt with no accepted copy (it is set aside; fails).
+func TestAFirstReceiptWithNoAcceptedCopyIsNeitherAwaitedNorSetAside(t *testing.T) {
 	t.Parallel()
-	pool, _ := testPool(t)
-	registry := NewRegistry()
-	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "accepted", 9, 1, ""), checkRunReceiptRaw(t, "accepted", 9, 2, "copy_accepted"))
-	if got := changedHeads(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "accepted", 9, 3, "withdrawn"))); len(got) != 0 {
-		t.Errorf("a withdrawal after the receipt of the accepted copy changed %v, want nothing", got)
-	}
-	if !buildHeld(t, pool) {
-		t.Errorf("a withdrawal ended the hold of the receipt of an accepted copy; want it held until the copy applies, as main's receipt holds it")
-	}
-	control, _ := testPool(t)
-	applyReceipts(t, control, registry, checkRunReceiptRaw(t, "accepted", 9, 1, ""), checkRunReceiptRaw(t, "accepted", 9, 3, "withdrawn"))
-	if buildHeld(t, control) {
-		t.Errorf("control: the same withdrawal of a first receipt alone does not end its hold")
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{}}
+	const guid = "receipt"
+	for _, accepted := range []bool{false, true} {
+		name := map[bool]string{false: "no copy accepted", true: "control: its copy accepted"}[accepted]
+		rig.exec(`delete from ci_receipt_debts`)
+		rig.exec(`delete from ci_loss_recovery`)
+		bound, copySeq := int64(50), int64(0)
+		if accepted {
+			bound, copySeq = 30, 50
+		}
+		rig.store(guid, 91, awaitedStream, bound, cievidence.CopiesStream, 13*time.Hour)
+		rig.exec(`update ci_receipt_debts set copy_seq = $1 where delivery_guid = $2`, copySeq, guid)
+		rig.lose("ready", "")
+		rig.store("newer", 99, awaitedStream, 160, cievidence.CopiesStream, 10*time.Minute)
+		read, err := ReadCIReceipts(t.Context(), rig.pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !read.Serving || read.Oldest == nil {
+			t.Fatalf("%s: the read is serving %t with the oldest receipt %v, want the newer one at least", name, read.Serving, read.Oldest)
+		}
+		if age := read.ReadAt.Sub(*read.Oldest); age > 30*time.Minute != accepted || read.SetAside != 0 {
+			t.Errorf("%s: the oldest awaited receipt is %v old and %d are set aside; want the receipt awaited %t, else the newer one of 10 minutes, and none set aside",
+				name, age, read.SetAside, accepted)
+		}
+		listed, err := step.receiptPage(t.Context(), "octo-org", awaitedStream, 50, 50, lossPosition{}, 1, gitHubLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed := false
+		if len(listed) == 1 && !listed[0].skippable {
+			if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if claimed != accepted {
+			t.Errorf("%s: the repair claims the receipt: %t, want %t", name, claimed, accepted)
+		}
 	}
 }

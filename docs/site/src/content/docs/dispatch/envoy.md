@@ -163,7 +163,7 @@ Before publishing the copy, the listener stores a receipt with the copy stream's
 The listener takes the epoch before it stores that receipt, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
 It stores a second receipt with the exact accepted sequence only when that answer is the epoch it took before the first receipt.
 When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no second receipt; `envoy-dispatch redeliver-webhooks` asks GitHub to send failed deliveries again.
-Where the attempt stores no second receipt after its first (the copy publish fails, the epoch is not confirmed, or the second receipt is not stored), the listener stores a third receipt marked `withdrawn` that names the first receipt's lower bound and epoch, with a deadline of its own of 1 second, and Dispatch then holds nothing for the first receipt: an earlier release stores no receipt there.
+Where the attempt stores no second receipt after its first (the copy publish fails, the epoch is not confirmed, or the second receipt is not stored), the first receipt stays, and Dispatch holds nothing for it: a first receipt holds a context only once a receipt names its accepted copy, and an earlier release stores no receipt there.
 No receipt uses `Nats-Msg-Id`.
 The listener finishes these stores and the CI lane's write before it writes its own CI records and before it notifies any session.
 So a delivery whose record write is refused with a 503, and that GitHub never sends again, is still whole in Dispatch.

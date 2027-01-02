@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubbody"
@@ -28,7 +27,8 @@ import (
 // 200 only after three writes: the receipt, the copy, and, once the leader
 // confirms that the copy's epoch still matches, the copy_accepted receipt. An
 // attempt that stores the first receipt and then no copy_accepted receipt
-// withdraws the first receipt before it answers the error.
+// answers the error and leaves the first receipt, which holds nothing in
+// Dispatch (ci_receipt_uncovered holds a context only at an accepted copy).
 func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil
@@ -148,12 +148,8 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if refused := publishCIReceipt(ctx, failures, store, input, item, firstSeq, epoch, ciReceiptFirst); refused != nil {
 		return nil, refused
 	}
-	// In each branch below that stores no copy_accepted receipt, main stores no receipt, so the
-	// listener withdraws the first receipt.
-	withdrawn := func(err error, topic string) (*ciCopy, *refusal) {
-		withdrawFirstReceipt(ctx, failures, store, input, item, firstSeq, epoch)
-		return failed(err, topic)
-	}
+	// In each branch below that stores no copy_accepted receipt, main stores no receipt. The first
+	// receipt names no accepted copy, so it holds no context in Dispatch, and the listener leaves it.
 	sequence, err := store.PublishCICopyWithin(ctx, item, ids.copyID, epoch, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
@@ -162,16 +158,15 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if err != nil {
 		// A failed publish can follow a replacement, so read the epoch again.
 		o.refreshAfterFailedCopy(ctx)
-		return withdrawn(err, item.Topic)
+		return failed(err, item.Topic)
 	}
 	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
 		if err == nil {
 			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
 		}
-		return withdrawn(err, item.Topic)
+		return failed(err, item.Topic)
 	}
 	if refused := publishCIReceipt(ctx, failures, store, input, item, sequence, epoch, ciReceiptAccepted); refused != nil {
-		withdrawFirstReceipt(ctx, failures, store, input, item, firstSeq, epoch)
 		return nil, refused
 	}
 	input.EventID, input.TraceID = id.New(), id.New()
@@ -223,18 +218,14 @@ type ciReceiptMark int
 const (
 	ciReceiptFirst ciReceiptMark = iota
 	ciReceiptAccepted
-	ciReceiptWithdrawn
 )
 
 func publishCIReceipt(ctx context.Context, failures *failedDeliveries, store storedCIPublisher,
 	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64, mark ciReceiptMark) *refusal {
 	input.EventID, input.TraceID = id.New(), id.New()
 	build := contracts.GitHubCIReceiptFirstForCopy
-	switch mark {
-	case ciReceiptAccepted:
+	if mark == ciReceiptAccepted {
 		build = contracts.GitHubCIAcceptedCopy
-	case ciReceiptWithdrawn:
-		build = contracts.GitHubCIReceiptWithdrawn
 	}
 	receipt, err := build(input, sequence, epoch)
 	if err != nil {
@@ -245,20 +236,6 @@ func publishCIReceipt(ctx context.Context, failures *failedDeliveries, store sto
 		return failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, dispatchReceipt.Topic})
 	}
 	return nil
-}
-
-// ciReceiptWithdrawWait bounds the withdrawal's publish. It starts after a step that may have used up
-// the stores' deadline, so it has a deadline of its own inside githubRecordReserve.
-const ciReceiptWithdrawWait = time.Second
-
-// withdrawFirstReceipt stores the withdrawal of the attempt's first receipt, which named firstSeq in
-// the copy stream of epoch. A withdrawal that is not stored leaves the first receipt to the other ends
-// of its hold (ci_receipt_uncovered); the delivery is answered with the error either way.
-func withdrawFirstReceipt(ctx context.Context, failures *failedDeliveries, store storedCIPublisher,
-	input contracts.GithubEnvelopeInput, item contracts.Envelope, firstSeq uint64, epoch int64) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciReceiptWithdrawWait)
-	defer cancel()
-	_ = publishCIReceipt(ctx, failures, store, input, item, firstSeq, epoch, ciReceiptWithdrawn)
 }
 
 // refreshAfterFailedCopy reads the copy stream's epoch after a publish failure

@@ -349,13 +349,8 @@ $$;
 
 drop function ci_receipt_exact_copy_seq(bigint, bigint);
 
-drop table ci_receipt_withdrawals;
-
 alter table ci_receipt_debts
     drop column copy_seq,
     drop column answered_status_created_at,
     drop column answered_status_id,
-    drop column copy_wait_through,
-    drop column first_receipt_at,
-    drop column first_receipt_epoch,
-    drop column first_receipt_seq;
+    drop column copy_wait_through;

@@ -37,9 +37,7 @@ body: |-
   context, in the check selection and in every reader (the merge bot's stored runs, the GitHub
   proxy), and changes no head's check states: main publishes its one receipt after the broker
   accepts the copy, so main's record holds no receipt there. The receipt of the accepted copy
-  holds its context from its commit until the copy applies, as main's receipt does. A receipt
-  marked `withdrawn` is recorded in the insert-only `ci_receipt_withdrawals` and changes no
-  reader. When the stream
+  holds its context from its commit until the copy applies, as main's receipt does. When the stream
   later accepts a copy of that delivery, the receipt
   owes the copy, as a copy-first listener's receipt does. Once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and

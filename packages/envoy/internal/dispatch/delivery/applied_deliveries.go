@@ -125,9 +125,8 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 }
 
 // PruneAppliedDeliveries removes what the delivery intake and the CI intake keep of a delivery once
-// it is past its retention: the claims of deliveries applied before before, and the receipt rows and
-// withdrawals published more than 72 hours (contracts.GitHubCIReceiptTTL) before before's retention
-// ends. A receipt row goes once no row of its delivery is uncovered (ci_receipt_uncovered); a first
+// it is past its retention: the claims of deliveries applied before before, and the receipt rows
+// published more than 72 hours (contracts.GitHubCIReceiptTTL) before before's retention ends. A receipt row goes once no row of its delivery is uncovered (ci_receipt_uncovered); a first
 // receipt with no accepted copy (copy_seq 0) holds no context, so it goes at 72 hours. The
 // rolling-upgrade guard below keeps a row, of either kind, whose status answer a status receipt of the
 // same delivery and context in another stream epoch still needs, while that receipt is uncovered; that
@@ -168,9 +167,6 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and (d.answered_status_created_at > sibling.status_created_at
 							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
 								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
-		), withdrawals as (
-			-- A withdrawal goes 72 hours after its publish, as the receipt rows do.
-			delete from ci_receipt_withdrawals w where w.received_at < $2
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err
