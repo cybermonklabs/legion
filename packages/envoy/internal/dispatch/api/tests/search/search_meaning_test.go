@@ -633,11 +633,11 @@ func requireAsksPastAnotherProjectsCrowd(t *testing.T, filter string) {
 // TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep holds q's own three filters
 // (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
 // ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
-// ask arm applies all three inside its ordered, limited candidate select (searchQueryMeaningBody),
-// in every project scope. A filter applied above that limit would let one crowd of windows the
-// filter cuts fill the candidate set, and the ask the filter keeps would be answered by nothing at
-// all. A filtered search runs the joined statement whatever project it names (meaningStatementFor),
-// so there is a case here for each filter, unscoped and scoped.
+// ask arm applies all three inside the ordered, limited candidate reads of the meaning queue's filtered
+// passes (search_meaning_filtered.go), in every project scope. A filter applied above that limit would
+// let one crowd of windows the filter cuts fill the candidate set, and the ask the filter keeps would be
+// answered by nothing at all. A filtered search runs those passes whatever project it names, so there is
+// a case here for each filter, unscoped and scoped.
 //
 // The fixture is the crowd test's above with one filter's other side on every row of the crowd:
 // searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
