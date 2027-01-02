@@ -110,6 +110,9 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 				t.Errorf("%s reads %s's state at the internal address: %d %s, want the public address's answer %d %s",
 					who, project, got.Code, got.Body.String(), want.Code, want.Body.String())
 			}
+			if cached := got.Header().Get("Cache-Control"); got.Code == http.StatusOK && cached != "no-store" {
+				t.Errorf("%s reads %s's state at the internal address with Cache-Control %q, want no-store", who, project, cached)
+			}
 		}
 	}
 	empty := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
