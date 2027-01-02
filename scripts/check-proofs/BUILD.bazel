@@ -20,6 +20,7 @@ _TESTS = [
     ("check_proofs_planner_test", "PlannerTest"),
     ("check_proofs_probe_test", "ProbeTest"),
     ("check_proofs_receipt_test", "ReceiptTest"),
+    ("check_proofs_required_cases_baseline_test", "RequiredCasesBaselineTest"),
     ("check_proofs_shard_log_test", "ShardLogTest"),
     ("check_proofs_shortened_inclusions_test", "ShortenedInclusionsTest"),
     ("check_proofs_split_shard_test", "SplitShardTest"),

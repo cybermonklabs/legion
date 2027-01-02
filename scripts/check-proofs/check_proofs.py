@@ -431,6 +431,40 @@ def run_bazel(row, directory, commands, test_flags=None):
     return observed
 
 
+def required_cases_targets(targets, report):
+    if not targets:
+        return set()
+    startup = shlex.split(os.environ.get("CHECK_PROOFS_BAZEL_STARTUP", ""))
+    labels = " ".join(sorted(targets))
+    expression = (f'let checked = attr(args, "--check", set({labels})) in '
+                  '$checked union kind("^required_cases_check rule$", labels(data, $checked))')
+    argv = ["bazel", *startup, "query", "--keep_going", "--output=xml", expression]
+    query = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    receipt = {"argv": argv, "exit": query.returncode, "targets": []}
+    report.setdefault("required_cases_queries", []).append(receipt)
+    try:
+        rules = ElementTree.fromstring(query.stdout).findall("rule")
+    except ElementTree.ParseError:
+        return set()
+    checks = {rule.get("name") for rule in rules if rule.get("class") == "required_cases_check"}
+    guarded = set()
+    for rule in rules:
+        target = rule.get("name")
+        if target not in targets:
+            continue
+        args = [arg.get("value", "") for arg in rule.findall("list[@name='args']/string")]
+        for flag, argument in zip(args, args[1:]):
+            if flag != "--check" or not argument.startswith("$(rootpath ") or not argument.endswith(")"):
+                continue
+            check = argument[len("$(rootpath "):-1]
+            if not check.startswith(("//", "@")):
+                check = f"{target.split(':', 1)[0]}:{check.removeprefix(':')}"
+            if check in checks:
+                guarded.add(target)
+    receipt["targets"] = sorted(guarded)
+    return guarded
+
+
 def run_baseline(row, directory, report, flags, names, results):
     key = (row.target, flags)
     whole_key = (row.target, GO_WHOLE_TARGET)
@@ -442,6 +476,8 @@ def run_baseline(row, directory, report, flags, names, results):
     commands = report["commands"]
     observed = run_bazel(row, directory, commands, flags)
     assert_clean(report["head"])
+    if flags == GO_WHOLE_TARGET:
+        commands[-1]["baseline_scope"] = "whole_target"
     if (row.go and flags and flags != GO_WHOLE_TARGET and observed.filter_rejected and observed.complete and observed.code == 3
             and not observed.unexpected_attempt and set(observed.statuses) == {"FAILED"}
             and all(case_end(observed, name) == "pass" for name in names)):
@@ -511,9 +547,11 @@ def find_shard_baselines(family, names, known, directory, report):
 
 def baseline_groups(requests, directory, report):
     initial, missing, measured, results = [], defaultdict(set), defaultdict(dict), {}
+    guarded = required_cases_targets({row.target for row, _, _ in requests if row.go and not shard_family(row)}, report)
     for row, names, flags in requests:
         family = shard_family(row)
-        result = run_baseline(row, directory, report, GO_WHOLE_TARGET if family else flags, names, results)
+        result = run_baseline(row, directory, report, GO_WHOLE_TARGET if family or row.target in guarded else flags,
+                              names, results)
         initial.append((row, names, result))
         if family:
             measured[family][row.target] = result
@@ -804,7 +842,7 @@ def save_report(args, report, *, rows_only):
         lines.extend(["", f"**{report['reason']}**", "", report["detail"]])
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
     if any(command.get("baseline_scope") == "whole_target" for command in report["commands"]):
-        lines.extend(["", "Ran the whole target for each baseline whose guard rejected the name filter."])
+        lines.extend(["", "Used unfiltered Go baselines where the target required them."])
     for check, result in report.get("included_checks", {}).items():
         lines.extend(["", f"Included `{check}` at `{result['head']}` with {result['rows']} mapped rows "
                       f"and definition `{result['sha256']}`."])

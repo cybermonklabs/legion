@@ -8,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
-from check_proofs import Refusal, Row, expect_match, expected_cases, read_attempts, validate_included_results
+from check_proofs import Refusal, Row, expect_match, expected_cases, read_attempts, required_cases_targets, validate_included_results
 
 RUNNER = Path(__file__).with_name("check_proofs.py")
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
@@ -59,6 +60,10 @@ if sys.argv[1:] == ["--version"]:
     print("bazel 9.fake")
     sys.exit(0)
 fixture = Path(__file__).parent
+if sys.argv[1] == "query" and "--output=xml" in sys.argv:
+    definition = fixture / "required-cases-query.xml"
+    print(definition.read_text() if definition.is_file() else "<query/>")
+    sys.exit(0)
 with (fixture / "calls").open("a") as f:
     print(json.dumps(sys.argv[1:]), file=f)
 shards = fixture / "shards.json"
@@ -258,6 +263,45 @@ class GuardedBaselineTest(ProofFixture):
             with self.subTest(reason):
                 self.output("whole", "PASSED", log, planted=planted)
                 self.verify(reason, "absent")
+
+
+class RequiredCasesBaselineTest(ProofFixture):
+    def setUp(self):
+        super().setUp()
+        self.proof()
+        self.output("base", "FAILED", PASS + AFTER_CHECK, 3)
+        (self.root / "required-cases-query.xml").write_text(
+            '<query><rule class="sh_test" name="//graph:graph_test">'
+            '<list name="args"><string value="--check"/><string value="$(rootpath :guard)"/></list>'
+            '<list name="data"><label value="//graph:guard"/></list></rule>'
+            '<rule class="required_cases_check" name="//graph:guard"/></query>'
+        )
+
+    def test_required_cases_go_directly_to_a_whole_baseline(self):
+        self.output("whole", "PASSED", PASS)
+        receipt = self.verify()
+        self.assertEqual(receipt["required_cases_queries"][0]["targets"], ["//graph:graph_test"])
+        whole, fault = receipt["commands"]
+        self.assertEqual([case["end"] for case in receipt["cases"]], ["pass", "fail"])
+        self.assertEqual(whole["baseline_scope"], "whole_target")
+        self.assertIn("--test_arg=-test.v", whole["argv"])
+        self.assertFalse(any("-test.run" in arg or "LEGION_GO_SHARD_FILTER" in arg for arg in whole["argv"]))
+        self.assertIn("--test_arg=-test.run=^(TestProof)$", fault["argv"])
+
+    def test_required_cases_keep_the_whole_targets_failure(self):
+        log = "\x16=== RUN   TestProof\n\x16--- PASS: TestProof (0.00s)\n" + FAIL.replace("TestProof", "TestOther")
+        self.output("whole", "FAILED", log, 3)
+        receipt = self.verify("TARGET_RED")
+        whole, _ = receipt["commands"]
+        self.assertEqual(receipt["cases"][0]["end"], "pass")
+        self.assertEqual(whole["baseline_scope"], "whole_target")
+        self.assertEqual(whole["exit"], 3)
+
+    def test_required_cases_data_does_not_select_an_unrelated_check(self):
+        definition = self.root / "required-cases-query.xml"
+        definition.write_text(definition.read_text().replace("$(rootpath :guard)", "$(rootpath :different_check)"))
+        with patch.dict(os.environ, {"PATH": self.env["PATH"]}):
+            self.assertEqual(required_cases_targets({"//graph:graph_test"}, {}), set())
 
 
 class DriverVerdictTest(ProofFixture):
