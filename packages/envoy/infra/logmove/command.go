@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -65,8 +64,7 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
   before it, so a message that is sent again is stored twice.
 
   --token-file is the operator's token for the auth service. It is read again for each connection.
-  --stores names the stores that go over, comma-separated. Without it they are all that the move knows,
-    but for KV_envoy_transfers.
+  --stores names the stores that go over, comma-separated. Without it all of them do.
   --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
 
@@ -91,7 +89,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, kube 
 		word = args[0]
 	}
 	if slices.Contains([]string{"-h", "-help", "--help"}, word) {
-		_, _ = fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stderr, usageText)
 		return 0
 	}
 	o, err := parse(word, args)
@@ -182,7 +180,6 @@ func (o options) chosen() ([]string, error) {
 		for _, streams := range accounts {
 			all = append(all, streams...)
 		}
-		all = slices.DeleteFunc(all, func(stream string) bool { return stream == keyValue+native.TransfersBucket })
 		slices.Sort(all)
 		return all, nil
 	}

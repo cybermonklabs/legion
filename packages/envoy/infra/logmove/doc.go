@@ -32,7 +32,9 @@
 //   - The server puts a reader with one copy where it likes, and rather not on a server that is behind. So compare
 //     makes one again and again until each server has had one, and leaves it time between the tries.
 //   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
-//     So the stores that were opened are watched for five seconds, and one that is held again is opened again.
+//     So the stores that were opened are watched for five seconds, and one that is held again is opened again. A
+//     new store that opens only after the next command has looked counts as ready for the switch, and the way back
+//     holds it again and deletes it, unless it has taken a message.
 //   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
 //   - A program that connects again can be given the old address by a name server that keeps an answer for 30
 //     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -266,6 +267,80 @@ func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
 	m.Old = &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
 	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back")
 	s.requireOnTheOldServers()
+}
+
+type trigger struct {
+	Asker
+	subject string
+	do      func()
+	once    sync.Once
+}
+
+func (b *trigger) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(subject, b.subject) {
+		b.once.Do(b.do)
+	}
+	return b.Asker.Ask(ctx, subject, body)
+}
+
+// A command died with a request to open a new store on its way, and the store opens only after the next
+// command has looked. The switch goes on, and the way back deletes the store unless it has taken a message.
+func TestAStoreThatOpensLate(t *testing.T) {
+	h := startHubs(t)
+	for name, then := range map[string]func(t *testing.T, s *scene, m *Move, openLog func()){
+		"switch": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			openLog()
+			require.NoError(t, m.cross(t.Context(), pairs))
+			require.NoError(t, m.finish(t.Context(), pairs))
+			s.requireOnTheNewServers()
+		},
+		"back": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: openLog}
+			require.NoError(t, m.Back(t.Context()))
+			s.requireOnTheOldServers()
+		},
+		"back after a message": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: func() {
+				openLog()
+				_, err := s.newAt.Request("log."+s.tag+".one", []byte("on the new servers"), askWait)
+				require.NoError(t, err)
+			}}
+			require.ErrorContains(t, m.Back(t.Context()), "has taken messages")
+			require.NoError(t, m.each(t.Context(), logOf(t, s, m), func(_ context.Context, p *pair) error {
+				require.Equal(t, open, p.at())
+				require.False(t, p.oldHeld())
+				return nil
+			}))
+			require.ErrorContains(t, m.Back(t.Context()), "the way back is over")
+			s.stopWriting()
+			s.writers.Wait()
+			s.stopReading()
+			s.readers.Wait()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := h.copied(t)
+			m := s.move(&life{})
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, m.cross(t.Context(), pairs))
+			then(t, s, m, func() {
+				for _, p := range logOf(t, s, m) {
+					require.NoError(t, unhold(t.Context(), p.To, p.new))
+				}
+			})
+		})
+	}
+}
+
+func logOf(t *testing.T, s *scene, m *Move) []*pair {
+	t.Helper()
+	pairs, err := m.look(t.Context())
+	require.NoError(t, err)
+	return slices.DeleteFunc(pairs, func(p *pair) bool { return p.Stream != s.name("LOG") })
 }
 
 // The command dies at each of its changes, once before the change and once after it. Started again, it ends
