@@ -214,8 +214,9 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	added, already := []string{}, []string{}
+	added, already, had := []string{}, []string{}, []string{}
 	err := l.change(func(a *asked) {
+		had = forms(a.Topics)
 		for _, topic := range topics {
 			if slices.Contains(a.Topics, topic) {
 				already = append(already, topic)
@@ -249,7 +250,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			added, already = without(added, []string{r.Topic}), without(already, []string{r.Topic})
 		}
 	}
-	answer.Added, answer.Already = added, already
+	answer.Added, answer.Already = withPullRequests(added, already, had)
 	return answer, nil
 }
 

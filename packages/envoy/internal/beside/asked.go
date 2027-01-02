@@ -148,6 +148,9 @@ func forms(topics []string) []string {
 		if base, tail := strings.CutSuffix(topic, ".>"); tail && !strings.ContainsAny(base, "*>") && !slices.Contains(out, base) {
 			out = append(out, base)
 		}
+		if base, pull := pullRequestBase(topic); pull && !slices.Contains(out, base) {
+			out = append(out, base)
+		}
 		if !slices.Contains(out, topic) {
 			out = append(out, topic)
 		}

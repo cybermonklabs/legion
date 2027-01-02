@@ -216,6 +216,30 @@ func namesExactly(topic, subject string) bool {
 	return strings.TrimSuffix(strings.TrimPrefix(topic, bus.NotificationTopicPrefix), ".>") == strings.TrimPrefix(subject, bus.NotificationTopicPrefix)
 }
 
+func pullRequestBase(topic string) (string, bool) {
+	tokens, ok := githubTokens(topic)
+	if !ok || len(tokens) < 6 || (tokens[3] != "pr" && tokens[3] != "pr_workflow") || !digitsOnly(tokens[4]) ||
+		tokens[1] == "" || tokens[2] == "" || strings.ContainsAny(tokens[1]+tokens[2], "*>") {
+		return "", false
+	}
+	return bus.NotificationTopicPrefix + strings.Join([]string{"github", tokens[1], tokens[2], "pr", tokens[4]}, "."), true
+}
+
+func withPullRequests(added, already, had []string) ([]string, []string) {
+	added, already = slices.Clone(added), slices.Clone(already)
+	for _, topic := range slices.Concat(added, already) {
+		base, pull := pullRequestBase(topic)
+		switch {
+		case !pull, slices.Contains(added, base), slices.Contains(already, base):
+		case slices.Contains(had, base):
+			already = append(already, base)
+		default:
+			added = append(added, base)
+		}
+	}
+	return added, already
+}
+
 func digitsOnly(text string) bool {
 	return text != "" && strings.Trim(text, "0123456789") == ""
 }
