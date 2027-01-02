@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "resultcmd",
+    srcs = [
+        "result_record.go",
+        "result_record_run.go",
+        "resultcmd.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/resultcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "resultcmd_test",
+    srcs = [
+        "fixtures_test.go",
+        "result_record_test.go",
+    ],
+    deps = [
+        ":resultcmd",
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
