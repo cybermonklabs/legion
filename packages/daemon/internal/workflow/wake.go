@@ -60,6 +60,11 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		if err := e.cfg.IssueWake(ctx, tx, key); err != nil {
 			return intake.Result{}, err
 		}
+		// The record of the wake, once its transaction commits: a reader ties the resume of a quiet actor ("actor
+		// runtime: a quiet actor is resumed", with the same key) to the listener's wake report that owed it.
+		kind, detail := wakeOfReport(fact)
+		e.logOnCommit(ctx, QuietWakeRecord, "key", key, "token", string(named.Token), "kind", kind, "detail", detail,
+			"report", fact.Report, "at", fact.At, "kept", fact.Kept)
 	}
 	if woke, err := e.sessionWake(ctx, tx, named, fact); err != nil || woke {
 		return intake.Result{}, err
@@ -69,6 +74,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	return intake.Result{}, nil
 }
+
+// QuietWakeRecord is the log record of a listener's wake that the quiet decision of an actor takes (listenerWake).
+const QuietWakeRecord = "wake: a listener wake reaches the quiet decision of an actor"
 
 func (e *Engine) KnowsSession(ctx context.Context, tx pgx.Tx, session string) (bool, error) {
 	if e.cfg.Pods == nil {

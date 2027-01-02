@@ -534,3 +534,74 @@ func TestARoleMessageToTheControllerWakesItsActorByItsClaimToken(t *testing.T) {
 		t.Fatalf("the wakes handed the quiet decision %q, want %q", keys, want)
 	}
 }
+
+// wakeLog is a log that the engine writes from the commit hooks of its transactions.
+type wakeLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *wakeLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *wakeLog) records(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(l.buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is not JSON: %v: %q", err, line)
+		}
+		if record["msg"] == msg {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// Each listener wake that the quiet decision of an actor takes is recorded once its transaction commits, with the key
+// the decision holds the actor by, the wake's kind and detail, and the listener's wake report, so a reader can tie the
+// resume of that actor to the wake that owed it.
+//
+// Control (run first): a wake of a session that no claim holds reaches no quiet decision and is not recorded, so the
+// count below can fail.
+func TestAListenerWakeOfAQuietActorIsRecordedWithItsKeyAndReport(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	log := &wakeLog{}
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour,
+		ProductionCheckRole: claim.RoleTester, Clock: (&checkClock{now: wakeAt}).Now,
+		IssueWake: func(context.Context, pgx.Tx, string) error { return nil }}, slog.New(slog.NewJSONHandler(log, nil)), testCore)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedWakeClaimOf(t, pool, "LEGION-208", claim.RoleImplementer, "session-implementer", wakeIssueGeneration)
+	apply := applyFacts(t, pool, engine)
+	apply("nobody-session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-nobody", At: wakeAt, Report: "report-nobody"})
+	if got := log.records(t, QuietWakeRecord); len(got) != 0 {
+		t.Fatalf("CONTROL: a wake of a session that no claim holds is recorded as a quiet wake: %v", got)
+	}
+	apply("implementer-session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt,
+		Report: "report-implementer"})
+	got := log.records(t, QuietWakeRecord)
+	if len(got) != 1 {
+		t.Fatalf("the log holds %d records of a quiet wake after one wake, want 1: %v", len(got), got)
+	}
+	want := map[string]any{"key": "LEGION-208", "kind": pods.WakeAgentMessage, "detail": "session-implementer", "report": "report-implementer", "kept": false}
+	for field, value := range want {
+		if got[0][field] != value {
+			t.Errorf("the record of the quiet wake has %s=%v, want %v: %v", field, got[0][field], value, got[0])
+		}
+	}
+	if at, _ := got[0]["at"].(string); at == "" {
+		t.Errorf("the record of the quiet wake names no time: %v", got[0])
+	}
+}
