@@ -1169,6 +1169,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		s.ended(*open, ending.Reason, now)
 		if end.Overdue != nil {
 			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn, Overdue: *end.Overdue, Calls: cut(calls)}, now)
+			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn + "/again", Overdue: *end.Overdue, Calls: cut(calls)}, now)
 		}
 		switch {
 		case work || ending.Reason == launcherwire.EndReasonFailed:
