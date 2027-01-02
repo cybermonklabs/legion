@@ -43,6 +43,7 @@ import {
   LEGION,
   origin,
   publishEntry,
+  withdrawalMade,
 } from "./trigger-world.mjs";
 
 const A = "a".repeat(40);
@@ -53,10 +54,7 @@ const E2 = { hash: "2".repeat(64), image: image("2") };
 const PAIR = { west: "theorem-codegraph-bases", central: "theorem-codegraph-bases-us-central1" };
 const WITHDRAW_IMAGE = image("9");
 const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
-// The withdrawal Job names of genItem() and commitItem(), cgw-<repository ID>-<16 hex>-<attempt>, with the 16 hex from
-// printf '%s' '<engine>:<generation or commit>' | sha256sum, not from the trigger.
-const GEN_JOB = "cgw-1146927990-4f073d61fc4a8552-";
-const COMMIT_JOB = "cgw-1418087578-c9f580e48b1d4634-";
+const onG1 = (attempt) => ({ engine: E1.hash, generation: G1, attempt });
 const REASON = "PRIVATE reason: a key in docs/x";
 const WHO = "PRIVATE-person@example.com";
 const genItem = (extra = {}) => ({
@@ -561,7 +559,10 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(result, { created: 2, errors: 0 });
     const names = kube.state.created.map((job) => job.metadata.name);
-    assert.deepEqual(names, [`${GEN_JOB}1`, `${COMMIT_JOB}1`]);
+    assert.deepEqual(names, [
+      "cgw-1146927990-4f073d61fc4a8552-1",
+      "cgw-1418087578-c9f580e48b1d4634-1",
+    ]);
     for (const job of kube.state.created) {
       assert.equal(job.spec.template.spec.containers[0].image, WITHDRAW_IMAGE);
       assert.equal(job.spec.template.spec.serviceAccountName, "codegraph-base-builder");
@@ -615,7 +616,11 @@ describe("withdrawals", () => {
       log: (r) => lines.push(r),
     }).tick();
     assert.equal(active.state.created.length, 0);
-    assert.deepEqual([lines[0].event, lines[0].job], ["withdrawing", `${GEN_JOB}2`]);
+    assert.deepEqual(
+      [lines[0].event, lines[0].job],
+      ["withdrawing", active.state.jobs[1].metadata.name],
+      "the active attempt, not the failed one"
+    );
 
     const failed = fakeKube({ jobs: [withdrawing(genItem(), { attempt: 2, finished: "Failed" })] });
     await trigger({
@@ -625,10 +630,7 @@ describe("withdrawals", () => {
       indexes: G1_USABLE,
       kube: failed,
     }).tick();
-    assert.deepEqual(
-      failed.state.created.map((job) => job.metadata.name),
-      [`${GEN_JOB}3`]
-    );
+    assert.deepEqual(failed.state.created.map(withdrawalMade), [onG1(3)]);
 
     const conflict = [];
     const result = await trigger({
@@ -658,10 +660,7 @@ describe("withdrawals", () => {
       indexes: G1_USABLE,
       kube,
     }).tick();
-    assert.deepEqual(
-      kube.state.created.map((job) => job.metadata.name),
-      [`${GEN_JOB}1`]
-    );
+    assert.deepEqual(kube.state.created.map(withdrawalMade), [onG1(1)]);
   });
 
   test("an unreadable index leaves the item not done there: the idempotent Job is made and an error counted", async () => {
@@ -713,7 +712,7 @@ describe("withdrawals", () => {
       kube,
     }).tick();
     assert.deepEqual(result, { created: 1, errors: 1 });
-    assert.equal(kube.state.created[0].metadata.name, `${GEN_JOB}1`);
+    assert.deepEqual(kube.state.created.map(withdrawalMade), [onG1(1)]);
   });
 
   test("a configured commit item of a repository's tip stops that tip's builds for every engine, though no bucket holds a mark", async () => {
@@ -734,8 +733,8 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(result, { created: 1, errors: 0 });
     assert.deepEqual(
-      kube.state.created.map((job) => job.metadata.name),
-      ["cgw-1146927990-d68edecea0f26fa5-1"],
+      kube.state.created.map(withdrawalMade),
+      [{ engine: E1.hash, commit: A, attempt: 1 }],
       "the withdrawal Job alone: no builder Job of the tip"
     );
     assert.deepEqual(
@@ -786,10 +785,7 @@ describe("withdrawals", () => {
       })
     );
     assert.deepEqual(result, { created: 1, errors: 4 });
-    assert.deepEqual(
-      kube.state.created.map((job) => job.metadata.name),
-      [`${GEN_JOB}1`]
-    );
+    assert.deepEqual(kube.state.created.map(withdrawalMade), [onG1(1)]);
     assert.deepEqual(
       lines
         .filter((r) => r.event === "withdrawn-unreadable")
@@ -1834,22 +1830,26 @@ describe("codegraph-base trigger", () => {
       reason: "PRIVATE reason",
       requestedBy: "PRIVATE-person@example.com",
     };
+    const before = new Set(jobs.keys());
     const run = await runTool(
       [...ARGS, "--withdraw-image", image("9"), "--withdrawal", JSON.stringify(item)],
       e
     );
     assert.equal(run.code, 0, JSON.stringify(run.lines));
-    const key = crypto.createHash("sha256").update(`${ENGINE_A.hash}:${tip}`).digest("hex");
-    const name = `cgw-${LEGION.repositoryId}-${key.slice(0, 16)}-1`;
+    const made = [...jobs.values()].filter((job) => !before.has(job.metadata.name));
+    assert.deepEqual(
+      made.map(withdrawalMade),
+      [{ engine: ENGINE_A.hash, commit: tip, attempt: 1 }],
+      "one Job reached the manager: the item's withdrawal, at attempt 1"
+    );
     assert.deepEqual(
       run.lines.map((line) => [line.event, line.bucket ?? line.job ?? null]),
       [
-        ["withdrawal-created", name],
+        ["withdrawal-created", made[0].metadata.name],
         ["withdrawal-configured", null],
         ["pass", null],
       ]
     );
-    assert.equal(jobs.size, held + 1, "the withdrawal Job alone");
     assert.doesNotMatch(JSON.stringify(run.lines), /PRIVATE/);
   });
 

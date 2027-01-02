@@ -12,6 +12,7 @@ import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName, objectNames } from "../lib/model.mjs";
 import { readJson, updateJson } from "../lib/store.mjs";
 import {
+  ATTEMPT_LABEL,
   createIndexReader,
   createKube,
   createTrigger,
@@ -329,6 +330,24 @@ export function argsAsRun(job) {
     ])
   );
   return container.args.map((arg) => kubeExpand(arg, variables));
+}
+
+// What a withdrawal Job withdraws, as the withdraw arguments its pod receives name it, and its attempt label:
+// { engine, generation or commit, attempt }.
+export function withdrawalMade(job) {
+  const [command, ...pairs] = argsAsRun(job);
+  assert.equal(command, "withdraw");
+  const flags = {};
+  for (let i = 0; i < pairs.length; i += 2) flags[pairs[i]] = pairs[i + 1];
+  const target =
+    flags["--generation"] === undefined
+      ? { commit: flags["--commit"] }
+      : { generation: flags["--generation"] };
+  return {
+    engine: flags["--engine"],
+    ...target,
+    attempt: Number(job.metadata.labels[ATTEMPT_LABEL]),
+  };
 }
 
 // Runs a withdrawal Job as its pod would: codegraph-base withdraw with the arguments the pod receives, as the builder's
