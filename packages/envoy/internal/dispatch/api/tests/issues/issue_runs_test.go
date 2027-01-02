@@ -851,7 +851,7 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 		t.Fatal(err)
 	}
 	var kept []workflowstore.StepPullRequest
-	seen, _, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
+	seen, _, _, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
 		func(project string) bool { return project != hidden }, func(model.StepRecord) {},
 		func(_ string, pull workflowstore.StepPullRequest) { kept = append(kept, pull) })
 	if err != nil {

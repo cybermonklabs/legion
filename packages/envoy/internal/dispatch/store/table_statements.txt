@@ -350,7 +350,7 @@ pull_request_commit_read_heads observation | the pull requests that are known on
 pull_request_deploys link | the deploy with which a pull request's merge went live | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
-pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
+pull_request_heads observation | each pull request at GitHub as it stands now, with its commit, branches, title, state, issue, original creation time and the changed lines and files measured against its current head and base
 pull_request_item_claim_marks duty | the pull requests whose claims have to be worked out again, with what a deleted row named | nearest pull_request_moves_owed: it says only that a pull request is owed
 pull_request_item_heads observation | every commit and branch that a pull request had | replaces pull_request_former_heads
 pull_request_items link | the issues that claim a pull request, kept also after its live row is gone | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
@@ -476,7 +476,7 @@ workflow_run_launches event | each start of an agent on a step of a task
 workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
 workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_refusals: it holds the reply to the worker, with no delivery state or pending report
 workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
-workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
+workflow_run_reports event | what an agent reported at the end of a step, and the attempts a failed task decision returned
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it
 workflow_step_order view | the order in which the steps of a task started | from workflow_nodes, workflow_tuples
 workflow_task_attempt_inputs link | the earlier attempts whose work an attempt takes in or vouches for

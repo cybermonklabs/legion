@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "number": {
+      "type": "integer"
+    },
+    "ratio": {
+      "format": "double",
+      "type": "number"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "ratio"
+  ],
+  "type": "object"
+}

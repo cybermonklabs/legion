@@ -49,6 +49,7 @@ type issueTimeline struct {
 	FoldedOutsideWrites        []timelineFoldedOutsideWrites `json:"folded_outside_writes" nullable:"true" required:"true" description:"The spans of outside writes of the children that are not started, done or closed, joined as outside_writes joins them. At most 2000, the newest by from, in from order. null where the writes were not read."`
 	OmittedFoldedOutsideWrites *int                          `json:"omitted_folded_outside_writes" required:"true" description:"The older spans that the limit of folded_outside_writes left out; null where folded_outside_writes is null."`
 	childPlans                 map[string]workflowstore.IssuePlans
+	taskSigns                  timelineOwnTaskSigns
 }
 
 const issueTimelineOptionalBudget = time.Second
@@ -84,12 +85,19 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"spans with a null title. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
 	"counting the older ones left out, and the other children's come only as folded_outside_writes, at most %[9]d, with "+
 	"omitted_folded_outside_writes counting the older ones left out. "+
-	"The estimate history, the children's spans, the children's runs and the outside writes share one read budget of %[5]s: "+
+	"The estimate history, the children's spans, the children's runs, the outside writes and the issue's own early signs share one read budget of %[5]s: "+
 	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
-	"The outside writes are read last, and only where every read of the children's runs completed: otherwise, and where their "+
+	"The outside writes are read after the children's runs, and only where every read of those runs completed: otherwise, and where their "+
 	"own read fails or runs out of the budget, outside_writes, folded_outside_writes, each child's outside_writes and the "+
 	"counts of what their limits left out are null, and signs_incomplete is true. "+
+	"An optional early sign read that fails or runs out of the budget sets signs_incomplete. The timeline keeps earlier results. "+
+	"On the issue's own tasks, sent_back counts failed tests and reviews. A failed count read returns HTTP 500. "+
+	"large_pull_request gives the repo, number and fitted merge time relative to the repository's median-sized pull request "+
+	"for the largest qualifying visible open pull request. The model uses up to 200 visible merges from the last 90 days "+
+	"with the current repository name and matching GitHub repository ID, including when both IDs are absent. "+
+	"slow_first_run_hours gives the implement hours before the first test or review when that time is in the slowest third "+
+	"of visible finished tasks in the project. Each comparison needs at least 50 usable samples. The three fields are null on descendant tasks. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
@@ -116,9 +124,10 @@ type timelineTask struct {
 	UnderWay        bool             `json:"under_way" description:"Whether the task is under way: it is not done, and one of its runs past planning began. A check-in report gives each such task a line."`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
-	documentRef     string
-	planTaskKey     string
-	qualifiedNeeds  []workflowstore.TaskNeed
+	timelineTaskSigns
+	documentRef    string
+	planTaskKey    string
+	qualifiedNeeds []workflowstore.TaskNeed
 }
 
 type timelineRun struct {
@@ -130,6 +139,7 @@ type timelineRun struct {
 	SessionID     string     `json:"session_id"`
 	Agent         string     `json:"agent"`
 	Retrospective bool       `json:"retrospective,omitempty"`
+	id            string
 }
 
 // ReadIssueTimeline sets into's timeline, the member that include=timeline asks for
@@ -143,7 +153,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, ChildIssues: []timelineChildIssue{}, Outputs: []timelineOutput{},
 		FoldedAgentSpans: []timelineAgentSpan{}}
 	factsRead := false
-	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) (err error) {
 		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
@@ -168,6 +178,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			answer.FoldedAgentSpans = nil
 		}
 		deadline := time.Now().Add(s.Hooks.TimelineOptionalBudgetOf(issueTimelineOptionalBudget))
+		defer answer.finishTaskSigns(ctx, tx, deadline, project, viewer, &err)
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
@@ -384,7 +395,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		return err
 	}
 	answer.finishTaskRoster()
-	return nil
+	return answer.readTaskSignFacts(ctx, q, facts.failedTargets)
 }
 
 func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) (string, map[string]bool, error) {
@@ -574,7 +585,7 @@ func timelineRunsOf(steps []model.StepRecord) []timelineRun {
 	for _, step := range steps {
 		if role := workflowstore.StepPhase(step.Kind, step.Role, step.Type); role != "" {
 			run := timelineRun{Role: role, Attempt: step.Attempt, StartedAt: step.StartedAt, EndedAt: step.EndedAt,
-				SessionID: step.Session, Agent: step.Agent, Retrospective: step.Kind == workflowstore.StepKindRetro}
+				SessionID: step.Session, Agent: step.Agent, Retrospective: step.Kind == workflowstore.StepKindRetro, id: step.ID}
 			if step.Result != "" {
 				run.Result = &step.Result
 			}

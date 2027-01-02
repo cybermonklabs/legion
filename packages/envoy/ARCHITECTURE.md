@@ -4499,6 +4499,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
+- The issue timeline fits one comparison per repository in its read snapshot for readers who can see the pull request and the repository.
+  It takes history only from the current visible name and keeps distinct GitHub repository identifiers under that name separate.
+  A rename starts a new history for the comparison.
+  A merged head under another name rules out a sign on any open row for the same GitHub repository and pull request identifiers.
+  The head row stores GitHub's original creation time and the changed-line and changed-file counts for its current open or merged head.
+  The worker takes those values from pull request webhooks and reads it already makes, and fills missing merged sizes in batches under the GitHub App's rate limits.
+
 - While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
   While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.
   Before a body is read, and again before it is sent, the hub asks what each subscriber sees.
