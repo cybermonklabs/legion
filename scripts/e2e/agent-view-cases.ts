@@ -2177,7 +2177,10 @@ function pretend(name: string): Tape {
     on.shown(rows, []);
   }
   if (name === "restart") {
-    const before = oneWord("task", "Done.");
+    const before = [
+      ...oneWord("task", "Done."),
+      on.row("a-call", "assistant", [bash("c1", 3)]),
+    ];
     on.shown(before, [], ["before"]);
     play.entries.push({ at: play.at, what: "ordered", name: "kill", printed: "" });
     play.entries.push({ at: play.at, what: "state", viewer: "first", state: "connecting" });

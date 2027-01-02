@@ -38,6 +38,7 @@ PART is one of these, and CASE is a case of agent-view-cases.ts:
   inside       CASE is no case of that file but a pod, issue or controller. A command of the agent there tries the
                launcher's socket, and a stop and a ! command that do not come from Dispatch; each must be refused.
                Each way is also tried by somebody who may, and must then work.
+The controller's pod on omp has no plugins of Legion and Envoy: with them Oh My Pi ends at the controller's start.
 With --control the order of new-pod does nothing, and the case must not pass.
 
 MODEL_GATEWAY_URL and MODEL_TOKEN_COMMAND are those of agent-system.ts.
@@ -253,10 +254,13 @@ async function run(binaries: string, settings: Settings): Promise<number> {
   writeFileSync(file, Bun.YAML.stringify(own, null, 2));
   const model = serveModel(gateway, out);
   const words = ["--out", out, "--program", program, "--part", part, "--case", name];
+  const bare = program === "omp" && part === "inside" && name === "controller";
   const child = Bun.spawn(
     [
       ...[process.execPath, join(here, "agent-system.ts"), "--binaries", binaries],
-      ...["--program", programs[program], "--mail", "listener", "--settings", file, "--"],
+      ...["--program", programs[program], "--mail", "listener", "--settings", file],
+      ...(bare ? ["--without-plugins"] : []),
+      "--",
       ...[process.execPath, import.meta.path, "play", ...words, ...(control ? ["--control"] : [])],
     ],
     {
