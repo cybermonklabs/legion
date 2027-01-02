@@ -18,8 +18,16 @@ function note(session: NativeSession, name: string, found: Json): void {
   console.log(`${name} ${JSON.stringify(found).slice(0, 2_500)}`);
 }
 
+const STARTED_AT = Date.now();
+/**
+ * Envoy's read service trusts the log's name for a move only where fan-out drew its part of the name at least a minute before. Otherwise it gives
+ * the session its mail from the log's beginning and says that some may be missing. Fan-out draws it at its first start, before this program starts.
+ */
+const NAME_IS_OLD_MS = 120_000;
+
 /** Runs the repository's own program that moves a session. It asks with --check first, as the guide says. */
 async function moves(session: NativeSession, services: Services, to: "native" | "legacy", hasRoles: boolean): Promise<{ readonly moving: Promise<Ran & { readonly tookMs: number }> }> {
+  if (to === "native") await Bun.sleep(Math.max(0, STARTED_AT + NAME_IS_OLD_MS - Date.now()));
   const argv = [
     join(services.bin, "envoy-admin"), "session", "move", session.id(), "--to", to, "--servers", services.servers,
     ...(to === "legacy" && services.nativeServers !== undefined ? ["--native-servers", services.nativeServers] : []),
