@@ -1,6 +1,5 @@
+import type { SearchResultKind } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import type { SearchResultKind } from "../web/src/api/types";
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import {

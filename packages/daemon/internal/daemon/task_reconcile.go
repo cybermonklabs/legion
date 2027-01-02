@@ -296,7 +296,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
-			return err
+			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
 	if !snapshot.PositionalPlan() {
@@ -304,6 +304,24 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		snapshot.Admission.BlockedBy = nil
 	}
 	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+// withUnstoredEvent answers a reconcile that stops with err before it applies the notification
+// hint. Where Dispatch stores no event that hint names, the answer holds that too, as it does when
+// a later step of the reconcile fails (reconcileSnapshot), so a stop here hides no missing event.
+// The answer holds err in each case, so the intake gives the notification back and drops none.
+func (q *taskIssueQueue) withUnstoredEvent(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, err error) error {
+	if hint.Event <= 0 || hint.Revision <= 0 || ctx.Err() != nil || q.work.dispatch == nil {
+		return err
+	}
+	_, found, readErr := events.read(ctx, hint.Issue, hint.Event)
+	switch {
+	case readErr != nil:
+		return errors.Join(err, readErr)
+	case !found:
+		return errors.Join(err, &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision})
+	}
+	return err
 }
 
 func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -1497,7 +1515,11 @@ func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot disp
 			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
 				continue
 			}
-			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+			taken, err := w.readTakenPodPlaces(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, taken.slotOf(taskAgentKey(snapshot, attempt)))
 			if err != nil {
 				return nil, err
 			}
@@ -3613,7 +3635,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
-	w.expectPlanAgents(snapshot)
+	taken, err := w.readTakenPodPlaces(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	w.expectPlanAgents(snapshot, taken)
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {

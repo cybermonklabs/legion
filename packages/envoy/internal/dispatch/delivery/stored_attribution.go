@@ -600,9 +600,5 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	args := make([]string, len(repos))
-	for index, repo := range repos {
-		args[index] = store.PullRequestHeadLockArg(repo, numbers[index])
-	}
-	return store.LockAdvisories(ctx, tx, store.PullRequestHeadAdvisoryKey, args)
+	return lockNamedPullHeads(ctx, tx, repos, numbers, nil, nil)
 }

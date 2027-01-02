@@ -525,6 +525,13 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
+// PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
+// the newest launch of each claim first.
+func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.claim_token ~ '-place-[1-9][0-9]*$'
+		order by l.claim_token, l.ended_at is null and l.process_generation = 0 desc, l.process_generation desc, l.attempt, l.launch desc`, issue)
+}
+
 func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }

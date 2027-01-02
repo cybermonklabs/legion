@@ -77,9 +77,16 @@ const MilestoneRecordedEventType = "milestone.recorded"
 
 // MilestoneRecordedEventPayload names the issue and milestone that changed or was removed.
 type MilestoneRecordedEventPayload struct {
-	Issue   string `json:"issue"`
-	ID      string `json:"id"`
-	Removed bool   `json:"removed"`
+	Issue          string                   `json:"issue"`
+	ID             string                   `json:"id"`
+	Removed        bool                     `json:"removed"`
+	ExpectedChange *MilestoneExpectedChange `json:"expected_change,omitempty"`
+}
+
+// MilestoneExpectedChange records the previous and new expected delivery times.
+type MilestoneExpectedChange struct {
+	Before *time.Time `json:"before"`
+	After  *time.Time `json:"after"`
 }
 
 // MilestoneRecorded binds milestone.recorded writers and readers to its payload type.

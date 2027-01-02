@@ -765,7 +765,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, probe: probe,
+			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
 				if reviewAttempt {
 					return false, nil, nil
@@ -2098,7 +2098,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
-				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, nil); err != nil {
 					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 					return
 				}
@@ -4297,7 +4297,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
-	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, topics); err != nil {
 		return store.InterestRemoval{}, nil, err
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
@@ -4362,6 +4362,11 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		warnTopicsUnrecorded(logger, body.SessionID, unrecorded)
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)
+			return
+		}
+		if errors.Is(err, errServedElsewhere) {
+			moving := (sessionAsked{}).refusal(body.SessionID, err)
+			writeJSON(w, moving.status, listenerwire.APIError{Error: moving.Error, Code: moving.Reason.String()})
 			return
 		}
 		if err != nil {
