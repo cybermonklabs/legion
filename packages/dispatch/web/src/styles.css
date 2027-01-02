@@ -360,7 +360,8 @@ html[data-issue-page-drawn] {
   .ds-control:is(button, select, textarea, label, [role]),
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
-  [data-design-dense] {
+  [data-design-dense],
+  a[data-design-dense]:not(.prose a):not(.dispatch-inline-link) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
