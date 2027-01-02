@@ -424,8 +424,9 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 // session registers through the active pod, and a POST /v1/messages/send to it, and for another such
 // session a role set, go to the standby. Both answer 200, read from the bucket. It catches a standby
 // that answers from its cache alone, which has not seen the registration: 404 "no live session" and
-// 404 "session is not registered". A slow link would make the cache trail too, but each of the role
-// claim's trips would then spend some of its 3.5 s budget, which a busy machine overruns.
+// 404 "session is not registered". The known sessions' watch is paused too, because a send also takes
+// a session that the standby's copy of them records. A slow link would make the cache trail too, but
+// each of the role claim's trips would then spend some of its 3.5 s budget, which a busy machine overruns.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	t.Parallel()
 	uri := mpNATS(t)
@@ -447,7 +448,6 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 
 	register(seen)
 	mpEventually(t, 10*time.Second, b.instance+" to hold "+seen, func() bool { return b.cachedSession(seen) != nil })
-	// A send also takes a session that the standby's copy of the known sessions records.
 	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publisher.pauseWatches(t, bucket)
 	}
