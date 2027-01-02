@@ -20,6 +20,8 @@ type GitHubFacts struct {
 	Carried        delivery.BranchCarry                `json:"-" dispatch:"private"`
 	AskedPulls     map[[2]string]bool                  `json:"-" dispatch:"private"`
 	Messages       delivery.CommitMessageReads         `json:"-" dispatch:"private"`
+
+	RepositoriesNow map[string]delivery.RepositoryNow `json:"-" dispatch:"private"`
 }
 
 // UsedAnswers are the answers that one issue's reader took, for the confirmation of its close. The

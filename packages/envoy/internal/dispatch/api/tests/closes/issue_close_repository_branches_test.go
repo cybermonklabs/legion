@@ -227,8 +227,6 @@ type branchWaitRig struct {
 	route        core.ApiRouteForTest
 }
 
-// secondRepo is a second repository that GitHub answers on the branch wait rig, with the default
-// branch main; the rig counts its reads in secondReads.
 const secondRepo = "acme/second"
 
 func newBranchWaitRig(t *testing.T, window bool) *branchWaitRig {
@@ -642,5 +640,30 @@ func TestACloseReadsTheBranchOfAMergeThatComesToWaitAfterItsFirstRead(t *testing
 	}
 	if got := r.secondReads.Load() - before; got != 1 {
 		t.Fatalf("the close read %s %d times, want once", secondRepo, got)
+	}
+}
+
+// A close that is refused before it reads its checks reads no default branch, though its merge waits
+// for a read: not when the close is stale, not when another rule holds the issue, and not when a
+// repeat of the refused close finds that refusal stored.
+func TestACloseThatAnotherRuleRefusesReadsNoBranch(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	child := apitest.CreateChildIssue(t, r.Handler, "REPO", r.Issue, "A child that is not done.")
+	before := r.reads.Load()
+	if response := r.Close(t, testserver.TourPerson("alice"), uuid.NewString(), r.Revision(t)-1); response.Code == http.StatusOK {
+		t.Fatalf("the close at an old revision was taken: %s", response.Body.String())
+	}
+	if got := r.reads.Load() - before; got != 0 {
+		t.Fatalf("the close at an old revision read %s %d times, want none", r.repo, got)
+	}
+	request := uuid.NewString()
+	testserver.WantCloseRefused(t, r.closeReading(t, 0), apicode.CloseChildOpen)
+	before = r.reads.Load()
+	testserver.WantCloseRefused(t, r.close(t, request), apicode.CloseChildOpen)
+	testserver.WantCloseRefused(t, r.close(t, request), apicode.CloseChildOpen)
+	if got := r.reads.Load() - before; got != 0 {
+		t.Fatalf("the close that %s holds and its repeat read %s %d times, want none", child.Key, r.repo, got)
 	}
 }

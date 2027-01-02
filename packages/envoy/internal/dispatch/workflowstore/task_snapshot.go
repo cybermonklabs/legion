@@ -87,6 +87,7 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	assumedInclusions     map[MergeInclusion]bool
 
 	forwardMergeManualResults bool
 }
@@ -122,26 +123,50 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 }
 
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
-	var recordInclusions func(*TaskWorkflow) error
+	return readTaskWorkflowForClose(ctx, tx, issue, answers, func(_ *TaskWorkflow, inclusion MergeInclusion, included bool) error {
+		if err := inclusion.record(ctx, tx, included); err != nil {
+			return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+		}
+		return nil
+	})
+}
+
+// ReadTaskWorkflowAsClosing reads issue's workflow as ReadTaskWorkflowForClose reads it for a close
+// that holds answers, but writes nothing, so q can be read-only: it takes each answer that the close
+// would record, where the store holds none for that merge, as if the store held it.
+func ReadTaskWorkflowAsClosing(ctx context.Context, q store.Queryer, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
+	return readTaskWorkflowForClose(ctx, q, issue, answers, func(w *TaskWorkflow, inclusion MergeInclusion, included bool) error {
+		if w.assumedInclusions == nil {
+			w.assumedInclusions = map[MergeInclusion]bool{}
+		}
+		w.assumedInclusions[inclusion] = included
+		return nil
+	})
+}
+
+func readTaskWorkflowForClose(ctx context.Context, q store.Queryer, issue string, answers map[MergeInclusion]bool,
+	take func(*TaskWorkflow, MergeInclusion, bool) error,
+) (*TaskWorkflow, error) {
+	var takeInclusions func(*TaskWorkflow) error
 	if len(answers) != 0 {
-		recordInclusions = func(w *TaskWorkflow) error {
+		takeInclusions = func(w *TaskWorkflow) error {
 			for i := range w.Tasks {
 				slot := &w.Tasks[i]
 				inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
 				if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
-					if err := inclusion.record(ctx, tx, included); err != nil {
-						return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+					if err := take(w, inclusion, included); err != nil {
+						return err
 					}
 				}
 			}
 			return nil
 		}
 	}
-	w, err := readTaskWorkflow(ctx, tx, issue, recordInclusions)
+	w, err := readTaskWorkflow(ctx, q, issue, takeInclusions)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.readOpenPullsForClose(ctx, tx); err != nil {
+	if err := w.readOpenPullsForClose(ctx, q); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -177,6 +202,14 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
 	if err := w.readMergeInclusions(ctx, q); err != nil {
 		return err
+	}
+	for inclusion, included := range w.assumedInclusions {
+		if _, stored := w.mergeInclusions[inclusion]; !stored {
+			if w.mergeInclusions == nil {
+				w.mergeInclusions = map[MergeInclusion]bool{}
+			}
+			w.mergeInclusions[inclusion] = included
+		}
 	}
 	if err := w.ResolveDependencies(ctx, q); err != nil {
 		return err

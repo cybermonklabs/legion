@@ -371,12 +371,15 @@ func TestACloseReadsTheBranchOnceAnHourAndClaimsItFirst(t *testing.T) {
 	var read atomic.Int32
 	for range 4 {
 		wg.Go(func() {
-			made, err := ReadBranchForClose(ctx, pool, broker, client, repo, merged)
+			now, err := ReadBranchForClose(ctx, pool, broker, client, repo, merged)
 			if err != nil {
 				t.Error(err)
 			}
-			if made {
+			if now != nil {
 				read.Add(1)
+				if now.Read != RepositoryReadable || now.Answer.DefaultBranch == "" {
+					t.Errorf("the close's good read answered %+v, want the repository readable with its default branch", *now)
+				}
 			}
 		})
 	}
@@ -387,8 +390,8 @@ func TestACloseReadsTheBranchOnceAnHourAndClaimsItFirst(t *testing.T) {
 	if _, claimed, err := claimRepositoryRead(ctx, pool, repo, listed, time.Now()); err != nil || claimed {
 		t.Fatalf("a pass that listed the repository before the close's read claims another: %t, %v; want false", claimed, err)
 	}
-	if made, err := ReadBranchForClose(ctx, pool, broker, client, repo, time.Now()); err != nil || made || reads.Load() != 2 {
-		t.Fatalf("a close within the hour of the read read again: %t, %v, %d reads in all; want no read", made, err, reads.Load())
+	if now, err := ReadBranchForClose(ctx, pool, broker, client, repo, time.Now()); err != nil || now != nil || reads.Load() != 2 {
+		t.Fatalf("a close within the hour of the read read again: %t, %v, %d reads in all; want no read", now != nil, err, reads.Load())
 	}
 	exec(`with prior as (
 			insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now() - interval '61 minutes'))

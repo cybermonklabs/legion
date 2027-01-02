@@ -317,6 +317,13 @@ func (c *Branches) FreshRepositoryFacts(
 	return branch, read, c.RepositoryFacts(carry, repoFull)
 }
 
+// KeepRepositoryNow keeps now, GitHub's answer to a read of repoFull that the caller's request made
+// moments before (ReadBranchForClose), as FreshRepositoryFacts keeps its own read, and answers as
+// FreshRepositoryFacts does. A reader that holds such an answer need not ask GitHub again.
+func (c *Branches) KeepRepositoryNow(carry *BranchCarry, repoFull string, now RepositoryNow, at time.Time) (string, RepositoryRead, RepositoryFacts) {
+	return c.put(carry, repoFull, now.Answer, now.Read, at), now.Read, c.RepositoryFacts(carry, repoFull)
+}
+
 // readBranch is branchOf's read of repoFull from GitHub, which it keeps whatever the cache held.
 func (c *Branches) readBranch(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,

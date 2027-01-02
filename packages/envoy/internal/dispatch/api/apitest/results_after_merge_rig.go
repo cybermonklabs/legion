@@ -35,8 +35,7 @@ type AfterMergeGitHub struct {
 	replaced          map[string]afterMergeReplacement
 	renamed           map[string]afterMergeRename
 	asks              map[string]int
-	// repositoryReads, credentialRequests and checkReads count what Answer counts, without the lock,
-	// so a test that holds the lock while GitHub answers holds no request back.
+
 	repositoryReads, credentialRequests, checkReads atomic.Int64
 }
 

@@ -114,6 +114,7 @@ type AppContextOptions struct {
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
+	ResultsBranchPass        core.BranchPass
 	GitHubRate               *githubrate.Counter
 	GitHubConditional        *githubapp.ConditionalReads
 	Lifetime                 context.Context
@@ -241,7 +242,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
+		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, ResultsBranchPass: opts.ResultsBranchPass, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
 		DeliveryDepsInput:  opts.DeliveryDepsInput,
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,

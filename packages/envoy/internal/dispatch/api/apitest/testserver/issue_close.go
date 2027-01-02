@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -104,7 +105,14 @@ func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
 // carries and the commits that hold each merge, so that a close can follow more than one merge.
 func NewAfterMergeCloseRig(t *testing.T, project string) (CloseRig, *apitest.AfterMergeGitHub) {
 	t.Helper()
-	options, github := AfterMergeGitHubOptions(t, nil)
+	return NewAfterMergeCloseRigWithSource(t, project, nil)
+}
+
+// NewAfterMergeCloseRigWithSource is NewAfterMergeCloseRig on a server that reads GitHub through
+// source alone, without the App (AfterMergeGitHubOptions); a nil source is the App.
+func NewAfterMergeCloseRigWithSource(t *testing.T, project string, source githubapp.RepositoryTokenSource) (CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	options, github := AfterMergeGitHubOptions(t, source)
 	return newCloseRig(t, project, options), github
 }
 

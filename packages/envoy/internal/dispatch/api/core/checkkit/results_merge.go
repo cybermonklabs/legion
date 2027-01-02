@@ -421,7 +421,8 @@ type repositoryAnswer struct {
 }
 
 // repositoryNow is GitHub's answer for repo, read once per reader whatever the metadata cache holds
-// (delivery.Branches.FreshRepositoryFacts). It keeps the answer as defaultBranchIn keeps one, so the
+// (delivery.Branches.FreshRepositoryFacts), or the answer that the reader's write read moments before
+// (core.GitHubFacts.RepositoriesNow). It keeps the answer as defaultBranchIn keeps one, so the
 // reader's later reads of repo, and a close's confirmation of the default branches a read used
 // (core.UsedAnswers.Defaults), see the same answer.
 func (c *ComparisonReader) repositoryNow(ctx context.Context, repo string) repositoryAnswer {
@@ -434,8 +435,12 @@ func (c *ComparisonReader) repositoryNow(ctx context.Context, repo string) repos
 		carry, write = &c.Carried, nil
 	}
 	var answer repositoryAnswer
-	answer.branch, answer.read, answer.facts = c.server.Branches.FreshRepositoryFacts(ctx, c.server.Deps.ResultsGitHubForAPI(),
-		write, carry, repo, Of(c.server).ResultsNow())
+	if now, read := c.RepositoriesNow[strings.ToLower(repo)]; read {
+		answer.branch, answer.read, answer.facts = c.server.Branches.KeepRepositoryNow(carry, repo, now, Of(c.server).ResultsNow())
+	} else {
+		answer.branch, answer.read, answer.facts = c.server.Branches.FreshRepositoryFacts(ctx, c.server.Deps.ResultsGitHubForAPI(),
+			write, carry, repo, Of(c.server).ResultsNow())
+	}
 	c.Defaults[repo] = core.DefaultBranchAnswer{Branch: answer.branch, Read: answer.read}
 	c.Used.Defaults[repo] = c.Defaults[repo]
 	if c.currentNames == nil {

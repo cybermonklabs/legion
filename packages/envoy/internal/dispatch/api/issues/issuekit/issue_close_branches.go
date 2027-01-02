@@ -46,7 +46,7 @@ type closeBranchWaitRead struct {
 	notes          []string
 }
 
-func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workflowstore.TaskWorkflow, delivered []closeDeliveredPull,
+func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, pass core.BranchPass, needed map[[2]string]bool, delivered []closeDeliveredPull,
 ) (closeBranchWaitRead, error) {
 	if len(delivered) == 0 {
 		return closeBranchWaitRead{}, nil
@@ -59,6 +59,7 @@ func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workf
 	if err != nil {
 		return closeBranchWaitRead{}, fmt.Errorf("read the default branch reads of the merges of %s: %w", key, err)
 	}
+	waits = slices.DeleteFunc(waits, func(wait delivery.BranchWait) bool { return !pass.Reads(wait.Pull.Repo) })
 	branches, err := delivery.DefaultBranches(ctx, q, repos)
 	if err != nil {
 		return closeBranchWaitRead{}, err
@@ -68,7 +69,7 @@ func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workf
 			return closeBranchWaitRead{}, core.ErrStaleCloseChecks
 		}
 	}
-	read := closeBranchWaitRead{waits: neededBranchWaits(workflow, delivered, waits)}
+	read := closeBranchWaitRead{waits: neededBranchWaits(needed, delivered, waits)}
 	if len(read.waits) == 0 {
 		return read, nil
 	}
@@ -96,7 +97,7 @@ func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workf
 	return read, nil
 }
 
-func neededBranchWaits(workflow *workflowstore.TaskWorkflow, delivered []closeDeliveredPull, waits []delivery.BranchWait) []delivery.BranchWait {
+func neededBranchWaits(needed map[[2]string]bool, delivered []closeDeliveredPull, waits []delivery.BranchWait) []delivery.BranchWait {
 	if len(waits) == 0 {
 		return nil
 	}
@@ -104,44 +105,22 @@ func neededBranchWaits(workflow *workflowstore.TaskWorkflow, delivered []closeDe
 	for _, wait := range waits {
 		waiting[wait.Pull] = true
 	}
-	merges, settled := make(map[delivery.PullRequestKey]string, len(delivered)), map[string]bool{}
+	merges, settled := make(map[delivery.PullRequestKey][2]string, len(delivered)), map[[2]string]bool{}
 	for _, pull := range delivered {
-		merges[pull.key] = pull.merge
+		merge := [2]string{strings.ToLower(pull.key.Repo), pull.merge}
+		merges[pull.key] = merge
 		if !waiting[pull.key] {
-			settled[pull.merge] = true
+			settled[merge] = true
 		}
 	}
-	required := requiredDeliveryMerges(workflow)
-	var needed []delivery.BranchWait
+	var holding []delivery.BranchWait
 	for _, wait := range waits {
 		merge := merges[wait.Pull]
-		if len(required) == 0 && len(settled) == 0 || required[merge] && !settled[merge] {
-			needed = append(needed, wait)
+		if len(needed) == 0 && len(settled) == 0 || needed[merge] && !settled[merge] {
+			holding = append(holding, wait)
 		}
 	}
-	return needed
-}
-
-func requiredDeliveryMerges(workflow *workflowstore.TaskWorkflow) map[string]bool {
-	required := map[string]bool{}
-	switch {
-	case workflow.Plan == nil:
-	case !workflow.Plan.TaskForm():
-		for _, pull := range workflow.PositionalDeliveryPulls() {
-			required[workflow.DeliveryMerge(pull)] = true
-		}
-	default:
-		for _, task := range workflow.Plan.Tasks {
-			if !workflow.EffectiveSeparatelyMerges(task) {
-				continue
-			}
-			if slot := workflow.Slot(task.TaskKey()); slot == nil || !slot.Cancelled {
-				required[workflow.TaskCloseMerge(slot)] = true
-			}
-		}
-	}
-	delete(required, "")
-	return required
+	return holding
 }
 
 func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchReads) error {
@@ -180,12 +159,6 @@ func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchRead
 		askAfter.UTC().Format(time.RFC3339), countedAt.UTC().Format(time.RFC3339))
 }
 
-// closeBranchReadsOf is where a close without a reason keeps its own reads of default branches. Such a
-// close reads the branch that a needed merge waits for before it reads its checks (readWaitingBranches),
-// so it judges them once. Where a merge comes to wait after that read, in a repository whose branch the
-// close has not asked for, the judgment refuses the close for that read (closeBranchWaitRead.judge),
-// and the close reads the branch and judges again. A repeat that judges its refusal again reads in the
-// same way; a close with a reason reads none.
 func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
 	if c.Reason != "" {
 		return nil
@@ -193,8 +166,6 @@ func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
 	return &c.Branches
 }
 
-// closeBranchesNotAsked are the waits among waits whose repository's default branch the close has not
-// asked GitHub for.
 func closeBranchesNotAsked(waits []delivery.BranchWait, branches *core.CloseBranchReads) []delivery.BranchWait {
 	var unasked []delivery.BranchWait
 	for _, wait := range waits {
@@ -205,48 +176,44 @@ func closeBranchesNotAsked(waits []delivery.BranchWait, branches *core.CloseBran
 	return unasked
 }
 
-// readWaitingBranches reads, before a close without a reason reads its checks, the default branches
-// that its needed merges wait for and that it has not asked for, so that the close judges its checks
-// once. Each such merge already owes its repository that read, and the close claims it under the owed
-// read's rule (delivery.ReadBranchForClose), so it adds no read of GitHub. It skips an issue that is
-// done or whose revision the close does not expect, as the judgment refuses those before it counts
-// merges.
-func (s *Server) readWaitingBranches(ctx context.Context, pool *store.Pool, key string, c *core.IssueCloseRequest) error {
+func (s *Server) readWaitingBranches(ctx context.Context, pool *store.Pool, call core.IssueWriteCall) error {
+	c := call.Close
 	branches := closeBranchReadsOf(c)
-	if branches == nil {
+	if branches == nil || !s.Deps.BranchPass.Runs {
 		return nil
 	}
-	var holding []delivery.BranchWait
+	var unasked []delivery.BranchWait
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		var status string
-		var revision int64
-		if err := tx.QueryRow(ctx, `select status, last_seq from issues where key = $1`, key).Scan(&status, &revision); err != nil {
-			return err
-		}
-		if status == "done" || revision != c.Expected {
-			return nil
-		}
-		workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, key, nil)
+		before, err := s.LoadIssue(ctx, tx, call.Key)
 		if err != nil {
 			return err
 		}
-		read, err := closeBranchWaits(ctx, tx, key, workflow, closeDeliveredPulls(workflow))
+		held, found, err := c.Admit(ctx, tx, call.Writer, before.Key, before.Project, before.Parent)
+		if err != nil || found && !held.RecheckableRefusal() || before.Status == "done" || c.Expected != int64(before.LastSeq) {
+			return nil
+		}
+		workflow, err := workflowstore.ReadTaskWorkflowAsClosing(ctx, tx, before.Key, c.Inclusions)
+		if err != nil {
+			return err
+		}
+		judged, err := s.judgeCloseBlocks(ctx, tx, before, &verifiedCloseCheckRead{}, c.Sees, workflow, nil)
 		if errors.Is(err, core.ErrStaleCloseChecks) {
 			return nil
 		}
-		holding = read.holding
+		if err == nil && judged.waitsAlone {
+			unasked = closeBranchesNotAsked(judged.waits.holding, branches)
+		}
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("read the merges of %s that wait for reads of default branches: %w", key, err)
+		return fmt.Errorf("judge the close of %s before it reads its checks: %w", call.Key, err)
 	}
-	if unasked := closeBranchesNotAsked(holding, branches); len(unasked) > 0 {
+	if len(unasked) > 0 {
 		s.readCloseBranches(ctx, c, unasked)
 	}
 	return nil
 }
 
-// closeDeliveredPulls are the issue's pull requests that are not open and whose merges deliver it.
 func closeDeliveredPulls(workflow *workflowstore.TaskWorkflow) []closeDeliveredPull {
 	var delivered []closeDeliveredPull
 	for _, pull := range workflow.PullRequestsForClose() {
@@ -271,7 +238,14 @@ func (s *Server) readCloseBranches(ctx context.Context, c *core.IssueCloseReques
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(merged)) {
-		if _, err := delivery.ReadBranchForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.ResultsGitHubForAPI(), repo, merged[repo]); err != nil {
+		now, err := delivery.ReadBranchForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.ResultsGitHubForAPI(), repo, merged[repo])
+		if now != nil && now.Read != delivery.RepositoryReadFailed {
+			if c.Branches.Answers == nil {
+				c.Branches.Answers = map[string]delivery.RepositoryNow{}
+			}
+			c.Branches.Answers[repo] = *now
+		}
+		if err != nil {
 			if c.Branches.Failures == nil {
 				c.Branches.Failures = map[string]error{}
 			}

@@ -291,7 +291,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 			if err := s.SettleIssueBeforeClose(call.Outliving, key); err != nil {
 				return IssueWriteResult{}, err
 			}
-			if err := s.readWaitingBranches(ctx, pool, key, call.Close); err != nil {
+			if err := s.readWaitingBranches(ctx, pool, call); err != nil {
 				s.Log().Warn("dispatch: a verified close could not read its waiting branches before its checks", "issue", key, "error", err)
 			}
 		}
@@ -299,6 +299,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	facts := checkkit.NewGitHubFacts()
 	if call.CloseRead != nil {
 		facts = call.CloseRead.Facts
+	}
+	if call.Close != nil && facts != nil {
+		facts.RepositoriesNow, call.Close.Branches.Answers = call.Close.Branches.Answers, nil
 	}
 	var branchesConfirmed time.Time
 	return docs.UnderTransactionSchema(ctx, func(schemaCtx context.Context) (IssueWriteResult, error) {

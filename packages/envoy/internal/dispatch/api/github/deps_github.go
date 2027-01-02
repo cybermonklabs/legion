@@ -29,6 +29,7 @@ type GitHubDepsInput struct {
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate        *githubrate.Counter
 	GitHubConditional *githubapp.ConditionalReads
+	ResultsBranchPass core.BranchPass
 }
 
 func NewGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDeps, error) {
@@ -59,7 +60,15 @@ func NewGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDep
 	if database != nil && !input.GitHubTokenKeys.Empty() {
 		connections = dispatchgithub.NewConnections(database.Pool, input.GitHubTokenKeys)
 	}
-	return core.GithubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
+	var pass core.BranchPass
+	switch {
+	case client != nil:
+		pass = core.BranchPass{Runs: true}
+	case resultsGitHub != nil:
+		pass = input.ResultsBranchPass
+	}
+	return core.GithubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth,
+		BranchPass: pass}, nil
 }
 
 // RefuseMixedGitHubCredentials refuses the results-only reader beside a GitHub App private key,

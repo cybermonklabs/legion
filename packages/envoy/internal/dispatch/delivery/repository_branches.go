@@ -151,6 +151,7 @@ func queryRepositories(ctx context.Context, pool *store.Pool, query string, args
 type repositoryRetry struct {
 	at                   time.Time
 	writeFailed, refused bool
+	answer               githubapp.RepositoryAnswer
 }
 
 func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) (repositoryRetry, error) {
@@ -168,7 +169,7 @@ func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *e
 	if answer.DefaultBranch == "" {
 		return retry, fmt.Errorf("read the default branch of %s: GitHub returned none", repo)
 	}
-	retry.writeFailed = true
+	retry.writeFailed, retry.answer = true, answer
 	if err := errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
 		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID)); err != nil {
 		return retry, err
@@ -363,13 +364,13 @@ func releaseRepositoryRead(ctx context.Context, pool *store.Pool, repo string, c
 // and asks again gets no second read within the hour. After a good read it makes the corrections that
 // the repository owes (correctOwedRepositories) within the time that the pass gives them. Its writes
 // are made aside from the caller's request (store.AsideFromRequest), so they take none of the
-// request's steps and mark none of its writes stored. read says whether it read GitHub, and err is
-// the failure of that read or of its writes.
+// request's steps and mark none of its writes stored. now is GitHub's answer where it read GitHub and
+// nil where it did not, and err is the failure of that read or of its writes.
 func ReadBranchForClose(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string,
 	mergedAt time.Time,
-) (read bool, err error) {
+) (now *RepositoryNow, err error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return nil, err
 	}
 	detached := context.WithoutCancel(store.AsideFromRequest(ctx))
 	pass, cancel := context.WithTimeout(store.WithBackgroundPass(githubrate.WithCaller(detached, "repository_branches")), repositoryBranchReadsLimit)
@@ -378,20 +379,40 @@ func ReadBranchForClose(ctx context.Context, pool *store.Pool, broker *events.Br
 		update repository_default_branches set read_owed_at = $2
 		where repo = lower($1) and (read_owed_at is null or read_owed_at < $2)`,
 		repo, mergedAt.Add(-repositoryBranchOwedAfter)); err != nil {
-		return false, fmt.Errorf("owe %s a read of its default branch: %w", repo, err)
+		return nil, fmt.Errorf("owe %s a read of its default branch: %w", repo, err)
 	}
 	due := time.Now().Add(-repositoryBranchOwedAfter)
 	_, claimed, err := claimRepositoryRead(pass, pool, repo, due, due)
 	if err != nil || !claimed {
-		return false, err
+		return nil, err
 	}
 	retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, repo)
+	now = &RepositoryNow{Answer: retry.answer, Read: repositoryReadOf(retry.answer, err)}
 	if err != nil {
-		return true, errors.Join(err, delayRepositoryRead(detached, pool, repo, retry))
+		return now, errors.Join(err, delayRepositoryRead(detached, pool, repo, retry))
 	}
 	corrections, cancelCorrections := context.WithTimeout(store.WithBackgroundPass(detached), repositoryCorrectionsLimit)
 	defer cancelCorrections()
-	return true, correctOwedRepositories(corrections, pool, broker, strings.ToLower(repo))
+	return now, correctOwedRepositories(corrections, pool, broker, strings.ToLower(repo))
+}
+
+// A RepositoryNow is GitHub's answer to one read of a repository: the answer, where Read is
+// RepositoryReadable, and how the read went, as readBranch classes it.
+type RepositoryNow struct {
+	Answer githubapp.RepositoryAnswer
+	Read   RepositoryRead
+}
+
+func repositoryReadOf(answer githubapp.RepositoryAnswer, err error) RepositoryRead {
+	switch {
+	case answer.DefaultBranch != "":
+		return RepositoryReadable
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return RepositoryNoReader
+	case RepositoryUnreadable(err):
+		return RepositoryUnseen
+	}
+	return RepositoryReadFailed
 }
 
 // A BranchReadState is what Dispatch keeps of a repository's last read of its default branch:

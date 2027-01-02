@@ -194,12 +194,15 @@ type IssueCloseRequest struct {
 }
 
 // CloseBranchReads is what a verified close's own reads of default branches found: the repositories
-// whose default branch it asked GitHub for, by lower-case name, those whose read failed, and the note
-// that the close's record gives as its reason.
+// whose default branch it asked GitHub for, by lower-case name, those whose read failed, the note
+// that the close's record gives as its reason, and GitHub's answers to the reads made since the
+// close last read its checks, by lower-case name, which its next read of its checks takes
+// (GitHubFacts.RepositoriesNow) instead of reading those repositories again.
 type CloseBranchReads struct {
-	Asked    map[string]bool  `json:"-" dispatch:"private"`
-	Failures map[string]error `json:"-" dispatch:"private"`
-	Note     string           `json:"-" dispatch:"private"`
+	Asked    map[string]bool                   `json:"-" dispatch:"private"`
+	Failures map[string]error                  `json:"-" dispatch:"private"`
+	Note     string                            `json:"-" dispatch:"private"`
+	Answers  map[string]delivery.RepositoryNow `json:"-" dispatch:"private"`
 }
 
 // StoredAnswer reads the answer stored for a repeat that is judged again (RechecksRefusal). A
