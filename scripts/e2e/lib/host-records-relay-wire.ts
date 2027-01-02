@@ -198,7 +198,7 @@ export class Relay {
     assert(response.ok, `${path}: HTTP ${response.status}: ${raw}`);
     return JSON.parse(raw);
   }
-  async get(base: string, path: string, person = false): Promise<Json> {
+  async get(base: string, path: string, person = false, tries = 12): Promise<Json> {
     const response = await fetch(`${base}${path}`, {
       headers: person ? { "X-Dispatch-User": "host-records-proof" } : {},
       signal: AbortSignal.timeout(30_000),
@@ -211,6 +211,11 @@ export class Relay {
       status: response.status,
       response: raw,
     });
+    // The listener asks for another try while the role service does not answer it.
+    if (response.status === 503 && raw.includes("Try again in") && tries > 1) {
+      await Bun.sleep(5_000);
+      return this.get(base, path, person, tries - 1);
+    }
     assert(response.ok, `GET ${path}: HTTP ${response.status}: ${raw}`);
     return JSON.parse(raw);
   }

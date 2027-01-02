@@ -7,7 +7,7 @@ import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
 import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
-import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
@@ -41,14 +41,14 @@ async function stopsInOrder(host: Host, binary: string): Promise<Json> {
 }
 
 /** Claude Code in a terminal, since one under Legion's bridge never takes the native path. */
-function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
+function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<Record<string, string>> = {}): NativeSession {
   servicesOf(scenarios);
   const { rig, relay, model } = scenarios;
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, host.dir);
   // The stand-in model can hold a turn for a whole move.
-  host.environment = { ...host.environment, API_TIMEOUT_MS: "3600000" };
+  host.environment = { ...host.environment, API_TIMEOUT_MS: "3600000", ...environment };
   let now = host;
   // The program that the terminal runs. It is another one once all of Claude Code has died and the new conversation is resumed.
   let program = host;
@@ -89,12 +89,12 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
     },
     stopInOrder: () => stopsInOrder(host, rig.claude),
-    heldTurn: async () => {
+    heldTurn: async (more = "") => {
       const busy = marker("holds-the-turn");
       model.hold(busy);
       const release = (): void => model.release(busy);
       try {
-        await program.prompt(busy);
+        await program.prompt(`${busy}${more}`);
         await until("the agent to be in a turn", () => (requests(busy) > 0 ? true : undefined), 120_000);
       } catch (error) {
         release();
@@ -228,3 +228,51 @@ export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isO
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
 export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
 export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir));
+
+const SETTLES_MS = 10_000;
+
+/**
+ * A trial and no check: a scratch build of the plugin reports each call of its hook on `session.append`, and answers `deny` from the second call on
+ * for a message whose words begin with HOST-RECORDS-DENIED. It says when the hook runs for a note that waits behind a turn, and what a denial does.
+ */
+export async function claudeTriesAppends(scenarios: Scenarios, dir: string): Promise<void> {
+  const calls: Json[] = [];
+  const hears = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      calls.push((await request.json()) as Json);
+      return new Response("heard");
+    },
+  });
+  try {
+    const session = claudeNative(scenarios, dir, { HOST_RECORDS_TRIAL_URL: `http://127.0.0.1:${hears.port}/` });
+    await session.begin();
+    const stores = await storesOf(session);
+    await arrives(session, marker("handled-first"));
+    for (const name of ["STAYS", "DENIED", "STAYSTOOL", "DENIEDTOOL"]) {
+      const words = marker(name);
+      const goesOn = await session.heldTurn(name.endsWith("TOOL") ? ` HOST-RECORDS-SHELL:${randomUUID()}` : "");
+      let releasedAt = 0;
+      try {
+        await session.relay.agent(session.id(), words);
+        await inTheMailbox(stores, words);
+        await Bun.sleep(SETTLES_MS);
+      } finally {
+        releasedAt = Date.now();
+        goesOn();
+      }
+      await Bun.sleep(SETTLES_MS);
+      const atTheEndOfTheTurn = session.requests(words);
+      await asks(session);
+      await Bun.sleep(SETTLES_MS);
+      const held = ((await session.heldLines?.(session.id())) ?? []).filter((note) => note.includes(words)).length;
+      judged(session, "append-trial.jsonl", "native-tries-appends", { name, words, releasedAt, atTheEndOfTheTurn, afterAPrompt: session.requests(words), rows: await rowsWith(session, session.id(), words), held, calls: calls.filter((call) => JSON.stringify(call).includes(words)) });
+    }
+    await session.capture("final-native");
+    writeFileSync(join(session.dir, "append-calls.jsonl"), calls.map((call) => `${JSON.stringify(call)}\n`).join(""), { mode: 0o600 });
+    if (calls.length === 0) throw new Refusal("The scratch plugin reported no call of its hook");
+  } finally {
+    hears.stop(true);
+  }
+}

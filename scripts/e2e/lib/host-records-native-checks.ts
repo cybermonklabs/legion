@@ -41,7 +41,7 @@ export interface NativeSession {
   /** Ends the program by SIGTERM, and waits until the plugin has ended by itself, so that it can save and sign off. Refuses where one of them does not. */
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */
-  readonly heldTurn: () => Promise<() => void>;
+  readonly heldTurn: (more?: string) => Promise<() => void>;
   /** Codex can't be stopped from Dispatch, and its live view tells of no running turn. */
   readonly tellsNoTurn?: boolean;
   /** Codex names a thread only once a person has written in it, so each start and each new conversation has one turn of the driver. */
