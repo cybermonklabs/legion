@@ -46,6 +46,8 @@ export interface LoadReading {
   readonly frames: readonly { readonly at: number; readonly signature: string }[];
   readonly scrolls: readonly string[];
   readonly reads: readonly string[];
+  readonly longTasks: readonly string[];
+  readonly paints: readonly string[];
 }
 
 export type ActCondition =
@@ -302,6 +304,12 @@ export function installLoadProbe(): void {
         ...longTasks.filter((task) => task.start >= after).map((task) => task.duration)
       ),
       longestEvent: Math.max(0, ...events.map((event) => event.duration)),
+      longTasks: longTasks.map((task) => `${Math.round(task.start)}+${Math.round(task.duration)}`),
+      paints: paints
+        .filter((paint) => paint.element !== null && inSight(paint.element))
+        .sort((one, other) => other.time - one.time)
+        .slice(0, 4)
+        .map((paint) => `${Math.round(paint.time)} ${describe(paint.element)}`),
       moved,
       reads,
       rowsMoved,
