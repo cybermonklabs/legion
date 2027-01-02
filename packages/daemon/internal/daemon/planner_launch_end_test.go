@@ -67,6 +67,7 @@ func TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoOb
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
 	binding := savedPlannerLaunch(r, planner).BindingID
+	r.d.stop()
 	tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set ended_at = statement_timestamp(), process_generation = 0, prepared_pod = null
 		where binding_id = $1::uuid and session = '' and ended_at is null and execution_ended_at is null and scope_end is null`, binding)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -74,6 +75,14 @@ func TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoOb
 	}
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
+	if held := plannerLaunchIn(readTypedPlan(t, client, r.key), planner); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
+		t.Fatalf("Dispatch ended the planner's launch before the next daemon started: %+v", held)
+	}
+	rebindHeldPorts(t, &r.cfg)
+	r.boot()
+	for _, c := range r.claims {
+		c.reconnect()
 	}
 	ended := awaitPlannerLaunchEnd(r, client, planner)
 	if !ended.Retired || ended.EndResult != "" || ended.EndedAt != nil || ended.ScopeEndedAt != nil {
