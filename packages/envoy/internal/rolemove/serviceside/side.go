@@ -27,6 +27,7 @@ import (
 
 const (
 	atOnce     = 16
+	reachWait  = 10 * time.Second
 	leasesKeep = 3
 
 	leaseSubjects   = "$KV." + bus.RoleLeasesBucket + "."
@@ -54,12 +55,21 @@ var _ rolemove.Side = (*Side)(nil)
 // listeners' log, where EndUnread tells people. The caller closes both, and the side itself has nothing to close. Without
 // a name for Dispatch, a reading that finds a message of Dispatch's is an error.
 func New(ctx context.Context, stores, log *nats.Conn, options rolemove.SideOptions) (*Side, error) {
-	for _, conn := range []*nats.Conn{stores, log} {
-		if err := conn.FlushWithContext(ctx); err != nil {
-			return nil, fmt.Errorf("serviceside: %w", err)
-		}
+	if err := reach(ctx, stores, log); err != nil {
+		return nil, err
 	}
 	return newSide(atleader.On(stores), atleader.On(log), options)
+}
+
+func reach(ctx context.Context, conns ...*nats.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+	for _, conn := range conns {
+		if err := conn.FlushWithContext(ctx); err != nil {
+			return fmt.Errorf("serviceside: %w", err)
+		}
+	}
+	return nil
 }
 
 func newSide(stores, log atleader.Request, options rolemove.SideOptions) (*Side, error) {

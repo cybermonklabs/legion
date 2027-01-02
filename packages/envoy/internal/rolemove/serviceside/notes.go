@@ -35,8 +35,8 @@ var _ rolemove.Notes = (*Notes)(nil)
 
 // NewNotes are the groups' records on the servers that stores is connected to. The caller closes the connection.
 func NewNotes(ctx context.Context, stores *nats.Conn) (*Notes, error) {
-	if err := stores.FlushWithContext(ctx); err != nil {
-		return nil, fmt.Errorf("serviceside: %w", err)
+	if err := reach(ctx, stores); err != nil {
+		return nil, err
 	}
 	return &Notes{request: atleader.On(stores)}, nil
 }

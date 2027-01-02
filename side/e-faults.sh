@@ -32,6 +32,8 @@ grep -aE '^(ok|FAIL|panic)|--- FAIL|DATA RACE|_test.go:[0-9]+:|\.go:[0-9]+:[0-9]
 # what the side takes and reads
 fault "options without a group" '^TestTheOptionsAreWhole$' $S/side.go 'case options.Group != contracts.CutoffSmall && options.Group != contracts.CutoffRest:' 'case false:'
 fault "options without a clock or the public projects" '^TestTheOptionsAreWhole$' $S/side.go 'case options.Public == nil || options.Now == nil:' 'case false:'
+fault "a lost connection is no error" '^TestTheConnectionsAreReachedAtTheStart$' $S/side.go 'if err := conn.FlushWithContext(ctx); err != nil {' 'if err := conn.FlushWithContext(ctx); false {'
+fault "the connections need a deadline" '^TestTheConnectionsAreReachedAtTheStart$' $S/side.go 'ctx, cancel := context.WithTimeout(ctx, reachWait)' 'ctx, cancel := context.WithCancel(ctx)'
 fault "a cutoff of the log is passed over" '^TestTheSideRefusesWhatLiesInTheLog$' $S/side.go 'if !ofSide(own.Store) {' 'if false {'
 fault "a store that is missing is unknown" '^TestAStoreThatIsNotThereIsMissing$' $S/side.go 'if atleader.NoStream(err) {' 'if false {'
 fault "each group is read" '^TestOnlyWhatBelongsToTheGroupIsRead$' $S/side.go 'return q.small[role.Key()] == (q.group == contracts.CutoffSmall)' 'return true'
@@ -88,6 +90,8 @@ fault "an end that nobody hears of" '^TestAnEndThatIsNotToldIsNotWritten$' $S/en
 fault "an end over an outcome that changed" '^TestAnEndLosesAgainstAnOutcomeThatChanges$' $S/end.go 'atleader.Conditioned(&nats.Msg{Subject: subject, Data: value}, bus.LastOn{Subject: subject, Sequence: noted.revision})' '&nats.Msg{Subject: subject, Data: value}'
 fault "a letter about a private project on the open lane" '^TestTheEndOfAnUnreadableCopyIsWrittenAndTold$' $S/end.go 'if role.Project == contracts.NoProject || ' 'if true || '
 fault "a letter without a fixed id" '^TestAnEndThatWasToldAndNotWrittenIsToldOnce$' $S/end.go 'nats.MsgIdHdr: {id}, ' ''
+fault "Dispatch hears of no source event" '^TestDispatchAndADaemonHearOfAnEndInTheirOwnForm$' $S/end.go 'SourceEventID: sent.SourceEventID, ' ''
+fault "Dispatch and a daemon get the letter of a session" '^TestDispatchAndADaemonHearOfAnEndInTheirOwnForm$' $S/end.go 'if notice.Reader == rolelease.CallerDispatch || notice.Reader == rolelease.CallerDaemon {' 'if false {'
 fault "the holder is not told" '^TestTheHolderHearsOfACopyWhoseOutcomeIsGone$' $S/end.go 'if holder != "" {' 'if false {'
 
 # the groups' records

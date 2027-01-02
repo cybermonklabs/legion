@@ -155,10 +155,13 @@ func (f *fixture) cut(at rolemove.Store, number, over uint64) rolemove.OwnCutoff
 }
 
 func text(key string) []byte {
-	body, _ := json.Marshal(contracts.Envelope{
-		EventID: "event-" + key, Source: "agent", SourceSession: "ses_sender", Topic: contracts.RoleTopicPrefix + reviewer.Key(), DedupeKey: key,
+	body, err := json.Marshal(contracts.Envelope{
+		EventID: "event-" + key, Source: "agent", SourceEventID: "source-" + key, SourceSession: "ses_sender", Topic: contracts.RoleTopicPrefix + reviewer.Key(), DedupeKey: key,
 		IssuedAt: noon.UnixMilli(), PayloadSummary: "a summary", Payload: "a text", TraceID: "trace",
 	})
+	if err != nil {
+		panic(err)
+	}
 	return body
 }
 
@@ -714,6 +717,32 @@ func TestTheSideRefusesWhatLiesInTheLog(t *testing.T) {
 	f.refused("a notice", f.side.WriteNotice(t.Context(), rolemove.NoticeWrite{}), rolemove.FailureWrongSide, "")
 	f.refused("a lane", f.side.MarkLane(t.Context(), rolemove.LaneWrite{}), rolemove.FailureWrongSide, "")
 	f.unread("a cutoff of the log", rolemove.ReadUnknown, "does not have", rolemove.OwnCutoff{Store: rolemove.Store{Kind: rolemove.StoreLog}, Revision: 1})
+}
+
+func TestTheConnectionsAreReachedAtTheStart(t *testing.T) {
+	f := start(t)
+	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Public: func(string) rolelease.Answer { return rolelease.Yes }, Now: time.Now}
+	side, err := New(t.Context(), f.conn, f.conn, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read := side.Read(t.Context(), f.ask()); read.State != rolemove.ReadFound {
+		t.Errorf("the reading is %+v", read)
+	}
+	gone, err := nats.Connect(f.conn.ConnectedUrl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone.Close()
+	if _, err := New(t.Context(), gone, f.conn, options); err == nil {
+		t.Error("the stores are not connected, and that is no error")
+	}
+	if _, err := New(t.Context(), f.conn, gone, options); err == nil {
+		t.Error("the log is not connected, and that is no error")
+	}
+	if _, err := NewNotes(t.Context(), gone); err == nil {
+		t.Error("the groups' records are not connected, and that is no error")
+	}
 }
 
 func TestTheOptionsAreWhole(t *testing.T) {

@@ -2,6 +2,7 @@ package serviceside
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemove/atleader"
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -38,6 +40,51 @@ func TestTheHolderHearsOfACopyWhoseOutcomeIsGone(t *testing.T) {
 	}
 	if read := f.read(); len(read.Unreadable) != 1 || !read.Unreadable[0].Ended {
 		t.Errorf("the copy is not ended: %+v", read.Unreadable)
+	}
+}
+
+func TestDispatchAndADaemonHearOfAnEndInTheirOwnForm(t *testing.T) {
+	for name, row := range map[string]struct {
+		from   rolelease.Sender
+		to     string
+		source string
+		want   map[string]any
+	}{
+		"dispatch": {
+			rolelease.Sender{Kind: rolelease.CallerDispatch, Principal: "dispatch-test"}, bus.KeptExpiredSubjectPrefix + reviewer.Key(), "source-a",
+			map[string]any{"event_id": "event-a", "source_event_id": "source-a", "dedupe_key": "a", "role": reviewer.Key(), "final_reason": rolelease.EndExpired},
+		},
+		"daemon": {
+			rolelease.Sender{Kind: rolelease.CallerDaemon, Principal: "acme", Session: "legion-daemon:ACME"}, rolerecord.DaemonLane("ACME", reviewer), "",
+			map[string]any{"event_id": "event-a", "dedupe_key": "a", "reason": rolelease.EndExpired, "source_session": "legion-daemon:ACME"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t)
+			record := moved
+			record.From, record.NoticeTo = row.from, row.to
+			sent := record.Sent("a", row.source)
+			noted := stored("a")
+			noted.Sent = &sent
+			f.noteOutcome("copy-a", noted)
+			f.done("the end", f.side.EndUnread(t.Context(), f.unreadable("a")))
+			told, err := f.js.GetLastMsg(bus.Stream, row.to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var said map[string]any
+			if err := json.Unmarshal(told.Data, &said); err != nil {
+				t.Fatal(err)
+			}
+			for field, want := range row.want {
+				if said[field] != want {
+					t.Errorf("the notice says %s = %v, want %v: %s", field, said[field], want, told.Data)
+				}
+			}
+			if f.logged() != 1 {
+				t.Errorf("the log has %d messages, want the notice alone", f.logged())
+			}
+		})
 	}
 }
 
