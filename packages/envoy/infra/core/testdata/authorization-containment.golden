@@ -204,6 +204,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_dpop_proofs.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_sessions.>"}
       {"accounts": ["READER_LEGACY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_LEGACY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_LEGACY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
@@ -711,6 +712,7 @@ accounts {
       {"service": {"account": "CISTATE", "subject": "$KV.envoy_ci_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$KV.envoy_merge_state.>"}}
       {"service": {"account": "LEGACY", "subject": "$KV.envoy_dpop_proofs.>"}}
+      {"service": {"account": "LEGACY", "subject": "$KV.envoy_sessions.>"}}
       {"service": {"account": "REDELIVERY", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "CISTATE", "subject": "$KV.envoy_private_projects.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}

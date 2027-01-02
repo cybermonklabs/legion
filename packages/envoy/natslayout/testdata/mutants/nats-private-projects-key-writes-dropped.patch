@@ -8,12 +8,12 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -480,7 +480,7 @@
- }
- 
+@@ -486,7 +486,7 @@
+ // CLIENTS creates consumers on the streams beside it in LEGACY, and verify.RuleContainmentAccount refuses a capture that
+ // such a consumer could deliver to and CLIENTS could not write.
  func clientsKeyWrites() []string {
--	return append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
-+	return append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket)
+-	return append(bus.ListenerBuckets(), bus.SessionBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
++	return append(bus.ListenerBuckets(), bus.SessionBucket, bus.WebhookRedeliveryBucket)
  }
  
  func placements(step Step, storeAccounts []string) []Placement {
