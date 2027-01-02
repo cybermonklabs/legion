@@ -143,8 +143,9 @@ func TestAVerificationDocumentMarksItsIssue(t *testing.T) {
 		{name: "a document that plays no role", write: owedDocument(owedCaseID, "OWE-1", "notes-md", "")},
 		{name: "a new name", given: []string{owedChecks},
 			write: `update artifacts set name = 'The checks' where id = ` + owedChecksDoc},
-		{name: "the role taken away", given: []string{owedChecks},
-			write: `update artifacts set role = null where id = ` + owedChecksDoc, want: []string{"OWE-3"}},
+		{name: "the role taken away from a document at another slug",
+			given: []string{owedDocument(owedCaseID, "OWE-2", "checks-md", "verification")},
+			write: `update artifacts set role = null where id = ` + owedCaseID, want: []string{"OWE-2"}},
 		{name: "a Verification document deleted",
 			given: []string{owedDocument(owedCaseID, "OWE-1", "verification-md", "verification")},
 			write: `delete from artifacts where id = ` + owedCaseID, want: []string{"OWE-1"}},
@@ -164,6 +165,10 @@ func TestARetirementMarksTheIssueOfADocumentAtTheVerificationSlug(t *testing.T) 
 			write: `update artifact_retirements set last_retired_at = now() where artifact_id = ` + owedSlugDoc},
 		{name: "a retirement taken back", given: []string{slug, retired},
 			write: `delete from artifact_retirements where artifact_id = ` + owedSlugDoc, want: []string{"OWE-2"}},
+		{name: "a retirement moved to another document",
+			given: []string{slug, retired, owedDocument(owedCaseID, "OWE-4", "other-md", "")},
+			write: `update artifact_retirements set artifact_id = ` + owedCaseID + ` where artifact_id = ` + owedSlugDoc,
+			want:  []string{"OWE-2"}},
 		{name: "another document's retirement", given: []string{owedDocument(owedNotesDoc, "OWE-3", "notes-md", "")},
 			write: `insert into artifact_retirements (artifact_id) values (` + owedNotesDoc + `)`},
 	})
@@ -178,6 +183,13 @@ func TestAVersionOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
 		{name: "a new version", given: given, write: owedVersion(owedChecksDoc, 2), want: []string{"OWE-3"}},
 		{name: "a version deleted", given: append(given, owedVersion(owedChecksDoc, 3)),
 			write: `delete from artifact_versions where artifact_id = ` + owedChecksDoc + ` and number = 3`, want: []string{"OWE-3"}},
+		{name: "a version renumbered", given: append(given, owedVersion(owedChecksDoc, 4)),
+			write: `update artifact_versions set number = 5 where artifact_id = ` + owedChecksDoc + ` and number = 4`, want: []string{"OWE-3"}},
+		{name: "a stored text rewritten", given: append(given, owedVersion(owedChecksDoc, 6)),
+			write: `update artifact_versions set markdown = 'Other checks.' where artifact_id = ` + owedChecksDoc + ` and number = 6`,
+			want:  []string{"OWE-3"}},
+		{name: "a new summary", given: given,
+			write: `update artifact_versions set summary = 'A summary.' where artifact_id = ` + owedChecksDoc + ` and number = 1`},
 		{name: "a version of another document", given: []string{owedDocument(owedNotesDoc, "OWE-3", "notes-md", "")},
 			write: owedVersion(owedNotesDoc, 1)},
 	})
@@ -195,6 +207,8 @@ func TestACheckBlockOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
 			write: `update document_blocks set text_sha256 = 'sha2' where block_id = '{branch}'`, want: []string{"OWE-3"}},
 		{name: "a check block deleted", given: append(given, owedBlock("check")),
 			write: `delete from document_blocks where block_id = '{branch}'`, want: []string{"OWE-3"}},
+		{name: "a check block moved to another id", given: append(given, owedBlock("check")),
+			write: `update document_blocks set block_id = '{branch}-moved' where block_id = '{branch}'`, want: []string{"OWE-3"}},
 		{name: "a paragraph", given: given, write: owedBlock("paragraph")},
 		{name: "a new excerpt", given: append(given, owedBlock("check")),
 			write: `update document_blocks set excerpt = 'Another excerpt.' where block_id = '{branch}'`},
@@ -215,6 +229,8 @@ func TestAReviewOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
 			write: `update artifact_reviews set state = 'changes_requested' where id = ` + owedCaseID, want: []string{"OWE-3"}},
 		{name: "a review deleted", given: append(given, review),
 			write: `delete from artifact_reviews where id = ` + owedCaseID, want: []string{"OWE-3"}},
+		{name: "a review's id replaced", given: append(given, review),
+			write: `update artifact_reviews set id = md5('{repo}/replaced')::uuid where id = ` + owedCaseID, want: []string{"OWE-3"}},
 		{name: "a new reason", given: append(given, review),
 			write: `update artifact_reviews set reason = 'Looks right.' where id = ` + owedCaseID},
 		{name: "a review of another document",
@@ -439,6 +455,14 @@ func TestARecordingIssuesNodeMarksTheIssueWhoseCIResultItRecorded(t *testing.T) 
 	r.run(t, []owedCase{
 		{name: "a step of the recording issue", given: given, write: owedNodeOf("step", "OWE-2"), want: []string{"OWE-2", "OWE-3"}},
 		{name: "a plan of the recording issue", given: given, write: owedNodeOf("plan", "OWE-2"), want: []string{"OWE-2", "OWE-3"}},
+		{name: "a step of the recording issue named after its bare insert",
+			given: append(given, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('step', '{repo}/step', 'step', 'public', 'active', '{}', now(), `+owedActor+`, 0)`),
+			write: `update workflow_nodes set attributes = attributes || '{"issue": "OWE-2"}' where kind = 'step' and id = '{repo}/step'`,
+			want:  []string{"OWE-2", "OWE-3"}},
+		{name: "a newer time of the recording issue's plan", given: append(given, owedNodeOf("plan", "OWE-2")),
+			write: `update workflow_nodes set made_at = made_at + interval '1 minute' where kind = 'plan' and id = '{repo}/plan'`,
+			want:  []string{"OWE-2", "OWE-3"}},
 		{name: "a step of an issue that recorded no CI result", given: given, write: owedNodeOf("step", "OWE-4"),
 			want: []string{"OWE-4"}},
 		{name: "an attestation of the recording issue", given: given, write: owedNodeOf("attestation", "OWE-2"),
@@ -466,13 +490,13 @@ func TestAPlanOrStepNodeMarksItsOwnIssueWhenItsIssueIsWritten(t *testing.T) {
 }
 
 // TestAHandoffReadThroughAReportMarksTheReportsIssue: a decision reads a handoff's body and version
-// through the report that names it, so a change of either marks the report's issue; a new creation
-// time and a handoff that no report names mark nothing.
+// through the report that names it, so a change of either marks the report's issue (OWE-1), not the
+// handoff's own issue (OWE-2); a new creation time and a handoff that no report names mark nothing.
 func TestAHandoffReadThroughAReportMarksTheReportsIssue(t *testing.T) {
 	r := newOwedRig(t)
 	handoff := `insert into handoffs (id, issue_key, phase, version, body, author)
-		select md5('{repo}/handoff')::uuid, 'OWE-1', 'test', coalesce(max(version), 0) + 1, 'The first body.', ` + owedActor + `
-		from handoffs where issue_key = 'OWE-1' and phase = 'test'`
+		select md5('{repo}/handoff')::uuid, 'OWE-2', 'test', coalesce(max(version), 0) + 1, 'The first body.', ` + owedActor + `
+		from handoffs where issue_key = 'OWE-2' and phase = 'test'`
 	report := `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id)
 		values (md5('{repo}')::uuid, 'OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}', md5('{repo}/handoff')::uuid)`
 	given := []string{owedLaunch, handoff, report}
@@ -482,5 +506,282 @@ func TestAHandoffReadThroughAReportMarksTheReportsIssue(t *testing.T) {
 		{name: "its version", given: given, write: `update handoffs set version = version + 100` + where, want: []string{"OWE-1"}},
 		{name: "its creation time", given: given, write: `update handoffs set created_at = created_at + interval '1 minute'` + where},
 		{name: "a handoff that no report names", given: []string{handoff}, write: `update handoffs set body = 'Another body.'` + where},
+	})
+}
+
+// owedUnownedPull is pull request 10 of the case's repository, open and naming no issue.
+const owedUnownedPull = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+	values ('{repo}', 10, '{a}', 'feature/ten', 'main', 'open')`
+
+// owedLink writes a link of issue to url, which {repo} and {branch} fill.
+func owedLink(issue, url string) string {
+	return `insert into issue_external_links (issue_key, url, kind) values ('` + issue + `', '` + url + `', 'url')
+		on conflict do nothing`
+}
+
+// TestAnIssueRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest: OWE-1 and OWE-2 link pull
+// request 10, which names no issue, from no repository, so OWE-1, the least key, owns it
+// (verification_pr_issue). OWE-1 taking the pull request's repository ends its link's hold, and
+// OWE-2 becomes the owner: both are marked.
+func TestAnIssueRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest(t *testing.T) {
+	r := newOwedRig(t)
+	given := []string{owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"),
+		owedLink("OWE-2", "https://github.com/{repo}/pull/10")}
+	r.run(t, []owedCase{
+		{name: "the owner takes the pull request's repository", given: given,
+			write: `update issues set repo = '{repo}' where key = 'OWE-1'`, want: []string{"OWE-1", "OWE-2"}},
+	})
+}
+
+// TestAProjectRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest: OWE-1 of the project OWE and
+// OWF-1 of another project link pull request 10, which names no issue, so OWE-1 owns it. The
+// project OWE taking the pull request's repository as its default ends OWE-1's hold, and OWF-1
+// becomes the owner: both are marked.
+func TestAProjectRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest(t *testing.T) {
+	r := newOwedRig(t)
+	given := []string{
+		`insert into projects (key, name, default_assignee) values ('OWF', 'Owf', 'alice') on conflict do nothing`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('OWF-1', 'OWF', 1, 'OWF-1', 'todo', ` + owedActor + `, 'OWF-1') on conflict do nothing`,
+		owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"), owedLink("OWF-1", "https://github.com/{repo}/pull/10"),
+	}
+	r.run(t, []owedCase{
+		{name: "the owner's project takes the pull request's repository", given: given,
+			write: `update projects set default_repo = '{repo}' where key = 'OWE'`, want: []string{"OWE-1", "OWF-1"}},
+	})
+}
+
+// owedLiveEdit writes the next browser update of document, one that changes its text where changed.
+func owedLiveEdit(document string, changed bool) string {
+	return `insert into doc_updates (artifact_id, version, update, content_changed)
+		select ` + document + `, coalesce(max(version), 0) + 1, '\x00'::bytea, ` + strconv.FormatBool(changed) + `
+		from doc_updates where artifact_id = ` + document
+}
+
+// TestALiveEditOfTheVerificationDocumentMarksItsIssue: the writer reads the live text of a
+// Verification document that holds no approved version (core.LiveCheckBlocks), so a browser edit
+// of it marks its issue; an update that changes no text and an edit of another document mark
+// nothing.
+func TestALiveEditOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
+	r := newOwedRig(t)
+	r.run(t, []owedCase{
+		{name: "an edit", given: []string{owedChecks}, write: owedLiveEdit(owedChecksDoc, true), want: []string{"OWE-3"}},
+		{name: "an update that changes no text", given: []string{owedChecks}, write: owedLiveEdit(owedChecksDoc, false)},
+		{name: "an edit of another document", given: []string{owedDocument(owedNotesDoc, "OWE-3", "notes-md", "")},
+			write: owedLiveEdit(owedNotesDoc, true)},
+	})
+}
+
+// TestAKeptCheckTextOrIndexedVersionMarksTheVerificationIssue: the writer reads a check's text at
+// an earlier version (document_block_history) and recovers the text of a version that holds no
+// index (document_indexed_versions), and the indexer writes both apart from the check's own row,
+// so each marks the issue of the Verification document; a write that keeps the text and the rows
+// of another document mark nothing.
+func TestAKeptCheckTextOrIndexedVersionMarksTheVerificationIssue(t *testing.T) {
+	r := newOwedRig(t)
+	keptText := func(document string) string {
+		return `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+			values (` + document + `, '{branch}', 1, 'Check the part.')`
+	}
+	rewrite := func(text string) string {
+		return `update document_block_texts set text = ` + text + ` where artifact_id = ` + owedChecksDoc + ` and block_id = '{branch}'`
+	}
+	given := []string{owedChecks, owedVersion(owedChecksDoc, 1)}
+	other := []string{owedDocument(owedNotesDoc, "OWE-3", "notes-md", ""), owedVersion(owedNotesDoc, 1)}
+	r.run(t, []owedCase{
+		{name: "a kept text", given: given, write: keptText(owedChecksDoc), want: []string{"OWE-3"}},
+		{name: "a kept text rewritten", given: append(given, keptText(owedChecksDoc)),
+			write: rewrite(`'Check the whole.'`), want: []string{"OWE-3"}},
+		{name: "a write that keeps the text", given: append(given, keptText(owedChecksDoc)), write: rewrite(`text`)},
+		{name: "a kept text of another document", given: other, write: keptText(owedNotesDoc)},
+		{name: "an indexed version", given: given,
+			write: `insert into document_indexed_versions (artifact_id, version) values (` + owedChecksDoc + `, 1)`,
+			want:  []string{"OWE-3"}},
+		{name: "an indexed version of another document", given: other,
+			write: `insert into document_indexed_versions (artifact_id, version) values (` + owedNotesDoc + `, 1)`},
+	})
+}
+
+// owedEvidence advances the CI evidence generation of repo at head, as cievents.MarkOwed does.
+func owedEvidence(repo, head string) string {
+	return `insert into ci_head_evidence (repo, head_sha, generation) values ('` + repo + `', '` + head + `', 1)
+		on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`
+}
+
+// TestACIEvidenceChangeMarksTheIssuesThatHoldItsHead: the writer reads the CI record at each head
+// of an issue's pull requests, current, closed or former (core.readCIRecordAt, bridgeCIHeads), and
+// CI intake advances ci_head_evidence at each head whose evidence changed, so that write marks the
+// issue of each pull request that holds the head; the row of the repository's id and a head that
+// no pull request holds mark nothing.
+func TestACIEvidenceChangeMarksTheIssuesThatHoldItsHead(t *testing.T) {
+	r := newOwedRig(t)
+	former := `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('{repo}', 10, '{b}', now())`
+	closed := `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+		values ('{repo}', 11, '{c}', 'feature/eleven', 'main', 'closed', 'OWE-2')`
+	r.run(t, []owedCase{
+		{name: "evidence at an open pull request's head", given: []string{owedOpenPull},
+			write: owedEvidence("{repo}", "{a}"), want: []string{"OWE-1"}},
+		{name: "evidence advanced", given: []string{owedOpenPull, owedEvidence("{repo}", "{a}")},
+			write: owedEvidence("{repo}", "{a}"), want: []string{"OWE-1"}},
+		{name: "evidence under the repository's id alone", given: []string{owedOpenPull},
+			write: owedEvidence("id:42", "{a}")},
+		{name: "evidence at a former head", given: []string{owedOpenPull, former},
+			write: owedEvidence("{repo}", "{b}"), want: []string{"OWE-1"}},
+		{name: "evidence at a closed pull request's head", given: []string{closed},
+			write: owedEvidence("{repo}", "{c}"), want: []string{"OWE-2"}},
+		{name: "evidence at a head that no pull request holds", write: owedEvidence("{repo}", "{c}")},
+	})
+}
+
+// TestACIChecksMapChangeMarksTheIssuesOfItsRepository: the writer reads the CI checks map that the
+// repository's head row names (cichecks.ReadHeads), so a map that comes, changes or retires marks
+// each issue with an open pull request of the repository; a new read of the same map and a map of
+// a repository with no open pull request mark nothing.
+func TestACIChecksMapChangeMarksTheIssuesOfItsRepository(t *testing.T) {
+	r := newOwedRig(t)
+	mapOf := func(blob string) string {
+		return `insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('{repo}', '{a}', '` + blob + `', '{}')
+			on conflict do nothing`
+	}
+	head := `insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select repo, id, commit_sha, 1 from ci_check_maps where repo = '{repo}' and blob_sha = 'one'`
+	given := []string{owedOpenPull, mapOf("one"), head}
+	r.run(t, []owedCase{
+		{name: "a map imported", given: []string{owedOpenPull, mapOf("one")}, write: head, want: []string{"OWE-1"}},
+		{name: "a new map", given: append(given, mapOf("two")),
+			write: `update ci_check_map_heads set map_id = (select id from ci_check_maps where repo = '{repo}' and blob_sha = 'two'),
+				commit_sha = '{b}' where repo = '{repo}'`,
+			want: []string{"OWE-1"}},
+		{name: "the map retired", given: given,
+			write: `update ci_check_map_heads set map_id = null, commit_sha = null where repo = '{repo}'`, want: []string{"OWE-1"}},
+		{name: "a new read of the same map", given: given,
+			write: `update ci_check_map_heads set read_seq = read_seq + 1 where repo = '{repo}'`},
+		{name: "a map of a repository with no open pull request", given: []string{mapOf("one")}, write: head},
+	})
+}
+
+// TestAHeadRowColumnTheTaskReaderReadsMarksTheIssue: the task workflow reads a pull request's merge
+// commit, attribution, GitHub ids, base commit and lifetime (workflowstore.taskPullEvidenceQuery,
+// core's CI fallback), so a change of one marks the pull request's issue, the issue whose task
+// binds it and each issue whose link names it; a read time alone marks nothing.
+func TestAHeadRowColumnTheTaskReaderReadsMarksTheIssue(t *testing.T) {
+	r := newOwedRig(t)
+	where := ` where repo = '{repo}' and number = 10`
+	bound := `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('{repo}', 10, 'OWE-2', 'default/work')`
+	r.run(t, []owedCase{
+		{name: "the merge commit", given: []string{owedOpenPull},
+			write: `update pull_request_heads set merge_commit_sha = '{c}', merged_at = now()` + where, want: []string{"OWE-1"}},
+		{name: "the attribution left incomplete", given: []string{owedOpenPull},
+			write: `update pull_request_heads set attribution_complete = false` + where, want: []string{"OWE-1"}},
+		{name: "the GitHub ids", given: []string{owedOpenPull},
+			write: `update pull_request_heads set pull_repository_id = 7, pull_request_id = 70` + where, want: []string{"OWE-1"}},
+		{name: "the base commit", given: []string{owedOpenPull},
+			write: `update pull_request_heads set base_sha = '{c}', base_sha_head = '{a}', base_sha_ref = 'main'` + where,
+			want:  []string{"OWE-1"}},
+		{name: "the opening time", given: []string{owedOpenPull},
+			write: `update pull_request_heads set opened_at = now()` + where, want: []string{"OWE-1"}},
+		{name: "a read time alone", given: []string{owedOpenPull},
+			write: `update pull_request_heads set github_read_at = now()` + where},
+		{name: "the merge commit of a pull request another issue's task binds", given: []string{owedOpenPull, bound},
+			write: `update pull_request_heads set merge_commit_sha = '{c}'` + where, want: []string{"OWE-1", "OWE-2"}},
+		{name: "the merge commit of a pull request an issue's link names",
+			given: []string{owedOpenPull, owedLink("OWE-3", "https://github.com/{repo}/issues/10")},
+			write: `update pull_request_heads set merge_commit_sha = '{c}'` + where, want: []string{"OWE-1", "OWE-3"}},
+	})
+}
+
+// TestAHeadRowChangeMarksTheIssuesThatBindOrLinkThePullRequest: the task workflow reads the head,
+// state, base, head branch and read repository of a pull request its task binds or its opening link
+// names, whatever issue the row names, so a change of one marks those issues; a pull request that
+// no issue binds or links marks nobody of them.
+func TestAHeadRowChangeMarksTheIssuesThatBindOrLinkThePullRequest(t *testing.T) {
+	r := newOwedRig(t)
+	where := ` where repo = '{repo}' and number = 10`
+	bound := []string{owedUnownedPull,
+		`insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('{repo}', 10, 'OWE-2', 'default/work')`}
+	linked := []string{owedUnownedPull, owedLink("OWE-3", "https://github.com/{repo}/issues/10")}
+	r.run(t, []owedCase{
+		{name: "a new head of a bound pull request", given: bound,
+			write: `update pull_request_heads set head_sha = '{b}'` + where, want: []string{"OWE-2"}},
+		{name: "a bound pull request merged", given: bound,
+			write: `update pull_request_heads set state = 'merged'` + where, want: []string{"OWE-2"}},
+		{name: "a new head branch of a bound pull request", given: bound,
+			write: `update pull_request_heads set head_ref = 'feature/other'` + where, want: []string{"OWE-2"}},
+		{name: "a bound pull request read through another repository", given: bound,
+			write: `update pull_request_heads set read_via = '{repo}-parent'` + where, want: []string{"OWE-2"}},
+		{name: "a new base of a pull request an issue's link names", given: linked,
+			write: `update pull_request_heads set base_ref = 'develop'` + where, want: []string{"OWE-3"}},
+		{name: "another pull request of the repository comes", given: linked,
+			write: `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+				values ('{repo}', 11, '{b}', 'feature/eleven', 'main', 'open')`},
+		{name: "a new head of a pull request nobody binds or links", given: []string{owedUnownedPull},
+			write: `update pull_request_heads set head_sha = '{b}'` + where},
+	})
+}
+
+// TestTheChosenDefaultBranchMarksTheIssuesOfItsRepository: a task reads the repository's default
+// branch from the cache where its read is at least as new as the merge window's, and from the window
+// otherwise (store.RepositoryDefaultBranch), so a read that changes which branch that rule chooses
+// marks each issue with an open pull request of the repository; a read that keeps the choice marks
+// nothing.
+func TestTheChosenDefaultBranchMarksTheIssuesOfItsRepository(t *testing.T) {
+	r := newOwedRig(t)
+	window := `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('{repo}', 'main', '{c}', '{}', now() - interval '1 hour')`
+	cached := func(branch, age string) string {
+		return `insert into repository_default_branches (repo, default_branch, read_at)
+			values ('{repo}', '` + branch + `', now() - interval '` + age + `')`
+	}
+	r.run(t, []owedCase{
+		{name: "a cached branch newer than the window's read", given: []string{owedOpenPull, window},
+			write: cached("trunk", "0 minutes"), want: []string{"OWE-1"}},
+		{name: "a cached branch older than the window's read", given: []string{owedOpenPull, window},
+			write: cached("trunk", "2 hours")},
+		{name: "a window read that passes the cached branch", given: []string{owedOpenPull, window, cached("trunk", "30 minutes")},
+			write: `update merge_window_repositories set read_at = now() where repo = '{repo}'`, want: []string{"OWE-1"}},
+		{name: "a window read that keeps the choice", given: []string{owedOpenPull, window, cached("trunk", "2 hours")},
+			write: `update merge_window_repositories set read_at = now() where repo = '{repo}'`},
+		{name: "the same branch read again", given: []string{owedOpenPull, window, cached("main", "30 minutes")},
+			write: `update repository_default_branches set read_at = now() where repo = '{repo}'`},
+		{name: "a cached branch with no window row", given: []string{owedOpenPull},
+			write: cached("trunk", "0 minutes"), want: []string{"OWE-1"}},
+		{name: "a cached branch forgotten", given: []string{owedOpenPull, window, cached("trunk", "30 minutes")},
+			write: `delete from repository_default_branches where repo = '{repo}'`, want: []string{"OWE-1"}},
+	})
+}
+
+// TestAFormerHeadMarksTheIssueOfItsPullRequest: the CI fallback reads a pull request's former heads
+// and their times (core.CheckStateSubjects), so a former head that comes, goes or moves its time
+// marks the pull request's issue; a new leaving time marks nothing.
+func TestAFormerHeadMarksTheIssueOfItsPullRequest(t *testing.T) {
+	r := newOwedRig(t)
+	former := `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('{repo}', 10, '{b}', now())`
+	where := ` where repo = '{repo}' and number = 10`
+	r.run(t, []owedCase{
+		{name: "a former head", given: []string{owedOpenPull}, write: former, want: []string{"OWE-1"}},
+		{name: "a former head pruned", given: []string{owedOpenPull, former},
+			write: `delete from pull_request_former_heads` + where, want: []string{"OWE-1"}},
+		{name: "a new time of a former head", given: []string{owedOpenPull, former},
+			write: `update pull_request_former_heads set event_at = event_at + interval '1 minute'` + where, want: []string{"OWE-1"}},
+		{name: "a new leaving time", given: []string{owedOpenPull, former},
+			write: `update pull_request_former_heads set left_at = left_at + interval '1 minute'` + where},
+	})
+}
+
+// TestAVerifiedOpeningReferenceMarksItsIssue: a task reads the verified GitHub reference that opened
+// the issue from its issue.updated events (workflowstore.ReadOpeningGitHubReference), so such an
+// event marks the issue; an update that holds no such reference marks nothing.
+func TestAVerifiedOpeningReferenceMarksItsIssue(t *testing.T) {
+	r := newOwedRig(t)
+	event := func(payload string) string {
+		return `insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'OWE-4', coalesce(max(seq), 0) + 1, 'issue.updated', ` + owedActor + `, '` + payload + `', false
+			from events where issue_key = 'OWE-4'`
+	}
+	r.run(t, []owedCase{
+		{name: "a verified opening reference",
+			write: event(`{"opening_github_reference": {"repository": "acme/x", "number": 7, "kind": "pull_request", "repository_id": 1, "pull_id": 2}}`),
+			want:  []string{"OWE-4"}},
+		{name: "an update with no opening reference", write: event(`{"changed": ["title"]}`)},
 	})
 }

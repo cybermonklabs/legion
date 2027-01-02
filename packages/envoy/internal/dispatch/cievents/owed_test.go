@@ -3,6 +3,7 @@ package cievents
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,5 +190,38 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("the marks by link are %v, want %v", got, want)
+	}
+}
+
+// TestTheMarkingOfOpenHeadsMarksTheVerificationWriter: where the record's answer at every head may
+// change with no fact of a head, MarkOpenHeadsOwed marks owed to the verification writer, beside
+// the settler, the issue that owns each open pull request (verification_pr_issue), attributed or
+// linked, and not the issue of a merged one.
+func TestTheMarkingOfOpenHeadsMarksTheVerificationWriter(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, key := range []string{"GVUP-301", "GVUP-302", "GVUP-303"} {
+		w.issue(key)
+	}
+	w.openHead(testRepo, 71, headSHA(71))
+	w.mergedHead(testRepo, 72, headSHA(72), time.Now())
+	w.openHead("acme/linked", 73, headSHA(73))
+	w.exec(`update pull_request_heads set issue_key = 'GVUP-301' where number = 71`)
+	w.exec(`update pull_request_heads set issue_key = 'GVUP-302' where number = 72`)
+	w.exec(`insert into issue_external_links (issue_key, url, kind) values ('GVUP-303', 'https://github.com/acme/linked/pull/73', 'url')`)
+	w.exec(`delete from verification_owed`)
+	if err := MarkOpenHeadsOwed(t.Context(), w.pool); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := w.pool.Query(t.Context(), `select issue_key from verification_owed order by issue_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"GVUP-301", "GVUP-303"}; !slices.Equal(owed, want) {
+		t.Errorf("MarkOpenHeadsOwed marks %q owed to the verification writer, want %q", owed, want)
 	}
 }
