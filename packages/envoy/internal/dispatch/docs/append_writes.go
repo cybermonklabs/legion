@@ -254,7 +254,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			}
 		}
 		message.version = versions[index]
-		message.ranges = withoutRanges(message.ranges, update.refused)
+		message.ranges = withoutRanges(message.ranges, partsWithin(update.refused, message.ranges))
 		if len(message.ranges) == 0 {
 			continue
 		}
