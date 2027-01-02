@@ -1,7 +1,8 @@
+import { Icon } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { CopyButton } from "../../components/CopyButton";
-import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
+import { dsGhostControl, dsPageGhostControl } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
@@ -160,7 +161,7 @@ export function AskMoreMenu({
         title={tooltips ? name : undefined}
         type="button"
       >
-        <MoreIcon />
+        <Icon name="more" />
       </button>
       {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by its own walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
