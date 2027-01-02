@@ -259,23 +259,29 @@ test.each(["lost", "stall"] as const)("a %s socket throws and is cleaned up", as
 });
 
 test.each([
-  [410, "API_ROUTE_ENDED", false, "route_ended"],
-  [410, "API_V1_ENDED", false, "refused"],
-  [409, "KEY_IN_FLIGHT", false, "in_flight"],
-  [409, "KEY_COMMITTED", false, "committed_no_receipt"],
-  [201, "ANSWER_NOT_KEPT", false, "committed_no_receipt"],
-  [422, "KEY_REUSED", false, "refused"],
-  [422, "KEY_REUSED", true, "stored"],
-  [409, "KEY_REUSED", true, "unknown"],
-  [503, "KEY_REUSED", true, "unknown"],
-  [403, "OAUTH_SCOPE_REQUIRED", false, "refused"],
-  [401, "BROKER_TOKEN_NOT_ACTIVE", false, "unknown"],
-  [408, "TRANSACTION_TIMEOUT", false, "unknown"],
-  [429, "CAP_EXCEEDED", false, "unknown"],
-  [405, "PROXY_METHOD_REFUSED", false, "unknown"],
-] as const)("HTTP %i %s with handoff %s yields %s", (status, code, routeHandedOff, kind) => {
+  [410, "API_ROUTE_ENDED", "route_ended"],
+  [410, "API_V1_ENDED", "route_ended"],
+  [409, "KEY_IN_FLIGHT", "in_flight"],
+  [409, "KEY_COMMITTED", "committed_no_receipt"],
+  [201, "ANSWER_NOT_KEPT", "committed_no_receipt"],
+  [422, "KEY_REUSED", "key_held"],
+  [409, "KEY_REUSED", "unknown"],
+  [503, "KEY_REUSED", "unknown"],
+  [403, "OAUTH_SCOPE_REQUIRED", "refused"],
+  [401, "BROKER_TOKEN_NOT_ACTIVE", "unknown"],
+  [408, "TRANSACTION_TIMEOUT", "unknown"],
+  [429, "CAP_EXCEEDED", "unknown"],
+  [405, "PROXY_METHOD_REFUSED", "unknown"],
+] as const)("HTTP %i %s yields %s", (status, code, kind) => {
   const answer = { status, code, body: { code } };
-  expect(classifyDispatchKeyedPost(answer, { routeHandedOff })).toEqual({ ...answer, kind });
+  expect(classifyDispatchKeyedPost(answer)).toEqual({ ...answer, kind });
+});
+
+test("a held key after a definite earlier refusal requires history for the receipt", () => {
+  const first = { status: 403, code: "OAUTH_SCOPE_REQUIRED", body: {} };
+  const repeat = { status: 422, code: "KEY_REUSED", body: {} };
+  expect(classifyDispatchKeyedPost(first).kind).toBe("refused");
+  expect(classifyDispatchKeyedPost(repeat)).toEqual({ ...repeat, kind: "key_held" });
 });
 
 test("only a JSON success row gives a receipt", () => {

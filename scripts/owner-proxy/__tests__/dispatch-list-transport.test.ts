@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   brokerDispatchListGet,
+  cliDispatchListGet,
+  DispatchHistoricalCliReadError,
   type DispatchListGet,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-list-transport.ts";
 import {
@@ -166,4 +168,17 @@ test("neither a foreign route nor an unattested HTTP origin can receive the rele
     await expect(get(list)).rejects.toThrow("attested loopback");
     expect(reads).toEqual([]);
   });
+});
+
+test("the current CLI reader refuses a cutoff embedded in its path before spawn", async () => {
+  let started = false;
+  const get = cliDispatchListGet({
+    timeoutMs: 1000,
+    beforeSpawn: async () => {
+      started = true;
+      throw new Error("The current-only adapter tried to spawn");
+    },
+  });
+  await expect(get(dated)).rejects.toBeInstanceOf(DispatchHistoricalCliReadError);
+  expect(started).toBe(false);
 });

@@ -16,6 +16,7 @@ export interface DispatchKeyedPostRequest {
   path: string;
   key: string;
   body: Record<string, unknown> | string;
+  login?: string;
   beforeSpawn?(): Promise<void>;
 }
 
@@ -23,28 +24,33 @@ export interface DispatchKeyedPostAnswer {
   status: number;
   code?: string;
   body: unknown;
+  headers?: { "idempotency-replayed"?: string };
 }
 
 export type DispatchKeyedPostOutcome =
   | (DispatchKeyedPostAnswer & { kind: "receipt"; receipt: Record<string, unknown> })
   | (DispatchKeyedPostAnswer & { kind: "refused"; code: string })
-  | (DispatchKeyedPostAnswer & { kind: "route_ended"; status: 410; code: "API_ROUTE_ENDED" })
+  | (DispatchKeyedPostAnswer & {
+      kind: "route_ended";
+      status: 410;
+      code: "API_V1_ENDED" | "API_ROUTE_ENDED";
+    })
   | (DispatchKeyedPostAnswer & { kind: "in_flight"; status: 409; code: "KEY_IN_FLIGHT" })
   | (DispatchKeyedPostAnswer & {
       kind: "committed_no_receipt";
       code: "KEY_COMMITTED" | "ANSWER_NOT_KEPT";
     })
-  | (DispatchKeyedPostAnswer & { kind: "stored"; status: 422; code: "KEY_REUSED" })
+  | (DispatchKeyedPostAnswer & { kind: "key_held"; status: 422; code: "KEY_REUSED" })
   | (Partial<DispatchKeyedPostAnswer> & { kind: "unknown" });
 
 export function classifyDispatchKeyedPost(
-  answer: DispatchKeyedPostAnswer | undefined,
-  { routeHandedOff = false }: { routeHandedOff?: boolean } = {}
+  answer: DispatchKeyedPostAnswer | undefined
 ): DispatchKeyedPostOutcome {
   if (!answer) return { kind: "unknown" };
   const { status, code, body } = answer;
   const success = status >= 200 && status < 300;
   switch (code) {
+    case "API_V1_ENDED":
     case "API_ROUTE_ENDED":
       if (status === 410) return { ...answer, status, code, kind: "route_ended" };
       break;
@@ -58,8 +64,7 @@ export function classifyDispatchKeyedPost(
       if (success) return { ...answer, status, code, kind: "committed_no_receipt" };
       break;
     case "KEY_REUSED":
-      if (status === 422)
-        return { ...answer, status, code, kind: routeHandedOff ? "stored" : "refused" };
+      if (status === 422) return { ...answer, status, code, kind: "key_held" };
       break;
     default:
       if (success && !code) {
@@ -102,9 +107,12 @@ function parseJson(text: string): unknown {
   }
 }
 
+export function validateDispatchIdempotencyKey(key: string): void {
+  if (!idempotencyKey.test(key)) throw new Error("Invalid Dispatch Idempotency-Key");
+}
+
 function validatePost(path: string, key: string, body: string, allowLegacy: boolean) {
-  if (!idempotencyKey.test(key) || key.trim() !== key)
-    throw new Error("Invalid Dispatch Idempotency-Key");
+  validateDispatchIdempotencyKey(key);
   if (!asObject(parseJson(body))) throw new Error("Dispatch keyed POST requires a JSON object");
   const target = URL.parse(path, localOrigin);
   const destination = finalCreateDestination(path, body);
@@ -121,7 +129,7 @@ function validatePost(path: string, key: string, body: string, allowLegacy: bool
   throw new Error("Unsupported Dispatch keyed POST route or destination");
 }
 
-function decodeAnswer(text: string): DispatchKeyedPostAnswer | undefined {
+export function decodeDispatchKeyedPostAnswer(text: string): DispatchKeyedPostAnswer | undefined {
   const response = asObject(parseJson(text));
   const status = response?.status;
   if (
@@ -134,7 +142,13 @@ function decodeAnswer(text: string): DispatchKeyedPostAnswer | undefined {
   )
     return;
   const code = stringField(response, "code");
-  return { status, ...(code && { code }), body: response.body };
+  const replayed = stringField(response.headers, "idempotency-replayed");
+  return {
+    status,
+    ...(code && { code }),
+    body: response.body,
+    ...(replayed && { headers: { "idempotency-replayed": replayed } }),
+  };
 }
 
 export function proxyDispatchKeyedPost({
@@ -189,7 +203,7 @@ export function proxyDispatchKeyedPost({
         }
       );
       if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
-      const answer = decodeAnswer(result.stdout);
+      const answer = decodeDispatchKeyedPostAnswer(result.stdout);
       if (answer) return answer;
       if (result.timedOut) throw new Error("Dispatch keyed POST timed out without an HTTP reply");
       throw new Error(`Dispatch keyed POST had no HTTP reply (exit ${result.code})`);

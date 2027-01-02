@@ -52,7 +52,9 @@ export function cliDispatchListGet({
   ...options
 }: CliDispatchListOptions): DispatchListGet {
   return async (path, asOf) => {
-    if (asOf !== undefined) throw new DispatchHistoricalCliReadError(path, asOf);
+    const embedded = URL.parse(path, "https://dispatch.invalid")?.searchParams.get("as_of");
+    const historical = asOf ?? embedded;
+    if (historical != null) throw new DispatchHistoricalCliReadError(path, historical);
     const result = await captureCommand([...command, "--path", path], options);
     if (result.timedOut) throw new Error(`Dispatch read timed out: ${path}`);
     const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
@@ -72,7 +74,7 @@ export interface BrokerDispatchListOptions
 const workerPath = fileURLToPath(import.meta.url);
 const identityPath = "/auth/whoami";
 
-function dispatchOrigin(input: string, env: NodeJS.ProcessEnv): string {
+export function dispatchBrokerOrigin(input: string, env: NodeJS.ProcessEnv): string {
   const origin = URL.parse(input);
   if (
     !origin ||
@@ -126,7 +128,7 @@ export function brokerDispatchListGet({
   return async (path, asOf) => {
     const env = { ...(options.env ?? process.env) };
     delete env.DISPATCH_TOKEN;
-    const origin = dispatchOrigin(configuredOrigin, env);
+    const origin = dispatchBrokerOrigin(configuredOrigin, env);
     const { cut } = listRequest(origin, path, asOf);
     const result = await captureCommand(
       [
@@ -178,7 +180,7 @@ export function brokerDispatchListGet({
 }
 
 async function readBrokerList(origin: string, owner: string, path: string, asOf?: string) {
-  const base = dispatchOrigin(origin, process.env);
+  const base = dispatchBrokerOrigin(origin, process.env);
   const { url } = listRequest(base, path, asOf);
   const token = process.env.DISPATCH_TOKEN?.trim();
   if (!token) throw new Error("Dispatch broker worker received no credential");
@@ -189,9 +191,8 @@ async function readBrokerList(origin: string, owner: string, path: string, asOf?
     });
   const identity = await get(new URL(identityPath, base));
   if (!identity.ok) return { kind: "http", identity: true, status: identity.status };
-  const person: unknown = await identity.json();
-  const login = stringField(person, "login").toLowerCase();
-  if (stringField(person, "kind") !== "user" || !login || login !== owner.trim().toLowerCase())
+  const login = parseDispatchCredentialLogin(await identity.json());
+  if (login !== owner.trim().toLowerCase())
     return { kind: "different_owner" };
   const response = await get(url);
   if (!response.ok) return { kind: "http", status: response.status };
@@ -201,6 +202,11 @@ async function readBrokerList(origin: string, owner: string, path: string, asOf?
     cut: response.headers.get("Dispatch-As-Of"),
     absent: response.headers.get("Dispatch-As-Of-Absent"),
   };
+}
+
+export function parseDispatchCredentialLogin(person: unknown): string | undefined {
+  if (stringField(person, "kind") !== "user") return;
+  return stringField(person, "login").trim().toLowerCase() || undefined;
 }
 
 if (import.meta.main) {
