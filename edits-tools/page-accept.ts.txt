@@ -1,0 +1,35 @@
+
+// SLOW(>=2s): a suggestion sent and accepted on the page.
+test("accepting a date in a sentence keeps it text", async ({ browser }) => {
+  await createProject({ key: "DATE", name: "Dates" });
+  for (const [title, spec, quote, words] of [
+    ["sentence", "Due 30. May at noon.\n", "30. May", "31. May"],
+    ["whole", "30. May\n", "30. May", "31. May"],
+  ]) {
+    const issue = await createIssue({ project: "DATE", spec, title });
+    const artifactId = issue.primary_artifact_id;
+    const alice = await asUser(browser, "alice");
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await selectEditorText(page, quote);
+    await barAction(page, "Suggest");
+    const form = page.getByRole("form", { name: "Comment composer" });
+    await form.getByLabel("Replacement").fill(words);
+    await form.getByRole("button", { exact: true, name: "Send" }).click();
+    const suggested = await commentWithBody(issue.key, artifactId, "Suggested replacement.");
+    await navigateInApp(page, `/issues/${issue.key}/conversation`);
+    const [response] = await Promise.all([
+      page.waitForResponse((each) => each.url().endsWith(`/comments/${suggested.id}/accept`)),
+      page.locator(`[data-turn="comment:${suggested.id}"]`).getByTestId(`margin-comment-${suggested.id}`).getByRole("button", { name: "Accept suggestion" }).click(),
+    ]);
+    console.log(`@@page ${title} status ${response.status()} ${(await response.text()).slice(0, 300)}`);
+    await navigateInApp(page, `/issues/${issue.key}/spec`);
+    await expect(markSpan(page, suggested.anchor?.mark_id ?? "")).toHaveCount(0);
+    console.log(`@@page ${title} lists ${await editor.locator("ol, ul").count()} html ${(await editor.innerHTML()).replace(/\s+/g, " ").slice(0, 900)}`);
+    console.log(`@@page ${title} stored ${JSON.stringify(await getArtifactText(artifactId))}`);
+    await alice.close();
+  }
+  throw new Error("@@page the end");
+});
