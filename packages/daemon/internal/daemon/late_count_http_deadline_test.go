@@ -36,6 +36,7 @@ func TestDeliveredEndRecoveryCountsTheLastIssueAfterThreeHTTPTimeouts(t *testing
 	var healthyReads atomic.Int64
 	var healthyPath string
 	heldReads := make(map[string]chan deliveredEndHTTPRead)
+	daemonReads := make(map[string]chan context.Context)
 	r := deliveredRecoveryRig(t, len(fixtures)+1, func(_ http.ResponseWriter, req *http.Request) bool {
 		if !outage.Load() || req.Method != http.MethodGet || req.Header.Get(dispatch.DaemonContractHeader) == "" ||
 			!strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") || req.Header.Get("DPoP") == "" {
@@ -69,6 +70,22 @@ func TestDeliveredEndRecoveryCountsTheLastIssueAfterThreeHTTPTimeouts(t *testing
 	healthyPath = stepPath(healthy.Issue)
 	for _, count := range slow {
 		heldReads[stepPath(count.Issue)] = make(chan deliveredEndHTTPRead, 1)
+		daemonReads[stepPath(count.Issue)] = make(chan context.Context, 1)
+	}
+	tune := r.tune
+	r.tune = func(o *overrides) {
+		tune(o)
+		o.dispatchTransport = func(base http.RoundTripper) http.RoundTripper {
+			return deliveredEndHTTPTransport(func(req *http.Request) (*http.Response, error) {
+				if outage.Load() && req.Method == http.MethodGet {
+					select {
+					case daemonReads[req.URL.Path] <- req.Context():
+					default:
+					}
+				}
+				return base.RoundTrip(req)
+			})
+		}
 	}
 	legacy, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the legacy counts in startup order", func(ctx context.Context, tx pgx.Tx) ([]record.LateCount, error) {
 		return record.NewStore().LegacyLateCounts(ctx, tx, r.cfg.Project)
@@ -100,27 +117,34 @@ func TestDeliveredEndRecoveryCountsTheLastIssueAfterThreeHTTPTimeouts(t *testing
 		path := stepPath(count.Issue)
 		return testwait.ReceiveWithin(t, time.Until(deadline), "authenticated GET "+path, "startup must read the issue's delivered end", heldReads[path])
 	}
-	first := entered(slow[0])
+	sent := func(count deliveredRecoveryCount) context.Context {
+		path := stepPath(count.Issue)
+		return testwait.ReceiveWithin(t, time.Until(deadline), "the daemon's GET "+path, "startup must read the issue's delivered end", daemonReads[path])
+	}
+	first, firstRequest := entered(slow[0]), sent(slow[0])
 	control := &eventProgressRequest{}
 	event, applied := eventProgressTitle(r, r.issues[len(fixtures)].key, "An independent issue changes during a held step read")
-	waitEventProgress(r, control, first.ctx, event)
+	waitEventProgress(r, control, firstRequest, event)
 	requireEventProgressApply(t, applied)
 
 	for i, count := range slow {
-		read := first
+		read, request := first, firstRequest
 		if i != 0 {
-			read = entered(count)
+			read, request = entered(count), sent(count)
 		}
 		path := stepPath(count.Issue)
 		elapsed := testwait.ReceiveWithin(t, time.Until(deadline), "client cancellation of GET "+path, "the proxy holds every response for this issue", read.canceled)
 		if err := read.ctx.Err(); !errors.Is(err, context.Canceled) {
 			t.Fatalf("GET %s ended with %v after %s, want client cancellation", path, err, elapsed)
 		}
+		if err := context.Cause(request); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the daemon's GET %s ended with %v, want its request deadline", path, err)
+		}
 		t.Logf("authenticated GET %s arrived at %s and was canceled %s later without a response",
 			path, read.started.UTC().Format(time.RFC3339Nano), elapsed.Round(time.Millisecond))
 	}
-	if _, err := observeEventProgress(r, control, first.ctx, event); !errors.Is(err, context.Canceled) {
-		t.Fatalf("observing the same committed issue event after its held GET ended returned %v, want cancellation", err)
+	if _, err := observeEventProgress(r, control, firstRequest, event); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("observing the same committed issue event after the daemon's GET timed out returned %v, want its request deadline", err)
 	}
 
 	recovered := testwait.Holds(time.Until(deadline), 20*time.Millisecond, func() bool {
@@ -166,6 +190,12 @@ type deliveredEndHTTPRead struct {
 	ctx      context.Context
 	started  time.Time
 	canceled <-chan time.Duration
+}
+
+type deliveredEndHTTPTransport func(*http.Request) (*http.Response, error)
+
+func (f deliveredEndHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func requireUnknownDeliveredEnd(t *testing.T, r *ownerStepsRig, count deliveredRecoveryCount) {
