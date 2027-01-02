@@ -31,6 +31,8 @@ type Station struct {
 	Program  func(Build) string
 	Agent    string
 	Runs     int
+	Rounds   int
+	Items    Items
 	Idle     time.Duration
 	Calm     time.Duration
 	Deferred time.Duration
@@ -50,7 +52,8 @@ type Station struct {
 	stored *Picks
 	known  map[Build]*known
 
-	machine *Machine
+	machine  *Machine
+	streamed Streamed
 }
 
 // Chosen are the items of the lists and the writes, picked once for a copy, before the first write.
@@ -292,7 +295,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	if err != nil {
 		return nil, err
 	}
-	o := &opened{tap: tap, Bench: &Bench{Tap: tap, DB: db, Runs: s.Runs}}
+	o := &opened{tap: tap, Bench: &Bench{Tap: tap, DB: db, Runs: s.Runs, Rounds: s.Rounds}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.close(ctx))
@@ -518,10 +521,15 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 		s.Log.Say("the short answers that stand while this build is measured", Name("build", Word(build)), Count("many", stored))
 	}
 	can, without := s.comparable(pass.Only...)
-	asked, err := o.withRuns(ctx, can)
+	answers, err := s.streamed.Take(func(run string) (bool, error) {
+		stands, err := column(ctx, o.DB, `select id::text from going_requests where id = $1::uuid`, run)
+		return len(stands) > 0, err
+	}, func() ([]Target, error) { return o.shop.Answered(ctx, 1) })
 	if err != nil {
 		return nil, err
 	}
+	asked := slices.DeleteFunc(withRuns(o.shop.Person, can, answers), func(one Asked) bool { return !s.Items.lists(one.List.Name) })
+	without = slices.DeleteFunc(without, func(none Item) bool { return !s.Items.lists(Word(none.Subject)) })
 	if len(pass.Only) > 0 {
 		asked = slices.DeleteFunc(asked, func(one Asked) bool { return !slices.Contains(pass.Only, one.List.Name) })
 	}
@@ -533,14 +541,24 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 	if len(pass.Only) > 0 {
 		return o.Measure(ctx, turns, pass, nil)
 	}
-	newer, err := s.newerSent(ctx, o)
-	if err != nil {
-		return nil, err
+	if s.Items.names(newerAnswer) {
+		newer, err := s.newerSent(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		turns = append(turns, o.asksForNewer(newer))
 	}
-	turns = append(turns, o.asksForNewer(newer))
-	var ends Item
+	var ends []Item
+	passing := func() error {
+		if !s.Items.names(overduePass) {
+			return nil
+		}
+		one, err := s.overdue(ctx, build, o, pass)
+		ends = []Item{one}
+		return err
+	}
 	if pass.Answers > 0 {
-		if ends, err = s.overdue(ctx, build, o, pass); err != nil {
+		if err := passing(); err != nil {
 			return nil, err
 		}
 	}
@@ -555,7 +573,7 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 		return nil, err
 	}
 	if pass.Answers == 0 {
-		if ends, err = s.overdue(ctx, build, o, pass); err != nil {
+		if err := passing(); err != nil {
 			return nil, err
 		}
 	}
@@ -563,7 +581,7 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 	if err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
 	}
-	return append(append(without, items...), ends), onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
+	return slices.Concat(without, items, ends), onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
 }
 
 func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, error) {
@@ -576,6 +594,7 @@ func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, 
 	if group > 0 {
 		writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
 	}
+	writes = slices.DeleteFunc(writes, func(w Write) bool { return !s.Items.names(w.Name) })
 	all := o.shop.Issues
 	o.shop.Issues = []string{stand.Issue}
 	defer func() { o.shop.Issues = all }()
@@ -595,21 +614,69 @@ func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, 
 	return turns, nil
 }
 
-func (o *opened) withRuns(ctx context.Context, asked []Asked) ([]Asked, error) {
+// Items are the lists and writes of a run of part 3 that measures an open item again, by their names.
+// None means all of them. The list of the control always runs, and so does the one that it needs.
+type Items []Word
+
+func (i Items) names(name Word) bool { return len(i) == 0 || slices.Contains(i, name) }
+
+func (i Items) String() string {
+	names := make([]string, len(i))
+	for n, name := range i {
+		names[n] = string(name)
+	}
+	return strings.Join(names, "; ")
+}
+
+func (i Items) lists(name Word) bool {
+	return i.names(name) || name == ControlSubject || name == knownSessions
+}
+
+func (i Items) unknown() (names []string) {
+	known := map[Word]bool{newerAnswer: true, overduePass: true}
+	for _, list := range Lists("") {
+		known[list.Name] = true
+	}
+	for _, write := range Writes() {
+		known[write.Name] = true
+	}
+	for _, name := range i {
+		if !known[name] {
+			names = append(names, string(name))
+		}
+	}
+	return names
+}
+
+func withRuns(person string, asked []Asked, answers []Target) []Asked {
 	asked = slices.Clone(asked)
-	for _, list := range Lists(o.shop.Person) {
+	for _, list := range Lists(person) {
 		if list.Ranked != ofRuns {
 			continue
 		}
-		targets, err := o.shop.Answered(ctx, 1)
-		if err != nil {
-			return nil, err
-		}
-		for _, target := range targets {
+		for _, target := range answers {
 			asked = append(asked, Asked{list, target})
 		}
 	}
-	return asked, nil
+	return asked
+}
+
+// Streamed is the short answer whose stream each pass of one run reads. A new answer has as many
+// sources as the search finds at that moment, so the streams of two answers do not compare builds.
+type Streamed struct{ answers []Target }
+
+// Take gives the answer of the pass before while it stands, and asks for a new one otherwise.
+func (s *Streamed) Take(stands func(run string) (bool, error), ask func() ([]Target, error)) ([]Target, error) {
+	if len(s.answers) > 0 {
+		if held, err := stands(s.answers[0].run); err != nil || held {
+			return s.answers, err
+		}
+	}
+	answers, err := ask()
+	if err == nil {
+		s.answers = answers
+	}
+	return answers, err
 }
 
 const (

@@ -80,6 +80,8 @@ type listsInputs struct {
 	first, goOn, giveUp, close, noLimits, apart bool
 	own                                         bool
 	three                                       string
+	items                                       places
+	rounds                                      int
 	enough, stay                                time.Duration
 	expected                                    Expected
 	line                                        string
@@ -111,6 +113,8 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.IntVar(&in.half, "half", 0, "1 or 2 for that half alone; 0 for both")
 	fs.BoolVar(&in.apart, "other-half-beside", false, "with -half, another run measures the other half at the same time on its own clone: each stores its own half alone, and the second one takes the items of the first and waits for its end before it judges")
 	fs.StringVar(&in.three, "part-three-alone", "", "run part 3 alone, without a load, on the one clone: deletion compares the build graph with the build deletes, and builds any two builds under these two names, of which the later one may lack an index")
+	fs.Var(&in.items, "only", "with -part-three-alone, a list or a write by its name, as an earlier result of part 3 leaves it open; given once for each, and the result holds for these alone")
+	fs.IntVar(&in.rounds, "rounds", 0, "with -only, in how many rounds each of them runs on each build: 12 or more, and then the middle and the average of all rounds decide")
 	fs.BoolVar(&in.own, "own-short-answers", false, "with -part-three-alone, an earlier run of these programs made the short answers that the clone holds, so they may stay")
 	fs.DurationVar(&in.stay, "answers-stay", AnswersStay, "how long the server has to take the start of an agent's answers, which it refuses once it is seven days old: shorter on a copy whose newest answers are old, and as long as both builds need until each has measured its lists")
 	fs.DurationVar(&in.enough, "enough-within", 0, "where the first hour of the head that counts keeps each limit, wait so long for the file enough in -answers, which says that the processors keep theirs: then the other two hours do not run")
@@ -199,6 +203,17 @@ func (in *listsInputs) checked() error {
 		in.half = 2
 	default:
 		return Refuse("-part-three-alone is deletion or builds")
+	}
+	if len(in.items) == 0 && in.rounds != 0 {
+		return Refuse("-rounds needs -only")
+	}
+	if len(in.items) > 0 {
+		if in.three == "" || in.rounds < roundsToDecide || in.runs < in.rounds {
+			return Refuse(Word(fmt.Sprintf("-only needs -part-three-alone, and -rounds of %d or more with at least as many -runs", roundsToDecide)))
+		}
+		if unknown := in.named().unknown(); len(unknown) > 0 {
+			return Refuse("-only names no list and no write of this program: " + Word(strings.Join(unknown, ", ")))
+		}
 	}
 	if in.enough > 0 && in.answers == "" {
 		return Refuse("-enough-within needs -answers")
@@ -384,6 +399,7 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 		}
 	}
 	station.Runs, station.Idle, station.Calm, station.Stay, station.Lacking = in.runs, in.idle, in.calm, in.stay, in.lacking
+	station.Rounds, station.Items = in.rounds, in.named()
 	return station, nil
 }
 
@@ -617,12 +633,19 @@ type Also struct {
 	StillPublic func(ctx context.Context, address, list string, until time.Time) error
 }
 
+func (in *listsInputs) named() (items Items) {
+	for _, name := range in.items {
+		items = append(items, Word(name))
+	}
+	return items
+}
+
 func (in *listsInputs) options(expected map[Word]float64) Options {
 	return Options{
 		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
 		FirstCounts: in.first, Apart: in.apart, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn || in.three != "", GiveUp: in.giveUp, Beat: beatEvery,
-		Trial: in.trial, WholeLoad: in.masked && !in.trial && in.three == "", OfATrial: in.ofATrial(), Three: Word(in.three), OwnAnswers: in.own, EnoughWithin: in.enough,
+		Trial: in.trial, WholeLoad: in.masked && !in.trial && in.three == "", OfATrial: in.ofATrial(), Three: Word(in.three), OwnAnswers: in.own, EnoughWithin: in.enough, Items: in.named(),
 	}
 }
 

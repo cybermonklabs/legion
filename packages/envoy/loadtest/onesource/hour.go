@@ -68,15 +68,16 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		return nil
 	}
 	k.asked, _ = s.comparable()
-	withRuns, err := o.withRuns(ctx, k.asked)
+	answers, err := o.shop.Answered(ctx, 1)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := o.See(ctx, withRuns)
+	asked := withRuns(o.shop.Person, k.asked, answers)
+	seen, err := o.See(ctx, asked)
 	if err != nil {
 		return nil, err
 	}
-	for _, one := range withRuns {
+	for _, one := range asked {
 		got := seen[one.key()]
 		note(one.List.Name, got.Sent, got.Plans)
 		if err := adds(one, got); err != nil {

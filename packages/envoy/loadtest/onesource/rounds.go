@@ -1,6 +1,7 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -10,6 +11,7 @@ import (
 const (
 	rounds     = 3
 	moreRounds = 3
+	keptSets   = 3
 
 	ofReads = -1
 )
@@ -33,7 +35,7 @@ func (p Pass) set(round int) int {
 	if !p.Sets {
 		return 0
 	}
-	return round + 1
+	return round%keptSets + 1
 }
 
 // Round is what one of the rounds over all items found for one of them, with the kept statistics Set where the
@@ -80,15 +82,15 @@ func (p part) and(more part) part {
 	return part{took: slices.Concat(p.took, more.took), pages: slices.Concat(p.pages, more.pages), requests: slices.Concat(p.requests, more.requests), uses: slices.Concat(p.uses, more.uses), within: slices.Concat(p.within, more.within), sent: slices.Concat(p.sent, more.sent)}
 }
 
-func shareOf(runs, round int) int {
-	each := runs / rounds
-	if round < runs%rounds {
+func shareOf(runs, round, of int) int {
+	each := runs / of
+	if round < runs%of {
 		each++
 	}
 	return each
 }
 
-// Measure runs every item in each of three rounds. Then each item that the pass names against an earlier one
+// Measure runs every item in each of three rounds, or in as many as Rounds says. Then each item that the pass names against an earlier one
 // runs in three more, once, and all of its runs count. For more rounds of a write, anew gets every write of its
 // group ready on another issue of the same size, since a write reads what the writes before it left.
 func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) (items []Item, err error) {
@@ -96,10 +98,13 @@ func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func
 	return items, err
 }
 
+func (b *Bench) firstRounds() int { return cmp.Or(b.Rounds, rounds) }
+
 func (b *Bench) measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) ([]Item, error) {
 	left := b.Machine.within()
-	for i := range rounds {
-		if err := b.round(ctx, turns, shareOf(b.Runs, i), pass.set(i), &left); err != nil {
+	first := b.firstRounds()
+	for i := range first {
+		if err := b.round(ctx, turns, shareOf(b.Runs, i, first), pass.set(i), &left); err != nil {
 			return nil, err
 		}
 	}
@@ -117,12 +122,15 @@ func (b *Bench) measure(ctx context.Context, turns []*Turn, pass Pass, anew func
 			return nil, err
 		}
 	}
+	if first >= roundsToDecide {
+		return items, nil
+	}
 	more, err := pass.more(ctx, turns, items, anew)
 	if err != nil || len(more) == 0 {
 		return items, err
 	}
 	for i := range moreRounds {
-		if err := b.round(ctx, more, shareOf(b.Runs, i), pass.set(i), &left); err != nil {
+		if err := b.round(ctx, more, shareOf(b.Runs, i, moreRounds), pass.set(i), &left); err != nil {
 			return nil, err
 		}
 	}
@@ -159,16 +167,24 @@ func (p Pass) more(ctx context.Context, turns []*Turn, items []Item, anew func(c
 }
 
 func (p Pass) names(item Item) bool {
+	if p.Either && unsteady(item) {
+		return true
+	}
 	for _, was := range p.Against {
 		if was.Subject == item.Subject && was.Item == item.Item {
 			found := Compare([]Item{was}, []Item{item})
 			if p.Either {
 				found = found.and(Compare([]Item{item}, []Item{was}))
 			}
-			return len(found.Losses)+len(found.Longer) > 0
+			return len(found.Losses)+len(found.Longer)+len(found.Open)+len(found.Once) > 0
 		}
 	}
 	return false
+}
+
+func unsteady(item Item) bool {
+	pages := pagesOf(item)
+	return len(pages) > 0 && overPages(slices.Min(pages), slices.Max(pages))
 }
 
 func (b *Bench) round(ctx context.Context, turns []*Turn, runs, set int, left *time.Duration) error {
@@ -284,7 +300,7 @@ func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 			all = all.and(one)
 			_, round := b.found(turn.plans, texts, one)
 			item.Rounds = append(item.Rounds, round)
-			if n >= min(rounds, b.Runs) {
+			if n >= min(b.firstRounds(), b.Runs) {
 				item.More += round.Runs
 			}
 		}

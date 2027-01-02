@@ -1730,6 +1730,20 @@ func TestPartThreeAloneWaitsForTheWorkThatSomebodyNames(t *testing.T) {
 	}
 }
 
+func TestAResultOfOpenItemsHoldsForTheseAlone(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	options.Half, options.Three, options.FaultsGoOn, options.Items = 2, onesource.ThreeBuilds, true, onesource.Items{"a queued run", "comment"}
+	w.passes(t, options)
+	if result := w.result(); result.Verdict != "passed, for these items alone" || !slices.Equal(result.OfItems, options.Items) {
+		t.Errorf("the result is %q of %q", result.Verdict, result.OfItems)
+	}
+	options.Items = options.Items[:1]
+	if _, err, _ := w.run(t, options); err == nil || !strings.Contains(err.Error(), "made with other options") {
+		t.Errorf("a run of other items goes on with this record: %v", err)
+	}
+}
+
 func TestOnlyTheHeadHasOneHourThatIsEnough(t *testing.T) {
 	t.Parallel()
 	w, options := newWorld(), usual()

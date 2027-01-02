@@ -1051,7 +1051,7 @@ Before the first of them, the program runs `analyze` three times and keeps what 
 Round 1 of each head runs with the first set, round 2 with the second one and round 3 with the third one, and so do the rounds of an item that is named.
 Autovacuum leaves the tables alone meanwhile.
 Each restore also changes the row of each table in `pg_class`, which makes the open connections of a server plan anew.
-The pages are compared set by set: an item fails where it reads over a tenth and over ten pages more with one of them.
+The pages are compared over all rounds, and set by set too, as the rule below says.
 Where the later build deletes a column, a table or an index, nothing comes back for it, and the run ends where anything else is missing.
 The result names what has gone and each index that only the later build has.
 A round after which the statistics are not those of its set is for a person.
@@ -1066,21 +1066,31 @@ The server that answers alone does not wait for the disk at a commit (`synchrono
 Where the whole request of a write is over a tenth and over 5 ms longer and its statements are not, three more rounds run, and then the median of the request decides: no statement shows a trigger that only calculates.
 An item that is named runs in three more rounds, once, and each of its runs counts.
 For a write, its whole group runs again, on another issue of the same size.
-The head before the deletion has two passes, and an item that differs clearly between them gets its three more rounds before the `rollout`, since nobody can measure that head later.
-The result names what still differs between the two, which decides nothing.
+Nobody can measure the head before the deletion after the `rollout`, so an item of that head gets its three more rounds before it in two cases: its two passes differ clearly, or its own rounds differ by over a tenth and over ten pages.
+The result names what still differs between the two passes, which decides nothing.
 
-Two passes of one build differ too, so an item with its three more rounds fails by its pages only where chance does not explain them.
-It fails in three cases:
+No item passes while it reads over a tenth and over ten pages more, by the middle of all its rounds or by their average.
+It fails where its rounds tell the two builds apart, which is so in four cases:
 
-- All rounds of both builds tell them apart: of all the ways to deal the same numbers to the two builds, fewer than one in eighty is as clear.
+- The later build is over the limit by more than chance: of all the ways to deal the numbers of the rounds to the two builds, with the limit taken off those of the later one, fewer than one in eighty is as clear.
 
 - With one set of statistics, each later round is over the limit against each earlier one.
   This does not count where a build differs from itself by as much with one set.
 
-- Its requests read over a tenth and over ten pages more on average, and the later build sends a statement in more requests than chance explains, at one in a hundred.
+- The later build sends a statement in more requests than chance explains, at one in a hundred.
+
+- Both builds have 12 rounds or more.
+
+Otherwise it is open: nobody judges it, and the run ends with exit status 4.
+An open item runs again on a fresh clone, where `-only` names it and `-rounds 12 -runs 120` gives each build 12 rounds of ten runs.
+Then the numbers decide, and the result says that it holds for these items alone.
+
+An item can be within the limit over all rounds and over it with one set of statistics.
+It fails where the same statement then runs another plan in the later build, and is open where the program sees no plan of the statement that reads more.
+With the same plans, or after 12 rounds, it passes, and the result names it.
 
 A statement that not every request sends counts on average as often as each build sent it.
-The result names each of them with the number of requests that sent it, and each item that was over the limit and passed by this rule.
+The result names each of them with the number of requests that sent it.
 A question by an agent has words that only its own pass writes, since the server looks for questions like a new one and would find those of each earlier pass.
 
 The pass of the server that ends overdue short answers reads each one of the last hour.

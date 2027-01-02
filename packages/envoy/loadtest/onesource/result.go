@@ -29,11 +29,13 @@ type Result struct {
 	Late     []string `json:"loads_not_ready,omitempty"`
 
 	PartThree       string          `json:"part_three"`
+	OfItems         Items           `json:"of_these_items_alone,omitempty"`
 	PartThreePassed bool            `json:"part_three_passed"`
 	Losses          []Loss          `json:"losses,omitempty"`
 	Longer          []Loss          `json:"longer_outside_their_statements,omitempty"`
 	Spread          []Loss          `json:"the_same_build_twice,omitempty"`
-	Chances         []Loss          `json:"more_by_no_more_than_its_rounds_differ,omitempty"`
+	Open            []Loss          `json:"over_the_limit_and_not_told_apart,omitempty"`
+	Once            []Loss          `json:"over_the_limit_with_one_set_alone,omitempty"`
 	Sometimes       []Sometimes     `json:"statements_of_some_requests,omitempty"`
 	LeftOut         []Loss          `json:"left_out,omitempty"`
 	Changed         []ItemOf        `json:"changed_beside_a_migration,omitempty"`
@@ -201,8 +203,11 @@ func (r *Result) judge(options Options, head Build) {
 		}
 		if len(r.Losses)+len(r.Longer)+len(r.GoneInPlans) > timed || timed > 0 && (r.machines(partThreeIs) == asFast || r.machines(partThreeIs) == fasterHead) {
 			add(PartFailed, "part 3 failed")
-		} else if len(r.LeftOut) > 0 || timed == 0 {
+		} else if len(r.LeftOut) > 0 || timed == 0 && len(r.Open) == 0 {
 			add(NotJudged, "part 3 compared not every item")
+		}
+		if len(r.Open) > 0 {
+			add(NotJudged, "an item of part 3 is over its limit, and its rounds do not tell the two builds apart")
 		}
 	case r.PartThree != partMeasured && !options.SkipDeletion:
 		add(NotJudged, "part 3 did not run")
@@ -258,6 +263,9 @@ func (r *Result) judge(options Options, head Build) {
 		add(NotJudged, "this run is a trial, which decides nothing")
 	}
 	r.Verdict = map[int]Word{0: "passed", PartFailed: "failed", NotJudged: "not judged"}[r.Exit]
+	if r.OfItems = options.Items; len(r.OfItems) > 0 {
+		r.Verdict += ", for these items alone"
+	}
 }
 
 const (
@@ -614,10 +622,10 @@ func (r *run) judgeThree(h *Half) {
 		result.GoneInPlans = inPlans
 	}
 	found := Compare(result.same(before), result.same(after))
-	result.Losses, result.Longer, result.LeftOut, result.Chances, result.Sometimes = found.Losses, found.Longer, found.LeftOut, found.Chances, found.Sometimes
+	result.Losses, result.Longer, result.LeftOut, result.Open, result.Once, result.Sometimes = found.Losses, found.Longer, found.LeftOut, found.Open, found.Once, found.Sometimes
 	earlier := h.Items[aloneOf(head)]
 	twice := Compare(result.same(earlier), result.same(before)).and(Compare(result.same(before), result.same(earlier)))
-	result.Spread = slices.Concat(twice.Losses, twice.Longer)
+	result.Spread = slices.Concat(twice.Losses, twice.Longer, twice.Open)
 	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
@@ -632,17 +640,20 @@ func (r *run) judgeThree(h *Half) {
 	runs := result.Runs
 	result.holds(before, after)
 	result.Runs = min(runs, result.Runs)
-	result.PartThreePassed = found.Compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.Longer) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
+	result.PartThreePassed = found.Compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.Longer) == 0 && len(result.Open) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
 	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Name("part_three_alone", cmp.Or(r.options.Three, "no")), Yes("part_two_passed", result.PartTwoPassed), Count("compared", found.Compared), Count("losses", len(result.Losses)), Count("longer_outside_their_statements", len(result.Longer)),
-		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
+		Count("open", len(result.Open)), Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
 	for _, loss := range result.Losses {
 		r.sayLoss("part 3 names an item", loss)
 	}
 	for _, longer := range result.Longer {
 		r.sayLoss("part 3 names a write that takes longer, and not by its statements", longer)
 	}
-	for _, chance := range result.Chances {
-		r.sayLoss("an item reads more by no more than its rounds differ, which decides nothing", chance)
+	for _, open := range result.Open {
+		r.sayLoss("part 3 does not judge an item, which has to run alone in at least 12 rounds of each build", open)
+	}
+	for _, once := range result.Once {
+		r.sayLoss("an item reads more with one set of statistics alone, which decides nothing", once)
 	}
 	for _, one := range result.Sometimes {
 		r.log.Say("a statement that not every request sends", Name("subject", Word(one.Subject)), Placed("item", one.Item), ID("statement", one.ID),

@@ -61,7 +61,7 @@ func KeepStart(ctx context.Context, db *pgx.Conn) error {
 // sets already. Both builds of part 3 then run a round with the same set: where two indexes are equally cheap,
 // the sample of a table decides which one the database takes, and that choice is the work of no build.
 func KeepSets(ctx context.Context, db *pgx.Conn) error {
-	for set := 1; set <= rounds; set++ {
+	for set := 1; set <= keptSets; set++ {
 		there, err := keptNow(ctx, db, set)
 		if err != nil {
 			return err

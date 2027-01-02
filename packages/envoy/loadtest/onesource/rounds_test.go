@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -176,6 +177,43 @@ func TestATrialThatWaitsForNoCalmMachineRunsNoCalculation(t *testing.T) {
 	}
 }
 
+func TestAnItemRunsAgainWhereItsOwnRoundsDifferOrAlreadyInTwelve(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(context.Background(), bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	bench.Runs = 24
+	for _, c := range []struct {
+		name   string
+		first  int
+		either bool
+		pages  []float64
+		rounds int
+	}{
+		{"its rounds read the same", 0, true, []float64{100, 105, 109}, 3},
+		{"one round reads over a tenth and over ten pages more", 0, true, []float64{100, 100, 111}, 6},
+		{"a pass over the later build alone", 0, false, []float64{100, 100, 111}, 3},
+		{"twelve rounds, whatever they read", 12, true, []float64{100, 200}, 12},
+	} {
+		bench.Rounds = c.first
+		var runs []int
+		turn := onesource.NewTurn("a list", onesource.OfReads, func(many int) (float64, float64) {
+			runs = append(runs, many)
+			return 10, c.pages[(len(runs)-1)%len(c.pages)]
+		})
+		before := []onesource.Item{{Subject: "a list", Item: "#1", Runs: 24, Pages: 100, Median: 10}}
+		items, err := bench.Measure(context.Background(), []*onesource.Turn{turn}, onesource.Pass{Against: before, Either: c.either}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := slices.Repeat([]int{24 / max(c.first, 3)}, c.rounds); !slices.Equal(runs, want) || len(items[0].Rounds) != c.rounds {
+			t.Errorf("%s: its rounds have %v runs; want %v", c.name, runs, want)
+		}
+	}
+}
+
 func TestMoreRoundsOfAWriteRunItsWholeGroupOnAnotherIssue(t *testing.T) {
 	t.Parallel()
 	bench, _ := opened(t, 0)
@@ -292,5 +330,38 @@ func TestAMeasurementInWhichAnIndexChangedIsNone(t *testing.T) {
 	})
 	if _, err := bench.Measure(context.Background(), []*onesource.Turn{turn}, onesource.Pass{}, nil); err == nil || !strings.Contains(err.Error(), "the indexes of a table changed during the measurement: notes") {
 		t.Errorf("the measurement ends with %v", err)
+	}
+}
+
+func TestEachPassReadsTheStreamOfOneAnswer(t *testing.T) {
+	t.Parallel()
+	var streamed onesource.Streamed
+	asked, gone, broken := 0, map[string]bool{}, errors.New("no connection")
+	take := func(fails error) (string, error) {
+		answers, err := streamed.Take(func(run string) (bool, error) { return !gone[run], fails }, func() ([]onesource.Target, error) {
+			asked++
+			return []onesource.Target{onesource.AnswerOf(fmt.Sprint("answer ", asked))}, nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return onesource.RunOf(answers[0]), nil
+	}
+	for _, c := range []struct {
+		name, want string
+		before     func()
+	}{
+		{"the first pass asks for one", "answer 1", func() {}},
+		{"the next pass reads the same", "answer 1", func() {}},
+		{"it is gone, so the pass asks for another", "answer 2", func() { gone["answer 1"] = true }},
+		{"and the pass after it reads that one", "answer 2", func() {}},
+	} {
+		c.before()
+		if got, err := take(nil); err != nil || got != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+	if _, err := take(broken); !errors.Is(err, broken) {
+		t.Errorf("a pass that cannot look for its answer: %v; want %v", err, broken)
 	}
 }

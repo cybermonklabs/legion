@@ -232,6 +232,12 @@ func WentEarly(ctx context.Context, k *Keep, change func()) ([]Word, error) {
 	return v.wrong, err
 }
 
+// AnswerOf is a short answer that a stream gives, and RunOf says which.
+func AnswerOf(run string) Target { return Target{run: run} }
+
+// RunOf says which short answer a stream gives.
+func RunOf(t Target) string { return t.run }
+
 // FollowsInTurn is one round after the other of a session that follows a question and leaves it.
 func FollowsInTurn(a *Acts) func(ctx context.Context) error { return a.followsInTurn() }
 
@@ -379,6 +385,10 @@ const OfReads = ofReads
 const (
 	MorePages = morePages
 	OnAverage = onAverage
+	OfOnePlan = ofOnePlan
+	OfOneSet  = ofOneSet
+	NotTold   = notTold
+	OfUnseen  = ofOneUnseen
 )
 
 // NewTurn makes an item whose rounds a test gives: the time and the pages of each run of a round.

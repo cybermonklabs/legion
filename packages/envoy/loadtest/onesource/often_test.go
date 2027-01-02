@@ -14,7 +14,11 @@ import (
 func aWriteIn(pages []float64, sets bool, sent []int, each float64, aside bool) []onesource.Item {
 	const runs = 10
 	one := onesource.Item{Subject: "a write", Item: "#1", Write: true, Runs: runs * len(pages), More: runs * (len(pages) - 3), Pages: onesource.Median(pages), Median: 1}
-	often := map[string]onesource.Often{"1": {Runs: one.Runs, Of: one.Runs, Calls: 1, Each: one.Pages, Pages: pages}}
+	sum := 0.0
+	for _, each := range pages {
+		sum += each
+	}
+	often := map[string]onesource.Often{"1": {Runs: one.Runs, Of: one.Runs, Calls: 1, Each: sum / float64(len(pages)), Pages: pages}}
 	all := 0
 	var seldom []float64
 	for _, n := range sent {
@@ -40,12 +44,12 @@ func aWriteIn(pages []float64, sets bool, sent []int, each float64, aside bool) 
 			with = append(with, pages[n])
 		}
 		pages := onesource.Median(with)
-		one.Sets[set] = onesource.Item{Runs: runs * len(with), Pages: pages, Takes: &onesource.Taken{Calls: map[string]float64{"1": 1}, Alone: map[string]onesource.Cost{"1": {Pages: pages}}}}
+		one.Sets[set] = onesource.Item{Runs: runs * len(with), Pages: pages, Plans: map[string]onesource.Plan{"1": {Node: onesource.Node{Kind: "Index Scan", Index: "by_id"}}}, Takes: &onesource.Taken{Calls: map[string]float64{"1": 1}, Alone: map[string]onesource.Cost{"1": {Pages: pages}}}}
 	}
 	return []onesource.Item{one}
 }
 
-func TestTheRoundsTellAnItemThatReadsMoreFromChance(t *testing.T) {
+func TestNoItemPassesWhileItReadsOverTheLimit(t *testing.T) {
 	t.Parallel()
 	item := aWriteIn
 	plain := func(pages ...float64) []onesource.Item { return item(pages, true, nil, 0, false) }
@@ -54,39 +58,47 @@ func TestTheRoundsTellAnItemThatReadsMoreFromChance(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		before, after []onesource.Item
-		losses        int
+		found         string
 		why           onesource.Word
 		set           int
-		chances       int
 		unsteady      string
 	}{
-		{"both read the same", plain(200, 210, 205, 202, 208, 206), plain(204, 201, 209, 205, 207, 203), 0, "", 0, 0, ""},
-		{"a reopened comment of two equal builds", plain(256, 282, 239, 265, 285, 285), plain(296, 242, 298, 288, 286, 265), 0, "", 0, 1, ""},
-		{"each round reads more", plain(261, 266, 264, 265, 265, 265), plain(325, 325, 327, 318, 318, 320), 1, onesource.MorePages, 3, 0, ""},
-		{"each of three first rounds reads less than each of six", plain(5, 5, 5), plain(73, 84, 93, 102, 109, 115), 1, onesource.MorePages, 3, 0, ""},
-		{"one plan is dear with one set of statistics alone", plain(100, 100, 100, 100, 100, 100), plain(100, 100, 900, 100, 100, 900), 1, onesource.MorePages, 3, 0, ""},
-		{"a dear plan comes in some rounds of both", plain(16000, 500, 6300, 3150, 3300, 19800), plain(3200, 3400, 6100, 3250, 19400, 19100), 0, "", 0, 1, ""},
-		{"a dear plan comes in some rounds of both, and by luck in both of one set", plain(900, 100, 900, 100, 100, 100), plain(100, 900, 100, 900, 900, 900), 0, "", 0, 1, ""},
-		{"an item that had no more rounds is over the limit by its runs", plain(256, 282, 239), plain(296, 242, 298), 1, onesource.MorePages, 3, 0, ""},
-		{"without kept statistics the rounds tell it too", item([]float64{100, 101, 102, 100, 101, 102}, false, nil, 0, false), item([]float64{120, 121, 122, 120, 121, 122}, false, nil, 0, false), 1, onesource.MorePages, 0, 0, ""},
-		{"a statement comes in every fourth request of both", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 2, 3, 2, 3, 2, 3), 0, "", 0, 0, "2 15/60 15/60 false true"},
-		{"a statement comes a little more often", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 3, 1, 5, 2, 4, 3), 0, "", 0, 1, "2 15/60 18/60 false true"},
-		{"a statement comes twice as often", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 5, 5, 5, 5, 5, 5), 1, onesource.OnAverage, 0, 0, "2 15/60 30/60 true true"},
-		{"a statement comes half as often", seldom(false, 5, 5, 5, 5, 5, 5), seldom(false, 3, 2, 3, 2, 3, 2), 0, "", 0, 0, "2 30/60 15/60 false true"},
-		{"only the later build sends it", plain(flat...), seldom(false, 2, 1, 2, 1, 2, 1), 1, onesource.OnAverage, 0, 0, "2 0/60 9/60 true true"},
-		{"what the server sends aside comes twice as often", seldom(true, 3, 2, 3, 2, 3, 2), seldom(true, 5, 5, 5, 5, 5, 5), 0, "", 0, 0, "2 15/60 30/60 true false"},
-		{"what one build sends aside counts where the other one needs it", seldom(true, 3, 2, 3, 2, 3, 2), seldom(false, 5, 5, 5, 5, 5, 5), 1, onesource.OnAverage, 0, 0, "2 15/60 30/60 true true"},
+		{"both read the same", plain(200, 210, 205, 202, 208, 206), plain(204, 201, 209, 205, 207, 203), "", "", 0, ""},
+		{"a reopened comment of two equal builds", plain(256, 282, 239, 265, 285, 285), plain(296, 242, 298, 288, 286, 265), "once", onesource.OfOneSet, 1, ""},
+		{"a stopped run of two equal builds, whose one round is dear", plain(52, 53, 56, 67, 55, 56), plain(61, 61, 240, 66, 68, 64), "open", onesource.NotTold, 3, ""},
+		{"each round reads one page more than the limit allows", plain(100, 100, 100, 100, 100, 100), plain(111, 111, 111, 111, 111, 111), "fails", onesource.MorePages, 1, ""},
+		{"each round reads more", plain(261, 266, 264, 265, 265, 265), plain(325, 325, 327, 318, 318, 320), "fails", onesource.MorePages, 3, ""},
+		{"each of three first rounds reads less than each of six", plain(5, 5, 5), plain(73, 84, 93, 102, 109, 115), "fails", onesource.MorePages, 3, ""},
+		{"five of six rounds are dear, and one is not", plain(100, 100, 100), plain(900, 900, 900, 900, 900, 100), "open", onesource.NotTold, 1, ""},
+		{"four of six rounds are dear, with each set once", plain(100, 100, 100, 100, 100, 100), plain(900, 900, 900, 900, 100, 100), "open", onesource.NotTold, 1, ""},
+		{"a dear plan comes in four of six later rounds and in two of six earlier ones", plain(900, 100, 900, 100, 100, 100), plain(100, 900, 100, 900, 900, 900), "open", onesource.NotTold, 2, ""},
+		{"two of six rounds are dear, with two sets", plain(100, 100, 100, 100, 100, 100), plain(900, 900, 100, 100, 100, 100), "open", onesource.NotTold, 1, ""},
+		{"one plan is dear with one set of statistics alone", plain(100, 100, 100, 100, 100, 100), plain(100, 100, 900, 100, 100, 900), "fails", onesource.OnAverage, 3, ""},
+		{"a dear plan comes in some rounds of both", plain(16000, 500, 6300, 3150, 3300, 19800), plain(3200, 3400, 6100, 3250, 19400, 19100), "open", onesource.NotTold, 2, ""},
+		{"an item that had no more rounds is over the limit by its runs", plain(256, 282, 239), plain(296, 242, 298), "fails", onesource.MorePages, 3, ""},
+		{"twelve rounds of each build decide, and the middle of all is over the limit", plain(900, 100, 900, 100, 100, 100, 900, 100, 900, 100, 100, 100), plain(100, 900, 100, 900, 900, 900, 100, 900, 100, 900, 900, 900), "fails", onesource.MorePages, 2, ""},
+		{"twelve rounds of each build decide, and all are within the limit", plain(256, 282, 239, 265, 285, 285, 256, 282, 239, 265, 285, 285), plain(296, 242, 298, 288, 286, 265, 256, 282, 268, 265, 285, 285), "", "", 0, ""},
+		{"without kept statistics the rounds tell it too", item([]float64{100, 101, 102, 100, 101, 102}, false, nil, 0, false), item([]float64{120, 121, 122, 120, 121, 122}, false, nil, 0, false), "fails", onesource.MorePages, 0, ""},
+		{"a statement comes in every fourth request of both", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 2, 3, 2, 3, 2, 3), "", "", 0, "2 15/60 15/60 false true"},
+		{"a statement comes a little more often", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 3, 1, 5, 2, 4, 3), "open", onesource.NotTold, 0, "2 15/60 18/60 false true"},
+		{"a statement comes twice as often", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 5, 5, 5, 5, 5, 5), "fails", onesource.OnAverage, 0, "2 15/60 30/60 true true"},
+		{"a statement comes half as often", seldom(false, 5, 5, 5, 5, 5, 5), seldom(false, 3, 2, 3, 2, 3, 2), "", "", 0, "2 30/60 15/60 false true"},
+		{"only the later build sends it", plain(flat...), seldom(false, 2, 1, 2, 1, 2, 1), "fails", onesource.OnAverage, 0, "2 0/60 9/60 true true"},
+		{"what the server sends aside comes twice as often", seldom(true, 3, 2, 3, 2, 3, 2), seldom(true, 5, 5, 5, 5, 5, 5), "", "", 0, "2 15/60 30/60 true false"},
+		{"what one build sends aside counts where the other one needs it", seldom(true, 3, 2, 3, 2, 3, 2), seldom(false, 5, 5, 5, 5, 5, 5), "fails", onesource.OnAverage, 0, "2 15/60 30/60 true true"},
 	} {
 		found := onesource.Compare(c.before, c.after)
-		if len(found.Losses) != c.losses || len(found.Chances) != c.chances || found.Compared != 1 {
-			t.Errorf("%s: the losses are %+v, the chances %+v", c.name, found.Losses, found.Chances)
+		all := map[string][]onesource.Loss{"fails": found.Losses, "open": found.Open, "once": found.Once}
+		if len(found.Losses)+len(found.Open)+len(found.Once) != len(all[c.found]) || (c.found != "") != (len(all[c.found]) == 1) || found.Compared != 1 {
+			t.Errorf("%s: it fails by %+v, is open by %+v and is over the limit once by %+v; want %q", c.name, found.Losses, found.Open, found.Once, c.found)
 			continue
 		}
-		if c.losses == 1 && (found.Losses[0].Why != c.why || found.Losses[0].Set != c.set || found.Losses[0].After <= found.Losses[0].Before) {
-			t.Errorf("%s: %q with set %d, %v and %v pages", c.name, found.Losses[0].Why, found.Losses[0].Set, found.Losses[0].Before, found.Losses[0].After)
-		}
-		if c.why == onesource.OnAverage && found.Losses[0].Most.ID != "2" {
-			t.Errorf("%s: the statement that grew the most is %+v", c.name, found.Losses[0].Most)
+		if c.found != "" {
+			if one := all[c.found][0]; one.Why != c.why || one.Set != c.set || one.After <= one.Before {
+				t.Errorf("%s: %q with set %d, %v and %v pages", c.name, one.Why, one.Set, one.Before, one.After)
+			} else if c.why == onesource.OnAverage && c.unsteady != "" && one.Most.ID != "2" {
+				t.Errorf("%s: the statement that grew the most is %+v", c.name, one.Most)
+			}
 		}
 		var unsteady []string
 		for _, one := range found.Sometimes {
@@ -135,7 +147,7 @@ func TestAQuestionAloneFindsOnlyThoseOfItsOwnPass(t *testing.T) {
 	}
 }
 
-func TestTheResultNamesWhatPassesByChanceAndEachStatementOfSomeRequests(t *testing.T) {
+func TestAnItemThatTheRoundsDoNotJudgeIsNoPass(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
 	flat := []float64{200, 200, 200, 200, 200, 200}
@@ -143,14 +155,14 @@ func TestTheResultNamesWhatPassesByChanceAndEachStatementOfSomeRequests(t *testi
 	w.later = map[onesource.Build][]onesource.Item{onesource.Deletes: aWriteIn(flat, true, []int{3, 1, 5, 2, 4, 3}, 1000, false)}
 	out := w.passes(t, usual())
 	result := w.result()
-	if len(result.Losses) != 0 || len(result.Chances) != 1 || len(result.Sometimes) != 1 || !result.PartThreePassed {
-		t.Fatalf("part 3 passed: %v, with the losses %+v, the chances %+v and the statements %+v; want a pass that names one of each but of the losses", result.PartThreePassed, result.Losses, result.Chances, result.Sometimes)
+	if len(result.Losses) != 0 || len(result.Open) != 1 || len(result.Sometimes) != 1 || result.PartThreePassed || result.Exit != onesource.NotJudged {
+		t.Fatalf("part 3 passed: %v with status %d, with the losses %+v, the open items %+v and the statements %+v; want status %d that names one of each but of the losses", result.PartThreePassed, result.Exit, result.Losses, result.Open, result.Sometimes, onesource.NotJudged)
 	}
-	if chance := result.Chances[0]; chance.Subject != "a write" || chance.Before != 450 || chance.After != 500 || len(chance.RoundsAfter) != 6 {
-		t.Errorf("the chance is %+v", chance)
+	if open := result.Open[0]; open.Subject != "a write" || open.Before != 450 || open.After != 500 || len(open.RoundsAfter) != 6 {
+		t.Errorf("the open item is %+v", open)
 	}
 	for _, want := range []string{
-		`"what":"an item reads more by no more than its rounds differ, which decides nothing","subject":"a write","item":"#1"`,
+		`"what":"part 3 does not judge an item, which has to run alone in at least 12 rounds of each build","subject":"a write","item":"#1"`,
 		`"what":"a statement that not every request sends","subject":"a write","item":"#1","statement":"2","in_requests_before":15,"of_before":60,"in_requests_after":18,"of_after":60,"calls_before":0.25,"calls_after":0.3,"pages_each_before":1000,"pages_each_after":1000,"more_than_chance":false,"counts":true`,
 	} {
 		if !strings.Contains(out, want) {

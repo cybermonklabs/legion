@@ -76,15 +76,16 @@ func TestNoSessionFollowsOneQuestionMoreOftenThanProductionShows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	questions := map[string]bool{}
+	questions, sessions := map[string]bool{}, map[string]bool{}
 	for path, n := range facts {
 		if n > 32 {
 			t.Errorf("%s got %d facts; want at most 32", path, n)
 		}
-		questions[strings.Split(path, "/followers/")[0]] = true
+		question, session, _ := strings.Cut(path, "/followers/")
+		questions[question], sessions[session] = true, true
 	}
-	if asked != 2 || len(questions) != 3 || len(facts) != 3 || !strings.HasPrefix(last, "DELETE ") {
-		t.Errorf("40 rounds made %d questions, with %d sessions, and ended with %s: %v", asked, len(facts), last, facts)
+	if asked != 2 || len(questions) != 3 || len(sessions) != 3 || len(facts) != 3 || !strings.HasPrefix(last, "DELETE ") {
+		t.Errorf("40 rounds made %d questions, with %d sessions, and ended with %s: %v", asked, len(sessions), last, facts)
 	}
 }
 

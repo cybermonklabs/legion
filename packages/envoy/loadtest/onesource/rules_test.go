@@ -1,6 +1,7 @@
 package onesource_test
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -145,42 +146,59 @@ func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
 		return []onesource.Item{one}
 	}
 	without := func(items []onesource.Item) []onesource.Item { items[0].Sets = nil; return items }
+	by := func(index string, items []onesource.Item) []onesource.Item {
+		for n, set := range items[0].Sets {
+			set.Plans = map[string]onesource.Plan{"7": {Node: onesource.Node{Kind: "Index Scan", Index: index}}}
+			items[0].Sets[n] = set
+		}
+		return items
+	}
 	for _, c := range []struct {
 		name          string
 		before, after []onesource.Item
 		set           int
 		was, is       float64
+		why           onesource.Word
 	}{
-		{"both builds read the same with each set", item(false, 1000, 3000, 1000), item(false, 1000, 3000, 1000), 0, 0, 0},
-		{"one set of three is dearer, and the middle of all is not", item(false, 1000, 1000, 1000), item(false, 1000, 1000, 3000), 3, 1000, 3000},
-		{"the middle of all is dearer, and no set is", item(false, 1000, 1000, 3000), item(false, 1000, 1050, 3000), 0, 0, 0},
-		{"two sets are dearer, and the larger difference counts", item(false, 1000, 100, 1000), item(false, 1200, 600, 1000), 2, 100, 600},
-		{"two sets are dearer, and the first has the larger difference", item(false, 100, 1000, 1000), item(false, 600, 1200, 1000), 1, 100, 600},
-		{"a tenth more with a set", item(false, 1000, 1000, 1000), item(false, 1000, 1100, 1000), 0, 0, 0},
-		{"ten pages more with a set", item(false, 20, 20, 20), item(false, 20, 30, 20), 0, 0, 0},
-		{"a write is dearer with one set", item(true, 400, 400, 400), item(true, 400, 480, 400), 2, 400, 480},
-		{"only the later build has sets", without(item(false, 1000, 1000, 1000)), item(false, 1000, 1000, 3000), 0, 0, 0},
-		{"only the later build has sets, and it reads more", without(item(false, 1000, 1000, 1000)), item(false, 3000, 1000, 3000), -1, 1000, 3000},
+		{"both builds read the same with each set", item(false, 1000, 3000, 1000), item(false, 1000, 3000, 1000), 0, 0, 0, ""},
+		{"one set of three is dearer, and the middle of all is not", item(false, 1000, 1000, 1000), item(false, 1000, 1000, 3000), 3, 1000, 3000, ""},
+		{"the middle of all is dearer, and no set is", item(false, 1000, 1000, 3000), item(false, 1000, 1050, 3000), 0, 0, 0, ""},
+		{"two sets are dearer, and the larger difference counts", item(false, 1000, 100, 1000), item(false, 1200, 600, 1000), 2, 100, 600, ""},
+		{"two sets are dearer, and the first has the larger difference", item(false, 100, 1000, 1000), item(false, 600, 1200, 1000), 1, 100, 600, ""},
+		{"a tenth more with a set", item(false, 1000, 1000, 1000), item(false, 1000, 1100, 1000), 0, 0, 0, ""},
+		{"ten pages more with a set", item(false, 20, 20, 20), item(false, 20, 30, 20), 0, 0, 0, ""},
+		{"a write is dearer with one set, by another plan", by("by_one", item(true, 400, 400, 400)), by("by_other", item(true, 400, 480, 400)), 2, 400, 480, onesource.OfOnePlan},
+		{"a write is dearer with one set, by the same plan", by("by_one", item(true, 400, 400, 400)), by("by_one", item(true, 400, 480, 400)), 2, 400, 480, onesource.OfOneSet},
+		{"a write is dearer with one set, and nobody sees its plan", item(true, 400, 400, 400), item(true, 400, 480, 400), 2, 400, 480, onesource.OfUnseen},
+		{"only the later build has sets", without(item(false, 1000, 1000, 1000)), item(false, 1000, 1000, 3000), 0, 0, 0, ""},
+		{"only the later build has sets, and it reads more", without(item(false, 1000, 1000, 1000)), item(false, 3000, 1000, 3000), -1, 1000, 3000, ""},
 	} {
 		found := onesource.Compare(c.before, c.after)
 		if c.set == 0 {
-			if len(found.Losses)+len(found.Longer)+len(found.LeftOut) != 0 || found.Compared != 1 {
+			if len(found.Losses)+len(found.Open)+len(found.Once)+len(found.Longer)+len(found.LeftOut) != 0 || found.Compared != 1 {
 				t.Errorf("%s: part 3 names %+v", c.name, found)
 			}
 			continue
 		}
-		if len(found.Losses) != 1 || found.Losses[0].Set != max(0, c.set) || found.Losses[0].Before != c.was || found.Losses[0].After != c.is {
-			t.Errorf("%s: the losses are %+v; want set %d with %v and %v pages", c.name, found.Losses, c.set, c.was, c.is)
+		losses := found.Losses
+		switch c.why {
+		case onesource.OfOneSet:
+			losses = found.Once
+		case onesource.OfUnseen:
+			losses = found.Open
+		}
+		if len(losses) != 1 || len(found.Losses)+len(found.Once)+len(found.Open) != 1 || losses[0].Why != cmp.Or(c.why, losses[0].Why) || losses[0].Set != max(0, c.set) || losses[0].Before != c.was || losses[0].After != c.is {
+			t.Errorf("%s: it fails by %+v, is open by %+v and is over the limit once by %+v; want set %d with %v and %v pages", c.name, found.Losses, found.Open, found.Once, c.set, c.was, c.is)
 			continue
 		}
-		if most := found.Losses[0].Most; c.set > 0 && (most.ID != "7" || !c.before[0].Write && (most.PlanBefore != fmt.Sprintf("Index Scan by_%d", int(c.was)) || most.PlanAfter != fmt.Sprintf("Index Scan by_%d", int(c.is)))) {
+		if most := losses[0].Most; c.set > 0 && (most.ID != "7" || !c.before[0].Write && (most.PlanBefore != fmt.Sprintf("Index Scan by_%d", int(c.was)) || most.PlanAfter != fmt.Sprintf("Index Scan by_%d", int(c.is)))) {
 			t.Errorf("%s: the statement that grew the most is %+v", c.name, most)
 		}
 		var within []onesource.Deeper
 		if c.before[0].Write {
 			within = []onesource.Deeper{{ID: "9", Said: "select people", Before: c.was, After: c.is}, {ID: "8", Said: "select notes", Before: c.was / 2, After: c.is / 2}}
 		}
-		if got := found.Losses[0].Within; !slices.Equal(got, within) {
+		if got := losses[0].Within; !slices.Equal(got, within) {
 			t.Errorf("%s: within its statements %+v read more; want %+v", c.name, got, within)
 		}
 	}

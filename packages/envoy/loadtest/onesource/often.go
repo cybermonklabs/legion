@@ -150,41 +150,105 @@ func (i Item) onAverage(other Item) (Item, []float64) {
 	return i, rounds
 }
 
+func (i Item) averaged(other Item) (Item, []float64) {
+	if i.Takes != nil && other.Takes != nil && len(i.Takes.Often) > 0 && len(other.Takes.Often) > 0 {
+		return i.onAverage(other)
+	}
+	rounds, runs, pages := pagesOf(i), 0, 0.0
+	for n, round := range i.Rounds {
+		runs, pages = runs+round.Runs, pages+rounds[n]*float64(round.Runs)
+	}
+	if runs == 0 {
+		return i, nil
+	}
+	i.Pages = pages / float64(runs)
+	return i, rounds
+}
+
 const (
-	onAverage    Word = "on average its requests read over a tenth and over ten pages more, and the middle one does not"
-	withinSpread Word = "it reads over a tenth and over ten pages more, and its rounds differ among themselves as much"
+	onAverage   Word = "on average its runs read over a tenth and over ten pages more, and the middle one does not"
+	ofOnePlan   Word = "with one set of statistics it reads over a tenth and over ten pages more, by another plan for the same statement"
+	ofOneSet    Word = "with one set of statistics alone it reads over a tenth and over ten pages more, by the same plans"
+	ofOneUnseen Word = "with one set of statistics it reads over a tenth and over ten pages more, by a statement whose plan nobody sees"
+	notTold     Word = "it reads over a tenth and over ten pages more, and its rounds do not tell the two builds apart"
 )
 
 const (
-	roundsToTell = 9
-	oneOfEighty  = 1.0 / 80
+	roundsToTell   = 9
+	roundsToDecide = 12
+	oneOfEighty    = 1.0 / 80
 )
 
-func readsMore(before, after Item, pages func(Sends) float64) (loss Loss, more, chance bool) {
-	loss, more = inTheMiddle(before, after, pages)
-	var was, is Item
-	var wasRounds, isRounds []float64
-	average := before.Takes != nil && after.Takes != nil && len(before.Takes.Often) > 0 && len(after.Takes.Often) > 0
-	if average {
-		was, wasRounds = before.onAverage(after)
-		is, isRounds = after.onAverage(before)
-		average = morePagesThan(was, is)
+type reading int
+
+const (
+	withinLimit reading = iota
+	overOnce
+	untold
+	overLimit
+)
+
+func readsMore(before, after Item, pages func(Sends) float64) (Loss, reading) {
+	once, found := withOneSet(before, after, pages)
+	middle := morePagesThan(before, after)
+	was, wasRounds := before.averaged(after)
+	is, isRounds := after.averaged(before)
+	average := wasRounds != nil && isRounds != nil && morePagesThan(was, is)
+	most := min(len(before.Rounds), len(after.Rounds))
+	if !middle && !average {
+		if found == untold && most >= roundsToDecide {
+			found = overOnce
+		}
+		return once, found
 	}
-	if !more && !average {
-		return loss, false, false
+	loss := Loss{Why: morePages, Before: before.Pages, After: after.Pages, Most: grown(before, after, pages), Within: deeper(before, after)}
+	if !middle {
+		loss = Loss{Why: onAverage, Before: was.Pages, After: is.Pages, Most: grown(was, is, pages), Within: deeper(before, after)}
 	}
-	few := len(before.Rounds)+len(after.Rounds) < roundsToTell
-	if more && (few || morePagesThan(before, after) && toldApart(pagesOf(before), pagesOf(after)) || eachRoundOver(before, after)) {
-		return loss, true, false
+	if found != withinLimit {
+		loss.Set, loss.Most, loss.Within = once.Set, once.Most, once.Within
 	}
-	if average && (few || toldApart(wasRounds, isRounds) || slices.ContainsFunc(sometimes(before, after), func(one Sometimes) bool { return one.Counts && one.More })) {
-		return Loss{Why: onAverage, Before: was.Pages, After: is.Pages, Most: grown(was, is, pages), Within: deeper(before, after)}, true, false
+	if len(before.Rounds)+len(after.Rounds) < roundsToTell || most >= roundsToDecide || middle && tellsOver(pagesOf(before), pagesOf(after), before.Pages) ||
+		average && tellsOver(wasRounds, isRounds, was.Pages) || eachRoundOver(before, after) || slices.ContainsFunc(sometimes(before, after), func(one Sometimes) bool { return one.Counts && one.More }) {
+		return loss, overLimit
 	}
-	if !more {
-		loss = Loss{Before: was.Pages, After: is.Pages, Most: grown(was, is, pages), Within: deeper(before, after)}
+	loss.Why = notTold
+	return loss, untold
+}
+
+func withOneSet(before, after Item, pages func(Sends) float64) (worst Loss, found reading) {
+	for _, set := range slices.Sorted(maps.Keys(after.Sets)) {
+		was, both := before.Sets[set]
+		is := after.Sets[set]
+		if was, is = was.beside(is), is.beside(was); !both || !morePagesThan(was, is) {
+			continue
+		}
+		why, how := byItsPlan(was, is)
+		if how > found || how == found && is.Pages-was.Pages > worst.After-worst.Before {
+			worst, found = Loss{Why: why, Set: set, Before: was.Pages, After: is.Pages, Most: grown(was, is, pages), Within: deeper(was, is)}, how
+		}
 	}
-	loss.Why = withinSpread
-	return loss, false, true
+	return worst, found
+}
+
+func byItsPlan(before, after Item) (why Word, how reading) {
+	why, how = ofOneSet, overOnce
+	earlier := before.each()
+	for id, now := range after.each() {
+		then := earlier[id]
+		was, _ := then.takes()
+		is, _ := now.takes()
+		switch {
+		case is <= was:
+		case len(then.Plans) == 0 || len(now.Plans) == 0:
+			if overPages(was, is) && how < untold {
+				why, how = ofOneUnseen, untold
+			}
+		case !samePlans(then.Plans, now.Plans):
+			return ofOnePlan, overLimit
+		}
+	}
+	return why, how
 }
 
 func pagesOf(item Item) []float64 {
@@ -222,6 +286,14 @@ func leastAndMost(item Item) map[int][2]float64 {
 		}
 	}
 	return sets
+}
+
+func tellsOver(before, after []float64, pages float64) bool {
+	after = slices.Clone(after)
+	for i := range after {
+		after[i] -= max(pagesMargin, tenth*pages)
+	}
+	return toldApart(before, after)
 }
 
 func toldApart(before, after []float64) bool {

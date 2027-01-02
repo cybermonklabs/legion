@@ -21,6 +21,7 @@ type Bench struct {
 	Direct  *Direct
 	Times   Times
 	Runs    int
+	Rounds  int
 	Machine *Machine
 	Restart func(context.Context) error
 

@@ -267,6 +267,7 @@ type Options struct {
 	OwnAnswers              bool
 
 	Three        Word
+	Items        Items
 	EnoughWithin time.Duration
 
 	Trial, WholeLoad bool
@@ -291,7 +292,7 @@ func (o Options) wanted(n int) []string {
 	for _, one := range []struct {
 		is   bool
 		name string
-	}{{o.WholeLoad, "the load of R1"}, {o.Trial, "a trial"}, {n == 2 && o.SkipDeletion, "no part 3"}, {o.Three != "", "part 3 alone: " + string(o.Three)}} {
+	}{{o.WholeLoad, "the load of R1"}, {o.Trial, "a trial"}, {n == 2 && o.SkipDeletion, "no part 3"}, {o.Three != "", "part 3 alone: " + string(o.Three)}, {len(o.Items) > 0, "only " + o.Items.String()}} {
 		if one.is {
 			all = append(all, one.name)
 		}
