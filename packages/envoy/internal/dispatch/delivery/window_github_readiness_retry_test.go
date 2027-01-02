@@ -512,6 +512,61 @@ func TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest(t *testing.T) 
 	}
 }
 
+// TestAReadinessWriteStandsBesideATaskLaunchOfItsPullRequest: a task launch tries the head lock of
+// #7 shared and without a wait, and refuses the launch where it does not get it. The readiness
+// write takes that lock shared too, so the sweep ends while a launch holds it.
+//
+// Fails where the readiness write takes the head lock exclusively: it waits for the launch, and a
+// launch that comes while the write runs is refused though the head did not change.
+func TestAReadinessWriteStandsBesideATaskLaunchOfItsPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	var launch int32
+	var locked bool
+	if err := tx.QueryRow(ctx, `select pg_backend_pid(), pg_try_advisory_xact_lock_shared(`+store.PullRequestHeadLockKey+`)
+		from (values ($2::bigint)) pr(number)`, "acme/widgets", 7).Scan(&launch, &locked); err != nil || !locked {
+		t.Fatalf("setup: a task launch's try of the head lock of #7: %t, %v", locked, err)
+	}
+	swept := make(chan error, 1)
+	go func() { swept <- r.sweepGitHubReadiness(ctx) }()
+	waited := testwait.Until(t, "the sweep to end or to wait for the task launch's head lock", func() (bool, bool) {
+		select {
+		case err := <-swept:
+			if err != nil {
+				t.Error(err)
+			}
+			return false, true
+		default:
+		}
+		var waiting bool
+		if err := r.pool.QueryRow(ctx, `select exists (select from pg_locks l join pg_database d on d.oid = l.database
+			where l.locktype = 'advisory' and not l.granted and d.datname = current_database()
+			and $1::int = any(pg_blocking_pids(l.pid)))`, launch).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if waited {
+		t.Fatal("the sweep's write of #7 waits for a task launch that holds the head lock of #7 shared, so a launch during that write is refused")
+	}
+	if !readinessRetryOwed(t, r, "acme/widgets", 7) {
+		t.Fatal("control: the sweep stored no read of #7 that owes the repair a read")
+	}
+}
+
 // TestAMoveThatKeysAnOpenHeadUnderItsParentWakesTheRepairTheParentOwes: Dispatch holds the open
 // head of upstream/widgets#95 under the fork's key, acme/widgets, so the repair of upstream/widgets
 // finds no open head of #95 to read where a read of #95 owes it one (Retry). The move that keys the
