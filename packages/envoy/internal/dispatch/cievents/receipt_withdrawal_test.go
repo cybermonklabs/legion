@@ -357,3 +357,33 @@ func TestReadPastStuckFirstReceiptsAnswersPastAFirstReceiptOnlyAfterItsFirstMinu
 	aged()
 	read("two minutes after the receipt of the accepted copy", false, true)
 }
+
+// The broker can accept a delivery's copy and its listener end before it stores the receipt of the
+// accepted copy. Main stores no receipt there, and the copy, once applied, is in main's record. The
+// applied copy covers the delivery's first receipt as it covers main's receipt, so the check selection
+// and the readers serve the head from the record in the first receipt's first minute, with no GitHub
+// request.
+// Control: before the copy applies, the first receipt holds build and the readers.
+// Mutant: an applied copy leaves a receipt with no accepted copy held (build held, and the readers read
+// GitHub, after the copy applied; fails).
+func TestAnAppliedCopyEndsTheHoldOfAFirstReceiptWithNoAcceptedCopy(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	registry := NewRegistry()
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "accepted-unreceipted", 5, 1, ""))
+	if !buildHeld(t, pool) {
+		t.Fatal("control: the first receipt holds nothing before its copy applies")
+	}
+	if _, whole, err := ReadPastStuckFirstReceipts(t.Context(), pool, testRepo, readerSHA); err != nil || whole {
+		t.Fatalf("control: in the first receipt's first minute the readers' view is whole %t (%v), want false", whole, err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into applied_deliveries (delivery_id, effect) values ('accepted-unreceipted', 'ci_check_run')`); err != nil {
+		t.Fatal(err)
+	}
+	if buildHeld(t, pool) {
+		t.Errorf("once the copy applies, build still reads %s; want it read as main's record, where the copy applied and no receipt holds", GapCICopyNotApplied)
+	}
+	if _, whole, err := ReadPastStuckFirstReceipts(t.Context(), pool, testRepo, readerSHA); err != nil || !whole {
+		t.Errorf("once the copy applies, in the first receipt's first minute the readers' view is whole %t (%v), want true", whole, err)
+	}
+}
