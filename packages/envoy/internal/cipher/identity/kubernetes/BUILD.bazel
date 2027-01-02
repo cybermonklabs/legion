@@ -24,7 +24,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/rolefront",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )

@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/rolefront",
     ],
 )
 
@@ -35,5 +36,6 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolefront",
     ],
 )
