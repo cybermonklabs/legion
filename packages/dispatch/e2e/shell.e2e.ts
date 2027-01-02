@@ -618,6 +618,11 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
       } else if (route.id === "unsent-edits") {
         await expect(page.getByText("No unsent edits are kept in this browser.")).toBeVisible();
+      } else if (route.id === "priority-issues") {
+        await expect(
+          page.getByRole("heading", { level: 1, name: "Priority issues" })
+        ).toBeVisible();
+        await expect(page.getByLabel("Priority issues empty state")).toBeVisible();
       } else throw new Error(`No live route assertion for ${route.id}`);
       if (covered.size === 0) {
         const wrong = await page.addStyleTag({
