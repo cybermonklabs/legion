@@ -67,8 +67,6 @@ func (h tokenHandlers) authorizeChange(ctx context.Context, request *routing.Req
 	return err
 }
 
-// memberRefusal answers a member of the body that does not fit as Huma's own check of the body does. The
-// old addresses, which share the work, keep codes of their own for these refusals.
 func memberRefusal(err error) error {
 	refused, ok := errors.AsType[*apicode.Refused](err)
 	if !ok || refused.Code != apicode.AgentTokenInput && refused.Code != apicode.TokenScopesInput {

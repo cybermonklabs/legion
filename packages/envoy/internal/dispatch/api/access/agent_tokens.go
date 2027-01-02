@@ -355,11 +355,6 @@ func (s *Server) answerAgentTokenScopes(w http.ResponseWriter, r *http.Request, 
 	routing.WriteJSON(w, http.StatusOK, token)
 }
 
-// updateAgentTokenScopesFrom gives the caller's token that id names the set input holds
-// and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
-// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
-// token keeps its expires_at: a change of scopes never extends a token. A token of another
-// person's, one out of the request's reach, or none, is missing, the 404 of the caller's route.
 func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput, missing error) (model.AgentToken, error) {
 	if input.Scopes == nil {
 		return model.AgentToken{}, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
