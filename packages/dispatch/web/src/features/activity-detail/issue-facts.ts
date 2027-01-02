@@ -410,7 +410,13 @@ export function chartSpan(
     const last = subagentsLastAt(counts, now);
     if (last !== null) ends.push(last);
   }
-  if (starts.length === 0) return { first: now - 8 * HOUR, last: now };
+  if (starts.length === 0) {
+    const claims = facts.flatMap((one) => (one.start === null ? [] : [one.start]));
+    return {
+      first: claims.length === 0 ? now - 8 * HOUR : Math.max(windowStart, Math.min(...claims)),
+      last: now,
+    };
+  }
   return {
     first: Math.max(windowStart, Math.min(...starts)),
     last: Math.min(now, Math.max(...ends, Math.min(...starts))),

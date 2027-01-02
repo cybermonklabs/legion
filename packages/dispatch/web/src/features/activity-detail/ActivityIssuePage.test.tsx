@@ -1667,8 +1667,10 @@ test("time not known as work or waiting has its own figure in the counts and the
   }
 });
 
-test("with the store giving no figure for any agent, the issue page keeps every agent's row and says no agent data", async () => {
+test("with the store giving no figure for any agent, the issue page keeps every agent's row, says no agent data and charts from the first claim", async () => {
   const get = stubReads();
+  const older = personComment(9, 20 * 60, "Use the old queue as the fallback.");
+  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue([...issueEvents(), older]));
   get.mockImplementation(
     readWith((path, params, query) =>
       path === "/api/v2/issues/{key}/activity/sessions"
@@ -1685,6 +1687,8 @@ test("with the store giving no figure for any agent, the issue page keeps every 
       "no agent data: The store did not answer the read of the spans, so no figure of work is known."
     );
     expect(chart.querySelectorAll('[data-chart-bar="work"]')).toHaveLength(0);
+    const people = chart.querySelector('[data-chart-row="people"]');
+    expect(people?.querySelectorAll('[data-chart-mark="person"]')).toHaveLength(2);
     expect(within(page).getByTestId("activity-issue-counts")).not.toHaveTextContent(/\b0 h\b/u);
   } finally {
     view.unmount();

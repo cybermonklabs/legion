@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import type { IssueAgent, IssueSessions, SpanTime } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import { dollarWords } from "../activity-strip/design-words";
-import { FIXTURE_AGENTS, fixtureIssueSessions } from "./activity-fixture";
+import {
+  FIXTURE_AGENTS,
+  fixtureIssueSessions,
+  fixtureIssueSessionsNotKnown,
+} from "./activity-fixture";
 import {
   agentFacts,
   agentNames,
@@ -404,6 +408,30 @@ test("a claim does not set where the chart starts; the first step does", () => {
   }));
   const span = chartSpan(agentFacts(items, [], NOW, ISSUE), [], { ...sessions, items }, NOW);
   expect(span.first).toBe(started);
+});
+
+test("with no step known for any agent, the chart starts at the first claim in the window and runs to now", () => {
+  const sessions = fixtureIssueSessionsNotKnown(WINDOW, NOW);
+  const claims = sessions.items.map((agent, index) => ({
+    ...agent,
+    claimed_at: new Date(NOW - (20 + index) * HOUR).toISOString(),
+  }));
+  const span = chartSpan(
+    agentFacts(claims, [], NOW, ISSUE),
+    [],
+    { ...sessions, items: claims },
+    NOW
+  );
+  expect(span).toEqual({ first: NOW - (19 + claims.length) * HOUR, last: NOW });
+  const early = claims.map((agent) => ({ ...agent, claimed_at: "2026-11-01T00:00:00Z" }));
+  expect(chartSpan(agentFacts(early, [], NOW, ISSUE), [], sessions, NOW).first).toBe(
+    Date.parse(WINDOW.from)
+  );
+  const unclaimed = claims.map((agent) => ({ ...agent, claimed_at: null }));
+  expect(chartSpan(agentFacts(unclaimed, [], NOW, ISSUE), [], sessions, NOW)).toEqual({
+    first: NOW - 8 * HOUR,
+    last: NOW,
+  });
 });
 
 test("a cost 'at least' is rounded down, to the cent under one dollar", () => {
