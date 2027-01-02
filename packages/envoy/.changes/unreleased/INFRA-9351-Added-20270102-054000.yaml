@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-admin hub end --pod <uid>` or `--account google:<email>`, with `--reason`, `--cipher-url` and `--token-file`, ends a pod or a Google service account's tokens at the broker's routes and at the NATS hub. It says `out` and ends with 0 only where the answers prove both halves of the end. Else it names the missing half and ends with 75 where the same command, or one more flag, can still bring it, and with 1 where neither can. The operator's token goes to the addresses of the flags alone. It works with the broker of this release and of earlier ones.
+time: 2027-01-02T05:40:00Z
+custom:
+    Issue: INFRA-9351
