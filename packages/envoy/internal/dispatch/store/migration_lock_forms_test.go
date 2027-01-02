@@ -23,8 +23,8 @@ const longestLockWait = 3 * time.Second
 const longestBusyWait = 500 * time.Millisecond
 
 // A standingRelation is a table or view that a migration finds. root is itself, or the partitioned table that it belongs to.
-// pointsTo are the tables that its foreign keys name.
 type standingRelation struct {
+	oid         uint32
 	root        string
 	partitioned bool
 	pointsTo    []string
@@ -33,7 +33,7 @@ type standingRelation struct {
 func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[string]standingRelation {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `
-		select c.relname, coalesce(root.relname, c.relname), c.relkind = 'p',
+		select c.relname, c.oid, coalesce(root.relname, c.relname), c.relkind = 'p',
 			array(select distinct r.relname::text from pg_constraint k join pg_class r on r.oid = k.confrelid where k.conrelid = c.oid and k.contype = 'f')
 		from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v') and c.relname <> 'schema_migrations'`)
@@ -43,7 +43,7 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	standing := map[string]standingRelation{}
 	var name string
 	var relation standingRelation
-	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.root, &relation.partitioned, &relation.pointsTo}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.oid, &relation.root, &relation.partitioned, &relation.pointsTo}, func() error {
 		standing[name] = relation
 		return nil
 	}); err != nil {
@@ -53,7 +53,7 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 }
 
 // readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
-// triggers, the foreign keys that point to it and a view's definition. Rights are left out: a grant takes no lock on the relation.
+// triggers and a view's definition. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
@@ -61,7 +61,6 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
 			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
-			(select string_agg(k.conname, ', ' order by k.conname) from pg_constraint k where k.confrelid = c.oid and k.contype = 'f'),
 			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end)
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
@@ -78,10 +77,23 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 	return shapes
 }
 
-func droppedRelations(standing map[string]standingRelation, after map[string]string) map[string]bool {
+func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) map[string]bool {
+	t.Helper()
+	rows, err := q.Query(ctx, `select oid from pg_class where relkind in ('r', 'p', 'v')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stands := map[uint32]bool{}
+	for _, oid := range remaining {
+		stands[oid] = true
+	}
 	dropped := map[string]bool{}
-	for name := range standing {
-		if _, stands := after[name]; !stands {
+	for name, relation := range standing {
+		if !stands[relation.oid] {
 			dropped[name] = true
 		}
 	}
@@ -114,12 +126,9 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // and waits for the next can close a circle with a save, and Postgres may end the save. So a migration that locks several
 // never waits: it is refused at once, which frees what it held, and the runner tries it again. Each try costs what the
 // migration does before that, so its first statement that locks one takes them all. It stops the reads of no busy table
-// (busy_tables.txt), which is seldom free. A partitioned table is several relations. Postgres takes the lock of an "add
-// column if not exists" before it looks for the column, so a migration names no table that it leaves as it was.
-//
-// The drop of a table that points to a busy one locks both. So a migration may wait for one busy table, longestBusyWait at
-// most and while it holds no other, and then drop tables that point to it, each of which it takes without a wait. A table that
-// the migration drops is not busy, whatever its name.
+// (busy_tables.txt), which is seldom free, and README.md says when it may wait for one. A partitioned table is several
+// relations. Postgres takes the lock of an "add column if not exists" before it looks for the column, so a migration names
+// no table that it leaves as it was.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
@@ -132,17 +141,10 @@ type lockTrace struct {
 	// strengthened are the relations of which it takes more than one such mode.
 	strengthened []string
 	// idle are the relations whose reads it stops although it leaves them as they were.
-	idle    []string
-	dropped map[string]bool
-	busy    string
-}
-
-func (l lockTrace) several(standing map[string]standingRelation) bool {
-	several := len(l.locks) > 1
-	for name := range l.locks {
-		several = several || standing[name].partitioned
-	}
-	return several
+	idle      []string
+	givenBack []string
+	dropped   map[string]bool
+	waitsFor  string
 }
 
 // A lockProbe runs a migration alone and behind holders of its relations, and takes each run back.
@@ -188,6 +190,11 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
+			if !slices.Contains(held[name], trace.locks[name]) {
+				trace.givenBack = append(trace.givenBack, name)
+			}
+		}
 		strong := strongLocks(held, standing)
 		switch {
 		case !maps.Equal(strong, trace.locks):
@@ -204,7 +211,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		trace.locks, modes = strong, held
 	}
 	after := readRelationShapes(t, p.ctx, tx)
-	trace.dropped = droppedRelations(standing, after)
+	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -269,7 +276,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 	}
 	refused := ReadSQLState(ended).Is(pgerrcode.LockNotAvailable) && strings.Contains(ended.Error(), "could not obtain lock")
 	beside := fmt.Sprintf("while another connection holds %s in %s mode", name, mode)
-	switch several := trace.several(standing) && name != trace.busy; {
+	switch several := name != trace.waitsFor; {
 	case waited && holding != "":
 		return []string{fmt.Sprintf("waits for %s while it holds %s", name, holding)}
 	case several && !refused:

@@ -179,8 +179,17 @@ func TestTheFollowersOfAThreadLeaveOutASessionThatTheReaderMayNotSee(t *testing.
 	requireReplyReaches("once it left", false)
 
 	path := "/api/v2/comments/" + root + "/followers/" + hiddenFollower
+	refusesTheLimitedMember := func(when string) {
+		t.Helper()
+		refused := apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, nil, followersLimited)
+		apitest.RequireRefusal(t, when+", the limited member makes the hidden session follow", refused, "FOLLOWER_INPUT", "reach session "+hiddenFollower)
+	}
+	refusesTheLimitedMember("once it left")
+	requireListed("once the limited member was refused", seen)
+	requireReplyReaches("once the limited member was refused", false)
+
 	hidden.How = recipients.HowExplicit
-	for _, login := range []string{followersFull, followersLimited, followersOwner} {
+	for _, login := range []string{followersFull, followersOwner} {
 		followed := apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, nil, login)
 		apitest.WantStatus(t, login+" makes the hidden session follow", followed, http.StatusOK)
 		want := hidden
@@ -191,6 +200,7 @@ func TestTheFollowersOfAThreadLeaveOutASessionThatTheReaderMayNotSee(t *testing.
 			t.Errorf("the follow answers %s %+v, want %+v", login, got, want)
 		}
 	}
+	refusesTheLimitedMember("once a person made it follow")
 	requireListed("once a person made it follow", hidden, seen)
 	requireReplyReaches("once a person made it follow", true)
 }

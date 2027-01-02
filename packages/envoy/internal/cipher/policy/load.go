@@ -250,8 +250,6 @@ const (
 	ReasonOneLiveTokenMalformed = "one-live-token-malformed"
 	// ReasonOneLiveTokenType is a one-live-token tag on a type other than google-service-account.
 	ReasonOneLiveTokenType = "one-live-token-type"
-	// ReasonOneLiveTokenTier is a one-live-token secret without human approval.
-	ReasonOneLiveTokenTier = "one-live-token-tier"
 	// ReasonOneLiveTokenBinding is a one-live-token secret with no configured account.
 	ReasonOneLiveTokenBinding = "one-live-token-binding"
 	// ReasonOneLiveTokenProxy is a one-live-token secret or profile served behind the proxy.
@@ -1056,8 +1054,6 @@ func oneLiveTokenTag(s *Secret, tags map[string]string) string {
 			return ReasonOneLiveTokenMalformed
 		case s.Type() != TypeGoogleServiceAccount:
 			return ReasonOneLiveTokenType
-		case tags[TagTier] != TierHuman:
-			return ReasonOneLiveTokenTier
 		case proxied || narrowed:
 			return ReasonOneLiveTokenProxy
 		}

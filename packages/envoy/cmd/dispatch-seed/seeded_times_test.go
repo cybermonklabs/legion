@@ -61,9 +61,9 @@ func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	}
 	switch hold {
 	case heldAsColumn:
-		newest := fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from)
+		newest := fmt.Sprintf(`select max(%[1]s)::timestamptz from %[2]s as seeded where %[1]s <> '-infinity'`, value, from)
 		if infinityIsNoEnd[table+"."+column] {
-			newest += fmt.Sprintf(` where %s <> 'infinity'`, value)
+			newest += fmt.Sprintf(` and %s <> 'infinity'`, value)
 		}
 		return newest, nil
 	case heldInJSON:

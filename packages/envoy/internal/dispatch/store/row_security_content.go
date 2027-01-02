@@ -37,8 +37,8 @@ var judgedEventTypes = []string{
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
 	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
 	"child.added", "child.removed",
-	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
-	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
+	"child.status", "comment.accepted", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
+	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
@@ -59,9 +59,9 @@ var contentRelations = []string{
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_acceptances", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
-	"comment_list_marks", "comment_mentions", "comment_watermarks", "comments",
+	"comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
@@ -78,7 +78,7 @@ var contentRelations = []string{
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
 	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
-	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
+	"spec_check_run_reads", "user_agent_comment_thread_dismissed", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
@@ -125,6 +125,11 @@ func claimantOf() from {
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
+
+func commentDeliveryOf(types string) RowSecurityParent {
+	return rowOf("comment_deliveries", types+" and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+
+		" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")
+}
 
 func init() {
 	for _, name := range contentRelations {
@@ -287,15 +292,16 @@ func init() {
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		secondProjectOf(commentDeliveryOf("t.type = 'comment.delivery'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
 	placeDirectPosts(RowSecurityClasses)
 	closeUnplacedRows(RowSecurityClasses)
 	judgeReplyPreviews(RowSecurityClasses)
+	placeCommentActs(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed

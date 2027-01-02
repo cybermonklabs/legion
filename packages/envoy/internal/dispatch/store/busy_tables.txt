@@ -1,5 +1,6 @@
-# The tables that requests and workers read or write at most moments. A migration that stops the reads of one of them locks
-# no other table that stays. A table too many costs one small file, and a table too few can cost a release.
+# The tables that requests and workers read or write at most moments. A migration that stops the reads of one of them, and
+# does not drop it, locks no other table that stays. A table too many costs one small file, and a table too few can cost a
+# release.
 #
 # Each line is a table, the share of moments at which nobody held it, and the share at which no writer did, both in percent:
 # the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that

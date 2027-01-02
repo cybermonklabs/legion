@@ -313,6 +313,7 @@ func generatedStatements(t *testing.T) []string {
 			return stamp + asks + artifacts, err
 		},
 		RowSecurityMilestoneEventsSQL,
+		RowSecurityCommentActTablesSQL,
 		func() (string, error) { return RowSecurityLeavingSQL(threadFollowsLeaveMigration) },
 	} {
 		text, err := render()
