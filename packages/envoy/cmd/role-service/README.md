@@ -2,7 +2,7 @@
 
 `envoy-role-service` answers role sends and the calls of a role's holder over NATS, also those that a listener passes on for its own callers.
 It serves the roles of each group whose record names it ("Which side serves a role"), and keeps their holders and their messages in stores of their own on NATS.
-A send for any other role, and a question who holds one, it passes on to one Envoy listener.
+A send for any other role, and a question who holds one, it passes on to one Envoy listener, unless the caller is a limited member's agent whose login does not name the role's project.
 `packages/envoy/ARCHITECTURE.md` says what it is for and what crosses its boundary.
 `--help` prints its settings.
 
@@ -557,6 +557,7 @@ What a session sees goes by the person behind it, whom its scope tells by the wo
 
 - `limited`, or no word: the projects that its token names, and no other.
   Such a session gets no role of another project, hears of no holder but itself, and reads a message as if each other project were private.
+  Where the holder has handed the role back, such a session's claim hears `unavailable` until the role is free, in place of a refusal that could not say so.
   For a role that a listener serves, the service asks no listener about another project, and takes any other holder out of the listener's answer.
   There `holder_lapsed`, which always names a holder, becomes `unclaimed`, and a refusal with a text of the listener's own gets the standard text of its status.
 

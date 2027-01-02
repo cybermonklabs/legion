@@ -33,6 +33,9 @@ const lossWait = 30 * time.Second
 // counts as the same one there, as the listener counts it. The next process of the holder's own session goes by
 // the last one's presence alone, and does not wait for the first heartbeat of a claim.
 //
+// A Limited session hears of no holder but itself, so a refusal could not tell it that the holder has handed the
+// role back. Its claim is unavailable then, and wins once the role is free.
+//
 // A claim that a listener of some projects passed on writes no link, since the service cannot know
 // whether the sessions that it names belong to one of those projects. Its principal in the lease is a digest
 // of the caller's and of those projects, so no later claim on another way counts the two as one person.
@@ -100,8 +103,12 @@ func claimLater() ClaimDecision {
 }
 
 func (in ClaimInput) refuse(held Held) ClaimDecision {
+	holder := in.tell(held, in.By, in.Public)
+	if in.By.Limited && holder == nil && !held.Holder.HandedBackAt.IsZero() {
+		return claimLater()
+	}
 	return ClaimDecision{Answer: native.RoleClaimAnswer{
-		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: in.tell(held, in.By, in.Public),
+		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: holder,
 	}}
 }
 

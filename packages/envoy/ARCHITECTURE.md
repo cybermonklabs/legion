@@ -409,7 +409,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The record lives for 72 hours in the hub and holds no raw event or signature.
 
 - The role service (`cmd/role-service`) decides who holds each role, keeps a role's messages until its holder confirms them, and tells the sender of each message that ends unread.
-  It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role, and each question who holds it, on to one.
+  It serves a group of roles once that group's record names it, and until then a listener does: the service passes a send for such a role, and a question who holds it, on to one, unless the caller is a limited member's agent whose login does not name the role's project.
   Each package has one job, and the arrows go one way: the program knows the engine and its stores, both know the rules, and the rules know the wire contracts alone.
 
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake.
@@ -418,6 +418,7 @@ The six share one module, which pins their dependency versions, and one image; t
     A limited member's session sees a public project only where its login names it (`Caller.Limited`): it holds roles of its own projects alone, none that belongs to no project, and gets no message that names another project.
     A read of any other role answers `not_allowed`, and a send to one is refused with `topic_not_in_project`.
     It learns of no holder but itself: for every other one, a read answers as for a role that nobody holds, a refused claim says only that another session holds the role, and the answer of a send names no holder.
+    Where that other session has handed the role back, a claim hears that it should try again in place of the refusal, since a refusal without a holder cannot say that the role comes free.
     Only a session that calls the service itself is judged so: a listener passes no member on, so no agent of a limited member may come through one.
 
   - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
@@ -430,7 +431,7 @@ The six share one module, which pins their dependency versions, and one image; t
     Of the engine's packages they alone import the NATS client.
 
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
-    A listener is never told that a caller is a limited member's agent, so the service holds such a call to the rule itself: it passes on none for a project that the login does not name, and takes every holder but the caller out of the listener's answer.
+    A listener gets the word `member` with a call and judges no caller by it, so the service holds a limited member's agent to the rule itself: it passes on no call for a project that the login does not name, and takes every holder but the caller out of the listener's answer.
     While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.

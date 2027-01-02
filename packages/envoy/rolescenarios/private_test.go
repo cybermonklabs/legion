@@ -119,6 +119,18 @@ func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
 			t.Errorf("a %s member of another project writes to the role and hears %+v, want %+v", member, got, wantSent)
 		}
 	}
+
+	if got := a.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultDone {
+		t.Errorf("a hand-back hears %s", got)
+	}
+	if got := neighbour.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable || got.Holder != nil {
+		t.Errorf("another limited session claims the role that was handed back and hears %+v, want to try again", got)
+	}
+	r.clock.Pass(301 * time.Second)
+	a.beat()
+	if got := neighbour.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+		t.Errorf("it claims the role once that is free and hears %+v", got)
+	}
 }
 
 func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {

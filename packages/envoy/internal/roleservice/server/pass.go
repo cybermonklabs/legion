@@ -22,8 +22,8 @@ const listenerRefusedMode = "capability"
 // Pass has one listener serve what the role service does not, each over one NATS request. It is the Sender
 // that hands a send over and answers what the listener answered, and it asks who holds a role.
 //
-// No listener is told that a caller is Limited. So the Pass itself holds such a caller to the projects of its login,
-// and tells it of no holder but itself.
+// No listener judges a caller by whether it is Limited. So the Pass itself holds such a caller to the projects of its
+// login, and tells it of no holder but itself.
 type Pass struct {
 	conn   *nats.Conn
 	logger *slog.Logger

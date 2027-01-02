@@ -35,9 +35,9 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 	return StandingSuperseded
 }
 
-// ReadHolder says who holds the role. To a session, a holder that it may not hear of is no lease. A session hears
-// of a holder if it sees one of that holder's projects. A holder whose token names no project is hidden only by a
-// ceiling, and one whose projects nobody knows is hidden from every other session. The holder itself hears of its
+// ReadHolder says who holds the role. To a session, a holder that it may not hear of is no lease. A Limited session
+// hears of itself alone, and any other one of a holder if it sees one of that holder's projects. To that one, a
+// holder whose token names no project is hidden only by a ceiling, and one whose projects nobody knows always. The holder itself hears of its
 // hold also once it no longer sees the project, unless the listener that passed the call on does not serve it: it
 // can have missed the answer of its claim, and it needs the epoch to release the role.
 //

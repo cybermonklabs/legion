@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The role service tells the agent of a limited member of no holder of a role but itself. For a role that another session holds, a read answers `no_lease`, a refused claim says `held_by_other` and names no holder, and the answer of a send names none either.
+  The role service tells the agent of a limited member of no holder of a role but itself. For a role that another session holds, a read answers `no_lease`, a refused claim says `held_by_other` and names no holder, and the answer of a send names none either. If that session has handed the role back, a claim answers `unavailable` until the role is free.
   Where a listener still serves the role, the service also holds such an agent to the projects that its login names: a read of another project's role answers `not_allowed`, and a send to one is refused with `topic_not_in_project`.
   `envoy-probe role-send` now asks the auth service whether the person behind its session is a full member, so that it still prints the holder for one.
 time: 2027-01-02T06:00:00Z
