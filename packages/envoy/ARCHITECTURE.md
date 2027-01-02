@@ -3775,9 +3775,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
   The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
-  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
+  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, each list of agents, merge states and redelivery records, and the CI records that Dispatch's watch of them reads each time it attaches.
+  Each time that watch attaches without such a key, it names the key in one WARN (`kvwatch.ScanOnUnread`), and a later write that adds to a record marks its issues.
   In a quiet bucket the watch never says that it has delivered everything beside such a key.
   So once it has delivered nothing for the scan's time limit, the scan asks the stream's leader for a later record, and for each listed key that did not come.
+  Each page of that list has the limit of a bucket read for itself (`bus.KeyValue.StoredKeys`): keys that expire between two pages can make the list ask for a page again, and a large bucket has to get through all the same.
   Where the leader reads none of these and at least one of the keys is unread, the scan ends with what was delivered.
   A record that the leader does read is still on its way, and then the scan fails (`kvwatch.ErrScanTimedOut`).
   So it also fails where a healthy record lies behind a block that the server cannot open, since a watch does not go past one.
