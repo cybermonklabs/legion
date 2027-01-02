@@ -686,7 +686,8 @@ With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the str
 Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
 An older one that answers refuses the Job, and the run fails with the refused call in its error.
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
-With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also needs an auth service that answers such servers, [as a second set or as the only one](#two-sets-of-servers).
+An older release refuses each sign-in there with `layout_unknown`.
 
 Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
 Nothing is to be set on the Job for that.
@@ -1113,37 +1114,49 @@ Then `BROKER_NATS_URLS` names the new servers, and there is no second list.
 The broker answers them as it did under `BROKER_NATIVE_NATS_URLS`, since each of them names the step `native`.
 
 1. The release whose guide has this section runs on every auth pod.
-   With the settings of step 3, an older one refuses every sign-in at the new servers `layout_unknown`, and its pods still report healthy.
+   With the settings of step 4, an older one refuses every sign-in at the new servers `layout_unknown`, and its pods still report healthy.
 
-2. Every session, and every program that you still need, has left today's servers.
-   Programs that are too old for `native` are the one exception (below).
+2. New sessions start on `native`.
+   Each copy of the broker that gives out tokens has `BROKER_NATS_SESSION_PROFILES=legacy,native`, `BROKER_NATS_NEW_SESSION_PATH=native`, a line in `BROKER_NATS_NATIVE_INSTALL`, and no `BROKER_NATS_NATIVE_SESSIONS`.
+   By default, a new session gets a token for `legacy`, and the new servers refuse it `path_not_here` each time.
+   To test this, start one new session with the address of the new servers, and see it sign in there.
+
+3. Every session, and every program that you still need, has left today's servers.
+   Programs that are too old for `native` cannot leave first: step 6 is for them.
+   A session whose id [`native` cannot name](#a-sessions-mail-path) stays on `legacy`, and has no server left.
    Many programs have no account on the new servers, among them the listeners, the daemon and ClickHouse, and are refused there `no_account`.
    [The layout of new servers](#the-layout-of-new-servers) lists who has one.
    Do not go on while you need one of the others: it would have no server left.
    Then wait 16 minutes more.
 
-3. In one change, write the address of the new servers into `BROKER_NATS_URLS` and their names into `BROKER_NATS_SERVER_NAMES`.
+4. In one change, write the address of the new servers into `BROKER_NATS_URLS`.
+   Where the broker cuts connections, write their names into `BROKER_NATS_SERVER_NAMES` too.
+   Without a `connection-cut` entry in `BROKER_NATS_SERVICES`, leave the names out, or the broker does not start.
    In the same change, take `BROKER_NATIVE_NATS_URLS`, `BROKER_NATIVE_NATS_SERVER_NAMES` and `BROKER_NATS_PATHS_LET_IN` away.
    The broker does not start while one of these three stands in the way, and its error names the setting.
    `BROKER_NATS_STREAMS_OPERATOR_MADE` may stay as it is: at a server that names the step `native`, no program but the topology Job gets a right to make streams.
 
-4. Restart every copy of the broker with these settings.
+5. Restart every copy of the broker with these settings.
    From then on no copy answers today's servers, so nobody can sign in there.
 
-5. Only then switch today's servers off, or let their address lead to the new ones.
+6. At once after that, let the address of today's servers lead to the new ones, and switch today's servers off.
+   Until then, a program that is too old for `native` gets no answer to its sign-in.
+   Do not do this before step 5 is done.
    While a copy still names both lists, such an address gives it two connections to the same servers, and the one for today's list refuses every sign-in that it gets with `layout_unknown`.
    So about half of the sign-ins would fail.
 
-**To go back**, put both lists back before you run an older release:
+**To go back**, in this order:
 
-1. If today's address leads to the new servers, let it lead to today's again.
+1. Start today's servers, and let their address lead to them again.
+   If both lists came back first, about half of the sign-ins would fail, as in step 6.
 
-2. Give `BROKER_NATS_URLS`, `BROKER_NATS_SERVER_NAMES` and the three settings that you took away the values from before step 3, and restart every copy.
+2. At once after that, give all the settings of step 4 their values from before it, in one change, and restart every copy.
+   Until then nobody answers today's servers.
 
 3. Only then run an older release that knows these settings, or start programs at today's servers again.
    With one list, the older release refuses every sign-in at the new servers `layout_unknown`.
 
-What else changes with step 3:
+What else changes with step 4:
 
 - **Why the 16 minutes.**
   A copy with the new names alone finishes an end once the new servers have answered.
@@ -1163,7 +1176,7 @@ What else changes with step 3:
   With one, its programs are placed in the account of `BROKER_NATS_ACCOUNT`, and sessions on `legacy` get in too.
 
 - **A program that is too old for `native`** knows today's address alone, and so does one that names no path when it asks for its token.
-  From step 4 on it cannot sign in, until that address leads to the new servers.
+  From step 5 on it cannot sign in, until that address leads to the new servers.
   A connection that it still has at today's servers is no longer cut when its right ends, and stays until its login ends, 15 minutes at most.
   At the new servers it gets in if its session is stored on `native`, with the same two subscribes as before, and no right to send.
   As at today's servers, such a sign-in can store which paths the program can run and when the session was last used, and it changes no path.
