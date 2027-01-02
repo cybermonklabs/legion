@@ -4,8 +4,9 @@
 # (INFRA-6812) in cluster theorem-us-central1, namespace engineering, with the code of
 # packages/daemon/docker/codegraph/query at one exact legion commit, mounted from ConfigMap codegraph-query-code on a
 # Legion worker image. Its server (engineering-pods@) may not create Secrets in engineering (2027-01-02: get, list
-# and watch only), so there its build tokens must come from the Job's env, CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE=env in
-# server-job.yaml (not set: a change of server-job.yaml replaces the server Job and empties its store).
+# and watch only), so there its build tokens must come from the Job's env: the ConfigMap carries build.token.source=env,
+# which the server reads as it starts when CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE is unset (src/config.mjs), so
+# server-job.yaml needs no such variable (a change of server-job.yaml replaces the server Job and empties its store).
 #
 #   deploy.sh [--dry-run] [--image <ref@sha256:...>] [--entry <path>] [--repo <legion checkout>] <commit>
 #
@@ -19,8 +20,10 @@
 # a commit whose src/ tree equals the live one changes neither; only a change of the rendered
 # server-job.yaml (the image, the entry or any other field; the Job carries its SHA-256), or a
 # failed Job, replaces the Job and its pod. A ConfigMap that holds another archive than the chosen
-# one is applied whether or not the server restarts (each new build Job and the server's next start
-# read it), and the deploy succeeds only once the server pod both mounts and runs the chosen archive.
+# one, or no build.token.source=env, is applied whether or not the server restarts (each new build Job
+# and the server's next start read it); the server restarts when it does not run the chosen archive, or
+# when the ConfigMap had no build.token.source=env (the server reads it only as it starts). The deploy
+# succeeds only once the server pod both mounts and runs the chosen archive.
 # Last, dispatch/deploy-dispatch.sh gives the service the same URL in cluster dispatch, where Legion
 # issue pods run (CODEGRAPH_QUERY_DISPATCH_CONTEXT= with an empty value skips it).
 set -euo pipefail
@@ -32,6 +35,8 @@ IMAGE=us-central1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-w
 ENTRY=/opt/codegraph-query/src/main.mjs
 FIELD_MANAGER=codegraph-query-deploy
 SELECTOR=batch.kubernetes.io/job-name=codegraph-query
+# The build token source the test instance's server reads from the ConfigMap (see above).
+TOKEN_SOURCE='env'
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=''
 dry_run=0
@@ -86,7 +91,7 @@ tree=$(served_tree "$repo" "$commit")
 
 kubectl create configmap codegraph-query-code --namespace "$NAMESPACE" \
   --from-file=code.tar.gz="$work/code.tar.gz" --from-literal=code.sha256="$sha" --from-literal=code.commit="$commit" \
-  --from-literal=code.tree="$tree" --dry-run=client -o yaml \
+  --from-literal=code.tree="$tree" --from-literal=build.token.source="$TOKEN_SOURCE" --dry-run=client -o yaml \
   | kubectl label --local -f - -o yaml app.kubernetes.io/name=codegraph-query app.kubernetes.io/component=code \
   > "$work/code-configmap.yaml"
 
@@ -111,18 +116,19 @@ live_pod() { local names; names=$(kc get pods -l "$SELECTOR" --field-selector=st
 job_action() { if [ -z "$1" ]; then echo create; elif [ "$3" = True ]; then echo "replace: the Job failed"; elif [ "$2" != "$4" ]; then echo "replace: its image, entry or template differs (live: $2; new: $4)"; else echo update; fi; }
 
 # Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes), runs the code $sha and mounts
-# the ConfigMap of the code $sha; prints that pod's name.
+# the ConfigMap of the code $sha with build.token.source $TOKEN_SOURCE; prints that pod's name.
 wait_ready() {
-  local deadline=$(( $(date +%s) + 900 )) pod ready running='' mounted=''
+  local deadline=$(( $(date +%s) + 900 )) pod ready running='' mounted='' source=''
   while :; do
     pod=$(live_pod)
     if [ -n "$pod" ]; then
       ready=$(kc get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
       running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
       mounted=$(kc exec "$pod" -c server -- cat /code-archive/code.sha256 2>/dev/null || true)
-      if [ "$ready" = True ] && [ "$running" = "$sha" ] && [ "$mounted" = "$sha" ]; then echo "$pod"; return 0; fi
+      source=$(kc exec "$pod" -c server -- cat /code-archive/build.token.source 2>/dev/null || true)
+      if [ "$ready" = True ] && [ "$running" = "$sha" ] && [ "$mounted" = "$sha" ] && [ "$source" = "$TOKEN_SOURCE" ]; then echo "$pod"; return 0; fi
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || { kc get pods -l "$SELECTOR" -o wide >&2; die "no Ready server pod that runs and mounts code $sha after 15 minutes (last seen: runs ${running:-nothing}, mounts ${mounted:-nothing})"; }
+    [ "$(date +%s)" -lt "$deadline" ] || { kc get pods -l "$SELECTOR" -o wide >&2; die "no Ready server pod that runs and mounts code $sha after 15 minutes (last seen: runs ${running:-nothing}, mounts ${mounted:-nothing}, build.token.source ${source:-none})"; }
     sleep 10
   done
 }
@@ -165,23 +171,24 @@ else
   pod=$(live_pod)
   running=''
   [ -z "$pod" ] || running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
-  IFS=/ read -r live_tree live_commit live_sha <<< "$(kc get configmap codegraph-query-code --ignore-not-found -o jsonpath='{.data.code\.tree}/{.data.code\.commit}/{.data.code\.sha256}')" || true
+  IFS=/ read -r live_tree live_commit live_sha live_source <<< "$(kc get configmap codegraph-query-code --ignore-not-found -o jsonpath='{.data.code\.tree}/{.data.code\.commit}/{.data.code\.sha256}/{.data.build\.token\.source}')" || true
   [[ "$ENTRY" == /opt/codegraph-query/src/* ]] || live_tree=''
-  if [ -n "$pod" ] && [ "$(code_action "$live_tree" "$tree" "$live_sha" "$running")" = keep ]; then
+  if [ -n "$pod" ] && [ "$live_source" = "$TOKEN_SOURCE" ] && [ "$(code_action "$live_tree" "$tree" "$live_sha" "$running")" = keep ]; then
     echo "deploy.sh: live code commit $live_commit has the same served tree (src/ $tree) as $commit; the ConfigMap and the server stay as they are" >&2
     sha=$live_sha commit=$live_commit
   fi
   # The ConfigMap, on its own: an interrupted deploy (or a hand edit) can leave it on another archive than the server's,
-  # which the server's next start and each new build Job would read.
-  if [ "$live_sha" != "$sha" ]; then
-    echo "deploy.sh: ConfigMap codegraph-query-code holds code ${live_sha:-nothing}; applying code $sha" >&2
+  # which the server's next start and each new build Job would read; one written before build.token.source lacks it.
+  if [ "$live_sha" != "$sha" ] || [ "$live_source" != "$TOKEN_SOURCE" ]; then
+    echo "deploy.sh: ConfigMap codegraph-query-code holds code ${live_sha:-nothing}, build.token.source ${live_source:-none}; applying code $sha, build.token.source $TOKEN_SOURCE" >&2
     apply -f "$work/code-configmap.yaml"
   fi
-  if [ -n "$pod" ] && [ "$running" != "$sha" ]; then
+  if [ -n "$pod" ] && { [ "$running" != "$sha" ] || [ "$live_source" != "$TOKEN_SOURCE" ]; }; then
     # The kubelet swaps a mounted ConfigMap within about a minute; wait for it, then restart the
     # server container (SIGTERM to its shell), which unpacks the new code in the same pod.
     deadline=$(( $(date +%s) + 300 ))
-    until [ "$(kc exec "$pod" -c server -- cat /code-archive/code.sha256 2>/dev/null || true)" = "$sha" ]; do
+    until [ "$(kc exec "$pod" -c server -- cat /code-archive/code.sha256 2>/dev/null || true)" = "$sha" ] \
+      && [ "$(kc exec "$pod" -c server -- cat /code-archive/build.token.source 2>/dev/null || true)" = "$TOKEN_SOURCE" ]; do
       [ "$(date +%s)" -lt "$deadline" ] || die "pod $pod did not see the new ConfigMap within 5 minutes"
       sleep 5
     done

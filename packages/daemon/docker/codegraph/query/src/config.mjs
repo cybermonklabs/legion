@@ -10,7 +10,9 @@
 //     CODEGRAPH_QUERY_CODE_SHA256 and CODEGRAPH_QUERY_CODE_COMMIT (the code the server runs; the Job must run the same)
 //   CODEGRAPH_QUERY_BUILD_STORAGE_CLASS (standard-rwo: the class of the build Jobs' workspace volume)
 //   CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE (secret: each build's token is in a Secret its Job owns, so the server needs
-//     create on Secrets; env: the token is a literal env value of the Job, readable with the Job's spec)
+//     create on Secrets; env: the token is a literal env value of the Job, readable with the Job's spec; unset: the
+//     file build.token.source where the code ConfigMap is mounted (CODEGRAPH_QUERY_CODE_ARCHIVE, else /code-archive),
+//     which deploy.sh writes as env for its test instance, else secret)
 //   CODEGRAPH_QUERY_BUILD_SERVICE_ACCOUNT (default: the build pods' Kubernetes ServiceAccount; no token is mounted)
 //   CODEGRAPH_QUERY_KUBE_API (https://kubernetes.default.svc), CODEGRAPH_QUERY_KUBE_CA (the API server's CA file)
 //   CODEGRAPH_QUERY_KUBE_AUTH (metadata | serviceaccount | auto | none), CODEGRAPH_QUERY_KUBE_TOKEN_FILE
@@ -45,10 +47,25 @@ function instanceName(value) {
   return value;
 }
 
-function tokenSource(value) {
-  if (value !== "secret" && value !== "env")
-    throw new Error(`CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE ${value}: use secret or env`);
+function tokenSource(value, name = "CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE") {
+  if (value !== "secret" && value !== "env") throw new Error(`${name} ${value}: use secret or env`);
   return value;
+}
+
+// CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE, else build.token.source of the code ConfigMap's mount when that file is there
+// (the test instance's server may not create Secrets, and its server-job.yaml must not change), else "secret".
+function buildTokenSource(env) {
+  if (env.CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE)
+    return tokenSource(env.CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE);
+  const file = path.join(env.CODEGRAPH_QUERY_CODE_ARCHIVE || "/code-archive", "build.token.source");
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return "secret";
+    throw error;
+  }
+  return tokenSource(text.trim(), file);
 }
 
 function serviceAccountName(value) {
@@ -127,7 +144,7 @@ export function loadSettings(env = process.env) {
     codeTree: env.CODEGRAPH_QUERY_CODE_TREE || "",
     codeArchiveDir: env.CODEGRAPH_QUERY_CODE_ARCHIVE || "/code-archive",
     storageClass: env.CODEGRAPH_QUERY_BUILD_STORAGE_CLASS || "standard-rwo",
-    buildTokenSource: tokenSource(env.CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE || "secret"),
+    buildTokenSource: buildTokenSource(env),
     buildServiceAccount: serviceAccountName(env.CODEGRAPH_QUERY_BUILD_SERVICE_ACCOUNT || "default"),
     k8sApi: env.CODEGRAPH_QUERY_KUBE_API || "https://kubernetes.default.svc",
     k8sCaFile: env.CODEGRAPH_QUERY_KUBE_CA || `${SA_DIR}/ca.crt`,

@@ -97,8 +97,8 @@ async function fixture() {
 }
 
 // Runs deploy.sh for commit against a fake cluster whose Job is this deploy's, with one Running server pod whose
-// container runs the code `running`, and a live ConfigMap `live` ({commit, tree, sha}). Resolves the run, the events
-// and the ConfigMap's data afterwards.
+// container runs the code `running`, and a live ConfigMap `live` ({commit, tree, sha, and source: its
+// build.token.source, none when not given}). Resolves the run, the events and the ConfigMap's data afterwards.
 async function deploy(f, commit, { running, live, frozenMount }) {
   const state = tmpdir("cgq-deploy-cm-kube.");
   const bin = tmpdir("cgq-deploy-cm-bin.");
@@ -115,6 +115,7 @@ async function deploy(f, commit, { running, live, frozenMount }) {
     "cm/code.commit": live.commit,
     "cm/code.tree": live.tree,
     "cm/code.sha256": live.sha,
+    ...(live.source === undefined ? {} : { "cm/build.token.source": live.source }),
     ...(frozenMount ? { mount_frozen: frozenMount } : {}),
   };
   fs.mkdirSync(path.join(state, "cm"));
@@ -147,11 +148,19 @@ const fx = fixture();
 describe("deploy.sh, whole, against a fake kubectl", { concurrency: true }, () => {
   test("a server already on the chosen code, with the ConfigMap on another tree and archive: the ConfigMap is applied, the server kept", async () => {
     const { c1, c2 } = await fx;
-    const r = await deploy(await fx, c2.commit, { running: c2.sha, live: c1 });
+    const r = await deploy(await fx, c2.commit, {
+      running: c2.sha,
+      live: { ...c1, source: "env" },
+    });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.applied, [c2.sha], "the split-version deploy did not apply the ConfigMap");
     assert.deepEqual(r.cm["code.sha256"], c2.sha);
     assert.deepEqual(r.cm["code.tree"], c2.tree);
+    assert.equal(
+      r.cm["build.token.source"],
+      "env",
+      "the applied ConfigMap has no build.token.source=env"
+    );
     assert.deepEqual(
       r.restarts,
       [],
@@ -167,7 +176,9 @@ describe("deploy.sh, whole, against a fake kubectl", { concurrency: true }, () =
       ["a docs-only change", f.c3.commit],
     ];
     const runs = await Promise.all(
-      cases.map(([, commit]) => deploy(f, commit, { running: f.c2.sha, live: f.c2 }))
+      cases.map(([, commit]) =>
+        deploy(f, commit, { running: f.c2.sha, live: { ...f.c2, source: "env" } })
+      )
     );
     for (const [i, r] of runs.entries()) {
       assert.equal(r.status, 0, r.stderr);
@@ -184,11 +195,36 @@ describe("deploy.sh, whole, against a fake kubectl", { concurrency: true }, () =
     assert.deepEqual(r.applied, [c2.sha]);
     assert.deepEqual(r.restarts, [c2.sha]);
     assert.equal(r.running, c2.sha);
+    assert.equal(
+      r.cm["build.token.source"],
+      "env",
+      "the applied ConfigMap has no build.token.source=env"
+    );
+  });
+
+  // The server reads build.token.source once, as it starts: a ConfigMap written before that key existed gets it, and
+  // the server restarts on it, though the archive is the chosen one.
+  test("the ConfigMap on the chosen archive but with no build.token.source: it is applied with env, and the server restarted", async () => {
+    const { c2 } = await fx;
+    const r = await deploy(await fx, c2.commit, { running: c2.sha, live: c2 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.applied, [c2.sha], "a ConfigMap without build.token.source was kept");
+    assert.equal(r.cm["build.token.source"], "env");
+    assert.deepEqual(
+      r.restarts,
+      [c2.sha],
+      "the server was not restarted to read build.token.source"
+    );
+    assert.match(r.stderr, new RegExp(`is Ready.*${c2.sha}`));
   });
 
   test("a deploy whose pod never mounts the chosen archive does not report success", async () => {
     const { c1, c2 } = await fx;
-    const r = await deploy(await fx, c2.commit, { running: c2.sha, live: c1, frozenMount: c1.sha });
+    const r = await deploy(await fx, c2.commit, {
+      running: c2.sha,
+      live: { ...c1, source: "env" },
+      frozenMount: c1.sha,
+    });
     assert.doesNotMatch(
       r.stderr,
       /is Ready/,
