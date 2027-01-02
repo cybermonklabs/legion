@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package issuestate_test
+package closes_test
 
 import (
 	"fmt"
