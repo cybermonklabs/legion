@@ -235,7 +235,8 @@ func TestACICheckOnACheckHoldingAResultIsWritten(t *testing.T) {
 // fail that a tester recorded by hand against c1, and c1 then takes ci_check through the documents
 // API. The check reads as CI's from the version that carries ci_check: the results route still
 // lists both earlier results, each with the check version and digest it was recorded against, and
-// neither stands; a further hand result is refused; and the next CI run at the open head stands.
+// neither stands; the next CI run at the open head stands; and a further hand result at the open
+// head is taken with that run stored beside it (INFRA-4843 R11a).
 // Taking ci_check off again with other words leaves the earlier results moved. A return to the
 // check's first words makes the pass stand at the head as it did before, and the retraction holds.
 func TestACheckHoldingHandResultsBecomesCIsAcrossAnOpenPullRequest(t *testing.T) {
@@ -307,9 +308,13 @@ func TestACheckHoldingHandResultsBecomesCIsAcrossAnOpenPullRequest(t *testing.T)
 		t.Fatalf("with a CI pass at the open head c1 pass_stands = %+v, want yes from ci", check.PassStands)
 	}
 	history("with the CI run at the head", check, true)
-	refused := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil))
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-		t.Fatalf("a further hand result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", refused.Code, refused.Body.String())
+	further := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil))
+	if further.Code != http.StatusCreated {
+		t.Fatalf("a further hand result against c1 at the open head: status=%d body=%s, want 201", further.Code, further.Body.String())
+	}
+	if beside := apitest.CountRows(t, database, `select count(*) from check_results
+		where id = $1::uuid and ci_superseding_run_id = 75`, apitest.DecodeBody[apitest.RecordedResult](t, further).Result.ID); beside != 1 {
+		t.Fatalf("the further hand result is stored beside CI run 75 %d times, want once", beside)
 	}
 
 	reworded := strings.Replace(first, "The server builds at the head.", "The server builds at the head, reworded.", 1)
