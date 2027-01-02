@@ -2025,6 +2025,26 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 	}
 }
 
+func TestATurnThatWasCutOffIsOwedAndBringsNothingOfAnotherConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Hold(Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}))
+	cut := Conversation{ID: "conversation-2", Directory: "/work"}
+	r.must(r.CutOff(cut))
+	r.reopen()
+	debt, owed := r.Owed()
+	if got, _ := r.Conversation(); got != cut || !owed || debt.End.Reason != launcherwire.EndReasonInterrupted {
+		t.Errorf("the journal is in %+v and owes %+v, %v, want the interrupted turn of %+v", got, debt, owed, cut)
+	}
+	if held, ends := r.Held(), r.Unconfirmed(); len(held)+len(ends) != 0 {
+		t.Errorf("it holds %+v and has the ends %+v to tell, want none", held, ends)
+	}
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	if debt, owed := r.Owed(); owed {
+		t.Errorf("after a turn of work it still owes %+v", debt)
+	}
+}
+
 func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
