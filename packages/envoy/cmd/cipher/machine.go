@@ -84,8 +84,8 @@ func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) i
 // the helper's machine login, with no side effect — unlike re-running "login" itself, which mints
 // a fresh key and opens a brand-new pending machine-login record even while a credential is
 // already issued (Broker.Login only short-circuits a login that is still *pending*, per its own
-// doc comment). Its exit code is a liveness probe scripts can use directly, the distinction the
-// dotfiles doctor and installer checks need: 0 while the helper holds a launcher credential, which
+// doc comment). Its exit code is a liveness probe scripts can use directly, the distinction a
+// box's doctor and installer checks need: 0 while the helper holds a launcher credential, which
 // prints "issued"; 1 while it holds none, printing the state the helper reports ("pending",
 // "denied", "expired", or "none" when no login has run). A re-login that was denied, expired
 // unapproved or is still pending leaves the credential an earlier login installed in place, and
@@ -97,7 +97,7 @@ func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) i
 // line saying it is unknown. A helper from before credential_held reports only the most recent
 // login, which reads "issued" exactly while its credential is held. The helper reports a
 // credential it dropped, because the broker refused it or its refresh or it reached its expiry,
-// as "expired", the word the dotfiles launcher gate matches, until a login starts or settles (a
+// as "expired", the word a box's launcher gate matches, until a login starts or settles (a
 // login still pending reads "pending"). Every answer with no credential says on stderr why, in
 // the words the helper's journal uses for the same answer (helper.NoCredentialReason): the cause
 // the helper names (credential_dropped), a broker refusal on a helper from before that field,

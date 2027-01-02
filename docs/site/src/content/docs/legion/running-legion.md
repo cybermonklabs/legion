@@ -514,8 +514,8 @@ for that role fails, no refresh writes any of its directories, and the pane or p
 tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the
 installations before it mints anything.
-All of that is true of a daemon that mints with its own App key (`private_key`,
-`private_key_command` or `private_key_secret`).
+All of that is true of a daemon that mints with its own App key (`private_key` or
+`private_key_command`).
 A daemon that takes its tokens from the secrets broker through `token_command` gets a token only
 for the accounts the profile its command names lists, each an account of the secret's
 `github-owners` tag, so an install by any other account gives nothing there.
@@ -1066,7 +1066,7 @@ What each part is for:
   restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,
   but not loopback, where no pod reaches it.
 - **`github_apps`**: each App takes exactly one of `private_key` (the PEM itself),
-  `private_key_command` (a command whose output is the PEM), `private_key_secret` or
+  `private_key_command` (a command whose output is the PEM) or
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. `installations` (owner to installation id) is optional, and an App with
   `token_command` takes none, since the command's release names each installation.

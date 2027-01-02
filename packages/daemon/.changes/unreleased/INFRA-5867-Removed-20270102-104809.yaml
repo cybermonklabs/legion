@@ -1,0 +1,8 @@
+kind: Removed
+body: >-
+  `github_apps.<APP>.private_key_secret` is gone. The loader refuses it as an unknown key.
+  Configure the App with `token_command`, which takes installation tokens from the secrets broker,
+  or with `private_key` or `private_key_command`.
+time: 2027-01-02T10:48:09Z
+custom:
+  Issue: INFRA-5867

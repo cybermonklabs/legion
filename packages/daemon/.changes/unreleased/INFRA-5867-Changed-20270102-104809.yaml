@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  Under `runtime: tmux`, a `provider_keys` value that is not a `file:` path names a secret of the
+  secrets broker. The daemon reads each one once at boot as `agent-secrets
+  --reason=legion-daemon-provider-key <secret> -- printenv <secret>`, with the `agent-secrets`
+  session that its own environment selects, and logs each read. The daemon's user needs
+  `agent-secrets` on its `PATH` and a session the broker grants each named secret to. A refusal, a
+  request that still waits for approval or an empty value refuses the boot, naming the entry.
+time: 2027-01-02T10:48:09Z
+custom:
+  Issue: INFRA-5867

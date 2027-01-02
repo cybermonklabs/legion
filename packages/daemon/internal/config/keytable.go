@@ -182,7 +182,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "provider_keys", Default: "the agents' Oh My Pi receives no provider credential", RequiredBy: "no",
-			Description: "The provider credentials every agent's Oh My Pi receives in its environment: each variable Oh My Pi reads, an upper-case environment variable name, mapped to the key of the providers Secret that holds it, or, under `runtime: tmux`, to a secretsd key or a `file:/abs/path` the daemon reads once at boot.",
+			Description: "The provider credentials every agent's Oh My Pi receives in its environment: each variable Oh My Pi reads, an upper-case environment variable name, mapped to the key of the providers Secret that holds it, or, under `runtime: tmux`, to a secret of the secrets broker, which the daemon reads once at boot with `agent-secrets`, or a `file:/abs/path` it reads once at boot.",
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
 		},
 		{
@@ -197,8 +197,8 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "omp_launch_prefix", Default: "a pane runs Oh My Pi with no prefix", RequiredBy: "no",
-			Description: "An argv every pane's Oh My Pi launch is wrapped in; `runtime: kubernetes` refuses it, since every pod runs the worker image's Oh My Pi, and it may not run `secrets`, which `provider_keys` is for.",
-			Read:        reads(readLaunchPrefix, func(f *fileConfig, v []string) { f.OmpLaunchPrefix = v }),
+			Description: "An argv every pane's Oh My Pi launch is wrapped in; `runtime: kubernetes` refuses it, since every pod runs the worker image's Oh My Pi.",
+			Read:        reads(readStrings, func(f *fileConfig, v []string) { f.OmpLaunchPrefix = v }),
 		},
 		{
 			Name: "operator_token_file", Default: "none: the boot refuses a daemon that names no operator token", RequiredBy: "yes",
@@ -589,13 +589,11 @@ var nestedKeys = []memberGroup{
 	{Path: "github_apps.<APP>", Members: []member{
 		{Name: "app_id", Default: "none: an App that names no id is refused", RequiredBy: "yes",
 			Description: "The App's numeric id, which every token the daemon mints from it is asked for under."},
-		{Name: "private_key", Default: "the App's credential comes from one of the other three keys", RequiredBy: "when the App names none of `private_key_command`, `private_key_secret` and `token_command`: an App carries exactly one credential",
+		{Name: "private_key", Default: "the App's credential comes from one of the other two keys", RequiredBy: "when the App names neither `private_key_command` nor `token_command`: an App carries exactly one credential",
 			Description: "The App's private key as the PEM itself, which the daemon mints each agent's token with."},
-		{Name: "private_key_command", Default: "the App's credential comes from one of the other three keys", RequiredBy: "when the App names none of `private_key`, `private_key_secret` and `token_command`: an App carries exactly one credential",
+		{Name: "private_key_command", Default: "the App's credential comes from one of the other two keys", RequiredBy: "when the App names neither `private_key` nor `token_command`: an App carries exactly one credential",
 			Description: "A command the daemon runs whose output is that PEM, for a key kept outside this file."},
-		{Name: "private_key_secret", Default: "the App's credential comes from one of the other three keys", RequiredBy: "when the App names none of `private_key`, `private_key_command` and `token_command`: an App carries exactly one credential",
-			Description: "The secretsd key holding that PEM, as one key name with no whitespace in it."},
-		{Name: "token_command", Default: "the App's credential comes from one of the other three keys", RequiredBy: "when the App names none of `private_key`, `private_key_command` and `private_key_secret`: an App carries exactly one credential",
+		{Name: "token_command", Default: "the App's credential comes from one of the other two keys", RequiredBy: "when the App names neither `private_key` nor `private_key_command`: an App carries exactly one credential",
 			Description: "A command that prints an installation token the daemon uses in the App's place; its own answer names each installation, which is why `installations` may not be set beside it."},
 		{Name: "app_operations_url", Default: "none: boot reads the App's identity from a released token and rate readings skip this App", RequiredBy: "when `app_operations_token_file` is set",
 			Description: "Cipher's base URL for reading the App's identity and installations under `token_command`. The URL has no path, query, fragment or user and uses HTTPS unless its host is a loopback address."},

@@ -13,8 +13,7 @@ cd packages/pi-envoy/scripts && ./smoke-delivery.sh
 Env overrides:
 
 - `ENVOY_URL` — Envoy listener base URL (default `http://127.0.0.1:9020`).
-- `OMP_BIN` — the `omp` binary to run (default `omp`, resolved on `PATH` —
-  the dotfiles wrapper that injects provider auth).
+- `OMP_BIN` — the `omp` binary to run (default `omp`, resolved on `PATH`).
 
 Run from a host with:
 

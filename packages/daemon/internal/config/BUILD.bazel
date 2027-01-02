@@ -121,7 +121,6 @@ go_test(
         "pod_update_rounds_test.go",
         "prepush_repositories_retired_test.go",
         "private_name_rules_retired_test.go",
-        "privatekey_test.go",
         "production_check_hours_test.go",
         "production_check_test.go",
         "providerkeys_test.go",

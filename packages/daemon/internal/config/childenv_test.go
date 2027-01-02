@@ -38,15 +38,15 @@ func TestTheDaemonsKeyCommandsGetNoNATSSeed(t *testing.T) {
 	}
 
 	bin := t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/bin/sh\nenv\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "agent-secrets"), []byte("#!/bin/sh\nenv\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "PATH="+bin+":/usr/bin:/bin")
-	got, err := runSecretsGet(ProviderKey{Env: "X_KEY", Secret: "X_KEY"}, "--raw", env)
+	got, err := runAgentSecrets(ProviderKey{Env: "X_KEY", Secret: "X_KEY"}, env)
 	if err != nil {
-		t.Fatalf("runSecretsGet: %v", err)
+		t.Fatalf("runAgentSecrets: %v", err)
 	}
 	if name, leaked := envlisting.Carrying(envlisting.Vars(string(got)), paneSeed, daemonSeed); leaked {
-		t.Errorf("the secrets command's environment carries a NATS seed in %s:\n%s", name, got)
+		t.Errorf("the agent-secrets command's environment carries a NATS seed in %s:\n%s", name, got)
 	}
 }

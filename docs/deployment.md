@@ -15,12 +15,9 @@ stay in the broker.
 This runbook's daemon holds no App private key.
 Configure each App with `app_id` and `token_command`, as [the App section](#the-legion-implementer-and-legion-reviewer-apps) shows.
 
-`secrets` and `agent-secrets` are two CLIs over two stores, and a name can exist in both.
-`secrets` is secretsd, shipped from `sjawhar/forward`: it reads its agent tier from local sops
-files and its human tier through the local secretsd daemon, which asks for a YubiKey touch.
 `agent-secrets` reads the secrets broker, which is backed by a cloud Secret Manager and releases
 installation tokens for `github-app` secrets.
-The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
+The App configuration below uses `agent-secrets`, and so does `provider_keys` under `runtime: tmux`.
 
 ## Rebuilt role resources
 
@@ -737,7 +734,7 @@ no person's token is used.
 
 Oh My Pi holds a pane's `PATH` when `omp_invocation` runs it through mise. `mise x` rewrites the
 `PATH` of the program it starts: it puts the tool's own directories and each `_.path` entry of the
-mise config it reads ahead of the rest, and such an entry, a dotfiles `shims` directory for example,
+mise config it reads ahead of the rest, and such an entry, a directory of shims for example,
 can hold a `gh`, `git` or `jj` of its own. So the daemon has `mise x` start `/bin/sh` in place of
 `omp`, and that shell puts the first entry of the `PATH` the launch ran under, the state directory's
 `bin/`, back in front, then execs the tool's own `bin/omp`, so the process mise started is Oh My Pi
@@ -1720,7 +1717,7 @@ runtime:
     take_over: kubernetes           # only while moving a project onto tmux (below)
 provider_keys:
   ANTHROPIC_API_KEY: file:/etc/legion/providers/ANTHROPIC_API_KEY
-  OPENAI_API_KEY: OPENAI_API_KEY_PROD    # a secretsd key, as before
+  OPENAI_API_KEY: OPENAI_API_KEY_PROD    # a secret of the secrets broker
 ```
 
 Every variable the runtime sets on a pane, sets to the empty value, or keeps the daemon's own
@@ -2135,8 +2132,18 @@ A name in no row of this table is the pane's as the daemon holds it.
   claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
   not start: two daemons must never drive one store's claims at once.
   With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop.
-- **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
-  into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
+- **`provider_keys`** values under tmux name a secret of the secrets broker or a file.
+  The daemon reads each broker secret once at boot, as
+  `agent-secrets --reason=legion-daemon-provider-key <secret> -- printenv <secret>`,
+  with the `agent-secrets` session that the daemon's own environment and `~/.config/agent-secrets/config` select.
+  So the daemon's user needs `agent-secrets` on its `PATH` and a session the broker grants the
+  secret to.
+  The boot logs each read, and a grant that needs approval holds the boot until someone approves it
+  or `agent-secrets` stops waiting (exit 75).
+  A refusal, a request that still waits, or an empty value refuses the boot, naming the entry.
+  A secret behind the airlock releases only a placeholder, so name a plain secret.
+  Values of the form `file:/abs/path` are read once at boot, as the daemon,
+  into the same daemon-held files a broker secret lands in (mode 0600, or 0640 under a pane user). The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
   nothing, or is readable by its group or others refuses the boot, naming the entry and the file.
   Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
@@ -2156,7 +2163,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   The daemon treats a variable as token-shaped if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes.
   Both checks ignore case.
   For a token-shaped variable, the loader uses `the variable of entry <n>` or `provider_keys entry <n>` instead of the variable name.
-  At boot, refusals to read a key from a file or secretsd, refusals to write the key's file, and human-tier warnings use `provider_keys entry <n>` for a token-shaped variable and `provider_keys.<VAR>` otherwise.
+  At boot, refusals to read a key from a file or the secrets broker, and refusals to write the key's file, use `provider_keys entry <n>` for a token-shaped variable and `provider_keys.<VAR>` otherwise.
   Entry numbers start at 1.
   A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
@@ -2322,7 +2329,7 @@ Every pane is a process of the daemon's own tmux server, which the daemon starts
 A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork and every new thread of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
 The daemon is a Go program, whose runtime starts threads as it starts and while it runs, and `pids.max` counts threads: under such a full limit a start can end with `runtime: failed to create new OS thread` and `fatal error: newosproc`, naming no step, and a running daemon that needs a new thread ends the same way.
 Where a start gets as far as one of its forks, the first that fails names its own step.
-`legion start` first loads the configuration, which runs a GitHub App's `private_key_command`, or `secrets get` for its `private_key_secret`, and a failed one names that setting.
+`legion start` first loads the configuration, which runs a GitHub App's `private_key_command`, and a failed one names that setting.
 The boot then forks `mise where <tool>`, where a role runs on Oh My Pi and `omp_invocation` names a mise tool with `LEGION_OMP_PATH` unset, and `jj --version`, where `projects` holds the daemon's own `project`: a failed `mise where` names that tool, and a failed read of jj's version names `LEGION_JJ_PATH`.
 The boot probe's sudo comes next: where the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1, the boot names the sudo rule; a helper that starts but cannot start a thread exits 2, which the boot reads as a helper a pane ended, and warns.
 None of what a start names needs a change: the fix is the limit below.

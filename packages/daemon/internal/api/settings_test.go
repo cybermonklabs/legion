@@ -67,7 +67,7 @@ var settingsFixturePlanted = []string{
 }
 
 var settingsForbiddenKeys = []string{
-	"postgres_dsn", "private_key", "private_key_command", "private_key_secret", "token_command",
+	"postgres_dsn", "private_key", "private_key_command", "token_command",
 	"kubeconfig", "context", "session_dsn_secret", "session_database", "pod", "env", "volumes", "volume_mounts", "service_account", "controller_service_account",
 	"prompt",
 }

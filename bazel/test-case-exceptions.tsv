@@ -2207,7 +2207,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestAPodSettingOnlyItsCPUKeepsTheDefaultMemory"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAPodsEphemeralStorageBoundSettlesFieldByField"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestAPrivateKeySecretRefusalNamesNoKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAProviderKeyMayNameAFileUnderTmux"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAStateDirThatHoldsALineBreakIsRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused"]	300	-
@@ -2260,7 +2259,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestConsumerNamesFixedOrAbsentAreAccepted"]	300	["//packages/daemon/internal/config:config_test","go",["TestTheConsumerNamingModeIsTheFilesConsumerNames"]]
 //packages/daemon/internal/config:config_test	go	["TestControllerP0IsOffUnlessTheFileTurnsItOn"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestDaemonKeyFilesNamesEachKeyTheDaemonRead"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestDecodePrivateKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestDefaultStepsAreReadAndRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestDispatchTokenBrokerNeedsThePodIdentity"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestDispatchTokenTransitionFileNeedsTheBroker"]	300	-
@@ -2325,7 +2323,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesEveryStage3Key"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
@@ -2394,7 +2391,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestRepositoryRenamesAreTheZeroValueWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestRepositoryRenamesRefusals"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestRepositoryRenamesSettleTheEquivalence"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestResolveGitHubAppsRefusesAgentTierPrivateKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestRoleConfigFilesGiveEachRoleItsOwnOverlays"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestRoleConfigFilesRefusals"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestRoleConfigFilesUnderKubernetesMustBeInTheOperatorsMounts"]	300	-

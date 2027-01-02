@@ -16,7 +16,6 @@
 ["TestAPodSettingOnlyItsCPUKeepsTheDefaultMemory"]	300
 ["TestAPodsEphemeralStorageBoundSettlesFieldByField"]	300
 ["TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey"]	300
-["TestAPrivateKeySecretRefusalNamesNoKey"]	300
 ["TestAProviderKeyMayNameAFileUnderTmux"]	300
 ["TestAStateDirThatHoldsALineBreakIsRefused"]	300
 ["TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused"]	300
@@ -69,7 +68,6 @@
 ["TestConsumerNamesFixedOrAbsentAreAccepted"]	300
 ["TestControllerP0IsOffUnlessTheFileTurnsItOn"]	300
 ["TestDaemonKeyFilesNamesEachKeyTheDaemonRead"]	300
-["TestDecodePrivateKey"]	300
 ["TestDefaultStepsAreReadAndRefused"]	300
 ["TestDispatchTokenBrokerNeedsThePodIdentity"]	300
 ["TestDispatchTokenTransitionFileNeedsTheBroker"]	300
@@ -134,7 +132,6 @@
 ["TestLoadRefusesEveryStage3Key"]	300
 ["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300
 ["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300
-["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300
 ["TestLoadRunsTheShippedHookWithoutTheKey"]	300
 ["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300
 ["TestLoadingAnswersReadsNoProviderKey"]	300
@@ -203,7 +200,6 @@
 ["TestRepositoryRenamesAreTheZeroValueWithoutTheKey"]	300
 ["TestRepositoryRenamesRefusals"]	300
 ["TestRepositoryRenamesSettleTheEquivalence"]	300
-["TestResolveGitHubAppsRefusesAgentTierPrivateKey"]	300
 ["TestRoleConfigFilesGiveEachRoleItsOwnOverlays"]	300
 ["TestRoleConfigFilesRefusals"]	300
 ["TestRoleConfigFilesUnderKubernetesMustBeInTheOperatorsMounts"]	300

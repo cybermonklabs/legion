@@ -142,7 +142,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			bin := t.TempDir()
 			executable(t, bin, "tmux")
 			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + bin}
-		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
+		}, "provider_keys.ABSENT_ENV: the agent-secrets command is not on PATH, so the broker secret it names cannot be read"},
 		{"a plan guidance file that does not exist", func(c *config.Config, _ *overrides) {
 			c.PlanGuidancePath = filepath.Join(c.StateDir, "absent-guidance.md")
 		}, "plan guidance file {state}/absent-guidance.md could not be read"},
@@ -1047,11 +1047,10 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}}
 	bin := t.TempDir()
-	stub := "#!/bin/sh\ncase \"$2:$3\" in\n" +
-		"  AGENT_KEY:--no-request) echo '{\"key\":\"AGENT_KEY\",\"tier\":\"agent\"}' ;;\n" +
-		"  AGENT_KEY:--value) echo 'agent-value' ;;\n" +
+	stub := "#!/bin/sh\ncase \"$*\" in\n" +
+		"  '--reason=legion-daemon-provider-key AGENT_KEY -- printenv AGENT_KEY') echo 'agent-value' ;;\n" +
 		"  *) exit 9 ;;\nesac\n"
-	if err := execfile.Write(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "agent-secrets"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})

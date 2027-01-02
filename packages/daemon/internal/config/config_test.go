@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
-
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1082,17 +1080,17 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 		{
 			name: "github app has no private key source",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\"}, review: {app_id: \"2\", private_key: key}}\n",
-			want: "github_apps.implement requires exactly one of private_key, private_key_command, private_key_secret, or token_command",
+			want: "github_apps.implement requires exactly one of private_key, private_key_command, or token_command",
 		},
 		{
 			name: "github app has two private key sources",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key, private_key_command: \"printf key\"}, review: {app_id: \"2\", private_key: key}}\n",
-			want: "github_apps.implement requires exactly one of private_key, private_key_command, private_key_secret, or token_command",
+			want: "github_apps.implement requires exactly one of private_key, private_key_command, or token_command",
 		},
 		{
-			name: "github app secret is not a single key name",
-			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key_secret: \"secrets get KEY\"}, review: {app_id: \"2\", private_key: key}}\n",
-			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
+			name: "github app names the removed private_key_secret",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key_secret: KEY}, review: {app_id: \"2\", private_key: key}}\n",
+			want: "unknown key github_apps.implement.private_key_secret",
 		},
 		{
 			name: "github_apps one_app_for_both_roles is not a boolean",
@@ -1207,95 +1205,6 @@ func TestOneAppForBothRolesTakesAFileThatLeavesTheReviewRoleOut(t *testing.T) {
 	}
 	if _, err := LoadForValidation(path, noEnv); err != nil {
 		t.Errorf("LoadForValidation: %v, want the file that leaves the review role out under the setting taken", err)
-	}
-}
-
-func TestLoadResolvesPrivateKeySecretWithDaemonEnvironment(t *testing.T) {
-	dir := t.TempDir()
-	calls := filepath.Join(dir, "calls")
-	status := `{"key":"TEST_APP_KEY","tier":"human"}`
-	privateKey := "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
-	script := fmt.Sprintf(`#!/bin/sh
-printf '%%s %%s %%s %%s\n' "$1" "$2" "$3" "${SECRETSD_SESSION_TOKEN_FILE:-unset}" >> %q
-case "$3" in
-  --no-request) printf '%%s' %q ;;
-  --value) printf '%%s' %q ;;
-esac
-`, calls, status, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "="))
-	secretsPath := filepath.Join(dir, "secrets")
-	if err := testexec.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake secrets: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SECRETSD_SESSION_TOKEN_FILE", "/agent/session/token")
-	body := strings.Replace(minimalFile, "private_key: implement-test-key", "private_key_secret: TEST_APP_KEY", 1)
-
-	cfg, err := Load(writeConfigFile(t, body), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.GitHubApps.Implement.PrivateKey != privateKey {
-		t.Errorf("secret private key = %q, want decoded fixture", cfg.GitHubApps.Implement.PrivateKey)
-	}
-	got, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatalf("read calls: %v", err)
-	}
-	if want := "get TEST_APP_KEY --no-request unset\nget TEST_APP_KEY --value unset\n"; string(got) != want {
-		t.Errorf("secrets calls = %q, want %q", got, want)
-	}
-}
-
-func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
-	dir := t.TempDir()
-	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"AGENT_APP_KEY\",\"tier\":\"agent\"}'\n"
-	if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake secrets: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	apps := GitHubApps{
-		Implement: GitHubApp{AppID: "1", PrivateKeySecret: "AGENT_APP_KEY"},
-		Review:    GitHubApp{AppID: "2", PrivateKey: "review-key"},
-	}
-
-	_, err := ResolveGitHubApps(apps)
-
-	if want := "github_apps.implement.private_key_secret: the App private key it names is readable by agent-tier callers; move it to a daemon-only store"; err == nil || err.Error() != want {
-		t.Errorf("ResolveGitHubApps error = %v, want %q", err, want)
-	}
-}
-
-func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
-	const pasted = "madeUp_appKey_pasted_0123456789Zz"
-	for name, tc := range map[string]struct{ script, want string }{
-		"no secrets command": {"",
-			"github_apps.implement.private_key_secret: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
-		"a failing secrets command that echoes the name": {"#!/bin/sh\necho \"no secret named $2\" >&2\nexit 3\n",
-			"github_apps.implement.private_key_secret: secrets get [the key name] --no-request failed (exit 3): no secret named [the key name]"},
-		"a status that is not one": {"#!/bin/sh\necho \"$2\"\n",
-			`github_apps.implement.private_key_secret: secrets get [the key name] --no-request printed an unparsable status (expected {"key","tier"})`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tc.script != "" {
-				if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
-					t.Fatalf("write fake secrets: %v", err)
-				}
-			}
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
-			_, err := ResolveGitHubApps(GitHubApps{
-				Implement: GitHubApp{AppID: "1", PrivateKeySecret: pasted},
-				Review:    GitHubApp{AppID: "2", PrivateKey: "review-key"},
-			})
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("ResolveGitHubApps error = %v, want %q", err, tc.want)
-			}
-			for i := 0; i+10 <= len(pasted); i++ {
-				if strings.Contains(err.Error(), pasted[i:i+10]) {
-					t.Fatalf("the refusal %q holds %q of the pasted key", err, pasted[i:i+10])
-				}
-			}
-		})
 	}
 }
 
@@ -1794,24 +1703,14 @@ func TestLoadRefuses(t *testing.T) {
 			want: "nats_nkey_seed_file must not be empty",
 		},
 		{
-			name: "omp_launch_prefix running secrets",
-			body: minimalFile + "omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
-		},
-		{
-			name: "omp_launch_prefix running secrets by its path",
-			body: minimalFile + "omp_launch_prefix: [/home/legion/.local/bin/secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
-		},
-		{
 			name: "provider_keys as a list",
 			body: minimalFile + "provider_keys: [GEMINI_API_KEY_TESTS]\n",
-			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
+			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secret of the secrets broker, read with agent-secrets, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
 		},
 		{
 			name: "provider_keys a scalar",
 			body: minimalFile + "provider_keys: GEMINI_API_KEY_TESTS\n",
-			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
+			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secret of the secrets broker, read with agent-secrets, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
 		},
 		{
 			name: "provider_keys with a variable that is not a variable name",
@@ -1829,12 +1728,12 @@ func TestLoadRefuses(t *testing.T) {
 			want: `provider_keys entry 2: its key (the variable OMP reads) must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			name: "provider_keys with a command where the secretsd key goes",
-			body: minimalFile + "provider_keys: {GEMINI_API_KEY: \"secrets get GEMINI_API_KEY_TESTS\"}\n",
+			name: "provider_keys with a command where the broker secret goes",
+			body: minimalFile + "provider_keys: {GEMINI_API_KEY: \"agent-secrets GEMINI_API_KEY_TESTS\"}\n",
 			want: `provider_keys value for GEMINI_API_KEY (the key that holds it) must be an environment variable name (letters, digits, and underscores, not starting with a digit), or file: and an absolute path`,
 		},
 		{
-			name: "provider_keys with a provider's key pasted where the secretsd key goes",
+			name: "provider_keys with a provider's key pasted where the broker secret goes",
 			body: minimalFile + "provider_keys: {GEMINI_API_KEY: \"madeUp-provider-key-0123456789abcdef\"}\n",
 			want: `provider_keys value for GEMINI_API_KEY (the key that holds it) must be an environment variable name (letters, digits, and underscores, not starting with a digit), or file: and an absolute path`,
 		},
@@ -1849,7 +1748,7 @@ func TestLoadRefuses(t *testing.T) {
 			want: `provider_keys value for GEMINI_API_KEY names a file by a path that is not absolute; write file:/abs/path`,
 		},
 		{
-			name: "provider_keys with a secretsd key that is not a string",
+			name: "provider_keys with a broker secret that is not a string",
 			body: minimalFile + "provider_keys: {GEMINI_API_KEY: [GEMINI_API_KEY_TESTS]}\n",
 			want: `provider_keys value for GEMINI_API_KEY (the key that holds it) must be a string`,
 		},

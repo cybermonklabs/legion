@@ -57,11 +57,11 @@ build leaves the published ones as they were.
 
 Edit the part's text in `narration.json`, regenerate that part (or several, or all of them
 when no part is named), and rebuild. `narrate.ts` reads the ElevenLabs key from
-`ELEVENLABS_API_KEY` in its environment, however it got there; `secrets` is one way to supply it:
+`ELEVENLABS_API_KEY` in its environment, however it got there; `agent-secrets` is one way to supply it:
 
 ```bash
 ELEVENLABS_API_KEY=<key> bun narrate.ts grants-revoke
-secrets ELEVENLABS_API_KEY -- bun narrate.ts grants-revoke
+agent-secrets ELEVENLABS_API_KEY --reason=walkthrough-narration -- bun narrate.ts grants-revoke
 python3 build.py
 ```
 

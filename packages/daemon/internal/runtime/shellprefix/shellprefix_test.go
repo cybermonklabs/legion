@@ -43,8 +43,8 @@ func TestForPutsEachDirectoryFirstAndOnceWhereverTheRcLeftIt(t *testing.T) {
 	head := workerBin + ":" + bin
 	for _, tc := range []struct{ name, path, want string }{
 		{"already in front", head + ":/usr/bin:/bin", head + ":/usr/bin:/bin"},
-		{"shims first, worker-bin in the middle", "/home/u/.dotfiles/shims:" + workerBin + ":/usr/bin:/bin", head + ":/home/u/.dotfiles/shims:/usr/bin:/bin"},
-		{"shims first, both in front of the rest and again at the end", "/home/u/.dotfiles/shims:" + head + ":/usr/bin:" + workerBin + ":" + workerBin, head + ":/home/u/.dotfiles/shims:/usr/bin"},
+		{"shims first, worker-bin in the middle", "/home/u/shims:" + workerBin + ":/usr/bin:/bin", head + ":/home/u/shims:/usr/bin:/bin"},
+		{"shims first, both in front of the rest and again at the end", "/home/u/shims:" + head + ":/usr/bin:" + workerBin + ":" + workerBin, head + ":/home/u/shims:/usr/bin"},
 		{"reversed and repeated", bin + ":" + bin + ":/usr/bin:" + workerBin, head + ":/usr/bin"},
 		{"a prefix of a directory is another directory", workerBin + "s:/usr/bin:" + workerBin + "/sub", head + ":" + workerBin + "s:/usr/bin:" + workerBin + "/sub"},
 		{"empty entries keep their places", ":/usr/bin::" + workerBin + ":", head + "::/usr/bin::"},

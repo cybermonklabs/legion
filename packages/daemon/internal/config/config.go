@@ -715,17 +715,6 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 	return read, nil
 }
 
-func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
-	prefix, err := readStrings(value, key)
-	if err != nil || len(prefix) == 0 {
-		return prefix, err
-	}
-	if filepath.Base(prefix[0]) == "secrets" {
-		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`)
-	}
-	return prefix, nil
-}
-
 func readKeyCommand(value *yaml.Node, key string) (*string, error) {
 	command, err := readNonEmptyString(value, key)
 	if err != nil {
@@ -788,7 +777,7 @@ type ProviderKey struct {
 
 const providerKeyFilePrefix = "file:"
 
-const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
+const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secret of the secrets broker, read with agent-secrets, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
 var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
