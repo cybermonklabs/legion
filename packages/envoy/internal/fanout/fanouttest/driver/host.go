@@ -59,6 +59,7 @@ type session struct {
 	rights  nativeclient.Rights
 	client  *nativeclient.Session
 	isEnded bool
+	asksEnd time.Time
 	mail    nativeclient.SessionMail
 	follows []string
 	open    []message
@@ -151,7 +152,7 @@ func (s *session) isHere() bool {
 
 func (s *session) starts() error {
 	s.mu.Lock()
-	s.isEnded, s.hasList = false, make(chan struct{})
+	s.isEnded, s.asksEnd, s.hasList = false, time.Time{}, make(chan struct{})
 	s.getsList = sync.OnceFunc(func() { close(s.hasList) })
 	if s.mailbox, s.newest, s.place = "", 0, 0; s.wasHere {
 		s.back = &comeback{asked: time.Now(), again: map[givenAgain]givenState{}}
@@ -240,13 +241,28 @@ func (s *session) losesItsTopics() {
 	s.mail, s.day, s.follows, s.isLost = nativeclient.SessionMail{ProjectRecord: s.mail.ProjectRecord}, nil, nil, true
 }
 
+func (s *session) asksForList(body []byte, at time.Time) {
+	request, err := native.DecodeSessionListRequest(body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && request.End != "" && s.asksEnd.IsZero() {
+		s.asksEnd = at
+	}
+}
+
 func (s *session) listed(result native.SessionListResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if result.List != nil {
 		s.getsList()
 	}
-	s.isEnded = s.isEnded || result.Status == native.SessionListStatusEnded
+	if result.Status != native.SessionListStatusEnded {
+		return
+	}
+	if !s.isEnded && !s.asksEnd.IsZero() {
+		s.hears(time.Now(), "ended", fmt.Sprintf("asked_ns=%d", s.asksEnd.UnixNano()))
+	}
+	s.isEnded = true
 }
 
 func laterOf(a, b time.Time) time.Time {

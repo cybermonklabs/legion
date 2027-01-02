@@ -169,6 +169,8 @@ Let no more than 256 messages wait for one session, and no more than 100,000 in 
 A session that ends on the day has ended only once the read service has said that its list is gone.
 The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
 Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again. A session that the day ends while it is gone, and for which no `come` follows, has no such word. Its list stays at the read service too.
+For an end that the read service did confirm, `words.tsv` has `ended` with the time of the answer.
+Its last column holds `asked_ns`, the time at which the session first asked for it.
 
 ### How fast sessions may come
 
