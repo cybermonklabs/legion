@@ -7,8 +7,7 @@ const (
 )
 
 type Keys struct {
-	Sort       string
-	Descending bool
+	Sort string
 }
 
 func (k Keys) Rank() bool { return k.Sort == SortRank }
