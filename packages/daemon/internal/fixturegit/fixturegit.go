@@ -88,6 +88,15 @@ func compiled(tb testing.TB, name string) string {
 		tb.Fatalf("PATH holds no %s at all: this test runs a real %s", name, name)
 		return ""
 	}
+	if name == "git" {
+		git, refused := compiledBehind(tb, wrappers)
+		if git != "" {
+			return git
+		}
+		why := append([]string{strings.Join(passed, ", ")}, refused...)
+		tb.Fatalf("no git on PATH outside a shims directory is a compiled program or names, as git in its --exec-path outside a shims directory, a compiled program that answers --version, so none is a real git: %s", strings.Join(why, "; "))
+		return ""
+	}
 	tb.Fatalf("no %s on PATH is a compiled program, so none is a real %s: %s", name, name, strings.Join(passed, ", "))
 	return ""
 }
@@ -143,11 +152,8 @@ func gitBehind(tb testing.TB, wrapper string) (string, error) {
 func answer(tb testing.TB, program, arg string) (string, error) {
 	tb.Helper()
 	dir := tb.TempDir()
-	command, ctx := Isolated(tb, dir).command(dir, []string{program, arg})
+	command, _ := Isolated(tb, dir).command(dir, []string{program, arg})
 	out, err := command.Output()
-	if err != nil && ctx.Err() != nil {
-		tb.Fatalf("%s%s %s in %s: %v", causeOf(ctx), program, arg, dir, err)
-	}
 	var failed *exec.ExitError
 	if errors.As(err, &failed) && len(failed.Stderr) != 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(failed.Stderr)))
