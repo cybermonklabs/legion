@@ -25,6 +25,7 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 	for _, read := range []struct{ name, method, path string }{
 		{"the repository's installation", http.MethodGet, "/repos/legion/arch/installation"},
 		{"the installation's token", http.MethodPost, "/app/installations/77/access_tokens"},
+		{"the repository", http.MethodGet, "/repos/legion/arch"},
 		{"the branch", http.MethodGet, "/repos/legion/arch/git/ref/heads/main"},
 	} {
 		for _, failure := range []struct {
