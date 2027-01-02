@@ -146,6 +146,31 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	}
 }
 
+func TestLandReadsASquashWhoseMessageIsLong(t *testing.T) {
+	line := "* a squashed pull request's message line\n"
+	message := strings.Repeat(line, 1_724_755/len(line)+1)[:1_724_755]
+	answer, err := json.Marshal(map[string]any{
+		"sha": head, "tree": map[string]any{"sha": other}, "parents": []any{map[string]any{"sha": other}},
+		"committer": map[string]any{"date": "2026-12-07T10:00:05+01:00"}, "message": message,
+		"verification": map[string]any{"verified": true, "reason": "valid", "payload": "tree " + other + "\n\n" + message},
+	})
+	if err != nil || len(answer) <= 1<<20 {
+		t.Fatalf("control: the commit answer is %d bytes (%v); want one past 1 MiB", len(answer), err)
+	}
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
+			t.Errorf("unexpected %s", r.URL)
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write(answer)
+	})
+	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
+	if err != nil || commit.Tree != other || commit.Message != message {
+		t.Fatalf("the merge bot's read of its squash, an answer of %d bytes: tree %q, a message of %d bytes, %v; want its tree and its message", len(answer), commit.Tree, len(commit.Message), err)
+	}
+}
+
 func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
