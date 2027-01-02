@@ -93,6 +93,114 @@ func TestWithBlockIDsGivesTheIDsOfEnsureBlockIDsAndSharesTheRest(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the block id generator of the whole process (SetBlockIDGenerator).
+func TestDistinctBlockIDsFollowTheEditsOfATree(t *testing.T) {
+	random := rand.New(rand.NewPCG(7430, 4))
+	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+	made := map[string]int{}
+	for index, tree := range joinedCorpora(t, MintBlockID) {
+		EnsureBlockIDs(tree)
+		read := ValidDocument{doc: tree}.WithDistinctBlockIDs()
+		for step := range 8 {
+			held, edited := blockIDs(read.doc), read.doc
+			for range 1 + random.IntN(3) {
+				edited = withARandomEdit(random, edited, held)
+			}
+			at := fmt.Sprintf("corpus %d, step %d", index, step)
+			mints := func() {
+				minted := 0
+				SetBlockIDGenerator(func() string {
+					minted++
+					return fmt.Sprintf("minted-%d-%d-%d", index, step, minted)
+				})
+			}
+			before, want := edited.Clone(), edited.Clone()
+			mints()
+			given := EnsureBlockIDsWith(want, nil)
+			mints()
+
+			got := read.DistinctBlockIDs().WithBlockIDs(edited)
+
+			if !got.EqualWithBlockIDs(want) {
+				t.Fatalf("%s: the ids are %q, want %q", at, blockIDs(got), blockIDs(want))
+			}
+			if !edited.EqualWithBlockIDs(before) {
+				t.Fatalf("%s: the ids are written into the tree itself", at)
+			}
+			for place, block := range edited.Children {
+				if got.Children[place] != block && want.Children[place].EqualWithBlockIDs(block) {
+					t.Errorf("%s: block %d keeps its ids and is a copy", at, place)
+				}
+			}
+			after := ValidDocument{doc: edited, ids: read.heldIDs().movedTo(edited)}
+			if (after.ids != nil) != (given == 0) {
+				t.Fatalf("%s: the ids follow the edit: %t, and %d blocks have no id of their own", at, after.ids != nil, given)
+			}
+			if after.ids != nil && read.heldIDs() != nil {
+				t.Fatalf("%s: the ids that followed the edit still stand for the tree before it", at)
+			}
+			if fresh := (ValidDocument{doc: edited}).DistinctBlockIDs(); !reflect.DeepEqual(after.DistinctBlockIDs(), fresh) {
+				t.Fatalf("%s: the ids that followed the edit are not those of the tree", at)
+			}
+			switch written := len(blockIDSet(edited)); {
+			case given == 0:
+				made["distinct"]++
+				read = after
+				continue
+			case written+given == len(blockIDs(edited)) && !slices.Contains(blockIDs(edited), ""):
+				made["repeated"]++
+			default:
+				made["missing"]++
+			}
+			read = ValidDocument{doc: got}.WithDistinctBlockIDs()
+		}
+	}
+	for _, kind := range []string{"distinct", "repeated", "missing"} {
+		if made[kind] < 50 {
+			t.Errorf("%d trees have %s ids, want 50", made[kind], kind)
+		}
+	}
+}
+
+func withARandomEdit(random *rand.Rand, node *Node, held []string) *Node {
+	out := shallowCopy(node)
+	var blocks []int
+	for index, child := range node.Children {
+		if !isInlineNodeType(child.Type) {
+			blocks = append(blocks, index)
+		}
+	}
+	if len(blocks) == 0 {
+		return out
+	}
+	at, other := blocks[random.IntN(len(blocks))], blocks[random.IntN(len(blocks))]
+	child := out.Children[at]
+	named := func(attrs Attrs) *Node {
+		block := shallowCopy(child)
+		block.Attrs = attrs
+		return block
+	}
+	switch random.IntN(24) {
+	case 0:
+		out.Children = slices.Insert(out.Children, other, child)
+	case 1:
+		out.Children = slices.Delete(out.Children, at, at+1)
+	case 2:
+		out.Children = slices.Insert(out.Children, other, &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added."}}})
+	case 3, 4:
+		out.Children[at], out.Children[other] = out.Children[other], child
+	case 5:
+		out.Children[at] = named(child.Attrs.withID(held[random.IntN(len(held))]))
+	case 6:
+		out.Children[at] = named(child.Attrs.withoutID())
+	case 7, 8:
+		out.Children[at] = named(child.Attrs.withID(fmt.Sprintf("named-%d", random.Uint64())))
+	default:
+		out.Children[at] = withARandomEdit(random, child, held)
+	}
+	return out
+}
+
 func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

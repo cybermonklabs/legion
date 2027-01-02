@@ -909,6 +909,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Two documents can have one text that only one of them reads back as, so a stored reading holds for the document at one update of its history and for no later one.
   Where another write lands between the edit's load and its lock, the edit reads the blocks that this write changed in the same way, and goes on from there.
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
+  The digest in a reading of the newest version's own update also tells an edit whether that version holds its text; a text of another length differs without one, and where neither answers, the edit reads the version's text.
   A settlement that its timer or the last page to close starts ends with the document's reading in place: where none stands at the document's last update, as after a person's typing, an accepted suggestion or a reworded question, it reads the text back once after its commit, with no lock held, and its reading stays out where a newer one stands.
   One that a request, a page's first edit or a shutdown waits for stores no reading, so where none stands the next edit of that document reads the whole text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
@@ -1428,6 +1429,7 @@ The six share one module, which pins their dependency versions, and one image; t
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
+  The ids of its blocks are counted there as well, and under the lock an edit counts again only those of the blocks that changed since.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
 
