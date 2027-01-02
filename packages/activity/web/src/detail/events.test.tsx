@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Receipt, Selection } from "../../../shared/contract";
@@ -44,6 +44,7 @@ const events: Markers = {
         kind: "comment.created",
         label: "The parser drops the last row.",
         href: null,
+        author: { kind: "person", name: "a.person@example.com" },
       },
       {
         id: "dispatch-2",
@@ -51,6 +52,7 @@ const events: Markers = {
         kind: "ask.opened",
         label: "Which format do we keep?",
         href: null,
+        author: { kind: "agent", host: "fixture-host", sessionId: "00a1b2", role: "architect" },
       },
       {
         id: "dispatch-3",
@@ -58,6 +60,7 @@ const events: Markers = {
         kind: "issue.updated",
         label: "in_progress",
         href: null,
+        author: null,
       },
     ],
     next: null,
@@ -72,7 +75,12 @@ function eventsPanel(pages: Markers[] = [events]): BoundFunctions<typeof queries
     [
       "/api/timeline/markers",
       selection,
-      { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+      {
+        issue: issue.key,
+        generation: receipt.generation,
+        visibilityRevision: "1",
+        filter: "all",
+      },
     ],
     { pages, pageParams: pages.map(() => null) }
   );
@@ -109,29 +117,44 @@ test("the events of a detail read newest first", () => {
   expect(order[2]).toContain("The parser drops the last row.");
 });
 
-test("the events panel says what the read gives and what it does not record", () => {
-  const panel = eventsPanel();
-  expect(panel.getByText(/oldest events of this window first/i)).toBeDefined();
-  expect(panel.getByText(/does not record who/i)).toBeDefined();
-});
-
-test.each([
-  ["Comments", ["The parser drops the last row."], ["Which format do we keep?", "in_progress"]],
-  ["Status changes", ["in_progress"], ["The parser drops the last row."]],
-  ["Asks", ["Which format do we keep?"], ["in_progress"]],
-] as const)("the %s filter keeps only those events", (name, kept, hidden) => {
-  const panel = eventsPanel();
-  fireEvent.click(panel.getByRole("button", { name }));
-  const shown = labels(panel).join(" | ");
-  for (const text of kept) expect(shown).toContain(text);
-  for (const text of hidden) expect(shown).not.toContain(text);
-  expect(panel.getByText(/3 events read/i)).toBeDefined();
-});
-
-test("the filters can be cleared again", () => {
-  const panel = eventsPanel();
-  fireEvent.click(panel.getByRole("button", { name: "Asks" }));
-  expect(labels(panel)).toHaveLength(1);
-  fireEvent.click(panel.getByRole("button", { name: "Asks" }));
-  expect(labels(panel)).toHaveLength(3);
+test("a filter narrows the events at the read, by the words the button shows", async () => {
+  const asked: (string | null)[] = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://activity.test/");
+        const filter = url.searchParams.get("filter");
+        asked.push(filter);
+        return Response.json({
+          receipt,
+          markers: {
+            rows: events.markers.rows.filter((row) =>
+              filter === "comments"
+                ? row.kind === "comment.created"
+                : filter === "status"
+                  ? row.kind.startsWith("issue.")
+                  : row.kind.startsWith("ask.")
+            ),
+            next: null,
+          },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    const panel = eventsPanel();
+    fireEvent.click(panel.getByRole("button", { name: "Asks" }));
+    await panel.findByText("Which format do we keep?");
+    expect(labels(panel)).toHaveLength(1);
+    fireEvent.click(panel.getByRole("button", { name: "Comments by people" }));
+    await panel.findByText("The parser drops the last row.");
+    expect(labels(panel)).toHaveLength(1);
+    // The read holds the first page, so the way back to every event asks for nothing.
+    fireEvent.click(panel.getByRole("button", { name: "All" }));
+    expect(labels(panel)).toHaveLength(3);
+    expect(asked).toEqual(["asks", "comments"]);
+  } finally {
+    fetchMock.mockRestore();
+  }
 });

@@ -231,7 +231,6 @@ function TimelineRows({
   groups: openGroups,
   selection,
   reload,
-  ask,
   now,
   more,
 }: {
@@ -239,7 +238,6 @@ function TimelineRows({
   groups: Group[];
   selection: Selection;
   reload: () => void;
-  ask: SurfaceProps["ask"];
   now: boolean;
   more: { hasNext: boolean; pending: boolean; load: () => void };
 }) {
@@ -644,7 +642,9 @@ function TimelineRows({
     <div className="timeline-workspace">
       <div className="timeline-grid">
         <div className="lane-order">
-          <p>
+          {/* The page does not explain itself: the ruler says where now is, the column head says
+              what orders the rows, and the legend names the marks. */}
+          <p className="sr-only">
             {now ? "Now is on the left. " : "The window's end is on the left. "}
             {groupKind === "experiment" ? "Experiments" : "Open issues"} by active effort
             {finishedCount > 0 ? "; finished issues fold into one row" : ""}.
@@ -1270,7 +1270,6 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   groups={groups}
                   selection={selection}
                   reload={reload}
-                  ask={ask}
                   now={"hours" in selection.window}
                   more={{
                     hasNext: query.hasNextPage && !query.isFetchNextPageError,
@@ -1281,13 +1280,12 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                 <div className="plot-legend">
                   {densityAvailable && (
                     <span>
-                      <i className="legend-agent" /> An agent's row: solid while it works
+                      <i className="legend-agent" /> At work
                     </span>
                   )}
                   {densityAvailable && (
                     <span>
-                      <i className="legend-idle" /> Pale while it waits; taller while it runs
-                      subagents
+                      <i className="legend-idle" /> Waiting; taller with more subagents
                     </span>
                   )}
                   {densityAvailable && (

@@ -65,7 +65,7 @@ const server = Bun.serve({
     const member =
       root !== null && /^TEST-5(?:0[1-9]|[1-4]\d|5[01])$/.test(root) ? root : undefined;
     const redrawn = root !== null && /^[A-Z]+-7\d+$/.test(root) ? root : undefined;
-    if (root !== issue && root !== "TEST-2" && root !== "TEST-999" && !large && !member && !redrawn)
+    if (root !== issue && root !== "TEST-2" && root !== "TEST-999" && !large && !redrawn)
       return invalid("Supply a fixture root.");
     const related = params.getAll("related");
     if (root === issue && related.length > 0 && related[0] !== "TEST-2")

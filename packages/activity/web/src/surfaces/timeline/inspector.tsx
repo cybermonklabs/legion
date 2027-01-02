@@ -1,5 +1,5 @@
 import { CardHeader, EmptyState, Row } from "@legion/design/compositions";
-import { Button, Chip, SegmentedControl, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
+import { Button, SegmentedControl, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -141,18 +141,7 @@ function markerVisibilityRevision(page: Markers) {
   return page.visibilityRevision ?? markerVisibilityNotice(page)?.code === "visibility_proof_lost";
 }
 
-function eventGroup(kind: string): "comment" | "status" | "ask" | "other" {
-  if (kind === "comment.created") return "comment";
-  if (kind.startsWith("ask.")) return "ask";
-  if (kind.startsWith("issue.")) return "status";
-  return "other";
-}
 
-const eventFilters = [
-  { group: "comment", label: "Comments" },
-  { group: "status", label: "Status changes" },
-  { group: "ask", label: "Asks" },
-] as const;
 
 function Events({
   issue,
@@ -181,7 +170,6 @@ function Events({
     }),
   };
   const [showAll, setShowAll] = useState(false);
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const window = showAll ? undefined : markerWindow;
   const query = useActivityPages(
     "/api/timeline/markers",
@@ -207,8 +195,6 @@ function Events({
   const ordered = [...rows].sort((a, b) =>
     a.at === b.at ? b.id.localeCompare(a.id) : b.at.localeCompare(a.at)
   );
-  const shown =
-    chosen.size === 0 ? ordered : ordered.filter((row) => chosen.has(eventGroup(row.kind)));
   return (
     <>
       <div className="event-filter">
@@ -245,35 +231,6 @@ function Events({
           Events are for the issue. The source does not group events by role.
         </p>
       )}
-      <div className="event-filters">
-        {eventFilters.map(({ group, label }) => (
-          <Chip
-            key={group}
-            label={label}
-            selected={chosen.has(group)}
-            onClick={() =>
-              setChosen((current) => {
-                const next = new Set(current);
-                if (!next.delete(group)) next.add(group);
-                return next;
-              })
-            }
-          />
-        ))}
-        {chosen.size > 0 && (
-          <span className="ins-note">
-            {`Showing ${shown.length} of ${countLabel(rows.length, "event")} read.`}
-          </span>
-        )}
-      </div>
-      <p className="ins-note">
-        The read gives the oldest events of this window first, 50 at a time; this list puts what it
-        read newest first. Load more events reads the events after them.
-      </p>
-      <p className="ins-note">
-        The read does not record who wrote an event, so comments by people and comments by agents
-        read alike.
-      </p>
       {query.isPending && <p role="status">Loading events…</p>}
       {query.error && (
         <LoadError
@@ -301,11 +258,8 @@ function Events({
       {rows.length > 0 && visibilityNotice?.detail && (
         <p className="ins-note">{visibilityNotice.detail}</p>
       )}
-      {rows.length > 0 && shown.length === 0 && (
-        <p className="ins-note">No event of the chosen kinds was read in this window.</p>
-      )}
       <ol className="event-list">
-        {shown.map((event) => {
+        {ordered.map((event) => {
           const change = mergedPullChange(event);
           return (
             <li key={event.id}>

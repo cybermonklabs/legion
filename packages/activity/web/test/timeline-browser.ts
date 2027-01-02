@@ -66,24 +66,18 @@ try {
   );
   assert.deepEqual(current, ["Timeline"], `Current menu links: ${JSON.stringify(current)}`);
   await text("Partial coverage");
-  await text(
-    "Now is on the left. Open issues by active effort; finished issues fold into one row."
-  );
-  // The order sentence starts where the table's first column starts, and the line also says,
-  // on its right, what the red and green marks mean.
+  // The page says what the marks mean, and says nothing that explains the page itself: the
+  // order sentence is there for a screen reader only and takes no room from the chart.
   const orderLine = async () =>
     (await evaluate(`(() => {
-      const sentence = document.querySelector(".lane-order p").getBoundingClientRect();
-      const first = document.querySelector(".lane-head > div:first-child");
-      const column = first.getBoundingClientRect().left + parseFloat(getComputedStyle(first).paddingLeft);
+      const sentence = document.querySelector(".lane-order p");
       const legend = document.querySelector(".lane-order .mark-legend");
-      return { offset: Math.round(sentence.left - column), legend: legend?.innerText.replace(/\\s+/g, " ").trim() ?? null,
-        right: legend ? legend.getBoundingClientRect().left > sentence.right : false };
-    })()`)) as { offset: number; legend: string | null; right: boolean };
+      return { sentenceShown: sentence.getBoundingClientRect().width > 1,
+        legend: legend?.innerText.replace(/\\s+/g, " ").trim() ?? null };
+    })()`)) as { sentenceShown: boolean; legend: string | null };
   assert.deepEqual(await orderLine(), {
-    offset: 0,
+    sentenceShown: false,
     legend: "Agents at once (full height 2) Compaction or failure Pull request",
-    right: true,
   });
   await text("Last good data");
   // The fixture's import ends before the window does: the page states it once, not on each row.
@@ -313,11 +307,11 @@ try {
   await browser("open", `${origin}/timeline${sample}`);
   await find("canvas");
   await text("TEST-1");
-  // On a phone the legend may wrap below the sentence, but the sentence still lines up.
+  // On a phone the chart keeps the width: the sentence above the rows stays out of the layout.
   assert.equal(
-    (await orderLine()).offset,
-    0,
-    "The order sentence lines up with the table at 390 px"
+    (await orderLine()).sentenceShown,
+    false,
+    "No sentence explains the page at 390 px"
   );
   assert.equal(await evaluate("innerWidth"), 390);
   // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
