@@ -182,6 +182,10 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":store"],
+    embedsrcs = [
+        "testdata/agreements_acts.sql",
+        "testdata/agreements_faults.sql",
+    ],
     race = "on",  # keep
     services = ["postgres"],
     shards = 30,  # keep

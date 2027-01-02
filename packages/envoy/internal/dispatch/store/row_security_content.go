@@ -62,7 +62,7 @@ var contentRelations = []string{
 	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_acceptances", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "comments",
-	"component_depends", "component_facts", "components", "definitions", "delivery_intents",
+	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
@@ -143,9 +143,15 @@ func init() {
 		table.giveTargets(name, secondProjectsOf(table.Parents))
 		RowSecurityClasses[name] = table
 	}
-	reads := RowSecurityClasses["user_document_reads"]
-	reads.WriterActor = "jsonb_build_object('kind', 'user', 'id', t.login)"
-	RowSecurityClasses["user_document_reads"] = reads
+	for _, name := range []string{"decision_keeps", "user_document_reads"} {
+		table := RowSecurityClasses[name]
+		person := "t.kept_by"
+		if name == "user_document_reads" {
+			person = "t.login"
+		}
+		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', " + person + ")"
+		RowSecurityClasses[name] = table
+	}
 	messages := RowSecurityClasses["messages"]
 	messages.EveryProjectWhen, messages.EveryProjectReader = undeliveredNotice, true
 	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))

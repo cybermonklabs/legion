@@ -1994,7 +1994,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	}
 }
 
-func pauseUnbegunKeyFill(t *testing.T, binary, databaseURL string, environment map[string]string) {
+func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, environment map[string]string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	database, err := pgx.Connect(ctx, databaseURL)
@@ -2120,7 +2120,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		}
 	}
 	if options.EarlierBuild {
-		pauseUnbegunKeyFill(t, binary, databaseURL, environment)
+		pauseKeyFillBeforeFirstStart(t, binary, databaseURL, environment)
 	}
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {

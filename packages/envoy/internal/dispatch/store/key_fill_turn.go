@@ -64,8 +64,7 @@ type walkedBlocks struct{ table, first, past string }
 const (
 	waitsForMigration = "a migration"
 	waitsForRowOf     = "a row of "
-	allOfWaitsFor     = `select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place)`
-	linesOfWaitsFor   = allOfWaitsFor + `
+	linesOfWaitsFor   = `select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place)
 		where line <> '` + waitsForMigration + `'`
 )
 

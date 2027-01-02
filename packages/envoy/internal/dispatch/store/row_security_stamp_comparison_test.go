@@ -140,7 +140,6 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				changeRow(t, database, `create table answer_agreements (); create table decision_keeps ()`)
 				changeRow(t, database, down)
 			}
 			for _, child := range []struct{ table, insert string }{

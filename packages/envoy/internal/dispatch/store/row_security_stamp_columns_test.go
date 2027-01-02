@@ -165,6 +165,7 @@ var stampStates = map[string][]string{
 	"agreements":              {`ask_id = null, artifact_id = '` + movedArtifact + `'`, `ask_id = null, artifact_id = '` + sessionFile + `'`},
 	"artifact_reviews":        {`artifact_id = '` + sessionFile + `'`},
 	"artifact_versions":       {`artifact_id = '` + sessionFile + `'`},
+	"decision_keeps":          {`artifact_id = '` + sessionFile + `'`},
 	"definitions":             {`artifact_id = null, ask_id = null`},
 	"user_document_reads":     {`artifact_id = '` + sessionFile + `'`},
 	"going_requests":          {`project = ''`},

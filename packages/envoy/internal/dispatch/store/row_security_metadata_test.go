@@ -200,7 +200,7 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
-		statement, err := classes.propagateSQL(parent, standingContentTables(RowSecurityClasses))
+		statement, err := classes.propagateSQL(parent, contentSQLTables())
 		if err != nil {
 			t.Fatal(err)
 		}
