@@ -108,7 +108,7 @@ export interface TreeRowProps {
 }
 
 export function rowDomId(id: string): string {
-  return `tree-row-${id.replaceAll("/", "-")}`;
+  return `tree-row-${id.replaceAll(/[^\w-]/gu, "-")}`;
 }
 
 const GUIDES =
