@@ -163,6 +163,7 @@ Where the answer also has `failed`, the driver could not write its record or rea
 Let no more than 256 messages wait for one session, and no more than 100,000 in all. For more, the read service needs its [setting for old mail](../../../../cmd/catchup/README.md#old-mail).
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
+[`pace play`](../README.md#beside-services-that-run-already) is one. It also judges fan-out's copies, by the drivers' records.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
 
 A session that ends on the day has ended only once the read service has said that its list is gone.

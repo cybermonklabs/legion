@@ -394,6 +394,17 @@ func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) 
 	}
 }
 
+func TestTheJudgeFindsItsColumnsInTheRecord(t *testing.T) {
+	p := returned(t)
+	p.reads("a", 0, 1)
+	if err := p.End(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fanouttest.ReadHosts([]string{p.out}); err != nil {
+		t.Errorf("the judge reads the driver's record: %v", err)
+	}
+}
+
 func TestEachSessionShowsTheAuthServiceAnAddressOfItsOwn(t *testing.T) {
 	var mu sync.Mutex
 	asked := map[string]string{}

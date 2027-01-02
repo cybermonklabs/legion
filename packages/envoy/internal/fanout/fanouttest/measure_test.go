@@ -3,11 +3,15 @@ package fanouttest
 import (
 	"bytes"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -798,6 +802,251 @@ func TestTheFirstCopiesThatTheServerRefusedAreCounted(t *testing.T) {
 	m.run.Writes = append(m.run.Writes, refused, unanswered, later)
 	if judged := m.judge(); judged.FirstRefused != 1 || judged.FirstCopies != 4 {
 		t.Errorf("%d refused of %d first copies, want 1 of 4: neither one without an answer nor a later one counts", judged.FirstRefused, judged.FirstCopies)
+	}
+}
+
+// besideServices is the run in a log that others write to as well, without a replica that reports anything.
+func (m *measuredRun) besideServices() {
+	given := func(seq uint64) uint64 { return 500 + 3*seq }
+	m.loaded.Shared, m.loaded.Seqs, m.loaded.FirstSeq, m.loaded.LastSeq = true, nil, given(1), given(2*measuredMessages)
+	times := m.run.LogTimes
+	m.run.Writes, m.run.Slices, m.run.LogTimes, m.run.TimesFrom = nil, nil, make([]int64, given(2*measuredMessages)-given(1)+1), given(1)
+	for i, at := range times {
+		seq := given(uint64(i + 1))
+		m.loaded.Seqs = append(m.loaded.Seqs, seq)
+		m.run.LogTimes[seq-given(1)] = at
+	}
+	for i := range m.stored {
+		m.stored[i].LogSeq = given(m.stored[i].LogSeq)
+	}
+	m.known, m.terms.StoresOnly = nil, true
+}
+
+func TestAPlayBesideServicesIsJudgedByTheNumbersThatTheLogGave(t *testing.T) {
+	sliceOf := func(session string) string { return fmt.Sprintf("slice %d ", topology.FanoutSliceOf(session)) }
+	m := newMeasuredRun()
+	m.besideServices()
+	ofAnother := m.stored[0]
+	ofAnother.LogSeq, ofAnother.Seq = m.loaded.Seqs[0]+1, 1000
+	m.stored = append(m.stored, ofAnother)
+	judged := m.judge()
+	if len(judged.missed()) != 0 || judged.SentLate != "" || judged.LoggedLate != "" || judged.Copies.Owed != 2*measuredMessages || judged.Copies.Stored != 2*measuredMessages || judged.OfOthers != 1 {
+		t.Fatalf("a play that kept every bar: missed %q, sent late %q, logged late %q, copies %+v and %d of another's message; want nothing missed and one of another's", judged.missed(), judged.SentLate, judged.LoggedLate, judged.Copies, judged.OfOthers)
+	}
+	if len(judged.Slices) != native.FanoutSlices || judged.Slices[0].Reads != (Reads{}) || judged.Slices[0].Apart != nil || judged.CopiesPerSecond == 0 {
+		t.Errorf("slices %+v with %.1f copies a second; want all eight, none with a read, and the copies' rate", judged.Slices, judged.CopiesPerSecond)
+	}
+	for _, c := range []struct {
+		name  string
+		spoil func(*measuredRun)
+		want  string
+	}{
+		{"a copy that is not stored", func(m *measuredRun) { m.stored = slices.Delete(m.stored, 7, 8) }, "1 of 400 copies were not stored"},
+		{"a copy stored twice", func(m *measuredRun) {
+			again := m.stored[7]
+			again.Seq = 1000
+			m.stored = append(m.stored, again)
+		}, "1 of 400 copies were stored twice"},
+		{"a copy in the mailbox of another session", (*measuredRun).misplaceOne, "1 of 401 stored copies are owed to nobody"},
+		{"too many late copies", func(m *measuredRun) {
+			for i := range m.stored {
+				if m.stored[i].Session == "a-0" {
+					m.stored[i].StoredAt += (3 * time.Second).Nanoseconds()
+				}
+			}
+		}, sliceOf("a-0") + "stored 100 of"},
+	} {
+		m := newMeasuredRun()
+		m.besideServices()
+		c.spoil(m)
+		if judged := m.judge(); !slices.ContainsFunc(judged.missed(), func(f string) bool { return strings.HasPrefix(f, c.want) }) {
+			t.Errorf("%s: missed %q, want one that starts %q", c.name, judged.missed(), c.want)
+		}
+	}
+	m = newMeasuredRun()
+	m.besideServices()
+	gone := m.stored[7]
+	m.stored = slices.Delete(m.stored, 7, 8)
+	if judged, want := m.judge(), fmt.Sprintf("%s of %shas no copy of %d", gone.Session, sliceOf(gone.Session), gone.LogSeq); !slices.Equal(judged.Copies.Examples, []string{want}) {
+		t.Errorf("the missing copy is named %q, want %q", judged.Copies.Examples, want)
+	}
+}
+
+// TestAListCountsFromItsPlaceInTheLog plays six messages a second apart in two sets, at 110, 111, 120 and so on, to a
+// session that takes a topic on between the second and the third, and off between the fourth and the fifth.
+func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
+	const on, off, subject = 2500 * time.Millisecond, 4500 * time.Millisecond, issueTopic + "DEMO.DEMO-1.comment.created"
+	first, demo, other := issueTopic+"FIRST.>", issueTopic+"DEMO.>", issueTopic+"OTHER.>"
+	records := []ReplayRecord{listAt(0, "a", ListKind, first, "notifications.agent.a")}
+	for i := range 6 {
+		at := time.Duration(i+1) * time.Second
+		switch i {
+		case 2:
+			records = append(records, listAt(on, "a", ListKind, first, demo, "notifications.agent.a"))
+		case 4:
+			records = append(records, listAt(off, "a", ListKind, first, other, "notifications.agent.a", "notifications.agent.b"))
+		}
+		var to []int32
+		if i == 2 || i == 3 {
+			to = []int32{0}
+		}
+		records = append(records, messageAt(uint64(i+1), at, subject, to...))
+	}
+	w, err := ReadWindow(replayOf(t, []string{"a"}, records...), Arrangement{Name: "test", From: 500 * time.Millisecond, Span: time.Minute, Sets: 2, Paced: true, NoConditions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := func(seq uint64, set int, projects ...string) route.ListEntry {
+		e := route.ListEntry{Session: SetName("a", set, 2), Kind: route.EntryList, Seq: seq}
+		for _, project := range projects {
+			e.Topics = append(e.Topics, fmt.Sprintf("%s%sS%d.>", issueTopic, project, set))
+		}
+		return e
+	}
+	inTime := []route.ListEntry{wrote(129, 1, "FIRST", "DEMO"), wrote(145, 1, "FIRST", "OTHER")}
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(seq uint64) time.Time { return began.Add(time.Duration(seq-105) * 100 * time.Millisecond) }
+	for _, c := range []struct {
+		name   string
+		late   []route.ListEntry
+		stood  []uint64
+		stored []uint64
+		lists  ListsStood
+		missed []string
+		named  string
+	}{
+		{"both late", []route.ListEntry{wrote(108, 0, "FIRST"), wrote(135, 0, "FIRST", "DEMO"), wrote(155, 0, "FIRST", "OTHER")}, []uint64{135, 129, 155, 145}, []uint64{140, 150},
+			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, nil, ""},
+		{"both late, and the copy between them lost", []route.ListEntry{wrote(135, 0, "FIRST", "DEMO"), wrote(155, 0, "FIRST", "OTHER")}, []uint64{135, 129, 155, 145}, []uint64{150},
+			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, []string{"1 of 4 copies were not stored"}, "has no copy of 140"},
+		{"both late, and the last copy before the second lost", []route.ListEntry{wrote(135, 0, "FIRST", "DEMO"), wrote(155, 0, "FIRST", "OTHER")}, []uint64{135, 129, 155, 145}, []uint64{140},
+			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, []string{"1 of 4 copies were not stored"}, "has no copy of 150"},
+		{"both late, and a copy from before the first", []route.ListEntry{wrote(135, 0, "FIRST", "DEMO"), wrote(155, 0, "FIRST", "OTHER")}, []uint64{135, 129, 155, 145}, []uint64{130, 140, 150},
+			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, []string{"1 of 5 stored copies are owed to nobody"}, "of 130 at"},
+		{"both written at once", []route.ListEntry{wrote(155, 0, "FIRST", "OTHER")}, []uint64{155, 129, 155, 145}, nil,
+			ListsStood{Changes: 4, LatestSeconds: 3, Dropped: 2}, nil, ""},
+		{"never written", nil, []uint64{0, 129, 0, 145}, []uint64{140},
+			ListsStood{Changes: 4, Absent: 2, LatestSeconds: 0.4}, []string{"1 of 4 copies were not stored"}, "has no copy of 130"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seqs, absent, err := w.stood(map[string][]route.ListEntry{"a-0": c.late, "a-1": inTime})
+			if err != nil || !slices.Equal(seqs, c.stood) || int64(absent) != c.lists.Absent {
+				t.Fatalf("the lists stand at %v, %d of them nowhere, %v; want %v", seqs, absent, err, c.stood)
+			}
+			l := &Loaded{Shared: true, ListSeqs: seqs, FirstSeq: 110, LastSeq: 161, Messages: 6, Began: began, Ended: at(161), Whole: true}
+			run := ReplicaRun{Started: began, TimesFrom: l.FirstSeq}
+			for seq := l.FirstSeq; seq <= l.LastSeq; seq++ {
+				run.LogTimes = append(run.LogTimes, at(seq).Sub(began).Nanoseconds())
+			}
+			var stored []StoredCopy
+			for set, of := range [][]uint64{c.stored, {131, 141}} {
+				for _, seq := range of {
+					session := SetName("a", set, 2)
+					stored = append(stored, StoredCopy{Session: session, Context: FixtureContext(session), Seq: uint64(len(stored) + 1), Kind: native.SessionMailCopyKindMessage, LogSeq: seq, LogTime: at(seq).UnixNano(), StoredAt: at(seq).Add(time.Millisecond).UnixNano()})
+				}
+			}
+			for i := range 6 {
+				l.Seqs, l.Sent, l.Blocked = append(l.Seqs, uint64(110+10*i), uint64(111+10*i)), append(l.Sent, at(uint64(110+10*i)).Sub(began).Nanoseconds()), append(l.Blocked, 0)
+			}
+			judged, _ := Judge(w, l, run, stored, nil, Terms{StoresOnly: true})
+			judged.Lists.LatestSeconds = math.Round(10*judged.Lists.LatestSeconds) / 10
+			if judged.Lists != c.lists || !slices.Equal(judged.missed(), c.missed) {
+				t.Errorf("the lists are %+v and missed is %q; want %+v and %q", judged.Lists, judged.missed(), c.lists, c.missed)
+			}
+			if c.named != "" && !slices.ContainsFunc(judged.Copies.Examples, func(example string) bool {
+				return strings.HasPrefix(example, "a-0 ") && strings.Contains(example, c.named)
+			}) {
+				t.Errorf("the copies named are %q, want one of a-0 that %q", judged.Copies.Examples, c.named)
+			}
+		})
+	}
+}
+
+func TestALoadWithoutATimeBarAsksForEachCopyAndNotWhenItCame(t *testing.T) {
+	m := newMeasuredRun()
+	m.window.Arrangement.Bars, m.window.Arrangement.ReadBar, m.window.Arrangement.NoTimeBar = NoBars, 0, "fan-out was stopped"
+	m.delay("a-0", 50, 2*LostAfter)
+	if judged := m.judge(); len(judged.missed()) != 0 {
+		t.Fatalf("copies that came after ten minutes: missed %q, want nothing", judged.missed())
+	}
+	m.stored = m.stored[1:]
+	if judged := m.judge(); !slices.Equal(judged.missed(), []string{"1 of 400 copies were not stored"}) {
+		t.Fatalf("without its first copy: missed %q, want that copy", judged.missed())
+	}
+}
+
+func TestADriversRecordTellsEachSessionsRightsAndWhatItsHostGot(t *testing.T) {
+	m := newMeasuredRun()
+	m.besideServices()
+	began := m.loaded.Began.UnixNano()
+	write := func(signIns, messages string) string {
+		dir := t.TempDir()
+		for name, text := range map[string]string{"sign-ins.tsv": "session\tat_ns\trights\n" + signIns, "messages.tsv": "session\tlog_seq\tgot_ns\treceipt_ns\tmessage_id\tmailbox_seq\n" + messages} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	var messages [2]strings.Builder
+	for i := range m.stored {
+		c := &m.stored[i]
+		c.Context = "rights of " + c.Session
+		share := i % 2
+		switch i {
+		case 3:
+		case 4:
+			fmt.Fprintf(&messages[share], "%s\t%d\t\t\tm\t%d\n", c.Session, c.LogSeq, c.Seq)
+		default:
+			fmt.Fprintf(&messages[share], "%s\t%d\t%d\t\tm\t%d\n", c.Session, c.LogSeq, c.StoredAt, c.Seq)
+		}
+	}
+	hour := time.Hour.Nanoseconds()
+	signIn := func(session string, at int64, rights string) string {
+		return fmt.Sprintf("%s\t%d\t%s\n", session, at, rights)
+	}
+	first := signIn("a-0", began+hour, "later rights of a-0") + signIn("a-0", began+1, "rights of a-0") + signIn("a-1", began, "rights of a-1")
+	second := signIn("b-0", began-hour, "rights of b-0") + signIn("b-0", began+1, "rights of b-0")
+	hosts, err := ReadHosts([]string{write(first, messages[0].String()), write(second, messages[1].String())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.terms.Hosts = hosts
+	judged := m.judge()
+	if len(judged.missed()) != 0 || judged.Copies.OtherContext != 0 || judged.Copies.NoContext != measuredMessages/2 {
+		t.Errorf("with each session's own rights, of which the record lacks those of b-1: missed %q, %d under others' rights and %d unknown; want nothing missed and %d unknown", judged.missed(), judged.Copies.OtherContext, judged.Copies.NoContext, measuredMessages/2)
+	}
+	named := func(c StoredCopy) string {
+		return fmt.Sprintf("the copy of %d at %d in the mailbox of %s", c.LogSeq, c.Seq, c.Session)
+	}
+	want := []string{named(m.stored[3]), named(m.stored[4])}
+	slices.Sort(want)
+	if got := slices.Sorted(slices.Values(judged.Hosts.Examples)); judged.Hosts.Unreached != 2 || judged.Hosts.Copies != 2*measuredMessages || !slices.Equal(got, want) {
+		t.Errorf("what no host got: %+v, want %q", judged.Hosts, want)
+	}
+	for _, c := range []struct{ name, rights string }{{"of another session", "rights of a-1"}, {"that it signs in with an hour later", "later rights of a-0"}} {
+		for i := range m.stored {
+			if m.stored[i].Session == "a-0" {
+				m.stored[i].Context = c.rights
+			}
+		}
+		if judged := m.judge(); !slices.Equal(judged.missed(), []string{fmt.Sprintf("%d of 400 copies were stored under another session's rights", measuredMessages/2)}) {
+			t.Errorf("a-0's copies under rights %s: missed %q, want each of them", c.name, judged.missed())
+		}
+	}
+	other := write("", "")
+	if err := os.WriteFile(filepath.Join(other, "sign-ins.tsv"), []byte("session\tat_ns\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, dir, want string }{
+		{"a driver that still writes", write("a-0\t12", ""), "sign-ins.tsv ends within line 2"},
+		{"a line that lacks a column", write("a-0\t12\n", ""), "line 2 of"},
+		{"no record", t.TempDir(), "sign-ins.tsv"},
+		{"another table", other, "none is rights"},
+	} {
+		if _, err := ReadHosts([]string{c.dir}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a refusal with %q", c.name, err, c.want)
+		}
 	}
 }
 
