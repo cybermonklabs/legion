@@ -27,7 +27,7 @@ import {
 import { useContext } from "react";
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { routeUrl } from "../../api/paths";
+import { type PathsOf, routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -86,7 +86,7 @@ interface SingleReadMarks {
 }
 
 export function singleRead(
-  pattern: string,
+  pattern: PathsOf<"get">,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
   { enables, unannounced }: SingleReadMarks = {}
