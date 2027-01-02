@@ -115,6 +115,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.ticks = p.keeperTicks
 		keeper.reads = p.launchReads
 		keeper.opensByCommand(s, workflow, st, controllerLock)
+		keeper.moves = s.controllerMoves
 	}
 
 	ready := &servingLatch{}

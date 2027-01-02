@@ -1128,6 +1128,17 @@ A pod keeps the launcher of the image that it was made from, so a start in an ol
 This holds also for a role that already ran through such an older launcher.
 The daemon logs each such pod once for each of its roles.
 
+In pods, a change of `acp_roles` moves the running agents at once, in both directions, when the daemon starts with the new list.
+The daemon opens an update round over each issue pod that runs an agent another way than `acp_roles` says, within `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`.
+It stops no agent in a turn.
+It waits until no agent of the pod is in a turn and origin holds the pod's workspace, then replaces the pod, and each agent goes on in its conversation with its open task.
+The other agents of the pod start again with it.
+Where the workspace holds commits or changes that origin lacks, or the daemon cannot read it, the daemon asks the pod's agents once to push, and waits with no time limit.
+A pause of the project also holds the pod.
+To list the pods that wait, search the daemon's log for `supervise: this issue's agents do not move yet`, which names the issue, its roles and the reason.
+The project's controller starts again in its conversation when it is in no turn.
+In tmux, a role moves with its next start.
+
 A role in `acp_roles` has only the pane of its launcher on the daemon's tmux server.
 When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
 To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.

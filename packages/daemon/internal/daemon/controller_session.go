@@ -8,6 +8,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const controllerMovesLine = "controller: it runs another way than acp_roles says and is in no turn; restarting it in its session"
+
+func (k *controllerKeeper) moveWay(ctx context.Context, m *supervise.Machine) error {
+	c := m.Claim()
+	if k.moves == nil || k.moved || c.Locator == nil || c.State == supervise.StateWorking || turnAboutToStart(c) {
+		return nil
+	}
+	if paused := k.supervisor.deps.Paused; paused != nil {
+		if _, held := paused(); held {
+			return nil
+		}
+	}
+	if wrong, err := k.moves(ctx, c); err != nil || !wrong {
+		return err
+	}
+	k.moved = true
+	k.log.Info(controllerMovesLine,
+		"claim", c.Token, "generation", c.Generation)
+	return m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *c.Locator, Kind: runtime.StaleAddress, At: k.now(), AfterTurn: true,
+		Detail: "the controller runs another way than acp_roles says",
+	}})
+}
+
 func (k *controllerKeeper) compareProfile(ctx context.Context, m *supervise.Machine) error {
 	if k.launchProfile == nil {
 		return nil

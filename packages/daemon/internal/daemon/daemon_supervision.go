@@ -73,6 +73,7 @@ type supervision struct {
 	podUpdateBootSwept      bool
 	podUpdateBootRounds     map[string]bool
 	podUpdateRestated       map[string]string
+	podUpdateAsked          sync.Map
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
 	reportStore             capabilityReportStore

@@ -1060,13 +1060,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
-- An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
+- An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, when an agent in the pod runs another way than `acp_roles` says, or when the controller asks with `replace_pod`.
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
-  The round asks no agent anything and reads no workspace.
+  The round asks no agent anything and reads no workspace, except one that moves agents to the way `acp_roles` says (below).
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
   A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
   An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
@@ -1083,6 +1083,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held.
   A role that the launcher runs sends no activity report, so it gets no hold for background work.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
+
+- A round that moves agents (`internal/daemon/podupdate_move.go`) opens over a pod where the launcher's record of an agent's run (`taskwayRuns.ordered`) and `acp_roles` differ, and its reasons name the roles that move.
+  An agent counts only when its next start would go the configured way: not where the pod lacks the program and a new pod would have the same image, not while the agent holds a delivery that only the plugin takes, and not for a role of the plan that is between tasks.
+  An unfinished task holds nothing in such a round: the agent starts again in its conversation and the workflow gives it the same task.
+  Every other hold stands.
+  Once nothing holds the pod, the daemon reads the workspace, and it reads it again just before it replaces the pod and before a launch does.
+  A workspace with work that origin lacks, a read that fails and a read of another pod each keep the pod, with no time limit.
+  The daemon then asks each agent of the pod once to push; for a read that fails, only when the round has been open for a minute, because the launchers connect again after a restart of the daemon.
+  Each sweep logs the issue, the roles and the reason while it waits.
+  The round ends with no replacement when each agent runs as `acp_roles` says again.
+  The controller has a pod of its own and no issue, so the keeper of the controller starts it again in its session, at most once in the life of a daemon process, when it is in no turn and has no background work (`controllerKeeper.moveWay`).
 
 - A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
   So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).

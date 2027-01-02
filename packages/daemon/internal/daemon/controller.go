@@ -45,6 +45,8 @@ type controllerKeeper struct {
 	reads                  *appauth.LaunchReads
 	queued                 bool
 	byCommand              *controllerByCommand
+	moves                  func(context.Context, supervise.Claim) (bool, error)
+	moved                  bool
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
@@ -163,7 +165,7 @@ func (k *controllerKeeper) keep() error {
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
 		k.reads.Running()
-		return errors.Join(k.openByCommand(ctx, m), k.compareProfile(ctx, m))
+		return errors.Join(k.moveWay(ctx, m), k.openByCommand(ctx, m), k.compareProfile(ctx, m))
 	default:
 		return nil
 	}

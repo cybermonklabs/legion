@@ -28,6 +28,7 @@ const (
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
+	DriftWay                    DriftKind = "way"
 )
 
 type DriftDeclaration struct {
@@ -109,6 +110,9 @@ var driftDeclarations = []DriftDeclaration{
 		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
 		"does not hold, a commit no role's push can land. Only a pod made on the current image reads " +
 		"the heads."},
+	{Kind: DriftWay, Reason: "A process runs the way acp_roles said when it started, and no running one changes it: " +
+		"the round that replaces the pod waits for each agent's turn to end and for origin to hold the workspace, " +
+		"and starts the agents again in their sessions as the setting says now."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

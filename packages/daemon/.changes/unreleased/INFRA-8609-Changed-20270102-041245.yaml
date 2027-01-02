@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  A change of `acp_roles` moves the running agents at once, when the daemon starts with the new list.
+  The daemon replaces the pod of an issue whose agents run another way than the list says, and each agent goes on in its conversation with its open task.
+  It stops no agent in a turn, and it keeps the pod while the workspace holds work that origin lacks or while it cannot read the workspace.
+  The daemon asks the pod's agents once to push such work, and its log names the issue, the roles and the reason.
+  Until now an agent changed only with its next start in a new pod.
+time: 2027-01-02T04:12:45Z
+custom:
+  Issue: INFRA-8609
