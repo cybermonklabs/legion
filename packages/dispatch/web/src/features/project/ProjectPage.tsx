@@ -147,12 +147,14 @@ function HeadEnd({
   children?: ReactNode;
 }): ReactNode {
   return (
+    <>
     <div
       className={`contents md:ml-auto md:flex md:flex-wrap md:items-center md:justify-end md:gap-2 md:empty:hidden ${MD_CLEARANCE_FOR_28}`}
     >
       {children}
-      <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
     </div>
+    <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
+    </>
   );
 }
 
@@ -196,6 +198,11 @@ export function ProjectPage(): ReactNode {
 }
 
 function ProjectPageContent(): ReactNode {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), 2500);
+    return () => clearTimeout(timer);
+  }, []);
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -399,7 +406,7 @@ function ProjectPageContent(): ReactNode {
             </span>
           )}
         </div>
-        {activeTab === "documents" ? (
+        {activeTab === "documents" && !late ? null : activeTab === "documents" ? (
           <DocumentsHeadEnd
             blockedOnYou={blockedOnYou}
             key={route.project}

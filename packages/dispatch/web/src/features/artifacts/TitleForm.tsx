@@ -40,6 +40,8 @@ type TitleControl =
       readonly onTitleSubmit: (title: string) => void;
     };
 
+let keptDraft = "";
+
 function TitleFields({
   busyLabel,
   checking = false,
@@ -61,7 +63,7 @@ function TitleFields({
     readonly formRef: RefCallback<HTMLElement>;
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(keptDraft);
   const busy = pending || checking;
   return (
     <form
@@ -81,7 +83,10 @@ function TitleFields({
           <Input
             onChange={(event) => {
               const typed = event.target.value;
-              if (onTitleSubmit !== undefined) setDraft(typed);
+              if (onTitleSubmit !== undefined) {
+                keptDraft = typed;
+                setDraft(typed);
+              }
               onTitleChange?.(typed);
             }}
             placeholder="Title"

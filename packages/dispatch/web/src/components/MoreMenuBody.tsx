@@ -47,10 +47,9 @@ export function MoreMenuItem({
   children,
   label,
   onPress,
-  pending = false,
   refusal,
 }: MoreMenuItemProps): ReactNode {
-  const held = pending || refusal !== undefined;
+  const held = refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
     "aria-describedby": refusal?.id,
     "aria-label": held ? label : undefined,

@@ -141,7 +141,6 @@ export function useNewDocument({
         setCreating(true);
         create.forgetUnanswered();
       },
-      pending: create.isPending,
       refusal,
     },
     form: {
