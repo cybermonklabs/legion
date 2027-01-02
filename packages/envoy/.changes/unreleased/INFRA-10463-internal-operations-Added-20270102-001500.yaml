@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A module's operation can be served under `/api/internal` alone (`Versions: routing.OnlyInternal`). It names the programs
+  that it is for, stands in the document of `/api/internal` and in no other, and works as an operation of `/api/v2` in
+  everything else. The server does not start with one that names no program. An operation can share the `Idempotency-Key`s
+  of an address of `/api/v2` (`Policy.SharedKeysOf`), so a write that is repeated at the other address counts once. No
+  operation is served under `/api/internal` yet.
+time: 2027-01-02T00:15:00Z
+custom:
+  Issue: INFRA-10463

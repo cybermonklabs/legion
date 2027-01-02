@@ -116,7 +116,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 			name: "a person's named version",
 			spec: "Context\n",
 			write: func(t *testing.T, c reopenCarryCase) {
-				if named := apitest.DispatchRequest(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
+				if named := apitest.DispatchRequest(t, c.handler, http.MethodPost, "/api/v2/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 				}
 			},

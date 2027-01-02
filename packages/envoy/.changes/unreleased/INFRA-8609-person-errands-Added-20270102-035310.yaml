@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A person can ask a side question to an agent that Legion's launcher runs, and can run a shell command beside it with `!`. The answer stands in Dispatch, and the agent's conversation does not contain the question. The agent's program must be able to copy its conversation, and the launcher must offer commands. Without that, a side question is refused and a text with `!` goes to the agent as words.
+time: 2027-01-02T03:53:10Z
+custom:
+  Issue: INFRA-8609
