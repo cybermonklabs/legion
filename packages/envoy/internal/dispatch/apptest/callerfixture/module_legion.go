@@ -27,16 +27,22 @@ var _ = apitest.AppendRows(&CallerIssuePlanMounts, "callerIssuePlanMounts", apit
 	"PUT /api/v2/issues/{key}/plans/{id}",
 })
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
-	ReportWriteRow: func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+func reportWriteAt(row string) CallerWrite {
+	return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		t.Helper()
-		made := CallerTourWrites(testserver.TourSteps())[ReportWriteRow].Setup(t, tour)
+		made := CallerTourWrites(testserver.TourSteps())[row].Setup(t, tour)
 		bound, err := tour.Database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], apitest.TourSession)
 		if err != nil || bound.RowsAffected() != 1 {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], apitest.TourSession, bound, err)
 		}
-		return CallerSend{Target: CallerFilled(t, strings.TrimPrefix(ReportWriteRow, "PUT "), made.Path, nil), Body: made.Body}
-	},
+		_, pattern, _ := strings.Cut(row, " ")
+		return CallerSend{Target: CallerFilled(t, pattern, made.Path, nil), Body: made.Body}
+	}
+}
+
+var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
+	ReportWriteRow:         reportWriteAt(ReportWriteRow),
+	InternalReportWriteRow: reportWriteAt(InternalReportWriteRow),
 	"PUT /api/v1/projects/{key}/legion/daemon": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/projects/" + tour.ProjectOf(t, tour.Issue(t)) + "/legion/daemon", Body: callerDaemonBody()}
 	},

@@ -180,19 +180,29 @@ func (rig taskWorkerGoingKeys) checkDaemonRunRefusal(t *testing.T, request *http
 
 func TestReportWorkerKeyIsCheckedBeforeGoingRunKeyLookup(t *testing.T) {
 	t.Parallel()
-	rig := newTaskWorkerGoingKeys(t)
-	kept := uuid.NewString()
-	first, queries := rig.tracked(t, rig.reportRequest(t, rig.worker, kept), rig.liveRun)
-	apitest.WantStatus(t, "the original bound worker writes with its live Going run", first, http.StatusOK)
-	if len(queries) == 0 {
-		t.Fatal("the SQL observer missed the admitted report's key statements")
-	}
-	rig.expire(t)
-	rig.checkRefusals(t, kept, rig.reportRequest)
-	rig.checkDaemonRunRefusal(t, rig.reportRequest(t, rig.Daemon, uuid.NewString()))
-	answer, queries := rig.tracked(t, rig.reportRequest(t, rig.worker, kept), rig.liveRun)
-	if answer.Code != http.StatusOK || !apitest.Replayed(answer) || !bytes.Equal(answer.Body.Bytes(), first.Body.Bytes()) || len(queries) == 0 {
-		t.Fatalf("the original worker's saved reply after its run expired = %d %s after %d key statements, want exact replay of %s", answer.Code, answer.Body, len(queries), first.Body)
+	for name, prefix := range map[string]string{"the public address": "/api/v2", "the internal address": core.InternalPrefix} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkerGoingKeys(t)
+			path := prefix + "/issues/" + rig.Issue.Key + "/runs/" + rig.attempt + "/reports"
+			request := func(t *testing.T, caller testserver.TourCaller, key string) *http.Request {
+				t.Helper()
+				return newIssueCallers(rig.RouteTour, rig.Daemon).send(t, http.MethodPut, http.MethodPost, caller, rig.submission(), key)(path)
+			}
+			kept := uuid.NewString()
+			first, queries := rig.tracked(t, request(t, rig.worker, kept), rig.liveRun)
+			apitest.WantStatus(t, "the original bound worker writes with its live Going run", first, http.StatusOK)
+			if len(queries) == 0 {
+				t.Fatal("the SQL observer missed the admitted report's key statements")
+			}
+			rig.expire(t)
+			rig.checkRefusals(t, kept, request)
+			rig.checkDaemonRunRefusal(t, request(t, rig.Daemon, uuid.NewString()))
+			answer, queries := rig.tracked(t, request(t, rig.worker, kept), rig.liveRun)
+			if answer.Code != http.StatusOK || !apitest.Replayed(answer) || !bytes.Equal(answer.Body.Bytes(), first.Body.Bytes()) || len(queries) == 0 {
+				t.Fatalf("the original worker's saved reply after its run expired = %d %s after %d key statements, want exact replay of %s", answer.Code, answer.Body, len(queries), first.Body)
+			}
+		})
 	}
 }
 

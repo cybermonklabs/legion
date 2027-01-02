@@ -22,7 +22,7 @@ import (
 func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
-		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
+		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.IssueStatus) || input.Capability != nil {
 			return authority, legionkit.ErrReportDaemon
 		}
 		if task.TaskKey() == workflowstore.PlanningTaskKey {
@@ -56,7 +56,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	}
 	if task.TaskKey() == workflowstore.PlanningTaskKey &&
 		workflow.PlanCustody.Attempt == "" && workflow.PlanCustody.ReleaseID == "" &&
-		workflow.Open && slices.Contains(model.IssueStatusesInFlight, workflow.Status) {
+		workflow.Open && slices.Contains(model.IssueStatusesInFlight, workflow.IssueStatus) {
 		architect, _, err := core.RecordedTaskArchitect(ctx, tx, workflow.Issue)
 		if err != nil {
 			return authority, err

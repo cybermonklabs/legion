@@ -1517,12 +1517,20 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	}
 }
 
+// withSecondAddresses adds to rows the same write at its internal address: that of the row itself, or that of
+// an operation which has the address alone and answers as the row does.
 func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) []fenceRouteWrite {
 	var all []fenceRouteWrite
 	for _, write := range rows {
 		for _, route := range served {
+			if !route.AtInternal() {
+				continue
+			}
 			method, pattern := route.KeyedAddress()
-			if !route.AtSecondAddress() || method+" "+pattern != write.route {
+			if !route.AtSecondAddress() {
+				pattern = core.VersionPrefix(core.ApiV2) + strings.TrimPrefix(route.Pattern, core.InternalPrefix)
+			}
+			if method+" "+pattern != write.route {
 				continue
 			}
 			all = append(all, atSecondAddress(route, pattern, write))
