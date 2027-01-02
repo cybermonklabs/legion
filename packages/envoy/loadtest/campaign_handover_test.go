@@ -189,7 +189,15 @@ func testLeftReadings(t *testing.T, tc *testCampaign, round int) {
 		}
 	}
 	if runs == 0 {
-		t.Errorf("round %d waits for a reading at Google with no run that ended", round)
+		t.Errorf("round %d waits for a reading at Google with no run that ended; DIAG outcome %+v", round, st.Outcome)
+		for _, j := range st.Jobs {
+			t.Logf("DIAG job %s %s %s", j.Name, j.Role, j.State)
+		}
+		for _, l := range strings.Split(tc.out.String(), "\n") {
+			if strings.Contains(l, "HANDED OVER") || strings.Contains(l, "WAITS FOR") || strings.Contains(l, "deletes") || strings.Contains(l, "has served") {
+				t.Logf("DIAG %s", l)
+			}
+		}
 	}
 	if round > 1 {
 		return
