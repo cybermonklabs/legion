@@ -69,7 +69,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		if _, err := commandDocumentCodec(env); err != nil {
+		if err := refuseWithoutEditorCode(env); err != nil {
 			fmt.Fprintf(stdout, "stored-order: %v\n", err)
 			return 1
 		}

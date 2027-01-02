@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { createServerText, type ServerText } from "../src/server-text.js";
+import { createServerText, type Place, type ServerText } from "../src/server-text.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 let text: ServerText;
@@ -36,4 +36,63 @@ describe("a list right under a table in a list item", () => {
       misread: "a list item reads back with spread true, not false",
     });
   });
+});
+
+describe("a word keeps no backslash that it can do without", () => {
+  const same = [
+    ["an underscore inside a word", "pg_textsearch and a__b_c"],
+    ["a bare bracket", "see [x], arr[0], [a][b] and [^c]"],
+    ["a bare bracket behind a pipe that opens the line", "\\| [x] b"],
+    ["a bare bracket in a heading", "# a_b [x]"],
+    ["a bare bracket behind an exclamation mark", "a ![x]"],
+    ["a bracket that could define a link", "\\[TODO]: fix a_b [x]"],
+    ["a bracket that could close as a link", "a_b \\[x]\\(y)"],
+    ["a bracket that could be a checkbox", "- \\[x] a_b [x]"],
+    ["an at sign inside a word", "main@c5c9"],
+    ["colons inside words", "file:line and a:b:c"],
+    ["an ampersand that opens no reference", "R&D, a_b&c=1 and \\&copy;"],
+    ["a tilde that closes nothing", "~5 or ~6 a_b"],
+    ["a number sign that opens no heading", "#5 a_b"],
+    ["a number sign that could open a heading", "\\# a_b"],
+    ["a dot inside a word", "aww.x.y"],
+    ["an address", "see https://x.test/a_b, or www.x.test."],
+    ["an address in bold words", "**https://x.test/a_b** and *www.x.test*"],
+    ["an address in parentheses", "(https://x.test/a_(b)) and a_b"],
+    ["an address that its neighbours would change", "a<https://x.test/a_b>b_c, https://x.test"],
+    ["a pipe in a table cell", "| a |\n| --- |\n| b \\| c `d \\| e` a_b [x] https://x.test |"],
+    ["a line break in inline code", "a_b `c\nd` [x]"],
+  ] as const;
+
+  test.each(same)("%s", (_, markdown) => {
+    expect(written(`${markdown}\n`)).toMatchObject({ markdown: `${markdown}\n`, same: true });
+  });
+});
+
+describe("a rule is written as hyphens", () => {
+  const rule = (place: Place) => {
+    const { blocks } = text.readPieces([
+      { markdown: "***\n\na\n", place: "whole", source: "stored" },
+    ])[0];
+    return text.writeRuns([{ blocks, place }])[0];
+  };
+
+  test.each([
+    ["whole", "---\n\na\n"],
+    ["inside", "---\n\na\n"],
+    ["opening", "***\n\na\n"],
+  ] as const)("in a run that is %s", (place, markdown) => {
+    expect(rule(place)).toMatchObject({ markdown, same: true });
+  });
+
+  test.each([
+    ["where it would open front matter", "***\n\na\n\n---\n\nb\n"],
+    ["where it would underline a heading", "- a\n  ***\n- b\n"],
+  ])("but not %s", (_, markdown) => {
+    expect(written(markdown)).toMatchObject({ markdown, same: true });
+  });
+});
+
+test("a bracket that names a footnote keeps its backslash beside a reference to it", () => {
+  const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note\n";
+  expect(written(markdown)).toMatchObject({ markdown, same: true });
 });
