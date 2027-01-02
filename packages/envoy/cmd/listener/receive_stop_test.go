@@ -1003,6 +1003,9 @@ func TestAMarkWriteThatOutlastsItsWaitMarksNothingAndTheNextHolderHoldsForTheAck
 			waitFor(t, "the standby to read pod-a's lease", func() bool {
 				return standby.lease.Status().ActiveInstance == "pod-a"
 			})
+			answered := relay.dropRequests("receive-test-lease pod-a", "$KV."+bus.ListenerStateBucket+".")
+			time.Sleep(3500 * time.Millisecond)
+			answered()
 			publishDurable(t, active.client, "outstanding")
 			testwait.Receive(t, "pod-a's handler to return from the probe without answering it", probed)
 			if row.dropMark {
@@ -1153,7 +1156,8 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}, timing, testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
-	standby := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	slow := startListenerRelay(t, uri)
+	standby := newReceiverRigVia(t, uri, slow.relayed, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	standby.lease.now = clocktest.New(time.Now()).Now
 
 	published := []string{"in hand", "handed back"}
@@ -1174,6 +1178,7 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}()
 	released := awaitReleased(t, active)
 
+	time.AfterFunc(300*time.Millisecond, slow.dropRequests("receive-test-lease pod-b", "$KV."+bus.ListenerStateBucket+"."))
 	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
 	if took := standby.lease.Status(); !took.HandBack() {
