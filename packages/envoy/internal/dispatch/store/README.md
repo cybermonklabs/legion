@@ -300,6 +300,7 @@ No such migration gives a lock back through a savepoint, since the test cannot s
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
 A table that the migration drops does not count as busy.
+Where another relation takes its name, such as a view, it counts as a table that stays.
 Such a migration may also drop tables that point to the busy one, because that drop locks both.
 It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
 

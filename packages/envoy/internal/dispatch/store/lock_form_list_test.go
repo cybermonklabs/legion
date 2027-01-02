@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -36,8 +37,8 @@ func lockFormMigrations(testdata fs.FS, migrations []pgmigrate.Migration) (names
 	if err != nil {
 		return nil, nil, err
 	}
-	files, err := fs.Glob(testdata, lockFormDirectory+"/*")
-	if err != nil {
+	files, err := fs.ReadDir(testdata, lockFormDirectory)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
 	shipped := map[string]bool{}
@@ -50,8 +51,9 @@ func lockFormMigrations(testdata fs.FS, migrations []pgmigrate.Migration) (names
 			faults = append(faults, fmt.Sprintf("testdata/%s names %s, which is no migration", lockFormList, name))
 		}
 	}
-	for _, file := range files {
-		name := path.Base(file)
+	for _, entry := range files {
+		name := entry.Name()
+		file := path.Join(lockFormDirectory, name)
 		if !shipped[name] {
 			faults = append(faults, fmt.Sprintf("testdata/%s is named like no migration", file))
 		}
@@ -103,5 +105,8 @@ func TestALockFormMigrationIsListedInOnePlace(t *testing.T) {
 				t.Errorf("lockFormMigrations = %q with the faults %q, want %q with %q", names, faults, test.names, test.faults)
 			}
 		})
+	}
+	if names, _, err := lockFormMigrations(fstest.MapFS{lockFormList: {}, lockFormDirectory: {}}, migrations); err == nil {
+		t.Errorf("lockFormMigrations = %q where the directory is a file, want an error", names)
 	}
 }
