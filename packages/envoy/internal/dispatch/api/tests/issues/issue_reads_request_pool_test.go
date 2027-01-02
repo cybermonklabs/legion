@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,12 +21,12 @@ import (
 // public issue beside a request pool: with row security off, with it off and a member limited, and with it on. The issue has one
 // child in its own project and one in a private project. A full member gets the same answers in all three states. A limited member
 // of the public project gets, to the byte, what a full member outside the private project gets, but for the title of the session
-// that decided: no project holds that session, so the policy hides its title from a limited member. A limited member of the
-// private project gets what an issue that nobody holds answers. Then the private project's nodes and links are hidden from the
-// role of requests, and nobody outside that project gets another answer: none rests on a row that its reader may not see. At the
-// end the rows that the routes read are hidden from that role, table by table, and what each route answered from them is gone: none
-// of it was read as the owner. The rows of people are hidden from it all the while, so no answer may rest on a request's own read
-// of them.
+// that decided: the server names a session to a limited member only if a project that they see holds it, and no project holds this
+// one. A limited member of the private project gets what an issue that nobody holds answers. Then the private project's nodes and
+// links are hidden from the role of requests, and nobody outside that project gets another answer: none rests on a row that its
+// reader may not see. At the end the rows that the routes read are hidden from that role, table by table, and what each route
+// answered from them is gone: none of it was read as the owner. The rows of people are hidden from it all the while, so no answer
+// may rest on a request's own read of them.
 func TestIssueReadsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
 	const (
@@ -38,10 +39,14 @@ func TestIssueReadsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		proposedWords    = "A reader names the store"
 		sessionTitle     = "The agent that decided"
 		standard         = "RFC 9110"
+		secondTitle      = "An issue that asks"
 		asked            = `"open_questions":[{`
 		oneCheck         = `"checks":1`
 		twoChecks        = `"checks":2`
 		requirement      = `"block_id":"r1"`
+		specDocument     = `"slug":"spec"`
+		firstRequirement = "# Spec\n\n:::requirement{#r1}\nThe store keeps each answer.\n:::\n\n"
+		question         = "::::ask{#q1 urgency=\"med\" multiple=\"false\"}\nIs one store enough?\n\n- Yes: It is.\n- No: It is not.\n::::\n"
 		personToken      = "a-token-scoped-to-its-person"
 	)
 	var roles atomic.Pointer[storetest.RequestRoles]
@@ -51,14 +56,15 @@ func TestIssueReadsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	})
 	rig.Broker.Says(personToken, apitest.PersonScopedTokenAnswer(rig.Caller.Jkt))
 	open := rig.Issue(t, apitest.BrokerTestProject, issueTitle, map[string]any{
-		"spec": "# Spec\n\n:::requirement{#r1}\nThe store keeps each answer.\n:::\n\n:::requirement{#r2}\n" + proposedWords + ".\n:::\n\n" +
-			"::::ask{#q1 urgency=\"med\" multiple=\"false\"}\nIs one store enough?\n\n- Yes: It is.\n- No: It is not.\n::::\n",
+		"spec": firstRequirement + ":::requirement{#r2}\n" + proposedWords + ".\n:::\n\n" + question,
 	})
 	child := rig.Issue(t, apitest.BrokerTestProject, "A child in the public project", map[string]any{"parent": open})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "A child in the private project", map[string]any{"parent": open})
-	for _, under := range []string{child, hidden} {
+	second := rig.Issue(t, apitest.BrokerTestProject, secondTitle, map[string]any{"spec": firstRequirement + question})
+	below := rig.Issue(t, apitest.BrokerTestProject, "A child of the issue that asks", map[string]any{"parent": second})
+	for under, served := range map[string]string{child: open, hidden: open, below: second} {
 		testserver.CreateIssueDocument(t, rig.Handler, under, "verification.md",
-			":::check{#c1 serves=\"dispatch://"+open+"/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read succeeds.\n:::\n")
+			":::check{#c1 serves=\"dispatch://"+served+"/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read succeeds.\n:::\n")
 	}
 	apitest.RequireTaken(t, "decide on "+open, rig.Send(t, personToken, http.MethodPost, "/api/v1/issues/"+open+"/artifacts", map[string]any{
 		"name":  "choices.md",
@@ -154,8 +160,8 @@ func TestIssueReadsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 				answer := read(route.path, login)
 				body := answer.Body.String()
 				if hiding.gone != "" && strings.HasSuffix(route.path, hiding.gone) {
-					if strings.Contains(body, route.public) {
-						t.Errorf("with the constraints hidden from the role of requests, %s still answers %q: %s", route.path, route.public, body)
+					if answer.Code != http.StatusOK || strings.Contains(body, route.public) {
+						t.Errorf("with the constraints hidden from the role of requests, %s answers %d %s, want 200 without %q", route.path, answer.Code, body, route.public)
 					}
 				} else if answer.Code != http.StatusOK || body != want {
 					t.Errorf("with the private project's rows of %s hidden from the role of requests, %s reads %s: %d %s, want %s",
@@ -165,28 +171,43 @@ func TestIssueReadsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		}
 	}
 
+	type lost struct {
+		path, words string
+		refused     int
+	}
+	entries := "/decisions?include=entries,open_questions"
+	secondV1, secondV2 := "/api/v1/issues/"+second, "/api/v2/issues/"+second
 	for _, hiding := range []struct {
 		table, rows string
-		gone        map[string]string
+		gone        []lost
 	}{
-		{"asks", `issue_key = '` + open + `'`, map[string]string{v1 + "/decisions": asked, v2 + "/decisions?include=entries,open_questions": asked}},
-		{"session_titles", `session_id = '` + apitest.BrokerTestSession + `'`, map[string]string{
-			v1 + "/decisions": sessionTitle, v1 + "/decisions?view=spec-marks": sessionTitle, v2 + "/decisions?include=entries,open_questions": sessionTitle,
+		{"session_titles", `session_id = '` + apitest.BrokerTestSession + `'`, []lost{
+			{path: v1 + "/decisions", words: sessionTitle}, {path: v1 + "/decisions?view=spec-marks", words: sessionTitle}, {path: v2 + entries, words: sessionTitle},
 		}},
-		{"issues", `key in ('` + open + `', '` + child + `')`, map[string]string{v1 + "/coverage": twoChecks, v2 + "/coverage": twoChecks, v1 + "/summary": issueTitle}},
-		{"artifacts", `issue_key = '` + open + `'`, map[string]string{
-			v1 + "/coverage": requirement, v2 + "/coverage": requirement, v1 + "/decisions": decided, v1 + "/decisions?view=spec-marks": decided,
-			v2 + "/decisions?include=entries,open_questions": decided, v2 + "/decisions?view=spec-marks": decided,
-			v1 + "/proposed": proposedWords, v2 + "/nodes?state=proposed": proposedWords,
+		{"artifacts", `issue_key = '` + open + `'`, []lost{
+			{path: v1 + "/coverage", words: requirement}, {path: v2 + "/coverage", words: requirement},
+			{path: v1 + "/decisions", words: decided}, {path: v1 + "/decisions?view=spec-marks", words: decided},
+			{path: v2 + entries, words: decided}, {path: v2 + "/decisions?view=spec-marks", words: decided},
+			{path: v1 + "/decisions", words: asked}, {path: v2 + entries, words: asked},
+			{path: v1 + "/proposed", words: proposedWords}, {path: v2 + "/nodes?state=proposed", words: proposedWords},
+			{path: v1 + "/summary", words: specDocument},
+		}},
+		{"asks", `issue_key = '` + second + `'`, []lost{{path: secondV1 + "/decisions", words: asked}, {path: secondV2 + entries, words: asked}}},
+		{"issues", `key in ('` + second + `', '` + below + `')`, []lost{
+			{path: secondV1 + "/coverage", words: oneCheck}, {path: secondV2 + "/coverage", words: oneCheck},
+			{path: secondV1 + "/summary", words: secondTitle, refused: http.StatusNotFound},
 		}},
 	} {
-		storetest.HideFromRequests(t, rig.Database, hiding.table, hiding.rows)
-		for path, words := range hiding.gone {
-			if !strings.Contains(first[member][path], words) {
-				t.Errorf("%s never answered %q: %s", path, words, first[member][path])
+		for _, gone := range hiding.gone {
+			if answer := read(gone.path, member); answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), gone.words) {
+				t.Errorf("before the rows of %s are hidden, %s answers %d %s, want 200 with %q", hiding.table, gone.path, answer.Code, answer.Body, gone.words)
 			}
-			if answer := read(path, member); strings.Contains(answer.Body.String(), words) {
-				t.Errorf("with the rows of %s hidden from the role of requests, %s still answers %q: %s", hiding.table, path, words, answer.Body)
+		}
+		storetest.HideFromRequests(t, rig.Database, hiding.table, hiding.rows)
+		for _, gone := range hiding.gone {
+			want := cmp.Or(gone.refused, http.StatusOK)
+			if answer := read(gone.path, member); answer.Code != want || strings.Contains(answer.Body.String(), gone.words) {
+				t.Errorf("with the rows of %s hidden from the role of requests, %s answers %d %s, want %d without %q", hiding.table, gone.path, answer.Code, answer.Body, want, gone.words)
 			}
 		}
 	}
