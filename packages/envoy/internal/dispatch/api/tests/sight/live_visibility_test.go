@@ -304,7 +304,7 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 		seen := world.DialBuild(t, "dev", apitest.AsUser(liveReaderOfBoth))
 		open(refused, liveReaderOfAlpha, false)
 		open(seen, liveReaderOfBoth, true)
-		publish(t, `{"kind":"message","text":"`+said+`"}`)
+		publish(t, `{"v":1,"kind":"message","text":"`+said+`"}`)
 		if got := seen.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest); !strings.Contains(got, said) {
 			t.Fatalf("the agent's frame is %s, want %q in it", got, said)
 		}
