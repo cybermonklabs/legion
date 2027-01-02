@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "allocate.go",
         "create.go",
+        "list.go",
         "lock.go",
         "plan.go",
         "probe.go",

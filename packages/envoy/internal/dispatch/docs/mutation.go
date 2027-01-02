@@ -454,14 +454,23 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // refuseWrittenBlocks holds the blocks that a write introduces to each rule for them. An owed index is answered
 // after every other refusal, since that answer asks for the same write again.
 func refuseWrittenBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+	introduced, err := refuseBlockText(tree, prior)
+	if err != nil {
+		return err
+	}
+	return refuseBlocksOfStore(ctx, tx, artifactID, tree, prior, offsets, introduced)
+}
+
+func refuseBlockText(tree, prior *pmdoc.Node) ([]introducedCICheck, error) {
 	checks := checkBlockNodes(tree)
 	introduced := introducedCIChecks(checks, prior)
 	if err := refuseCICheckText(introduced); err != nil {
-		return err
+		return nil, err
 	}
-	if err := refuseCheckBranches(checks, prior); err != nil {
-		return err
-	}
+	return introduced, refuseCheckBranches(checks, prior)
+}
+
+func refuseBlocksOfStore(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset, introduced []introducedCICheck) error {
 	owed, err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets)
 	if err != nil {
 		return err

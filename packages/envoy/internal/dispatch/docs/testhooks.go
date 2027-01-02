@@ -776,7 +776,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
-// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: PrepareSeed's
 // rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
 // appends as the document's one stored row. A seed draws its document's client id and every
 // block's id at random, so no two seeds of one markdown are equal byte for byte. The

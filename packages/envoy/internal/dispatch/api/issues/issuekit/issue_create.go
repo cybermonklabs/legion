@@ -104,8 +104,12 @@ type OutageCreate struct {
 	After   func(b *store.WriteBatch, key, assignee string) error
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read, with
-// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// CreateIssueFrom is the create both versions of POST issues make of the body each has read, with
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook. Before its
+// transaction it runs the near-copy check and then prepares the spec's text (docs.API's PrepareSeed),
+// both under one block schema, so no other write of the project waits while it works on a text. It
+// runs both again, after it has ended its transaction, where an install of another schema overtakes
+// the prepared text.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
 	r, ok := documentkit.Of(s.Server).WithDocumentWriter(w, r)
 	if !ok {
@@ -203,13 +207,35 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			}
 			nearCopyRecord = graphkit.NewNearCopyCheckRow(rowID, input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		}
-		gate()
-		if refuseNearCopy() {
-			return
-		}
 	}
 	if outage == nil && gate == nil {
 		accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
+	}
+	markdown := input.SeededSpec()
+	var seed docs.PreparedSeed
+	prepareSpec := func() (prepared bool) {
+		for {
+			if gate != nil {
+				gate()
+				if refuseNearCopy() {
+					return false
+				}
+			}
+			var err error
+			if seed, err = s.Deps.Docs.PrepareSeed(r.Context(), markdown); err == nil {
+				err = r.Context().Err()
+			}
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return false
+			}
+			if gate == nil || seed.Schema() == gateSchema {
+				return true
+			}
+		}
+	}
+	if !prepareSpec() {
+		return
 	}
 
 	externalRepo, externalNumber, explicitPull := external.opening()
@@ -223,7 +249,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger
@@ -304,10 +329,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// The create's read phase: the spec's parse, render and encoding (SeedText), its
-		// task count, its reference index and the advice all run here, before the update of the
-		// project's next_number - the create's first write, which every later statement follows - so
-		// none of that work holds the transaction's id. The read above took the next number
+		// The create's read phase: the checks that hold the prepared spec to the store
+		// (SeedPrepared), its task count, its reference index and the advice all run here, before the
+		// update of the project's next_number - the create's first write, which every later statement
+		// follows - so none of that work holds the transaction's id. The read above took the next number
 		// under the project owner lock and the spec's id before either row is written.
 		// The spec's writes are queued here with its version, its task count and its index,
 		// and run in the write phase after the artifact's insert. An issue created without
@@ -341,16 +366,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			PendingParent: parentKey,
 			Project:       input.Project,
 		})
-		// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
+		// The spec is written as every whole-text write of a document is (docs.WritePreparedText): its
 		// seed, its version, its task count off the tree the seed stored,
 		// and its references. documentReadBack is the rendering the seed stored, read back by its own
 		// parse, which the advice's blocks read in place of parsing the same markdown again
 		// (DocumentBlocksFor).
-		seedCtx := documentCtx
-		if gate != nil {
-			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
-		}
-		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
+		specWrite, err = docs.WritePreparedText(documentCtx, s.Deps.Docs, artifactID, seed, actor)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
 			if err := r.Context().Err(); err != nil {
@@ -361,8 +382,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			gate()
-			if refuseNearCopy() {
+			if !prepareSpec() {
 				return
 			}
 			continue
@@ -386,6 +406,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		r.Context(), tx, core.RouteName(r.Context()), key, actor, model.IssueStatusTriage,
 		documentkit.AdviceIssueRow{Project: input.Project, Parent: parentRef, Labels: labels}, documentkit.AdviceAsks{},
 	)
+
+	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 
 	// The write phase: the statements from here on run back to back.
 	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
@@ -419,11 +445,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		assignee = &projectDefaultAssignee
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
-	}
-	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for

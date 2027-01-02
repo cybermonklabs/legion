@@ -201,7 +201,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	ids := []string{"first", "second", "third"}
 	for _, id := range ids {
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, id, "", "")
+			key, err := rankAt(ctx, tx, id, "", "")
 			if err != nil {
 				return err
 			}
@@ -214,7 +214,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	var moved string
 	writeOnce(t, pool, func(tx pgx.Tx) error {
 		var err error
-		moved, err = Move(ctx, tx, "third", "second", "first", bob, at.Add(time.Minute))
+		moved, err = move(ctx, tx, "third", "second", "first", bob, at.Add(time.Minute))
 		return err
 	})
 	assertOnlyAppended(t, beforeMove, wholeLog(t, pool), 1)
@@ -234,7 +234,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	}
 
 	writeOnce(t, pool, func(tx pgx.Tx) error {
-		key, err := RankAt(ctx, tx, "retired", "", "")
+		key, err := rankAt(ctx, tx, "retired", "", "")
 		if err != nil {
 			return err
 		}
@@ -245,30 +245,30 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	})
 	assertListed(t, pool, []string{"first", "third", "second"})
 
-	for name, move := range map[string]func(pgx.Tx) error{
+	for name, write := range map[string]func(pgx.Tx) error{
 		"a neighbour that is the priority itself": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "third", "", bob, at)
+			_, err := move(ctx, tx, "third", "third", "", bob, at)
 			return err
 		},
 		"a neighbour no row names": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "fourth", bob, at)
+			_, err := move(ctx, tx, "third", "", "fourth", bob, at)
 			return err
 		},
 		"a neighbour whose state is gone": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "retired", bob, at)
+			_, err := move(ctx, tx, "third", "", "retired", bob, at)
 			return err
 		},
 		"neighbours in the wrong order": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "first", "second", bob, at)
+			_, err := move(ctx, tx, "third", "first", "second", bob, at)
 			return err
 		},
 	} {
-		if err := tryWrite(pool, move); !errors.Is(err, ErrRankNeighbor) {
+		if err := tryWrite(pool, write); !errors.Is(err, ErrRankNeighbor) {
 			t.Errorf("%s answered %v, want %v", name, err, ErrRankNeighbor)
 		}
 	}
 	if err := tryWrite(pool, func(tx pgx.Tx) error {
-		_, err := Move(ctx, tx, "fourth", "", "", bob, at)
+		_, err := move(ctx, tx, "fourth", "", "", bob, at)
 		return err
 	}); !errors.Is(err, ErrNoPriority) {
 		t.Errorf("moving a priority no row names answered %v, want %v", err, ErrNoPriority)
@@ -295,7 +295,7 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 		id := fmt.Sprintf("priority-%03d", index+1)
 		ids[index] = id
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, id, "", "")
+			key, err := rankAt(ctx, tx, id, "", "")
 			if err != nil {
 				return err
 			}
@@ -320,6 +320,22 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 		t.Fatalf("no key of %v carries a lowercase digit, so this run never reached the keys the two orders disagree on", keys)
 	}
 	assertListed(t, pool, ids)
+}
+
+func rankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
+	ranks, err := LockRanks(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	return ranks.At(ctx, id, before, after)
+}
+
+func move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.Actor, at time.Time) (string, error) {
+	ranks, err := LockRanks(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	return ranks.Move(ctx, id, before, after, actor, at)
 }
 
 func assertListed(t *testing.T, pool *store.Pool, want []string) {

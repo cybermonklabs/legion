@@ -16,112 +16,86 @@ import (
 
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
-func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
-	if err := lockRankAllocation(ctx, tx); err != nil {
-		return "", err
+// Ranks gives out the places of the priority list. LockRanks alone makes one, so a write takes no
+// place without the list's rank lock, which it holds until its transaction ends.
+type Ranks struct{ tx pgx.Tx }
+
+// LockRanks takes the rank lock of the priority list. A write takes it before it reads for a write, or
+// writes, any priority's row: a write that held a row while it waited here could wait for a move that
+// waits for that row.
+func LockRanks(ctx context.Context, tx pgx.Tx) (Ranks, error) {
+	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
+		return Ranks{}, fmt.Errorf("lock the ranks of the priority list: %w", err)
 	}
-	var (
-		previous string
-		next     string
-		err      error
-	)
+	return Ranks{tx: tx}, nil
+}
+
+// At is a new rank for the priority id, between the priorities that after and before name. "" for
+// either names none, and "" for both is the end of the list.
+func (r Ranks) At(ctx context.Context, id, before, after string) (string, error) {
+	var previous, next string
+	var err error
 	if after != "" {
-		previous, err = rankBoundary(ctx, tx, id, after)
-		if err != nil {
+		if previous, err = rankBoundary(ctx, r.tx, id, after); err != nil {
 			return "", err
 		}
 	}
 	if before != "" {
-		next, err = rankBoundary(ctx, tx, id, before)
-		if err != nil {
+		if next, err = rankBoundary(ctx, r.tx, id, before); err != nil {
 			return "", err
 		}
 	}
 	if previous != "" && next != "" && previous >= next {
 		return "", fmt.Errorf("%w: %s and %s are not in that order", ErrRankNeighbor, after, before)
 	}
-	if previous != "" {
-		next, err = nextRank(ctx, tx, id, previous, next)
-	} else if next != "" {
-		previous, err = previousRank(ctx, tx, id, next)
-	} else {
-		previous, err = lastRank(ctx, tx, id)
-	}
-	if err != nil {
-		return "", err
-	}
-	return rank.Between(previous, next), nil
+	return rank.Place(ctx, listRanks{q: r.tx, id: id}, previous, next)
 }
 
-func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.Actor, at time.Time) (string, error) {
-	key, err := RankAt(ctx, tx, id, before, after)
+// Move gives the priority id the rank that At answers.
+func (r Ranks) Move(ctx context.Context, id, before, after string, actor model.Actor, at time.Time) (string, error) {
+	key, err := r.At(ctx, id, before, after)
 	if err != nil {
 		return "", err
 	}
-	if err := SetAttributes(ctx, tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
+	if err := SetAttributes(ctx, r.tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
 		return "", err
 	}
 	return key, nil
 }
 
-func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
-		return fmt.Errorf("lock priority rank allocation: %w", err)
-	}
-	return nil
+type listRanks struct {
+	q  store.Queryer
+	id string
 }
 
-func nextRank(ctx context.Context, q store.Queryer, id, previous, next string) (string, error) {
-	var key string
-	err := q.QueryRow(ctx, `
-		select `+rankKey+` from priority_nodes
-		where kind = '`+KindPriority+`' and id <> $1
-			and `+rankKey+` > $2::text
-			and ($3::text = '' or `+rankKey+` < $3::text)
-		order by `+rankKey+`
-		limit 1
-	`, id, previous, next).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return next, nil
+func (l listRanks) Next(ctx context.Context, after, before string) (string, error) {
+	if before == "" {
+		return l.read(ctx, ` and `+rankKey+` > $2::text`, "", after)
 	}
-	if err != nil {
-		return "", fmt.Errorf("read the priority after %s: %w", previous, err)
-	}
-	return key, nil
+	return l.read(ctx, ` and `+rankKey+` > $2::text and `+rankKey+` < $3::text`, "", after, before)
 }
 
-func previousRank(ctx context.Context, q store.Queryer, id, next string) (string, error) {
+func (l listRanks) Previous(ctx context.Context, before string) (string, error) {
+	return l.read(ctx, ` and `+rankKey+` < $2::text`, " desc", before)
+}
+
+func (l listRanks) Last(ctx context.Context) (string, error) {
+	return l.read(ctx, ` and attributes->>'`+AttributeRank+`' is not null`, " desc")
+}
+
+func (l listRanks) read(ctx context.Context, bounds, order string, args ...any) (string, error) {
 	var key string
-	err := q.QueryRow(ctx, `
+	err := l.q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
-		where kind = '`+KindPriority+`' and id <> $1
-			and `+rankKey+` < $2::text
-		order by `+rankKey+` desc
+		where kind = '`+KindPriority+`' and id <> $1`+bounds+`
+		order by `+rankKey+order+`
 		limit 1
-	`, id, next).Scan(&key)
+	`, append([]any{l.id}, args...)...).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the priority before %s: %w", next, err)
-	}
-	return key, nil
-}
-
-func lastRank(ctx context.Context, q store.Queryer, id string) (string, error) {
-	var key string
-	err := q.QueryRow(ctx, `
-		select `+rankKey+` from priority_nodes
-		where kind = '`+KindPriority+`' and id <> $1
-			and attributes->>'`+AttributeRank+`' is not null
-		order by `+rankKey+` desc
-		limit 1
-	`, id).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the last priority of the order: %w", err)
+		return "", fmt.Errorf("read the ranks of the priority list beside %s: %w", l.id, err)
 	}
 	return key, nil
 }

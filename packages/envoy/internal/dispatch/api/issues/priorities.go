@@ -230,7 +230,12 @@ func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
+	ranks, err := prioritystore.LockRanks(r.Context(), tx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	order, err := ranks.At(r.Context(), id, "", "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -388,6 +393,13 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	defer tx.Rollback(r.Context())
+	var ranks prioritystore.Ranks
+	if input.Rank != nil {
+		if ranks, err = prioritystore.LockRanks(r.Context(), tx); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	at := s.Clock().Now().UTC()
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
@@ -405,7 +417,7 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	if input.Rank != nil {
-		if _, err := prioritystore.Move(r.Context(), tx, id, before, after, actor, at); err != nil {
+		if _, err := ranks.Move(r.Context(), id, before, after, actor, at); err != nil {
 			s.RefusePriorityWrite(w, r, id, err)
 			return
 		}

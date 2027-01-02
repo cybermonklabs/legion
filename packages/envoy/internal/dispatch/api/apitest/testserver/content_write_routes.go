@@ -39,6 +39,11 @@ func (recorder ContentWriteRecorder) SeedText(ctx context.Context, artifactID, m
 	return recorder.Service.SeedText(ctx, artifactID, markdown, actor)
 }
 
+func (recorder ContentWriteRecorder) SeedPrepared(ctx context.Context, artifactID string, prepared docs.PreparedSeed, actor model.Actor) (docs.Stored, error) {
+	noteContentWrite(ctx, artifactID, apitest.SeedEntry)
+	return recorder.Service.SeedPrepared(ctx, artifactID, prepared, actor)
+}
+
 func (recorder ContentWriteRecorder) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (docs.Stored, error) {
 	noteContentWrite(ctx, artifactID, "ReplaceText")
 	return recorder.Service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
