@@ -42,7 +42,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 		return nil, err
 	}
 	request.Reply = prefix + rand.Text()
-	replies, err := conn.SubscribeSync(request.Reply)
+	replies, err := SubscribeAnswers(conn, request.Reply)
 	if err != nil {
 		return nil, Reconnecting(err)
 	}
