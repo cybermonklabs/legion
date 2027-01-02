@@ -1,0 +1,1 @@
+This head adds main and one commit in two build files. The service, its tests, the model, Go and NATS stay the same. In shared code main changes only what handles Dispatch's comments and messages. None uses one: the one Dispatch event they send, a change of an issue, is the same. A reader agreed.

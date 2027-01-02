@@ -222,3 +222,8 @@ private and expiry ended
 - 08:01Z NEW HEAD #19752 431d8a416186bd13800477d72c59843da9784737 = 42704067 + main e79a98642b4a; by hand 3 planted faults in natslayout/reviewed/testdata/mutants. Judge carries 42704067 -> this.
 - step 42704067 -> 431d8a41: contracts (two new receipts comment.accepted/withdrawn, direct_session_id keeps quote), frameprojects/cut.go (hideDeliveries none only for comment.delivery, KeptForRole), projectaccess/kept.go AwaitKept, ends.go, enroll.go, private_projects gone. lc-v-private MUST RUN + R5 controls + unseen scene + allevents.
 - 08:1xZ bg_200 runs go-h431.sh 431d8a41 (pf labels, unseen+allevents with new receipts, r5+faults controls, expiry2): logs in the bucket by title; find run ids with the runs/*-431d8a41.submit files. CarryReader-3 judges running, mail-order, loss, model.
+- architect 3177484b: LANDING WAITS for my R5 proof. REPORT BY 08:35Z state of lc-v-private + R5 scene (also if running); a RED at once in one line. One more head comes: 431d8a41 + 1 commit in two BUILD files (no Go): don't restart, carry to it. I record all six at the final head. Its sign-off was for 42704067 at 07:47Z.
+- CarryReader-3: running, mail-order, loss, model STAND 42704067 -> 431d8a41; reason in rec3/next4/reason.txt (4 checks only). Then private+faults: rec3/next4/gen.py once bg_200 ended.
+- FINAL HEAD? #19752 238549c111c3fc86383f76d54ecedccc72ab1221
+- architect: landing waits for my GREEN/RED line (READY taken back). Record at 238549c1. Four carried there 42704067 -> 238549c1. Open: private + faults (run at 431d8a41, then own result at 431d8a41 and carry to 238549c1).
+- 08:11Z four recorded at 238549c1 (carried from 42704067).
