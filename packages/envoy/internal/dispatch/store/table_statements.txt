@@ -93,7 +93,6 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it
 ci_receipt_commits duty | the numbers of the receipts in Envoy's stream that the CI intake has stored past its position, which prove that no receipt between them was lost | nearest ci_event_positions: it holds one position for each reader, not each receipt that a reader stored
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_receipt_withdrawals event | each receipt of CI that Envoy's listener stored before the copy of its report and then took back, because the stream accepted no copy | nearest ci_receipt_debts: one row there stands for every receipt of a report in a stream, and a withdrawal can be applied before the receipt it takes back
@@ -187,7 +186,7 @@ event_horizon duty | the newest event up to which no earlier one can still appea
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
-event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
+event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until the index events_write_id is valid in every database and no running build writes it, then INFRA-10507 deletes it | into events
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
@@ -200,7 +199,7 @@ github_read_claims duty | which reading of a quoted piece of a file at GitHub ru
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
 github_repository_visibility observation | whether a repository is public or private
-github_send_allowances duty | how many requests to GitHub each share of them used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
+github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read
 going_events event | what the first form of the command bar showed while it worked, in order | until going_run_events holds its rows, then INFRA-10253 deletes it | into going_run_events
