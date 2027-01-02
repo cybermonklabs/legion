@@ -1,8 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,4 +163,77 @@ func (h *historyRig) keptAtTheCheck() (kept string) {
 		h.t.Fatal(err)
 	}
 	return kept
+}
+
+type evidenceLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (e *evidenceLog) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.b.Write(p)
+}
+
+func TestEvidenceOfTheParkedCheck(t *testing.T) {
+	for _, kept := range []string{"plain", "result", "retro", "launch"} {
+		for _, order := range []string{"events", "listing", "restart"} {
+			t.Run(kept+"/"+order, func(t *testing.T) {
+				h := newHistoryRig(t, renameOfAFreeRoot)
+				out := &evidenceLog{}
+				h.w.log = slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				t.Cleanup(func() {
+					out.mu.Lock()
+					defer out.mu.Unlock()
+					for _, line := range strings.Split(out.b.String(), "\n") {
+						fmt.Fprintf(os.Stdout, "EVLOG %s %s\n", t.Name(), line)
+					}
+				})
+				verifying := recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
+				check := openCheck(verifying, "merge")
+				check.Generation, check.OpenedGeneration = verifying.Generation, verifying.Generation
+				putProductionCheck(t, h.pool, record.NewStore(), check)
+				if kept != "plain" {
+					h.keepARetroAndAResult()
+				}
+				if kept == "result" || kept == "retro" {
+					h.board.mu.Lock()
+					h.board.tasks, h.board.attempts = nil, nil
+					h.board.mu.Unlock()
+					h.exec(`delete from task_agent_launches where issue = $1`, xpRoot)
+				}
+				if kept == "result" {
+					h.exec(`delete from claims where issue = $1 and role = 'retro'`, xpRoot)
+					h.exec(`delete from task_issue_custody where issue = $1`, xpRoot)
+				}
+				stuck := time.AfterFunc(15*time.Second, func() {
+					all := make([]byte, 4<<20)
+					all = all[:runtime.Stack(all, true)]
+					for _, one := range strings.Split(string(all), "\n\n") {
+						if strings.Contains(one, "internal/daemon") || strings.Contains(one, "internal/workflow") {
+							fmt.Fprintf(os.Stdout, "EVSTUCK %s\n%s\n", t.Name(), one)
+						}
+					}
+				})
+				t.Cleanup(func() { stuck.Stop() })
+				switch order {
+				case "events":
+					h.deliver(h.store(controlPark))
+					fmt.Fprintf(os.Stdout, "EVPARK %s %+v\n", t.Name(), h.end())
+					h.deliver(h.store(todoRoot))
+				case "listing":
+					h.store(controlPark)
+					h.store(todoRoot)
+					h.list(false)
+				case "restart":
+					h.store(controlPark)
+					h.store(todoRoot)
+					h.restart()
+				}
+				h.admit()
+				fmt.Fprintf(os.Stdout, "EVEND %s %+v\n", t.Name(), h.end())
+			})
+		}
+	}
 }
