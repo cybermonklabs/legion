@@ -182,7 +182,7 @@ func (f parentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
 	asks := apitest.DecodeBody[[]displaymodel.IssueAskRow](t, read)
 	waiting := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/inbox?project="+apitest.BrokerTestProject, nil, "alice")
 	apitest.RequireTaken(t, "read Alice's Inbox", waiting, http.StatusOK)
-	inbox := apitest.DecodeBody[[]inbox.InboxAsk](t, waiting)
+	inbox := apitest.DecodeBody[[]inbox.InboxAskForTest](t, waiting)
 	if len(asks) != 0 || len(inbox) != 0 {
 		t.Fatalf("unexpected open asks on %s or cards in Alice's Inbox: asks=%+v inbox=%+v", child, asks, inbox)
 	}

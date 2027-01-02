@@ -44,7 +44,6 @@ go_library(
         "route_api_v1_me_threads_{id}_read+put.go",
         "route_api_v2_me_asks_by-session+get.go",
         "route_api_v2_me_asks_waiting-count+get.go",
-        "route_api_v2_me_inbox+get.go",
         "route_api_v2_me_marks+get.go",
         "route_api_v2_me_marks+patch.go",
         "route_api_v2_me_marks_{kind}_{id}+get.go",
@@ -60,7 +59,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/inbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/dispatchops/inbox",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/access",
