@@ -54,8 +54,7 @@ begin
   perform 1 from artifacts a where a.id = coalesce(new.artifact_id, old.artifact_id) for share;
   perform check_scope_owe_issue(a.issue_key)
   from artifacts a
-  where a.id = coalesce(new.artifact_id, old.artifact_id)
-    and (a.role = 'verification' or (a.role is null and a.issue_key is not null and a.slug = 'verification-md'));
+  where a.id = coalesce(new.artifact_id, old.artifact_id);
   return null;
 end
 $$;
