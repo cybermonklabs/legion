@@ -392,7 +392,9 @@ describe("ask census", () => {
         await answer.promise;
         const { pathname } = new URL(request.url);
         read.push(pathname);
-        if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
+        if (pathname.endsWith("/asks")) {
+          return Response.json({ items: [approvalAsk(1, 1)], total: 1, limit: 200, offset: 0 });
+        }
         if (pathname.endsWith("/events")) return Response.json([]);
         return new Response("not found", { status: 404 });
       },
