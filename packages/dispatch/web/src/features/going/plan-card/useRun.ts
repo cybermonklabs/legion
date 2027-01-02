@@ -1,7 +1,7 @@
 import { onlineManager, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { ApiError, isRefusal } from "../../../api/client";
+import { ApiError, isKeyInFlight, isRefusal } from "../../../api/client";
 import { goingCapabilityQuery, inboxKey, myInboxKey } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import { RUN_READS } from "../../../api/run-refresh";
@@ -91,6 +91,7 @@ export interface RunLocal {
   readonly streamedRead: string | undefined;
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
+  readonly undoUnderWay: { readonly at: number; readonly kept: number } | undefined;
   readonly writing: string | undefined;
 }
 
@@ -130,6 +131,7 @@ function freshLocal(id: string | undefined): RunLocal {
     streamedRead: undefined,
     stuck: undefined,
     undo: undefined,
+    undoUnderWay: undefined,
     writing: undefined,
   };
 }
@@ -141,6 +143,16 @@ function rereadConversations(queryClient: QueryClient): void {
 export const PLAN_READ_MS = 600;
 
 const EARLY_SHOWN_MS = 4_000;
+
+const UNDO_UNDER_WAY =
+  "Another undo of this run is already under way. Its result shows here when it ends.";
+
+const UNDO_UNDER_WAY_LATE =
+  "Another undo of this run is already under way. Press Undo again in a moment to see what it changed.";
+
+const UNDO_UNDER_WAY_READ_MS = 1_000;
+
+const UNDO_UNDER_WAY_MS = 20_000;
 
 export const LANDING_READ_MS = 1000;
 
@@ -779,19 +791,69 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     );
   };
 
+  const underWay = local.undoUnderWay;
+  const keptNow = run?.reversals?.length ?? 0;
+  const undoableNow = run?.undoable === true;
+  useEffect(() => {
+    if (id === undefined || underWay === undefined) return;
+    const grown = keptNow > underWay.kept;
+    const settle = (note: string | undefined) =>
+      setLocal((current) =>
+        current.id === id && current.undoUnderWay === underWay
+          ? { ...current, note, undoUnderWay: undefined }
+          : current
+      );
+    const left = underWay.at + UNDO_UNDER_WAY_MS - Date.now();
+    if ((grown && !undoableNow) || left <= 0) {
+      settle(grown ? undefined : UNDO_UNDER_WAY_LATE);
+      return;
+    }
+    if (grown) {
+      setLocal((current) =>
+        current.id === id && current.undoUnderWay === underWay
+          ? { ...current, note: undefined }
+          : current
+      );
+    }
+    const reads = setInterval(
+      () => void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] }),
+      UNDO_UNDER_WAY_READ_MS
+    );
+    const late = setTimeout(() => settle(grown ? undefined : UNDO_UNDER_WAY_LATE), left);
+    return () => {
+      clearInterval(reads);
+      clearTimeout(late);
+    };
+  }, [id, keptNow, queryClient, underWay, undoableNow]);
+
   const undoRun = () => {
     if (id === undefined || local.busy !== undefined) return;
-    pressed(id);
-    patchOf(id, () => ({ busy: "undo", note: undefined }));
-    undoChangeRun(writes, id).then(
+    const forId = id;
+    const kept = run?.reversals?.length ?? 0;
+    let elsewhere = false;
+    pressed(forId);
+    patchOf(forId, () => ({ busy: "undo", note: undefined, undoUnderWay: undefined }));
+    undoChangeRun(writes, forId, () => {
+      elsewhere = true;
+    }).then(
       (answer) => {
-        patchOf(id, () => ({
+        patchOf(forId, () => ({
           busy: undefined,
-          undo: answer ?? { lines: [], run: id },
+          undo: answer ?? { lines: [], run: forId },
         }));
         reread();
       },
-      failedWith(id, UNDO)
+      (error: unknown) => {
+        if (isKeyInFlight(error) || (elsewhere && unanswered(error))) {
+          patchOf(forId, () => ({
+            busy: undefined,
+            note: UNDO_UNDER_WAY,
+            undoUnderWay: { at: Date.now(), kept },
+          }));
+          return;
+        }
+        failedWith(forId, UNDO)(error);
+      }
     );
   };
 
