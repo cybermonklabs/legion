@@ -199,7 +199,7 @@ func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human boo
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	return s.IssueWriterAs(r, caller, person.Recorded())
+	return IssueWriterAs(r.Context(), caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {

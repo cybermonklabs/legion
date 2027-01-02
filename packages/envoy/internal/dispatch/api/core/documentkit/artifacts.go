@@ -25,12 +25,23 @@ import (
 //carry:part upload_destination.go
 
 func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
+	ctx, err := s.DocumentWriterIn(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return r, false
 	}
+	return r.WithContext(ctx), true
+}
+
+// DocumentWriterIn is ctx whose writes to a document judge what they point at as the caller that ctx
+// carries sees it.
+func (s *Server) DocumentWriterIn(ctx context.Context) (context.Context, error) {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return ctx, core.ErrNoAdmittedCaller
+	}
 	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller, reader)), true
+	return docs.WithPointerCaller(ctx, caller, reader), nil
 }
 
 //carry:part upload_destination.go

@@ -99,7 +99,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
 			return err
 		}
-		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r.Context(), tx, artifact, actor)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
