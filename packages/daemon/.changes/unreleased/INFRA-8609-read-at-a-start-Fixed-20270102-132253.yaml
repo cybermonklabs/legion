@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent that gets its task with a command is told to run `dispatch open-asks` and
+  `dispatch answers` at its start, after a relaunch and after a compaction of its conversation. Before,
+  it did not get its open asks or what people wrote to it in the last 72 hours. After a compaction it
+  also runs `dispatch task start` to read its task again, and it loads the skill `dispatch-first` before
+  it works in Dispatch.
+time: 2027-01-02T13:22:53Z
