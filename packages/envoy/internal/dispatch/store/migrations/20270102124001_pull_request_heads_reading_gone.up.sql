@@ -22,7 +22,9 @@ $$;
 drop trigger pull_request_heads_reading_to_item_insert on public.pull_request_heads;
 drop trigger pull_request_heads_reading_to_item_delete on public.pull_request_heads;
 drop trigger pull_request_heads_reading_to_item_update on public.pull_request_heads;
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_heads_reading_to_item();
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_commit_readings_apart();
 alter table public.pull_request_heads
   -- The release with 20270102114523 stopped using pull_request_heads.commit_keys_head.
@@ -65,7 +67,7 @@ begin
     end if;
     update public.pull_request_items i
     set commit_reading_head = p_head, commit_reading_base = p_base, commit_reading_version = p_version,
-            commit_reading_keys = coalesce(p_keys, '{}'), commit_reading_trailer_keys = coalesce(p_trailer_keys, '{}')
+        commit_reading_keys = coalesce(p_keys, '{}'), commit_reading_trailer_keys = coalesce(p_trailer_keys, '{}')
     where i.repo = v_item and i.number = p_number;
     perform public.maintain_pull_request_item_claims(jsonb_build_array(jsonb_build_object('repo', v_item, 'number', p_number, 'head_sha', '', 'own_issue_keys', v_gone)), true);
 end

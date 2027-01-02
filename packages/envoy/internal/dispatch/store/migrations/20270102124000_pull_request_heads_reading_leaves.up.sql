@@ -13,12 +13,21 @@ begin
     if tg_op = 'UPDATE' and (regexp_replace(lower(new.repo), '\.git$', ''), new.number) is not distinct from (v_item, old.number) then
         return null;
     end if;
-    select i.commit_reading_head as head, i.commit_reading_base as base, i.commit_reading_version as version, public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_keys, i.own_inputs, 'CommitKeys') as keys, public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_trailer_keys, i.own_inputs, 'CommitTrailerKeys') as trailer_keys,
-        tg_op = 'UPDATE' or (i.commit_reading_head, i.commit_reading_base, i.commit_reading_version) is not distinct from (old.head_sha, old.base_ref, 1)
-            or not coalesce((i.own_inputs->>'version')::integer = 1 and jsonb_typeof(i.own_inputs->'inputs'->'CommitKeys') = 'array'
-                and jsonb_typeof(i.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
-                and old.head_sha is not distinct from i.own_inputs->>'head_sha' and old.base_ref is not distinct from i.own_inputs->>'base_ref' and old.head_ref is not distinct from i.own_inputs->>'head_ref' and old.title is not distinct from i.own_inputs->>'title' and old.read_inputs_digest is not distinct from i.own_inputs->>'read_inputs_digest', false) as kept
-    into v_reading from public.pull_request_items i where i.repo = v_item and i.number = old.number and i.commit_reading_head is not null;
+    select i.commit_reading_head as head, i.commit_reading_base as base, i.commit_reading_version as version,
+        public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_keys, i.own_inputs, 'CommitKeys') as keys,
+        public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_trailer_keys, i.own_inputs, 'CommitTrailerKeys') as trailer_keys,
+        tg_op = 'UPDATE'
+            or (i.commit_reading_head, i.commit_reading_base, i.commit_reading_version) is not distinct from (h.head_sha, h.base_ref, 1)
+            or not coalesce((s.own_inputs->>'version')::integer = 1
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array' and not (h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest'), false) as kept
+    into v_reading
+    from public.pull_request_items i cross join lateral (select i.own_inputs) s cross join (select old.*) h
+    where i.repo = v_item and i.number = old.number and i.commit_reading_head is not null;
     if not found then
         return null;
     end if;

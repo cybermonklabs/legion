@@ -95,6 +95,7 @@ go_library(
         "projections.go",
         "pull_request_finalized.go",
         "pull_request_heads.go",
+        "pull_request_reading_sql.go",
         "reconcile.go",
         "reconcile_backfill.go",
         "reconcile_ci_repair.go",

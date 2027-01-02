@@ -156,7 +156,7 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
 			db := openMigratedTestStore(t, build.schema)
-			requireNoReadingApart := func(t *testing.T, db *Store, when string) {
+			requireSameReading := func(when string) {
 				t.Helper()
 				if build.schema < commitReadingGone {
 					requireNoReadingApart(t, db, when)
@@ -179,7 +179,7 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 				if len(claims) != 1 || !strings.HasPrefix(claims[0], "{"+strings.Join(claimed, ",")+"} ") {
 					t.Errorf("%s, the claims of the pull request are %q, want those of %v", when, claims, claimed)
 				}
-				requireNoReadingApart(t, db, when)
+				requireSameReading(when)
 			}
 			read := func(what string, keys, trailerKeys []string) {
 				t.Helper()
@@ -205,7 +205,7 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 				t.Errorf("after the repository got another name the reading stands with %q, want acme/renamed", got)
 			}
 			execFixture(t, t.Context(), db, "take the name back", `update pull_request_heads set repo = 'acme/w' where number = $1`, number)
-			requireNoReadingApart(t, db, "after the repository got its name back")
+			requireSameReading("after the repository got its name back")
 
 			storePullWithRead(t, db, number, "c")
 			build.store(t, db, number, "c", []string{"ACME-6"}, none)
@@ -217,14 +217,14 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 			if got := readLines(t, db, "the kept keys", `select key from pull_request_items cross join lateral unnest(own_issue_keys) key where repo = 'acme/w' and number = $1`, number); !slices.Contains(got, "ACME-6") {
 				t.Errorf("after another pull request took the number the item keeps the keys %q, want ACME-6 among them", got)
 			}
-			requireNoReadingApart(t, db, "after another pull request took the number")
+			requireSameReading("after another pull request took the number")
 
 			build.store(t, db, number, "gone", []string{"ACME-7"}, none)
 			requireLines(t, db, "after a reading of a commit that the head row does not have", "the reading", commitReadingOfItem, number)
 			build.store(t, db, number, "c", []string{"ACME-8"}, none)
 			execFixture(t, t.Context(), db, "delete the head row", `delete from pull_request_heads where number = $1`, number)
 			requireLines(t, db, "after the head row went", "the reading", commitReadingOfItem, number)
-			requireNoReadingApart(t, db, "after the head row went")
+			requireSameReading("after the head row went")
 		})
 	}
 }
