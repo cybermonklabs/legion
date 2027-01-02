@@ -807,11 +807,11 @@ func TestAnActorsRoleLauncherEndsTheRunningGenerationBeforeItStartsTheNext(t *te
 		t.Fatalf("the start of generation 1 = %#v; the launcher's log: %s", got, log.String())
 	}
 	await("the first beat of generation 1", 1, "beat-1", anyBeat)
-	stop(1)
 	last, _ := read("beat-1")
 	if got := start(2); !got.OK {
 		t.Fatalf("the start of generation 2 after the stop of generation 1 = %#v; the launcher's log: %s", got, log.String())
 	}
+	stop(1)
 	began := await("the start of generation 2", 2, "start-2", anyBeat)
 	if began <= last {
 		t.Fatalf("generation 2 started at %d, not after the last beat of generation 1 at %d", began, last)
