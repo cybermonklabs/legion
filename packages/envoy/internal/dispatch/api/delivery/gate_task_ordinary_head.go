@@ -13,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// ordinaryHeadBase answers the recorded base of h where h goes to the default branch, and "" where
+// it goes to another base. Its second column is true where h goes to the default branch and
+// Dispatch does not know that branch's head.
+var ordinaryHeadBase = `case when b.default_branch = h.base_ref then coalesce(` + store.RecordedDefaultBranchTip + `, '') else '' end,
+			b.default_branch = h.base_ref and ` + store.RecordedDefaultBranchTip + ` is null`
+
 // returnUncarriedTaskHeads sends a task-form delivery back to its producer when the head of its
 // open pull request moved by an ordinary commit after the producer's pass (R27: an ordinary new
 // commit needs new passes). Without it, the producer's pass stands on its decision alone
@@ -29,11 +35,10 @@ import (
 // head and is not read here. GitHub reviews are never read: an approval of the new head passes no
 // step.
 //
-// The read is against merge_window_repositories.base_sha, which a push event on the default
-// branch (delivery/window_facts.go) or a reconcile (delivery/window_reconcile.go) moves, so it can
-// lag the branch: a merge of a newer main then reads as not carrying. So the return is held,
-// with no write, unless GitHub's head of the default branch is the recorded base; the move of
-// base_sha owes the issue again (check_states_owe_merge_basis), and the next settle decides.
+// The read is against the newest commit of the default branch that Dispatch knows, which a push
+// event or a read of GitHub moves, so it can lag the branch: a merge of a newer main then reads as
+// not carrying. So the return is held, with no write, unless GitHub's head of the default branch is
+// that commit; its move owes the issue again (repository_base_changed), and the next settle decides.
 //
 // A pull request on another base, whose base_ref is not the default branch, uses that base's own
 // classification: Dispatch records no tip for that branch, so the read is against GitHub's head of
@@ -48,20 +53,22 @@ import (
 //
 // Every GitHub and conflict-worker read (ordinaryTaskHead) is made before the issue lock is taken.
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
-// from. held is true when a decision is left open: GitHub's branch head is not the recorded base,
-// or a stored row moved between the reads and the lock. A base move owes the issue only when it
-// has a stored task input (check_states_owe_merge_basis), so the caller leaves a retry mark for
-// a held decision.
+// from. held is true when a decision is left open: Dispatch does not know the default branch's head,
+// GitHub's branch head is not the recorded base, or a stored row moved between the reads and the
+// lock. A base move owes the issue only when it has a stored task input (repository_base_changed),
+// so the caller leaves a retry mark for a held decision.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
 	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int
+		unknown                  bool
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
-		select h.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, h.number
+		select h.repo, h.head_sha, `+ordinaryHeadBase+`, h.base_ref, h.number
 		from pull_request_heads h
-		join merge_window_repositories b on b.repo = lower(h.repo)
+		join merge_window_repositories w on w.repo = lower(h.repo)
+		`+store.PullRequestDefaultBranchJoins+`
 		where h.issue_key = $1 and h.state = 'open' and h.attribution_complete and h.base_ref <> ''
 		order by h.repo, h.number`, issue)
 	if err != nil {
@@ -69,7 +76,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number)
+		err := row.Scan(&c.repo, &c.head, &c.base, &c.unknown, &c.branch, &c.number)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
@@ -86,6 +93,10 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	for _, c := range candidates {
 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
 		if producer == nil {
+			continue
+		}
+		if c.unknown {
+			held = true
 			continue
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
@@ -178,21 +189,22 @@ func (g *GateReader) returnTaskHead(ctx context.Context, issue, repo string, num
 		return false, nil
 	}
 	var stored, storedBranch, storedBase string
-	var carried bool
+	var unknown, carried bool
 	err = tx.QueryRow(ctx, `
-		select h.head_sha, h.base_ref, case when b.default_branch = h.base_ref then b.base_sha else '' end,
+		select h.head_sha, h.base_ref, `+ordinaryHeadBase+`,
 			exists (select from workflow_task_carried_heads c where c.issue_key = h.issue_key and c.head_sha = h.head_sha)
 		from pull_request_heads h
-		join merge_window_repositories b on b.repo = lower(h.repo)
+		join merge_window_repositories w on w.repo = lower(h.repo)
+		`+store.PullRequestDefaultBranchJoins+`
 		where h.repo = $1 and h.number = $2 and h.issue_key = $3 and h.state = 'open' and h.attribution_complete`,
-		repo, number, issue).Scan(&stored, &storedBranch, &storedBase, &carried)
+		repo, number, issue).Scan(&stored, &storedBranch, &storedBase, &unknown, &carried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if stored != head || storedBranch != branch || storedBase != base || carried {
+	if unknown || stored != head || storedBranch != branch || storedBase != base || carried {
 		return true, nil
 	}
 	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale'

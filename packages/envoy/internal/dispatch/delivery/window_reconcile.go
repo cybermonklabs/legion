@@ -370,7 +370,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var prior, storedBranch string
 	var priorMovedAt *time.Time
-	if err := r.pool.QueryRow(ctx, `select base_sha, default_branch, base_moved_at from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := r.pool.QueryRow(ctx, `select followed_commit, followed_branch, base_moved_at from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
@@ -387,7 +387,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	stage = "base moves"
 	moved := prior != "" && queue.base != prior
-	lagging := false
+	lagging, compared := false, ""
 	if moved {
 		whole = true
 		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
@@ -399,6 +399,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			return whole, err
 		}
 		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
+		if comparison != "ahead" {
+			compared = prior
+		}
 		switch {
 		case lagging:
 			whole, moved = wantWhole, false
@@ -406,6 +409,14 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
 				return whole, err
 			}
+		}
+	}
+	if !lagging && queue.base != "" {
+		if err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			_, err := recordBaseTip(ctx, tx, full, queue.branch, queue.base, compared, queue.started)
+			return err
+		}); err != nil {
+			return whole, err
 		}
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
@@ -488,46 +499,39 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "record repository"
-	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
-		var changed, turned bool
+	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) error {
+		var turned bool
 		// turned: this read changes whether the repository's merge window check is public, as the
 		// project hold's privacy gate reads it (attributionPublicCheckHides): a row no read recorded
 		// as private counts as public there, and a repository with no row as not a merge window one.
 		err := tx.QueryRow(writeCtx, `select coalesce((select w.private is not true from merge_window_repositories w
 			where lower(w.repo) = lower($1)), false) <> $2::boolean`, full, !queue.private).Scan(&turned)
 		if err != nil {
-			return false, err
+			return err
 		}
-		err = tx.QueryRow(writeCtx, `
-		with prior as (
-			select `+store.RepositoryDefaultBranch+` as effective
-			from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins+`
-		), written as (
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read, private, complete_read_at)
+		if _, err := tx.Exec(writeCtx, `
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, reviews_read, private, complete_read_at)
 		values ($1, $2, $3, '{}', coalesce($4, $7::timestamptz), false, $8, case when $6 then $7::timestamptz end)
-		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when not $10 and (merge_window_repositories.base_sha = $5 and merge_window_repositories.base_moved_at is not distinct from $11::timestamptz
-					or merge_window_repositories.default_branch <> excluded.default_branch)
-				then excluded.base_sha else merge_window_repositories.base_sha end,
-			required_checks = case when merge_window_repositories.default_branch = excluded.default_branch
+		on conflict (repo) do update set followed_branch = excluded.followed_branch,
+			followed_commit = case when not $10 and (merge_window_repositories.followed_commit = $5 and merge_window_repositories.base_moved_at is not distinct from $11::timestamptz
+					or merge_window_repositories.followed_branch <> excluded.followed_branch)
+				then excluded.followed_commit else merge_window_repositories.followed_commit end,
+			code_owners_owed = merge_window_repositories.code_owners_owed or merge_window_repositories.followed_branch <> excluded.followed_branch,
+			required_checks = case when merge_window_repositories.followed_branch = excluded.followed_branch
 				then merge_window_repositories.required_checks else '{}' end,
-			required_check_apps = case when merge_window_repositories.default_branch = excluded.default_branch
+			required_check_apps = case when merge_window_repositories.followed_branch = excluded.followed_branch
 				then merge_window_repositories.required_check_apps end,
-			merge_queue = case when merge_window_repositories.default_branch = excluded.default_branch
+			merge_queue = case when merge_window_repositories.followed_branch = excluded.followed_branch
 				then merge_window_repositories.merge_queue end,
-			reviews_read = merge_window_repositories.reviews_read and merge_window_repositories.default_branch = excluded.default_branch,
+			reviews_read = merge_window_repositories.reviews_read and merge_window_repositories.followed_branch = excluded.followed_branch,
 			read_at = coalesce($4::timestamptz, merge_window_repositories.read_at), private = excluded.private,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
-			repair_passes = case when $6 then 0 else greatest(merge_window_repositories.repair_passes + 1, $9::bigint) end
-		returning repo, default_branch, read_at
-		)
-		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
-		from prior cross join written r left join repository_default_branches b using (repo)`,
-			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced, lagging, priorMovedAt).Scan(&changed)
-		if err == nil {
-			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, turned, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+			repair_passes = case when $6 then 0 else greatest(merge_window_repositories.repair_passes + 1, $9::bigint) end`,
+			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced, lagging, priorMovedAt); err != nil {
+			return err
 		}
-		return changed, err
+		_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, turned, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		return err
 	})
 	return whole, err
 }

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The merge window, the merge bot and the gates of a task read the default branch of a repository
+  and its newest commit from one record: `repository_default_branches`, and
+  `workflow_task_readiness_base_tips`. After a rename or a lost push, all of them name the same
+  branch and the same commit, or none. While Dispatch does not know the newest commit, a pull
+  request into that branch does not count as ready, and the merge bot builds and lands nothing on
+  it.
+
+  In `merge_window_repositories`, the columns `followed_branch` and `followed_commit` say what the
+  merge window read last. `default_branch` and `base_sha` hold the same values for the release
+  before, and a later release deletes them. A program of your own that reads them for the current
+  branch or commit reads the one record instead.
+time: 2027-01-02T04:10:00Z
+custom:
+  Issue: INFRA-10506

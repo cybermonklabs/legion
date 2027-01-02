@@ -847,10 +847,10 @@ func TestARepositoryBranchWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing
 	}
 	var windowWrites atomic.Int32
 	write := func(held context.Context) error {
-		return writeRepositoryBranch(held, pool, nil, repo, "main", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+		return writeRepositoryBranch(held, pool, nil, repo, "main", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), func(writeCtx context.Context, tx pgx.Tx) error {
 			windowWrites.Add(1)
 			_, err := tx.Exec(writeCtx, `select 1`)
-			return false, err
+			return err
 		})
 	}
 	former, successor := holder(), holder()

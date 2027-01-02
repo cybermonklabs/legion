@@ -97,6 +97,10 @@ Where GitHub cannot say, as for a new tip its comparison does not know yet, the 
 A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip, records no invalidation, and does not count as a complete read.
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and records an invalidation.
 A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read records no invalidation and the next pass compares again.
+A push that does not begin at the newest commit that Dispatch knows shows that a push before it was lost.
+The newest commit then counts as not known: no readiness of a pull request into that branch counts, and the merge bot builds and lands nothing on it.
+That ends with a read of GitHub that answers the commit which the last push named, or with any read that begins `windowBaseLag` or more after that push.
+Once Dispatch knows that the default branch has another name, the window counts as not read for the repository, with no required check and no rule, until its next pass has read the repository whole.
 The window reads no changed-file list and no CODEOWNERS file.
 It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed, and an earlier release that reads file lists heeds the record after a roll back.
 A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile pass, repair pass or refresh records it.
