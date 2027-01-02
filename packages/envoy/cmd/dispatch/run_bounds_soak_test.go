@@ -19,6 +19,7 @@ import (
 const (
 	soakRuns        = 1000
 	soakWarm        = 250
+	soakSettle      = 250
 	soakPerRun      = 1 << 10
 	soakAhead       = 8
 	soakProfileRate = 4096
@@ -68,11 +69,12 @@ func soakControls(t *testing.T) []string {
 // flight; a run that spends the model calls of its level and stops at that bound of R10; a run
 // that reads a spec of about 1 MiB, the most one read answers; a run that loses its lease, is
 // claimed again and waits; and a run at whose first decision the agent panics, which fails. Each
-// run ends as its case says. After 250 plans that fill the caches the runs fill (soakWarm), two
-// equal batches follow, each until 1,000 more plans wait. Over the second batch, the live heap of
+// run ends as its case says. After 250 plans that fill the caches the runs fill (soakWarm), a
+// settling batch until 250 more plans wait (soakSettle), then the measured batch until 1,000 more
+// plans wait (soakRuns). Over the measured batch, the live heap of
 // the server outside its document rooms and its caches, at rest with the rooms closed as c26
 // reads it (rest), and the live heap of its agent, grow by less than 1 KiB for each of its plans,
-// so by less than 1 KiB for each run of it. The first batch takes what fills once and holds: a
+// so by less than 1 KiB for each run of it. The settling batch takes what fills once and holds: a
 // database connection keeps the context of its last statement, and a cache entry or a
 // connection's statements fill up to their bounds. A heap that grows with the runs grows over
 // both batches. goleak, run inside each process against the goroutines it ran after the warming,
@@ -100,9 +102,9 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	agent, _ := s.agentPID(t)
 	readings := []soakReading{warm}
 	var soaked time.Duration
-	for batch := range 2 {
+	for batch, plans := range []int{soakSettle, soakRuns} {
 		started := time.Now()
-		if err := driver.drive(ctx, soakAhead, soakRuns); err != nil {
+		if err := driver.drive(ctx, soakAhead, plans); err != nil {
 			t.Fatalf("batch %d of the soak: %v\n%s", batch+1, err, s.outputTail())
 		}
 		soaked += time.Since(started)
@@ -131,9 +133,9 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		warm.server.goroutines, last.server.goroutines, warm.server.agentCalls, last.server.agentCalls, last.server.verdict)
 	t.Logf("c21: the agent's goroutines %d after the warming and %d at the end; goleak: %.2000s", warm.agent.goroutines, last.agent.goroutines, last.agent.verdict)
 
-	for batch, reading := range readings[1:] {
-		if plans := reading.plans - readings[batch].plans; plans < soakRuns {
-			t.Errorf("%d runs of batch %d ended with a plan that waits, want %d", plans, batch+1, soakRuns)
+	for batch, want := range []int{soakSettle, soakRuns} {
+		if plans := readings[batch+1].plans - readings[batch].plans; plans < want {
+			t.Errorf("%d runs of batch %d ended with a plan that waits, want %d", plans, batch+1, want)
 		}
 	}
 	for _, kind := range soakSchedule {
