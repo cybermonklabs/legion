@@ -75,6 +75,14 @@ func KeptAnswerOf(route core.ApiRoute) routing.KeptAnswer {
 	return names
 }
 
+// LeavesOutRowsKeptAnswer is whether route is an operation that states no KeptAnswer at the address of a
+// row that has one. The server does not start with it: once the row's line is gone, the operation's sight
+// class alone would judge a repeat, by another rule than the row's.
+func LeavesOutRowsKeptAnswer(route core.ApiRoute) bool {
+	row := route.RowAddress()
+	return route.Ref.NamesOperation() && route.KeptAnswer == routing.KeptUnstated && keptAnswers[row.Method+" "+row.Pattern] != routing.KeptUnstated
+}
+
 var (
 	errKeptUnjudged   = errors.New("you may no longer see what it names")
 	ErrKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
