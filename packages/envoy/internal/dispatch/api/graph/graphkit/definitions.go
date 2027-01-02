@@ -273,6 +273,18 @@ func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {
 	return err
 }
 
+// KeepAgentAnswer keeps the writer's answer to the side question of definition id, and returns the answer that it holds: the first.
+func KeepAgentAnswer(ctx context.Context, tx pgx.Tx, id, answer, writer string) (kept string, err error) {
+	err = tx.QueryRow(ctx, `
+		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null
+		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
+		returning agent_answer`, id, answer, writer).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
+	}
+	return kept, err
+}
+
 func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) error {
 	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
 	defer cancel()

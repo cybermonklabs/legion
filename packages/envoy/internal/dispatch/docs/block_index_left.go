@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // leaveDocumentIndex owes the document an index and wakes the pass at the commit.
@@ -20,7 +22,7 @@ func leaveDocumentIndex(ctx context.Context, tx pgx.Tx, artifactID string, rule 
 }
 
 var leaveDocumentIndexStatement = `
-	with owing as (` + oweDocumentIndexStatement + ` returning artifact_id)
+	with owing as (` + refs.OweDocumentIndexStatement + ` returning artifact_id)
 	select pg_notify($3, artifact_id::text) from owing
 `
 
