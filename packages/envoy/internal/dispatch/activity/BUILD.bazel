@@ -7,6 +7,7 @@ go_library(
         "claim.go",
         "cut.go",
         "experiment.go",
+        "hours.go",
         "rows.go",
         "scope.go",
         "store.go",

@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "agents": {
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_work_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "marks": {
+      "items": {
+        "$ref": "#/components/schemas/HoursMark"
+      },
+      "type": "array"
+    },
+    "now": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/HoursNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "peak": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "agents",
+    "peak",
+    "agent_hours",
+    "last_work_at",
+    "now",
+    "unknown",
+    "marks"
+  ],
+  "type": "object"
+}

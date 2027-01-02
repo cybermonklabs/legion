@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agents": {
+      "type": "integer"
+    },
+    "role": {
+      "type": "string"
+    },
+    "subagents": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "role",
+    "agents",
+    "subagents"
+  ],
+  "type": "object"
+}

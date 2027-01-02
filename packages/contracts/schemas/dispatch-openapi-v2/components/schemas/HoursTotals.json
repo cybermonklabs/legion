@@ -1,0 +1,73 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "agent_hours_by_role": {
+      "items": {
+        "$ref": "#/components/schemas/RoleHours"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "agents": {
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_work_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "now": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/HoursNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "peak": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "agents",
+    "peak",
+    "agent_hours",
+    "last_work_at",
+    "now",
+    "agent_hours_by_role",
+    "unknown"
+  ],
+  "type": "object"
+}

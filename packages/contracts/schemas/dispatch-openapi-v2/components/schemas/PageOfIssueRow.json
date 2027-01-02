@@ -4,6 +4,9 @@
     "experiment": {
       "$ref": "#/components/schemas/ExperimentPage"
     },
+    "hours": {
+      "$ref": "#/components/schemas/HoursPage"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/IssueRow"

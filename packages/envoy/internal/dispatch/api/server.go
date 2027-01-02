@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/activityexperiment"
+	"github.com/sjawhar/envoy/internal/dispatch/activityhours"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -317,7 +318,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Clock:                    input.Clock,
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
-		ActivityDeps: core.ActivityDeps{ActivityExperiments: input.ActivityExperiments,
+		ActivityDeps: core.ActivityDeps{ActivityHours: activityhours.TelemetryStore(input.Telemetry),
+			ActivityExperiments:      input.ActivityExperiments,
 			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry), input.ExperimentGrades)},
 		Logger: input.Logger,
 	}

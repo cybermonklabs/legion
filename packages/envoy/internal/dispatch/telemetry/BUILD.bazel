@@ -23,6 +23,7 @@ go_library(
     name = "telemetry",
     srcs = [
         "activity_experiment.go",
+        "activity_hours.go",
         "client.go",
         "migrate.go",
         "reader.go",
@@ -51,6 +52,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_activity_experiment_test": [
         "TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch",
+    ],
+    "telemetry_containers_activity_hours_test": [
+        "TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch",
     ],
     "telemetry_containers_check_results_test": [
         "TestTheCheckResultsOfAnIssue",
@@ -537,6 +541,7 @@ _PART_BUDGETS = {
     "telemetry_containers_acceptance_edges_test": ("small", 60),
     "telemetry_containers_acceptance_public_test": ("small", 60),
     "telemetry_containers_activity_experiment_test": ("small", 60),
+    "telemetry_containers_activity_hours_test": ("small", 60),
     "telemetry_containers_announced_deploys_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_hours_test": ("small", 60),
@@ -692,6 +697,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_acceptance_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_acceptance_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_activity_experiment_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_activity_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_announced_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
@@ -846,6 +852,7 @@ go_test(
     srcs = [
         "acceptance_edges_test.go",
         "activity_experiment_test.go",
+        "activity_hours_test.go",
         "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
