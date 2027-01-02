@@ -228,7 +228,7 @@ It matters where one of its statements changes the object, and not where it only
 - Where the file has a down file of its own, run that one first, the newest of them before the others.
   Look for its objects in the same way, and count from its number: the work of a file before it still stands.
   PostgreSQL refuses a down file while another object depends on what it drops: the down file of the migration that last made or replaced that object then goes first too.
-  Where a down file stops with a message of its own, do what the message says before you run another.
+  Where a down file stops with a message of its own, do what the message says, and run no other down file while it still stops.
   Run no further down file unless the whole release goes back, because a down file can drop a table with its rows.
 
 - Where it has none, leave its row, and after the next `envoy-dispatch migrate` run by hand the statements of the file that change the object, in the order of the files.
