@@ -14,7 +14,7 @@ import type { Rig } from "./host-records-host";
 import type { Placement } from "./host-records-options";
 import { command, driverAddress, type Json, record } from "./host-records-runtime";
 
-const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/;
+const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|(?:direct-)?replies)$/;
 const BEHIND_THE_PROXY = "dispatch.host-records.test";
 const PROXY_REFUSAL = { "cipher-proxy-forwarded": "false", "cipher-proxy-code": "GRANT_ENDED" };
 

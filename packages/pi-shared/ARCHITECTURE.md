@@ -82,13 +82,14 @@ This file owns the interface between those two plugins and the rules both follow
 
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
-  An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
+  An accept that Dispatch answers with `already_accepted`, or refuses with `ACCEPT_ALREADY_ACCEPTED`, counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
   A host whose records say whether the message was shown asks for its earlier take (`resumesTake`): where Dispatch shows that this session took this attempt, and the records hold neither its end nor its line, the message is the person's turn.
   The records are asked for the message and the attempt alone, since a frame can name any edit time and any recipient.
+  A request that the host kept from an earlier delivery is different: it never led to a turn, so the answer with `already_accepted` makes one, and where its key can no longer get an answer the host reads the attempt (`acceptOrResume`).
 
 - A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
   So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
-  Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals.
+  Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals and the answer with `already_accepted`.
   It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
   A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
   A notice is known again only by its words, so a host that reads what a Stop told sends the texts of that file, and a changed wording adds one to its list.

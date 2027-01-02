@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An Oh My Pi session sends its answers to messages and comments, and its accept of a person's
+  message, to Dispatch's `/api/v2`. An answer that an earlier release could not send goes out after
+  the update and is stored once. Where Dispatch answers that the session had accepted the attempt
+  before, no second turn runs.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10465

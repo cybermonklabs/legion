@@ -606,7 +606,9 @@ export function codexConversations() {
           (request.method === "DELETE"
             ? new Response(null, { status: 200 })
             : Response.json({ error: "not found" }, { status: 404 }))
-        const called = pathname.replace(/direct-replies$/, "reply").replace(/\/state$/, "/accept")
+        const called = pathname
+          .replace(/(?:direct-)?replies$/, "reply")
+          .replace(/\/state$/, "/accept")
         const step = /\/(accept|reply)$/.exec(called)?.[1]
         const hold = holds.get(step as DispatchStep)
         if (hold !== undefined) {

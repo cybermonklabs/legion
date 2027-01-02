@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { SignInEndedError } from "@legion/cipher-client/token-errors";
-import { IDEMPOTENCY_KEY_COMMITTED, NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_PATTERN,
+  IDEMPOTENCY_KEY_REUSED,
+  NO_ROUTE_MESSAGE_PREFIX,
+} from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { hang } from "../../test/keyed-layer";
+import { hang, keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
-import { type DispatchDelivery, postDeliveryReply } from "../delivery";
+import { type DeliveryReplyArgs, type DispatchDelivery, postDeliveryReply } from "../delivery";
 import {
   AirlockRefusedError,
   AirlockTunnelRefusedError,
@@ -43,6 +48,48 @@ const OLDER_BUILD = new DispatchServiceError(
 
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
+
+async function answerThrough(
+  dispatch: (url: URL, init: RequestInit | undefined) => Response,
+  delivery: DispatchDelivery,
+  result: DeliveryReplyArgs
+) {
+  const otherFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) =>
+      dispatch(new URL(String(url)), init)
+    ),
+    { preconnect: otherFetch.preconnect }
+  ) as typeof fetch;
+  const told: string[] = [];
+  let end: string | undefined;
+  const sending = sendDispatchAnswer({
+    delivery,
+    result,
+    post: (client) =>
+      postDeliveryReply(
+        { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
+        "ses_reader",
+        delivery,
+        result,
+        undefined,
+        client
+      ),
+    signal: new AbortController().signal,
+    tell: ({ text }) => void told.push(text),
+  }).then(({ kind }) => {
+    end = kind;
+  });
+  try {
+    await turnsUntil("the answer to end", () => end !== undefined, {
+      each: () => jest.advanceTimersByTime(1_000),
+    });
+    await sending;
+  } finally {
+    globalThis.fetch = otherFetch;
+  }
+  return { end, told };
+}
 
 function send(
   answers: (attempt: number) => Error | undefined,
@@ -231,6 +278,35 @@ describe("sendDispatchAnswer", () => {
     expect(sentBefore).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
+  test("a direct answer that meets a Dispatch without its route, then one with it, arrives once under one key", async () => {
+    const route = `/api/v1/comments/${POST}/direct-replies`;
+    const sent: (string | null)[] = [];
+    const arrived: unknown[] = [];
+    const { end, told } = await answerThrough(
+      ({ pathname }, init) => {
+        sent.push(new Headers(init?.headers).get("Idempotency-Key"));
+        if (pathname !== route || sent.length < 3) {
+          return Response.json(
+            { code: "NO_ROUTE", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+            { status: 404 }
+          );
+        }
+        arrived.push(JSON.parse(String(init?.body)));
+        return Response.json({}, { status: 201 });
+      },
+      DELIVERY,
+      { body: ANSWER, key: "one-key" }
+    );
+
+    expect(end).toBe("stored");
+    expect(arrived).toEqual([
+      { actor: { kind: "session", id: "ses_reader" }, attempt: 1, body: ANSWER },
+    ]);
+    expect(sent).toHaveLength(3);
+    expect(new Set(sent).size).toBe(1);
+    expect(told).toEqual([]);
+  });
+
   test.each([
     ["a 401", REFUSED_SIGN_IN, NOT_SIGNED_IN],
     [
@@ -412,4 +488,174 @@ describe("sendDispatchAnswer", () => {
       ]);
     }
   );
+});
+
+type Build = "keeps one answer" | "knows follow-ups";
+
+const FIRST = "It is not clear yet.";
+const SAVED_KEY = "0b0f6a52-6c1d-4a53-9b7e-6a1c6b1f2d3e";
+const ASKED = `?follow_up=true ${SAVED_KEY}:v2`;
+const PLAIN = ` ${SAVED_KEY}:v2:plain`;
+const FOLLOW_UP_UNKNOWN = {
+  code: "QUERY_KEY_UNKNOWN",
+  error: 'this route does not declare the query key "follow_up"; it declares session',
+  key: "follow_up",
+  declared: ["session"],
+};
+
+async function secondAnswer(
+  builds: readonly [Build, ...Build[]],
+  {
+    stored = [FIRST],
+    lost = [],
+    refusal,
+    said = { body: ANSWER },
+  }: {
+    readonly stored?: string[];
+    readonly lost?: readonly number[];
+    readonly refusal?: Response;
+    readonly said?: { readonly body: string } | { readonly error: string };
+  } = {}
+) {
+  const requests: string[] = [];
+  const held = new Map([[SAVED_KEY, { request: "/api/v1", answer: { status: 200, body: {} } }]]);
+  const answered = (build: Build, asked: boolean, words: string) => {
+    if (build === "keeps one answer") return { status: 200, body: { body: stored[0] } };
+    if (!asked) return { status: 200, body: { body: stored[0], duplicate: true } };
+    if (stored.includes(words)) return { status: 200, body: { body: words, duplicate: true } };
+    stored.push(words);
+    return { status: 201, body: { body: words } };
+  };
+  const dispatch = ({ pathname, search }: URL, init: RequestInit | undefined) => {
+    const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+    const build = builds[Math.min(requests.length, builds.length - 1)] as Build;
+    requests.push(`${search} ${key}`);
+    expect(pathname).toBe(`/api/v2/comments/${POST}/replies`);
+    expect(key).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    if (refusal !== undefined) return refusal.clone();
+    const asked = search === "?follow_up=true";
+    if (asked && build === "keeps one answer") {
+      return Response.json(FOLLOW_UP_UNKNOWN, { status: 400 });
+    }
+    const request = `${pathname}${search} ${String(init?.body)}`;
+    const { body: words, error } = JSON.parse(String(init?.body));
+    if (error !== undefined && stored.length === 0) {
+      return Response.json({ comment_id: POST, state: "failed", error, duplicate: true });
+    }
+    const first = held.get(key) ?? { request, answer: answered(build, asked, words) };
+    held.set(key, first);
+    if (first.request !== request) {
+      return Response.json({ code: IDEMPOTENCY_KEY_REUSED, error: "reused" }, { status: 422 });
+    }
+    if (lost.includes(requests.length)) throw new TypeError("the connection closed");
+    return Response.json(first.answer.body, { status: first.answer.status });
+  };
+  const delivery: DispatchDelivery = {
+    resource: "comment",
+    id: POST,
+    attempt: 1,
+    mode: "aside",
+    replyFields: { target: "session:ses_reader" },
+    issueKey: "CORE-1",
+    body: "/compact",
+  };
+  const result = { ...said, followUp: true, key: SAVED_KEY };
+  const { end, told } = await answerThrough(dispatch, delivery, result);
+  return { end, requests, stored, told };
+}
+
+describe("a session's second answer to a comment of an issue", () => {
+  const BOTH = [FIRST, ANSWER];
+  test.each<
+    [
+      string,
+      readonly [Build, ...Build[]],
+      Parameters<typeof secondAnswer>[1],
+      readonly string[],
+      readonly string[],
+    ]
+  >([
+    [
+      "a build that keeps one answer names the first",
+      ["keeps one answer"],
+      {},
+      [ASKED, PLAIN],
+      [FIRST],
+    ],
+    ["a build that knows follow-ups stores it", ["knows follow-ups"], {}, [ASKED], BOTH],
+    [
+      "a newer build after the refusal stores it",
+      ["keeps one answer", "knows follow-ups"],
+      {},
+      [ASKED, PLAIN, ASKED],
+      BOTH,
+    ],
+    [
+      "an older build after a stored answer that was lost adds nothing",
+      ["knows follow-ups", "keeps one answer"],
+      { lost: [1] },
+      [ASKED, ASKED, PLAIN],
+      BOTH,
+    ],
+    [
+      "a plain try whose answer was lost starts again",
+      ["keeps one answer", "knows follow-ups"],
+      { lost: [2] },
+      [ASKED, PLAIN, ASKED],
+      BOTH,
+    ],
+    [
+      "an answer that an earlier build stored under the plain key is stored once",
+      ["knows follow-ups"],
+      { stored: [FIRST, ANSWER] },
+      [ASKED],
+      BOTH,
+    ],
+  ])("%s", async (_, builds, options, requests, stored) => {
+    expect(await secondAnswer(builds, options)).toEqual({
+      end: "stored",
+      requests: [...requests],
+      stored: [...stored],
+      told: [],
+    });
+  });
+
+  test.each<[string, string[]]>([
+    ["whose mention the bus dropped a repeat of", []],
+    ["after a stored answer", [FIRST]],
+  ])("a failure report %s is one request, whichever build answers", async (_, stored) => {
+    const said = { error: "the command failed" };
+    for (const build of ["keeps one answer", "knows follow-ups"] as const) {
+      expect(await secondAnswer([build, "keeps one answer"], { stored, said })).toEqual({
+        end: "stored",
+        requests: [` ${SAVED_KEY}:v2`],
+        stored,
+        told: [],
+      });
+    }
+  });
+
+  test("a build that knows follow-ups between two that do not leaves the session told", async () => {
+    const { end, requests, stored, told } = await secondAnswer([
+      "keeps one answer",
+      "knows follow-ups",
+      "keeps one answer",
+    ]);
+    expect({ end, requests, stored }).toEqual({
+      end: "refused",
+      requests: [ASKED, PLAIN, ASKED],
+      stored: [FIRST],
+    });
+    expect(told).toEqual([expect.stringContaining(ANSWER)]);
+  });
+
+  test.each([
+    ["another query key", { ...FOLLOW_UP_UNKNOWN, key: "session" }, 400],
+    ["the comment itself", { code: "INVALID_COMMENT", error: "no", key: "follow_up" }, 400],
+    ["the key at another status", FOLLOW_UP_UNKNOWN, 422],
+  ])("a refusal of %s is final", async (_, body, status) => {
+    const refusal = Response.json(body, { status });
+    const { end, requests } = await secondAnswer(["knows follow-ups"], { refusal });
+    expect({ end, requests }).toEqual({ end: "refused", requests: [ASKED] });
+  });
 });

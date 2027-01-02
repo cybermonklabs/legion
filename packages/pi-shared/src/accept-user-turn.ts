@@ -24,6 +24,7 @@ export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
 
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
+  | { readonly reason: "already-accepted"; readonly delivery: DispatchDelivery }
   | { readonly reason: "withdrawn"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   | {
@@ -152,6 +153,21 @@ function isWithdrawn(accepted: unknown): boolean {
   );
 }
 
+function wasAcceptedBefore(accepted: unknown): boolean {
+  return (
+    typeof accepted === "object" &&
+    accepted !== null &&
+    "already_accepted" in accepted &&
+    accepted.already_accepted === true
+  );
+}
+
+export function takeRefusal(delivery: DispatchDelivery, error: unknown): UserTurnRefusal {
+  return error instanceof DispatchWriteLandedError
+    ? { delivery, error, reason: "landed" }
+    : { delivery, error, reason: "failed" };
+}
+
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedPostSchema.safeParse(accepted);
   if (!parsed.success) return undefined;
@@ -253,6 +269,11 @@ export async function acceptUserTurn(
       }
     }
     if (isWithdrawn(accepted)) return await endAsWithdrawn();
+    if (wasAcceptedBefore(accepted) && (request === undefined || requestIsNew)) {
+      if (request !== undefined) await options.retained?.forget(delivery);
+      options.warn({ delivery, reason: "already-accepted" });
+      return undefined;
+    }
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
@@ -275,11 +296,7 @@ export async function acceptUserTurn(
       }
       await options.retained?.forget(delivery);
     }
-    options.warn(
-      error instanceof DispatchWriteLandedError
-        ? { delivery, error, reason: "landed" }
-        : { delivery, error, reason: "failed" }
-    );
+    options.warn(takeRefusal(delivery, error));
     return undefined;
   }
 }

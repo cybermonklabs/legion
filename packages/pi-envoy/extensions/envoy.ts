@@ -3488,6 +3488,13 @@ function installPersonTurns(
       );
       return;
     }
+    if (refusal.reason === "already-accepted") {
+      logger.warn(
+        "envoy: this session had already accepted a direct message at Dispatch, so no turn follows; it arrives as a card",
+        fields
+      );
+      return;
+    }
     if (refusal.reason === "withdrawn") {
       logger.warn(
         "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",

@@ -1522,7 +1522,7 @@ describe("executeDispatchTool", () => {
         body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
       });
       if (target.pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (target.pathname === `/api/v1/messages/${parent}/reply`) {
+      if (target.pathname === `/api/v2/messages/${parent}/replies`) {
         return response({
           id: "reply-1",
           issue_key: null,
@@ -1558,7 +1558,7 @@ describe("executeDispatchTool", () => {
       { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader` },
       {
         method: "POST",
-        path: `/api/v1/messages/${parent}/reply?follow_up=true`,
+        path: `/api/v2/messages/${parent}/replies?follow_up=true`,
         body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
       },
       {
@@ -1651,7 +1651,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
+      if (pathname !== `/api/v2/messages/${parent}/replies`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -1692,7 +1692,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
+      if (pathname !== `/api/v2/messages/${parent}/replies`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -2120,7 +2120,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(dispatch.calls.at(-1)).toMatchObject({
-        path: `/api/v1/messages/${NAMED_COMMENT}/reply?follow_up=true`,
+        path: `/api/v2/messages/${NAMED_COMMENT}/replies?follow_up=true`,
         body: { attempt },
       });
     });
@@ -3057,7 +3057,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
+      if (pathname !== `/api/v2/messages/${parent}/replies`) {
         throw new Error("unexpected request");
       }
       return response({ id: "reply-0", issue_key: null, body: "The host already answered." });

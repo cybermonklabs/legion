@@ -956,7 +956,7 @@ describe("over NATS", () => {
       await relay.hold(send).release()
       await until("the actual Dispatch accept waiting before host handoff", () =>
         setup.routes.requests.find((request) =>
-          request.path.includes(`/messages/${send.id}/deliveries/1/accept`),
+          request.path.includes(`/messages/${send.id}/deliveries/1/state`),
         ),
       )
       const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
@@ -1057,7 +1057,7 @@ describe("over NATS", () => {
       )
       expect(
         setup.routes.requests.filter((request) =>
-          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+          request.path.startsWith(`/api/v2/messages/${role.id}/deliveries/`),
         ),
         "an accept of the role's Send as the user's own turn",
       ).toEqual([])
@@ -1113,7 +1113,7 @@ describe("over NATS", () => {
       await until("the slash command's final Dispatch reply", () =>
         setup.routes.requests.find(
           (request) =>
-            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            request.path.endsWith(`/messages/${command.id}/replies`) &&
             request.body["command_outcome"] === "ran",
         ),
       )
@@ -1123,7 +1123,7 @@ describe("over NATS", () => {
       await until("the BTW side answer posted to Dispatch", () =>
         setup.routes.requests.find(
           (request) =>
-            request.path.endsWith(`/messages/${btw.id}/reply`) &&
+            request.path.endsWith(`/messages/${btw.id}/replies`) &&
             typeof request.body["body"] === "string",
         ),
       )
@@ -1251,7 +1251,7 @@ describe("over NATS", () => {
       const waiting = await until("the command's actual still-running notice", () =>
         setup.routes.requests.find(
           (request) =>
-            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            request.path.endsWith(`/messages/${command.id}/replies`) &&
             JSON.stringify(request.body).includes("still running"),
         ),
       )
@@ -1264,7 +1264,7 @@ describe("over NATS", () => {
       await until("the real command's final follow-up reply", () =>
         setup.routes.requests.find(
           (request) =>
-            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            request.path.endsWith(`/messages/${command.id}/replies`) &&
             request.query.includes("follow_up=true") &&
             request.body["command_outcome"] === "ran",
         ),

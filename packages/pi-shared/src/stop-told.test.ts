@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_REUSED,
+} from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import {
   DispatchClient,
   DispatchNoRouteError,
   DispatchServiceError,
+  DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
@@ -16,6 +22,7 @@ import {
 import { commentFrame } from "../test/comment-frames";
 import { TakeUnansweredError, type UserTurnRefusal } from "./accept-user-turn";
 import {
+  acceptOrResume,
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
   isBeforeStop,
@@ -74,24 +81,31 @@ const postThread = (delivery: ShownDelivery, body?: string) => {
   return { comment: message, replies };
 };
 
-function service(read: () => unknown, accept: () => unknown = () => undefined) {
+function service(
+  read: () => unknown,
+  accept: (key: string | undefined) => unknown = () => undefined
+) {
   const asked: string[] = [];
   const client = {
     getMessageThread: async (id: string, session: string) => {
       asked.push(`read ${id} as ${session}`);
       return read();
     },
-    acceptMessageDelivery: async (id: string, number: number) => {
+    acceptMessageDelivery: async (
+      ...[id, number, , , , key]: Parameters<DispatchClient["acceptMessageDelivery"]>
+    ) => {
       asked.push(`accept ${id}#${number}`);
-      return accept();
+      return accept(key);
     },
     getComment: async (id: string, _read: unknown, _delivery: unknown, session: string) => {
       asked.push(`read comment ${id} as ${session}`);
       return read();
     },
-    acceptCommentDelivery: async (id: string, number: number) => {
+    acceptCommentDelivery: async (
+      ...[id, number, , , , key]: Parameters<DispatchClient["acceptCommentDelivery"]>
+    ) => {
       asked.push(`accept comment ${id}#${number}`);
-      return accept();
+      return accept(key);
     },
   } as unknown as DispatchClient;
   return { asked, dispatch: async () => client };
@@ -339,6 +353,181 @@ test.each([
     ]);
   }
 );
+
+test("an answer that says the attempt was accepted before is read, and the read decides", async () => {
+  for (const [frame, id, read] of [
+    [rendered, "message_id", `read ${MESSAGE} as ${SESSION}`],
+    [renderedPost, "comment_id", `read comment ${MESSAGE} as ${SESSION}`],
+  ] as const) {
+    const again = () => ({
+      body: "Ship it.",
+      delivery: "steer",
+      [id]: MESSAGE,
+      already_accepted: true,
+    });
+    const stopped = await accepting(again, told, frame);
+    expect(stopped.accepted).toMatchObject({ stopped: { kind: "stop-not-known" } });
+    expect(stopped.asked.at(-1)).toBe(read);
+    expect(stopped.refusals).toEqual([]);
+
+    const other = await accepting(again, { accepted_at: AT }, frame);
+    expect(other.accepted).toBeUndefined();
+    expect(other.refusals).toEqual(["already-accepted"]);
+  }
+});
+
+const SAVED_KEY = "0b9d9d5e-6a58-4c0b-a0a5-3a5d8a7f9c11";
+
+async function resuming(
+  read: () => unknown,
+  accept: (key: string | undefined) => unknown,
+  frame = rendered,
+  signedIn = true
+) {
+  const keys: (string | undefined)[] = [];
+  const { asked, dispatch } = service(read, (key) => {
+    keys.push(key);
+    return accept(key);
+  });
+  const forgotten: string[] = [];
+  const refusals: UserTurnRefusal["reason"][] = [];
+  let calls = 0;
+  const accepted = await acceptOrResume({
+    ...acceptOptions(frame, undefined),
+    handled: () => true,
+    dispatch: async () => {
+      calls += 1;
+      return signedIn || calls === 1 ? await dispatch() : undefined;
+    },
+    retained: {
+      request: async () => ({ key: SAVED_KEY }),
+      forget: async ({ id, attempt: number }) => void forgotten.push(`${id}#${number}`),
+    },
+    warn: ({ reason }) => refusals.push(reason),
+  }).catch((error: unknown) => error);
+  return { accepted, asked, forgotten, keys, refusals };
+}
+
+const landed = (code: typeof IDEMPOTENCY_KEY_COMMITTED | typeof IDEMPOTENCY_ANSWER_NOT_KEPT) =>
+  new DispatchWriteLandedError(code, 409, "PUT", "https://dispatch.test");
+const KEYS_WITHOUT_ANSWER = [
+  [
+    "another address holds its key",
+    new DispatchServiceError(IDEMPOTENCY_KEY_REUSED, 422, "reused"),
+  ],
+  ["the server lost its answer", landed(IDEMPOTENCY_KEY_COMMITTED)],
+  ["the server kept no answer", landed(IDEMPOTENCY_ANSWER_NOT_KEPT)],
+] as const;
+
+for (const [why, lost] of KEYS_WITHOUT_ANSWER) {
+  const card = lost instanceof DispatchWriteLandedError ? "landed" : "failed";
+  const cases: readonly {
+    readonly of: string;
+    readonly shown: ShownDelivery;
+    readonly retry?: ShownDelivery;
+    readonly ends: "turn" | "withdrawn" | "card";
+  }[] = [
+    { of: "this session took is the turn", shown: { accepted_at: AT }, ends: "turn" },
+    {
+      of: "another session took is a card",
+      shown: { accepted_at: AT, session_id: "ses_other" },
+      ends: "card",
+    },
+    {
+      of: "this session took in a later attempt alone is a card",
+      shown: {},
+      retry: { accepted_at: AT },
+      ends: "card",
+    },
+    { of: "nobody took is a card", shown: {}, ends: "card" },
+    {
+      of: "this session took and then failed is a card",
+      shown: { accepted_at: AT, state: "failed", error: "any words" },
+      ends: "card",
+    },
+    {
+      of: "a Stop withdrew is dropped",
+      shown: { accepted_at: AT, withdrawn_at: AT },
+      ends: "withdrawn",
+    },
+  ];
+  for (const [kind, frame] of [
+    ["message", rendered],
+    ["direct post", renderedPost],
+  ] as const) {
+    test.each([...cases])(
+      `a saved take of a ${kind} that $of, where ${why}`,
+      async ({ shown, retry, ends }) => {
+        const { message, replies } = thread(shown, "Ship it.", retry === undefined ? [] : [retry]);
+        const read = frame === rendered ? { message, replies } : { comment: message, replies };
+        const { accepted, forgotten, keys, refusals } = await resuming(
+          () => read,
+          throwing(lost),
+          frame
+        );
+        expect(keys).toEqual([SAVED_KEY]);
+        expect(forgotten).toEqual(ends === "turn" ? [] : [`${MESSAGE}#1`]);
+        expect(refusals).toEqual(ends === "turn" ? [] : [ends === "card" ? card : ends]);
+        if (ends === "turn") {
+          const turn = { body: "Ship it.", messageId: MESSAGE, mode: "steer" };
+          expect(accepted).toMatchObject({ turn });
+        } else expect(accepted).toBe(ends === "card" ? undefined : ends);
+      }
+    );
+  }
+
+  test(`a saved take waits while Dispatch does not say what became of it, where ${why}`, async () => {
+    const unread = await resuming(
+      throwing(new DispatchServiceError("UNAVAILABLE", 503, "later")),
+      throwing(lost)
+    );
+    const signedOut = await resuming(() => thread({}), throwing(lost), rendered, false);
+    for (const { accepted, forgotten, keys, refusals } of [unread, signedOut]) {
+      expect(accepted).toMatchObject({ name: "StopUnreadError", refused: false });
+      expect({ forgotten, keys, refusals }).toEqual({
+        forgotten: [],
+        keys: [SAVED_KEY],
+        refusals: [],
+      });
+    }
+  });
+
+  test(`a saved take whose message this session may no longer read is a card, where ${why}`, async () => {
+    const { accepted, forgotten, refusals } = await resuming(
+      throwing(new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")),
+      throwing(lost)
+    );
+    expect(accepted).toBeUndefined();
+    expect(forgotten).toEqual([`${MESSAGE}#1`]);
+    expect(refusals).toEqual([card]);
+  });
+}
+
+test("a saved take that Dispatch stored nothing of goes again under its own key, and nothing is read", async () => {
+  const taken = {
+    message_id: MESSAGE,
+    session_id: SESSION,
+    attempt: 1,
+    accepted_at: AT,
+    accepted_as: "user_turn",
+    body: "Ship it.",
+    delivery: "steer",
+  };
+  for (const [answer, ends] of [
+    [throwing(new DispatchServiceError("UNAVAILABLE", 503, "later")), "TakeUnansweredError"],
+    [throwing(new DispatchNoRouteError()), "TakeUnansweredError"],
+    [() => taken, undefined],
+  ] as const) {
+    const { accepted, asked, forgotten, keys } = await resuming(() => thread({}), answer);
+    expect(accepted).toMatchObject(
+      ends === undefined
+        ? { turn: { body: "Ship it.", messageId: MESSAGE, mode: "steer" } }
+        : { name: ends }
+    );
+    expect(asked).toEqual([`accept ${MESSAGE}#1`]);
+    expect({ forgotten, keys }).toEqual({ forgotten: [], keys: [SAVED_KEY] });
+  }
+});
 
 test("a direct post's refused accept is read at its comment, and the read decides", async () => {
   for (const code of ["ACCEPT_FAILED", "ACCEPT_SUPERSEDED", "ACCEPT_ALREADY_ACCEPTED"]) {

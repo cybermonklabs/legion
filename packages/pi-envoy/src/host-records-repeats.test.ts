@@ -307,7 +307,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
   describe("a Retry of a message that an earlier build typed", () => {
     const WORDS = "Where is the dashboard?";
     const TOLD = {
-      path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      path: `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
       body: expect.objectContaining({ attempt: 2, error: SHOWN_BEFORE_UPDATE_REFUSAL }),
     };
     const retryAs = (mode: "aside" | "steer") =>
@@ -753,7 +753,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       await inRow(async () => {
         const words = "Which branch is this?";
         const raw = personMail({ mode: "btw", body: words });
-        const first = dispatchReaching("reply", reached);
+        const first = dispatchReaching("replies", reached);
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(`btw-killed-${reached}`, journal, {
           dispatch: first.dispatch,

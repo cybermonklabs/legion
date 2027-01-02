@@ -76,6 +76,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/messages", commands: ["message"] },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
+  { method: "POST", pattern: "/api/v2/messages/{id}/replies", commands: ["message"] },
   {
     method: "POST",
     pattern: "/api/v1/agents/{session}/artifacts",

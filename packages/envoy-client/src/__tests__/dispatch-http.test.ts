@@ -2242,7 +2242,7 @@ test("a take whose check before its first send throws sends nothing", async () =
 for (const [name, noRoute, answered, take] of [
   [
     "a direct message's take",
-    "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
+    "no route for PUT /api/v2/messages/post-1/deliveries/1/state",
     { message_id: "post-1", body: "Ship it.", delivery: "steer" },
     (client: DispatchClient, check: () => void) =>
       client.acceptMessageDelivery("post-1", 1, { actor }, check),

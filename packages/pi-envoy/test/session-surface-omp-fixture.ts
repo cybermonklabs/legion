@@ -221,7 +221,7 @@ async function startSession(
         items: [],
       });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
+    const accept = url.pathname.match(/^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (accept !== null) {
       const messageID = accept[1] as string;
       const message = stored.get(messageID);
@@ -234,7 +234,7 @@ async function startSession(
         attempt: Number(accept[2]),
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v2\/messages\/[^/]+\/replies$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     return Response.json({
@@ -415,7 +415,7 @@ async function startSession(
           `Dispatch's accept of ${label}`,
           () =>
             requests.some((request) =>
-              request.path.startsWith(`/api/v1/messages/${messageID}/deliveries/`)
+              request.path.startsWith(`/api/v2/messages/${messageID}/deliveries/`)
             )
               ? true
               : undefined,
@@ -428,15 +428,16 @@ async function startSession(
       const body = await until(
         what,
         () =>
-          requests.find((request) => request.path === `/api/v1/messages/${message.messageID}/reply`)
-            ?.body,
+          requests.find(
+            (request) => request.path === `/api/v2/messages/${message.messageID}/replies`
+          )?.body,
         closed
       );
       return typeof body.body === "string" ? body.body : JSON.stringify(body);
     },
     replied(message) {
       return requests.some(
-        (request) => request.path === `/api/v1/messages/${message.messageID}/reply`
+        (request) => request.path === `/api/v2/messages/${message.messageID}/replies`
       );
     },
     async arm() {

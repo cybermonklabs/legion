@@ -499,7 +499,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
   While Dispatch does not answer that request, refuses the session's sign-in or has a server error, the message stays open and the request goes again under the same key.
   No such try counts as a failed delivery: the third counted one would put a notice with a summary in place of the person's words.
-  If Dispatch answers that request only with "already accepted", the message comes as a card, once.
+  Where that key can no longer get the answer, because the server lost it or an earlier release used the key at another address, the session reads the attempt at Dispatch (`acceptOrResume` in pi-shared's `src/stop-told.ts`).
+  An attempt that this session took becomes the turn: the retained request ends with a refusal or with the handoff, so while it stands no turn was made.
+  One that a Stop withdrew is dropped, and any other comes as a card, once.
+  The request never goes again under a new key, since Dispatch can have refused the attempt under the retained one.
+  If Dispatch refuses that request with `ACCEPT_ALREADY_ACCEPTED`, the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
   A kept handoff serves only the attempt and the words that it was made for, under whichever event or mode that attempt comes back.
   One without an attempt, which an earlier release stored, serves only its own event.

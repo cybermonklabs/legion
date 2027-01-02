@@ -262,7 +262,7 @@ async function openSession<H>(
         items,
       });
     }
-    const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
+    const accept = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });

@@ -366,7 +366,7 @@ describe("sending pictures", () => {
       if (pathname === `/api/v1/messages/${message}`) {
         return json({ message: { id: message, deliveries: [] }, replies: [] });
       }
-      if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
+      if (pathname !== `/api/v2/messages/${message}/replies`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
       return json({ id: "reply-1", body: body.body, in_reply_to: message });
     });
@@ -381,7 +381,7 @@ describe("sending pictures", () => {
     expect(server.uploads.map((upload) => upload.path)).toEqual([
       `/api/v2/agents/${session}/artifacts`,
     ]);
-    expect(server.requests.at(-1)).toBe(`POST /api/v1/messages/${message}/reply`);
+    expect(server.requests.at(-1)).toBe(`POST /api/v2/messages/${message}/replies`);
     expect(result.details).toMatchObject({ message: "reply-1", posted: true });
     expect(result.text).toStartWith(`Replied to message ${message} with message reply-1.`);
   });

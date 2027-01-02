@@ -484,6 +484,12 @@ export function createModUserTurnRouter<Effort>(
           )
           return
         }
+        if (refusal.reason === "already-accepted") {
+          warn(
+            `this session had already accepted attempt ${delivery.attempt} of message ${delivery.id} at Dispatch, so no turn follows; it arrives as a card`,
+          )
+          return
+        }
         if (refusal.reason === "withdrawn") {
           warn(takeWithdrawn(delivery.id))
           return

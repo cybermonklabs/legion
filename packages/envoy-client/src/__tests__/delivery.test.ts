@@ -884,7 +884,7 @@ describe("renderInbound dispatch events", () => {
 
       expect(replies).toEqual([
         {
-          path: `/api/v1/comments/${targetedCommentDeliveryID}/reply`,
+          path: `/api/v2/comments/${targetedCommentDeliveryID}/replies`,
           body: {
             actor: { kind: "session", id: reader },
             attempt: 1,
@@ -985,8 +985,8 @@ describe("renderInbound dispatch events", () => {
       }
 
       expect(paths).toEqual([
-        "/api/v1/messages/..%2Fcomments%2Fcomment-1/reply",
-        "/api/v1/comments/..%2Fmessages%2Fmessage-1/reply",
+        "/api/v2/messages/..%2Fcomments%2Fcomment-1/replies",
+        "/api/v2/comments/..%2Fmessages%2Fmessage-1/replies",
       ]);
     } finally {
       server.stop(true);
@@ -2577,8 +2577,8 @@ describe("renderInbound dispatch events", () => {
 
         expect(replies).toEqual([
           {
-            key: "one-key",
-            path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
+            key: direct ? "one-key" : "one-key:v2",
+            path: `/api/${direct ? "v1" : "v2"}/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "replies"}?follow_up=true`,
             body: {
               actor: { kind: "session", id: reader },
               attempt: 2,

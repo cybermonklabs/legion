@@ -32,6 +32,7 @@ const ANSWERED_PUTS: readonly string[] = [
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
+  "acceptMessageDelivery",
   "answerAsk",
   "claimIssue",
   "deleteArtifact",
