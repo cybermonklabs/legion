@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifacts": {
+      "type": "integer"
+    },
+    "claimed_issues": {
+      "type": "integer"
+    },
+    "issues": {
+      "type": "integer"
+    },
+    "legion_address_set": {
+      "type": "boolean"
+    },
+    "open_asks": {
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    },
+    "project_deletion": {
+      "$ref": "#/components/schemas/ProjectDeletion"
+    },
+    "unfinished_issues": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "issues",
+    "unfinished_issues",
+    "claimed_issues",
+    "artifacts",
+    "open_asks",
+    "legion_address_set"
+  ],
+  "type": "object"
+}

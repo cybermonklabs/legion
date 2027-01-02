@@ -89,6 +89,9 @@
     "project": {
       "type": "string"
     },
+    "project_deletion": {
+      "$ref": "#/components/schemas/ProjectDeletion"
+    },
     "ref_key": {
       "type": "string"
     },
