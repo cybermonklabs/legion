@@ -21,9 +21,18 @@ export interface Reading {
   err?: string;
 }
 
+export interface Written {
+  text: string | null;
+  page?: string | null;
+  refusal: string;
+  stored: DocumentNode | null;
+  editor: Reading | null;
+}
+
 export interface Side {
   id: string;
   md: string;
+  doc?: DocumentNode;
   editor: Reading | null;
   shown: Reading | null;
   parsed: DocumentNode | null;
@@ -36,6 +45,7 @@ export interface Side {
   textRefusal: string;
   textStored: DocumentNode | null;
   textEditor: Reading | null;
+  written: Written | null;
   display: DocumentNode | null;
   version: DocumentNode | null;
   panics: string[];
@@ -176,30 +186,26 @@ const missing = {
   display: "no answer from the server's display read",
   writer: "no answer from the server's writer",
   editorOnText: "no answer from the editor on the server's text",
+  serverOnEditorText: "no answer on the editor's text",
+  editorOnOwnText: "no answer from the editor on its own text",
   base: "no answer from the base's server",
 };
 const missingAnswers = new Set(Object.values(missing));
 const refusedByParse = "refused by Parse";
 const refusesDefinitions = /unsupported markdown block LinkReferenceDefinition$/;
 
+function sourceOf(side: Side): string {
+  return side.doc ? JSON.stringify(side.doc) : side.md;
+}
+
 function documentToWrite(side: Side): DocumentNode | null {
-  return readingOf(side.editor, side.md) ?? side.stored;
+  return (side.doc && side.textStored) ?? readingOf(side.editor, sourceOf(side)) ?? side.stored;
 }
 
 export function judge(side: Side): string[] {
-  const kinds: string[] = [];
-  const read = readingOf(side.editor, side.md);
-  if (!side.stored && !side.refusal) kinds.push(missing.server);
-  if (!side.parsed && !side.parseRefusal) kinds.push(missing.parse);
-  if (!answered(side.editor) || !answered(side.shown)) kinds.push(missing.editor);
-  if (read) {
-    const kept = side.stored ? pictureLinks(side.stored) : [];
-    if (pictureLinks(read).some((link, index) => kept[index] !== link)) {
-      kinds.push("picture's link");
-    }
-    if (side.parsed && !same(read, side.parsed, side.md)) kinds.push("Parse's reading");
-  } else if (side.stored || side.parsed) kinds.push("no reading from the editor");
-  if (side.stored) kinds.push(...judgeStored(side, side.stored, read));
+  const source = sourceOf(side);
+  const kinds = side.doc ? [] : judgeReadings(side, readingOf(side.editor, source));
+  if (side.stored) kinds.push(...judgeTexts(side, side.stored, source));
   if (side.stored && side.parseRefusal && !refusesDefinitions.test(side.parseRefusal)) {
     kinds.push(refusedByParse);
   }
@@ -210,31 +216,66 @@ export function judge(side: Side): string[] {
   return kinds;
 }
 
-function judgeStored(side: Side, stored: DocumentNode, read: DocumentNode | undefined): string[] {
+function judgeReadings(side: Side, read: DocumentNode | undefined): string[] {
   const kinds: string[] = [];
-  const shown = readingOf(side.shown, side.md);
-  if (read && !same(read, stored, side.md)) kinds.push("reading");
+  if (!side.stored && !side.refusal) kinds.push(missing.server);
+  if (!side.parsed && !side.parseRefusal) kinds.push(missing.parse);
+  if (!answered(side.editor) || !answered(side.shown)) kinds.push(missing.editor);
+  if (read) {
+    const kept = side.stored ? pictureLinks(side.stored) : [];
+    if (pictureLinks(read).some((link, index) => kept[index] !== link)) {
+      kinds.push("picture's link");
+    }
+    if (side.parsed && !same(read, side.parsed, side.md)) kinds.push("Parse's reading");
+  } else if (side.stored || side.parsed) kinds.push("no reading from the editor");
+  if (!side.stored) return kinds;
+  if (read && !same(read, side.stored, side.md)) kinds.push("reading");
   if (!side.version) kinds.push(missing.version);
   else if (read && !same(read, side.version, side.md)) kinds.push("version");
+  const shown = readingOf(side.shown, side.md);
   if (!side.display) kinds.push(missing.display);
   if (!shown) kinds.push("no display from the editor");
   if (side.display && shown && !same(shown, side.display, side.md)) kinds.push("display");
-  if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
-  if (side.text === null) return [...kinds, "no text from the server"];
-  if (!answered(side.textEditor)) kinds.push(missing.editorOnText);
-  const back = readingOf(side.textEditor, side.text);
-  const written = withoutComments(side.editorRefused ? stored : (documentToWrite(side) ?? stored));
-  const alike = (spacing: boolean) =>
-    [side.textStored, back].every(
-      (document) => document && same(written, document, side.md, spacing)
-    );
-  if (!alike(false)) kinds.push("server's text");
-  else if (!alike(true)) kinds.push("spacing");
   return kinds;
 }
 
-function serverAnswered({ stored, refusal, parsed, parseRefusal, unprinted }: Side): boolean {
-  return Boolean((stored || refusal) && (parsed || parseRefusal) && unprinted.length === 0);
+function judgeTexts(side: Side, stored: DocumentNode, source: string): string[] {
+  const kinds: string[] = [];
+  const held = documentToWrite(side) ?? stored;
+  if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
+  if (side.text === null) kinds.push("no text from the server");
+  else {
+    if (!answered(side.textEditor)) kinds.push(missing.editorOnText);
+    const back = [side.textStored, readingOf(side.textEditor, side.text)];
+    kinds.push(...readBack(side.editorRefused ? stored : held, "server", back, source));
+  }
+  if (!side.written) return kinds;
+  const { text, page, refusal, stored: writtenStored, editor } = side.written;
+  if (page !== undefined && page !== text) kinds.push("page's own text");
+  if (!writtenStored && !refusal) kinds.push(missing.serverOnEditorText);
+  if (text === null) return [...kinds, "no text from the editor"];
+  if (!answered(editor)) kinds.push(missing.editorOnOwnText);
+  if (!writtenStored) return [...kinds, "refused for the editor's text"];
+  return [...kinds, ...readBack(held, "editor", [writtenStored, readingOf(editor, text)], source)];
+}
+
+function readBack(
+  held: DocumentNode,
+  writer: "server" | "editor",
+  back: (DocumentNode | null | undefined)[],
+  source: string
+): string[] {
+  const sent = withoutComments(held);
+  const alike = (spacing: boolean) =>
+    back.every((document) => document && same(sent, document, source, spacing));
+  if (!alike(false)) return [`${writer}'s text`];
+  return alike(true) ? [] : [`${writer}'s spacing`];
+}
+
+function serverAnswered(side: Side): boolean {
+  const { doc, stored, refusal, parsed, parseRefusal, unprinted } = side;
+  const answers = (stored || refusal) && (doc || parsed || parseRefusal);
+  return Boolean(answers && unprinted.length === 0);
 }
 
 const answersOnReading: readonly (readonly string[])[] = [
@@ -244,6 +285,7 @@ const answersOnReading: readonly (readonly string[])[] = [
 ];
 const answersOnWriting: readonly (readonly string[])[] = [
   ["server's text", "no text from the server"],
+  ["editor's text", "no text from the editor", "refused for the editor's text"],
 ];
 
 function faultBefore(
@@ -253,7 +295,7 @@ function faultBefore(
   base: Side
 ): string | undefined {
   if (before.includes(kind)) return kind;
-  const question = kind === "spacing" ? "server's text" : kind;
+  const question = kind.replace("spacing", "text");
   const others = (answers: typeof answersOnReading) =>
     answers.find((kinds) => kinds.includes(question));
   const writing = others(answersOnWriting);
@@ -295,19 +337,34 @@ function readByAll({
   return [stored, parsed, display, version, textStored, ...readings].every(Boolean);
 }
 
+const reasons: Record<string, (side: Side) => string | undefined> = {
+  refused: (side) => side.refusal,
+  [refusedByParse]: (side) => side.parseRefusal,
+  "no reading from the editor": (side) => side.editor?.err,
+  "no display from the editor": (side) => side.shown?.err,
+  "no text from the server": (side) => side.textRefusal,
+  "no text from the editor": (side) => side.written?.refusal,
+  "refused for the editor's text": (side) => side.written?.refusal,
+};
+
 function counted(count: number): string {
   return count === 1 ? "1 text" : `${count} texts`;
 }
 
+function printed({ md, doc }: Side): string {
+  return JSON.stringify(doc ?? md);
+}
+
 function shorter(a: Side, b: Side): boolean {
-  return a.md.length === b.md.length ? a.md < b.md : a.md.length < b.md.length;
+  const [one, other] = [printed(a), printed(b)];
+  return one.length === other.length ? one < other : one.length < other.length;
 }
 
 export function summarize(
   pairs: Iterable<Pair>,
   options: { failOnFound: boolean; found?: (verdict: Verdict, pair: Pair) => void }
 ) {
-  const groups = new Map<string, { count: number; shortest: Side }>();
+  const groups = new Map<string, { kind: string; count: number; shortest: Side }>();
   const changes = { reads: 0, writes: 0, rewrites: 0 };
   let texts = 0;
   let storedTexts = 0;
@@ -326,7 +383,7 @@ export function summarize(
       const name = `${state} ${kind}${before ? `, which was: ${before}` : ""}`;
       const group = groups.get(name);
       if (!group) {
-        groups.set(name, { count: 1, shortest: head });
+        groups.set(name, { kind, count: 1, shortest: head });
         continue;
       }
       group.count++;
@@ -341,10 +398,11 @@ export function summarize(
   }
   const report = [`judged ${counted(texts)}, of which the server stores ${storedTexts}`];
   if (readTexts === 0) report.push("FAILED: no text has a document from each reader");
-  for (const [name, { count, shortest }] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    report.push(
-      `${name}: ${counted(count)}, the shortest ${JSON.stringify(shortest.md)} (${shortest.id})`
-    );
+  for (const [name, group] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const { kind, count, shortest } = group;
+    report.push(`${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`);
+    const reason = reasons[kind]?.(shortest);
+    if (reason) report.push(`  because: ${reason}`);
   }
   report.push(
     `REPORTED the server reads otherwise than the base: ${counted(changes.reads)}`,
@@ -357,6 +415,7 @@ export function summarize(
 interface Text {
   id: string;
   md: string;
+  doc?: DocumentNode;
 }
 
 interface ServerLine {
@@ -409,11 +468,12 @@ class Answers {
 
 function serverOf(answers: Answers, side: string): (text: Text) => Side {
   const server = answers.in<ServerLine>(`${side}/server.jsonl`);
-  return ({ id, md }) => {
+  return ({ id, md, doc }) => {
     const said = server(id);
     return {
       id,
       md,
+      doc,
       editor: null,
       shown: null,
       parsed: said.parsed ?? null,
@@ -426,10 +486,58 @@ function serverOf(answers: Answers, side: string): (text: Text) => Side {
       textRefusal: said.render_err ?? said.render_write ?? "",
       textStored: said.render_stored ?? null,
       textEditor: null,
+      written: null,
       display: said.display ?? null,
       version: said.display_version ?? null,
       panics: said.panics ?? [],
       unprinted: said.unprinted ?? [],
+    };
+  };
+}
+
+interface WrittenLine {
+  id: string;
+  text: string | null;
+  page?: string | null;
+  err?: string;
+}
+
+function isReadAgain({ text }: WrittenLine, { stored, text: serverText }: Side): boolean {
+  return stored !== null && text !== null && text !== serverText;
+}
+
+function* writtenTexts(directory: string): Generator<Text> {
+  const answers = new Answers(directory);
+  const server = serverOf(answers, ".");
+  for (const line of records<WrittenLine>(join(directory, "written.jsonl"))) {
+    const { id, text } = line;
+    if (isReadAgain(line, server({ id, md: "" }))) yield { id, md: text ?? "" };
+  }
+  answers.end();
+}
+
+function writtenOf(answers: Answers, side: string): (read: Side) => Written {
+  const wrote = answers.in<WrittenLine>(`${side}/written.jsonl`);
+  const server = answers.in<ServerLine>(`${side}/written/server.jsonl`);
+  const editor = answers.in<{ id: string; md: Reading | null }>(`${side}/written/editor.jsonl`);
+  return (read) => {
+    const line = wrote(read.id);
+    if (!isReadAgain(line, read)) {
+      return {
+        text: line.text,
+        page: line.page,
+        refusal: line.err ?? read.textRefusal,
+        stored: read.textStored,
+        editor: read.textEditor,
+      };
+    }
+    const said = server(read.id);
+    return {
+      text: line.text,
+      page: line.page,
+      refusal: said.write ?? "",
+      stored: said.stored ?? null,
+      editor: editor(read.id).md,
     };
   };
 }
@@ -439,12 +547,16 @@ function bothOf(answers: Answers, side: string): (text: Text) => Side {
   const editor = answers.in<{ id: string; md: Reading | null }>(`${side}/editor.jsonl`);
   const shown = answers.in<{ id: string; md_readonly: Reading | null }>(`${side}/shown.jsonl`);
   const back = answers.in<{ id: string; render: Reading | null }>(`${side}/back.jsonl`);
-  return (text) => ({
-    ...server(text),
-    editor: editor(text.id).md,
-    shown: shown(text.id).md_readonly,
-    textEditor: back(text.id).render,
-  });
+  const written = writtenOf(answers, side);
+  return (text) => {
+    const read = {
+      ...server(text),
+      editor: editor(text.id).md,
+      shown: shown(text.id).md_readonly,
+      textEditor: back(text.id).render,
+    };
+    return { ...read, written: written(read) };
+  };
 }
 
 function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
@@ -471,12 +583,13 @@ function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
 
 if (import.meta.main) {
   const usage =
-    "usage: bun judge.ts [--no-base [--fail-on-main] | --faults] <directory of differential.sh>";
+    "usage: bun judge.ts [--no-base [--fail-on-main] | --faults | --written] <directory of differential.sh>";
   const { positionals, values } = parseScriptArgs(usage, {
     options: {
       "no-base": { type: "boolean", default: false },
       "fail-on-main": { type: "boolean", default: false },
       faults: { type: "boolean", default: false },
+      written: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
@@ -485,14 +598,16 @@ if (import.meta.main) {
     console.error(usage);
     process.exit(2);
   }
-  const pairs = pairsIn(directory, !values["no-base"] && !values.faults);
-  if (values.faults) {
-    for (const { head } of pairs) {
-      if (judge(head).length > 0) console.log(JSON.stringify({ id: head.id, md: head.md }));
+  if (values.written) {
+    for (const text of writtenTexts(directory)) console.log(JSON.stringify(text));
+  } else if (values.faults) {
+    for (const { head } of pairsIn(directory, false)) {
+      const { id, md, doc } = head;
+      if (judge(head).length > 0) console.log(JSON.stringify({ id, md, doc }));
     }
   } else {
     const report = openSync(join(directory, "report.jsonl"), "w");
-    const { lines: summary, failed } = summarize(pairs, {
+    const { lines: summary, failed } = summarize(pairsIn(directory, !values["no-base"]), {
       failOnFound: values["fail-on-main"],
       found: (verdict, pair) => writeRow(report, { ...verdict, ...pair }),
     });
