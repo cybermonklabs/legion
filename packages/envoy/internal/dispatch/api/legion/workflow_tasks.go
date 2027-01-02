@@ -437,7 +437,7 @@ func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if err != nil {
 			return err
 		}
-		if current != architectSession || current == "" && teamIssue != workflow.Issue {
+		if architectSession != "" && current != architectSession {
 			return core.Errorf(apicode.RunReportForbidden, "the return needs the executing team's current architect")
 		}
 	}
