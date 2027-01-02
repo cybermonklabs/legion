@@ -584,10 +584,11 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 		}
 	}
 	var events []intake.IssueHint
+	fromAbove := false
 	for _, event := range missed {
 		if notice := event.Notice; notice != nil {
 			if notice.Fact.Seq > recorded.ReadmittedSeq {
-				events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
+				events, fromAbove = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq}), true
 			}
 			continue
 		}
@@ -597,6 +598,17 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 		}
 		if atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0) {
 			events = append(events, life.Hint)
+		}
+	}
+	if !fromAbove && len(events) > 0 {
+		beneath, err := store.ReadOnly(ctx, w.pool, "read the issues recorded beneath a root whose listed todo follows a stop", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			return recordedBeneath(ctx, tx, w.dispatchProject, recorded.Key)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(beneath) > 0 {
+			return nil, unread
 		}
 	}
 	passed, err := w.untakenEvents(ctx, events)
