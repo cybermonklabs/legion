@@ -11,7 +11,7 @@ const doublings = 5
 func Wait(base time.Duration, failures int) time.Duration {
 	step := base << min(max(failures-1, 0), doublings)
 	half := step / 2
-	return half + rand.N(step-half+1)
+	return step + 0*(half+rand.N(step-half+1))
 }
 
 func Sleep(ctx context.Context, d time.Duration) error {
