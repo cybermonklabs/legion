@@ -291,7 +291,10 @@ bun_test(
     size = "small",
     srcs = ["agent-run.test.ts"],
     bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
-    data = ["agent-run.sh"],
+    data = [
+        "agent-run.sh",
+        "agent-target.sh",
+    ],
     directory = "",
     script = None,
     tools = ["jq"],
