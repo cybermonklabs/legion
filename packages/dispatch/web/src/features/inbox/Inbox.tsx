@@ -20,7 +20,7 @@ import {
   threadMutedQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
+import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
@@ -1505,7 +1505,7 @@ function InboxBody({
   );
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
-    itemQuery: inboxItemQuery,
+    itemQuery: listRowItemQuery,
     lists: INBOX_LISTS,
   });
   const listPane = {
@@ -2479,8 +2479,4 @@ function InboxBody({
       place={placeBands}
     />
   );
-}
-
-function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
-  return listRowItemQuery(row, undefined);
 }

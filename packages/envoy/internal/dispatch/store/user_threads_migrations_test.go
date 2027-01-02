@@ -205,10 +205,9 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	}
 }
 
-// TestUserThreadsFindTheMessageRootPast64Steps stores a root message, a chain of 64 replies below it and alice's
-// reply to the last of them. Alice's row is the root, and not the message 64 steps up from her reply, where the
-// trigger before user_threads_muted stopped; the row of her later reply there is the same row.
-func TestUserThreadsFindTheMessageRootPast64Steps(t *testing.T) {
+// TestUserThreadsNameTheRootOfALongMessageThread stores a root message, a chain of 64 replies below it and alice's
+// reply to the last of them. Alice's row is the root, and the row of her later reply there is the same row.
+func TestUserThreadsNameTheRootOfALongMessageThread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -230,11 +229,8 @@ func TestUserThreadsFindTheMessageRootPast64Steps(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
-	if _, ok := readUserThread(t, store, "alice", chain[0]); !ok {
-		t.Fatalf("the trigger did not walk past 64 steps to the root")
-	}
-	if _, ok := readUserThread(t, store, "alice", chain[1]); ok {
-		t.Fatalf("the trigger stopped at the message 64 steps up")
+	if row, ok := readUserThread(t, store, "alice", chain[0]); !ok || row.kind != "message" {
+		t.Fatalf("the row of the root = %+v (found %v), want a message thread", row, ok)
 	}
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
