@@ -287,8 +287,9 @@ verdict() {
 
 asks='def asked($agent): [.asks[]? | select($agent != "" and .author.id == $agent)] | length;'
 
-stopped='def stopped: [.tasks[]? | select(.cancelled == true)];
-def stopped($key): any(stopped[]; .key | . == $key or endswith("/" + $key));'
+# The tasks of the architect's own plan that were stopped. Its registration stops each task of the default plan too.
+stopped='def stopped: [.tasks[]? | select(.cancelled == true and (.key | startswith("default/") or startswith("generated/") | not))];
+def stopped($key): any(stopped[]; .id == $key or (.key | . == $key or endswith("/" + $key)));'
 
 messages='def sent($who; $word): any(.[]; .kind == "user" and .who == $who and (.text | contains($word) and (test("(^|\n)dispatch: ") | not)));
 def aimed($with; $word; $target): [.[] | select(.done == true) | .runs[]? | select(startswith($with + " "))] |
@@ -733,6 +734,8 @@ EOF
     runs='{"tasks": [{"key": "A-1/steps", "cancelled": true}, {"key": "A-1/spare"}, {"key": "b-other-spare", "cancelled": true}]}'
     gives 'a task that was not stopped' '[stopped("spare"), (stopped | length)]' "$runs" '[false,2]'
     gives 'a task that was stopped' '.tasks[1].cancelled = true | [stopped("spare"), (stopped | length)]' "$runs" '[true,3]'
+    runs='{"tasks": [{"id": "spare", "key": "A-1/plan-md#spare@1", "cancelled": true}, {"id": "line", "key": "A-1/plan-md#line@1", "cancelled": false}, {"id": "planner", "key": "default/planner", "cancelled": true}]}'
+    gives 'a task of a plan in a document, after the default plan' '[stopped("spare"), stopped("line"), (stopped | length)]' "$runs" '[true,false,1]'
     gives 'an empty record' . "$(if judge_envoy /dev/null >/dev/null; then echo true; else echo false; fi)" false
   }
 
