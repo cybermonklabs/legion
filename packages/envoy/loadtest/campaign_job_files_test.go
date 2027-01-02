@@ -207,6 +207,50 @@ func TestCampaignRefusesALoadItsRunsWouldRefuse(t *testing.T) {
 	}
 }
 
+func TestStepAfterTheHourTakesTheLoadOfAnotherHourOfTheDay(t *testing.T) {
+	t.Parallel()
+	load := func(multiple int, before time.Duration) mixDocument {
+		l := testAgentsLoad(multiple)
+		l.Agents.Hour = l.Agents.Hour.Add(-before)
+		if before != 0 {
+			l.Agents.HourSHA256, l.Agents.ScheduleSHA256 = "another hour", "another schedule"
+			perHour := &l.Routes[0].RequestsPerHour
+			perHour[21], perHour[22] = perHour[22], 0
+		}
+		return l
+	}
+	otherWeek := load(10, time.Hour)
+	otherWeek.Agents.WeekSHA256 = "another week"
+	for name, tc := range map[string]struct {
+		load    mixDocument
+		factor  string
+		refused string
+	}{
+		"the named hour":              {load: load(10, time.Hour), factor: "1-21"},
+		"the measured hour":           {load: load(10, 0), factor: "1-21", refused: "agents.hour"},
+		"the named hour of a week":    {load: otherWeek, factor: "1-21", refused: "agents.week_sha256"},
+		"more agents than the factor": {load: load(12, time.Hour), factor: "1-21", refused: "the factor times"},
+		"no hour named":               {load: load(12, time.Hour), factor: "1.2", refused: "agents.hour"},
+		"no hour of a day":            {load: load(10, time.Hour), factor: "1-24", refused: "neither F nor F-HH"},
+	} {
+		b, err := json.Marshal(tc.load)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "step.json")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sums, err := readHeadroomMixes("mix.json", load(10, 0).Agents, []string{tc.factor}, []string{headroomMixFlag, tc.factor + "=" + path})
+		if tc.refused == "" && (err != nil || sums[tc.factor] != sha256Hex(b)) {
+			t.Errorf("%s: the step's load gave %v and %v, want its SHA-256", name, sums, err)
+		}
+		if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+			t.Errorf("%s: the step's load gave %v, want a refusal that names %q", name, err, tc.refused)
+		}
+	}
+}
+
 const (
 	testHandedOver = "steps/prewarm-stop/prewarm-rate-stop.json"
 	testOwnFile    = "search-records.csv"

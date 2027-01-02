@@ -2618,7 +2618,7 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 	before, wall := warmup+time.Duration(cfg.Window).Seconds(), warmup+time.Duration(cfg.Window).Seconds()
 	if shape.takesLaterSteps(r.Kind) && r.Steps == nil && r.Headroom {
 		for _, f := range cfg.Headroom {
-			v, _ := strconv.ParseFloat(f, 64)
+			v, _, _ := headroomFactor(f)
 			before, wall = before+v*(warmup+headroom), wall+warmup+headroom
 		}
 	}
@@ -8978,7 +8978,7 @@ A common defect stays held until -first-passed.`)
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
-		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour for F times the agents, which the runs with headroom steps take")
+		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour (of F-HH: the hour HH) for F times the agents, which the runs with headroom steps take")
 	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket and -dump-claim, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
 	titleColumns := fs.String("title-check-accept", "", "the columns that the title check of this dump's copies may find a session's title or folder in, table.column, comma-separated (required with -dump-bucket and with -seed-manifest); with -resume and no dump, the list that each copy made from then on takes")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets, but --before-multiply-sql FILE where the table holds no A' shape (required)")
@@ -9008,7 +9008,7 @@ A common defect stays held until -first-passed.`)
 	fs.Var(&scopeBytes, "scope-bytes", "the copy's bytes in a run's prewarm scope, as the dry run read them, a NUMBER for every run, or NAME=NUMBER for one shape's or ladder run's (the number alone is required)")
 	coldReadRate := campaignPerShape{flag: "cold-read-rate"}
 	fs.Var(&coldReadRate, "cold-read-rate", "the dry run's cold read rate of a run's prewarm in bytes a second, until the shape's own step-1 prewarm gives one: a NUMBER for every run, or NAME=NUMBER for one shape's or ladder run's (the number alone is required)")
-	headroom := fs.String("headroom", "1.2,1.5", "a first run's headroom factors, comma-separated, each one more replay-mix step at that times the rate; empty for none")
+	headroom := fs.String("headroom", "1.2,1.5", "a first run's headroom factors, comma-separated, each one more replay-mix step at that times the rate, and F-HH, such as 1-07, one with the load of the hour that begins at HH:00Z on the same day; empty for none")
 	headroomDuration := fs.Duration("headroom-duration", 15*time.Minute, "each headroom step's length")
 	memorySplit := fs.String("connection-memory-split", "", "the shape whose first run takes cluster.sh shape --connection-memory-split: one more replay after the headroom steps, for -headroom-duration, that tells what a session of Dispatch's shared pool takes of the instance's memory from what one of its other pools takes, which no verdict reads (default: no run)")
 	prewarmDuration := fs.Duration("prewarm-duration", 0, "the length of each restart step's window, which opens after a warm-up of -warmup (required with a shape's restarts)")
@@ -9880,8 +9880,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if in.headroom == "" {
 			break
 		}
-		if v, err := strconv.ParseFloat(f, 64); err != nil || v <= 1 {
-			return fmt.Errorf("-headroom %q: the factor %q is not a number above 1", in.headroom, f)
+		if by, hour, err := headroomFactor(f); err != nil || by < 1 || by == 1 && hour == "" {
+			return fmt.Errorf("-headroom %q: the factor %q is not a number above 1, or one from 1 on with -HH, the hour of the day whose load its step sends", in.headroom, f)
 		}
 		cfg.Headroom = append(cfg.Headroom, f)
 	}
