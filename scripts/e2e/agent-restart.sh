@@ -826,9 +826,10 @@ talk='
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
   def broken: .name as $name | .text // "" | cut_off or startswith("[cancelled]") or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
-  # Claude Code has no name for a notice. These are no turns that the launcher began: the agents of an issue write to
-  # each other, and the daemon tells them of their tasks, also while a call hangs.
-  def ordinary: startswith("envoy:\n") and ((contains("\n  from: \"legion-daemon:") | not) or test("\n    kind: (task-waiting|task-finished|catch-up|close-refused)\n"));
+  # A notice has no name in the conversation. These are no turns that the launcher began: the agents of an issue write
+  # to each other, and the daemon tells them of their tasks, also while a call hangs. Oh My Pi has the second form.
+  def ordinary: (startswith("envoy:\n") and ((contains("\n  from: \"legion-daemon:") | not) or test("\n    kind: (task-waiting|task-finished|catch-up|close-refused)\n"))) or
+    (startswith("Envoy message\n") and ((contains("\nfrom: legion-daemon:") | not) or test("\n[{]\"kind\":\"(task-waiting|task-finished|catch-up|close-refused)\"")));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off or ordinary | not);
   # The texts of these messages. A message with several parts is one: Claude Code gives each part the ID of its message.
   def texts: reduce .[] as $part ([]; if $part.id != null and .[-1].id == $part.id then .[-1].text += "\n\n" + $part.text else . + [$part] end) | map(.text);
@@ -1082,6 +1083,11 @@ self_test_readings() {
   cp "$work/conversation.json" "$work/one.json" && mv "$work/two.json" "$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
   sed 's/task-finished/worker-died/' "$work/conversation.json" >"$work/two.json" && mv "$work/two.json" "$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "2 new turns began after the call, want one" "$(judge_hung daemon-down "$work/run.json")"
+  jq -c '.[:-1] + ({at: 1126, kind: "message"} | [. + {id: "p", text: "Envoy message\nfrom: legion-daemon:X\nsummary: task-finished on X-1\n\n{\"kind\":\"task-finished\"}"}, . + {id: "q", text: "Envoy message\nfrom: 01a2 (X-1)\n\nDone."}]) + .[-1:]' "$work/one.json" >"$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
+  sed 's/kind\\":\\"task-finished/kind\\":\\"worker-died/' "$work/conversation.json" >"$work/two.json" && mv "$work/two.json" "$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
   says "2 new turns began after the call, want one" "$(judge_hung daemon-down "$work/run.json")"
   mv "$work/one.json" "$work/conversation.json"
