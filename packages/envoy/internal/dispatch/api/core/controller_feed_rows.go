@@ -39,3 +39,14 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 		order by p.key for no key update of p`, feed.Projects, feed.Closed, feed.Changed)
 	return err
 }
+
+// LockProjectsServing takes, as ControllerFeed.LockProjects does, the row of each project whose
+// controller a change of the priority id reaches.
+func LockProjectsServing(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := store.LockRows(ctx, tx, `
+		select 1 from projects p
+		where p.key in (select i.project_key from priority_members m join issues i on i.key = m.issue_key where m.priority_id = $1)
+			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
+		order by p.key for no key update of p`, id)
+	return err
+}
