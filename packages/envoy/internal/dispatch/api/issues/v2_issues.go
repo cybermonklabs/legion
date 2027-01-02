@@ -466,7 +466,7 @@ func (s *Server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.RequireIssueV2(w, r, key) {
 		return nil, false
 	}
-	read, err := s.ReadIssueSteps(r.Context(), key)
+	read, err := s.readIssueSteps(r.Context(), key, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return nil, false

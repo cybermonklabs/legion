@@ -386,6 +386,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
       return `Issue closed${closedAs(event.payload.close)}`;
+    case "issue.claim_plan_changed":
+      return "Claim plan updated";
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"

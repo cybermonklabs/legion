@@ -263,7 +263,17 @@ func (w *sightWalk) walkStatuses() {
 	w.t.Helper()
 	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.statuses(writer)
+		w.try(writer, "", sightWrite{
+			step: "the claim plan of a hidden issue", method: http.MethodPut, pattern: "/api/v2/issues/{key}/claim-plan",
+			path: "/api/v2/issues/" + w.routed.above.Key + "/claim-plan", body: testserver.TourClaimPlanBody(),
+			sent: []string{w.routed.above.Key}, pair: true,
+		})
 	}
+	issue, holder := testserver.ClaimedPlanTourIssue(w.t, w.tour, "")
+	w.try(sightCaller{who: sightMember, agent: &holder}, "", sightWrite{
+		step: "the holder saves its own plan", method: http.MethodPut, pattern: "/api/v2/issues/{key}/claim-plan",
+		path: "/api/v2/issues/" + issue.Key + "/claim-plan", body: testserver.TourClaimPlanBody(),
+	})
 }
 
 func (w *sightWalk) walkCheckIn() {

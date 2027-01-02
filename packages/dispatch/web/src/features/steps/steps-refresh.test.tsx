@@ -37,7 +37,11 @@ const released: DispatchEvent = {
   type: "issue.released",
 };
 
-function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
+function renderLiveTab(
+  read: () => IssueSteps | Promise<IssueSteps>,
+  shown = true,
+  path = "/issues/CORE-1/steps"
+) {
   const fetchedAt: number[] = [];
   const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
     fetchedAt.push(Date.now());
@@ -48,14 +52,15 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   });
   const tab = (active: boolean) => (
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
+      <MemoryRouter initialEntries={[path]}>
         <PlanTab active={active} artifact={undefined} issueKey="CORE-1" />
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(tab(shown));
   return {
-    deliver: () => act(() => refreshQueries(client, eventRefreshTargets(released))),
+    deliver: (event: DispatchEvent = released) =>
+      act(() => refreshQueries(client, eventRefreshTargets(event))),
     deliverAll: () => act(() => refreshQueries(client)),
     fetchedAt,
     listSteps,
@@ -118,6 +123,105 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
       expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
       expect(screen.queryByRole("cell", { name: "running" })).toBeNull();
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("an external claim plan write refreshes an open Plan tab", async () => {
+  await onFakeClock(async () => {
+    let answer = NO_STEPS;
+    const tab = renderLiveTab(() => answer, true, "/issues/CORE-1/plan");
+    const changed: DispatchEvent = {
+      ...released,
+      actor: { id: "ordinary-holder", kind: "session" },
+      payload: {},
+      type: "issue.claim_plan_changed",
+    };
+    const claim = (version: number, name: string): IssueSteps => ({
+      issue: "CORE-1",
+      tasks: [],
+      claim_tasks: [
+        {
+          claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version },
+          document: null,
+          needs: [],
+          planned: [{ name, state: "not started", step: 1 }],
+          steps: [],
+          task: "default",
+        },
+      ],
+    });
+    try {
+      await tick(301_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("region", { name: "Claim plan" })).toBeNull();
+
+      answer = claim(1, "reviewer");
+      tab.deliver(changed);
+      await tick(0);
+      expect(screen.queryByText("reviewer")).not.toBeNull();
+
+      await tick(301_000, 1_000);
+      answer = claim(2, "tester");
+      tab.deliver(changed);
+      await tick(0);
+      expect(screen.queryByText("tester")).not.toBeNull();
+      expect(screen.queryByText("reviewer")).toBeNull();
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("the Plan shows claim dependencies beside the outline and keeps earlier runs in history", async () => {
+  await onFakeClock(async () => {
+    const claim_plan = { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 };
+    const tab = renderLiveTab(
+      () => ({
+        issue: "CORE-1",
+        tasks: [
+          {
+            claim_plan,
+            document: null,
+            needs: [],
+            planned: [{ name: "reviewer", state: "not started", step: 1 }],
+            steps: [],
+            task: "default",
+          },
+          {
+            claim_plan,
+            document: null,
+            needs: ["default"],
+            planned: [{ name: "tester", state: "not started", step: 1 }],
+            steps: [],
+            task: "check",
+          },
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "old-run", role: "acceptance", task: "default" })],
+            task: "default",
+          },
+        ],
+      }),
+      true,
+      "/issues/CORE-1/plan"
+    );
+    try {
+      await tick(0);
+      const plan = within(screen.getByRole("region", { name: "Claim plan" }));
+      expect(plan.getByRole("heading", { name: "default" })).toBeDefined();
+      expect(plan.getByText("Needs default")).toBeDefined();
+      expect(plan.getByText("reviewer")).toBeDefined();
+      expect(plan.queryByText("acceptance")).toBeNull();
+      expect(screen.queryByRole("region", { name: "Plan empty state" })).toBeNull();
+
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Steps and runs" }));
+      await tick(0);
+      const earlier = screen.getByRole("table", { name: "Steps of task default" });
+      expect(within(earlier).getByText("acceptance")).toBeDefined();
     } finally {
       tab.restore();
     }

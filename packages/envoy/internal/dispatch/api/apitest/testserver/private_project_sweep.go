@@ -79,11 +79,14 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 	return nil
 }
 
-// SweepSend sends path, an address of route, with an empty body to the address where table serves
-// route (AtPublicAddress).
+// SweepSend sends to the address where the route is served so the walk reaches its access policy.
 func (rig *PrivateProjectRig) SweepSend(t *testing.T, token string, table []core.ApiRouteForTest, route core.ApiRouteForTest, path string) apitest.SweepAnswer {
 	t.Helper()
-	asked := AtPublicAddress(t, table, route, path, map[string]any{})
+	body := map[string]any{}
+	if route.Method == http.MethodPut && route.Pattern == "/api/v2/issues/{key}/claim-plan" {
+		body = TourClaimPlanBody()
+	}
+	asked := AtPublicAddress(t, table, route, path, body)
 	response := rig.Send(t, token, asked.Method, asked.Target, asked.Body)
 	code := ""
 	if response.Code >= http.StatusBadRequest {

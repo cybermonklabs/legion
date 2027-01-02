@@ -4228,6 +4228,36 @@ test("each task lists the steps the plan gives it, each with its place, its name
   }
 });
 
+test("History shows a claim task and a same-named earlier run separately", async () => {
+  const history = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      {
+        ...waitingTask("default"),
+        claim_plan: { id: "47f266ed-00a4-4668-862f-684f76426562", version: 1 },
+      },
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "default-1", step: 1 })],
+        task: "default",
+      },
+    ],
+  }));
+  try {
+    await drawnWithRuns(1);
+    const claim = screen.getByRole("region", { name: "Claim plan" });
+    expect(within(claim).getByText("default")).toBeInTheDocument();
+    const step = within(claim).getByRole("list", { name: "Planned steps of task default" });
+    expect(within(step).getByText("tester")).toBeInTheDocument();
+    expect(within(step).getByText("not started")).toBeInTheDocument();
+    expect(claim.contains(runEntry("default-1"))).toBe(false);
+    expect(screen.queryByText("No step of task default has run yet.")).toBeNull();
+  } finally {
+    history.restore();
+  }
+});
+
 test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
   const ran = drawRuns(async () => ({
     issue: KEY,
