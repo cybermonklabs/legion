@@ -465,7 +465,8 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	own, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice || notice.WorkerWarningFor(own) {
+		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice || notice.WorkerWarningFor(own) ||
+		notice.Kind == record.GitHubReviewNoticeKind {
 		return own, err
 	}
 	if (record.LaunchesFailing(notice) || record.DiesWithWork(notice)) && issue.Parent != nil {
