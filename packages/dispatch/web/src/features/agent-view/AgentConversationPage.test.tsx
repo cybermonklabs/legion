@@ -6593,6 +6593,22 @@ test.each([
   }
 );
 
+test("Retry missing turns, pressed with a key, leaves the focus in the conversation once Dispatch refuses the read", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(TURNS_UNAVAILABLE);
+  spies.push(read);
+  const line = await drawMissingTurns();
+  const retry = line.getByRole("button", { name: "Retry missing turns" });
+  read.mockRejectedValue(TURNS_REFUSED);
+  act(() => retry.focus());
+  await userEvent.setup().keyboard("{Enter}");
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(line.getByText("Could not load missing turns.")).toBeInTheDocument();
+  expect(screen.getByTestId("agent-thread")).toContainElement(
+    document.activeElement as HTMLElement
+  );
+});
+
 const LATE_CALL = "call_late";
 const LIVE_OUTPUT = "Process exited with code 1";
 const PAGE_OUTPUT = "Exit code 1, read back from the transcript";

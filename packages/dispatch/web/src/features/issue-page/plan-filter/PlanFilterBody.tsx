@@ -1,7 +1,7 @@
 import type { ArtifactBlock, IssueDetails } from "@legion/contracts";
 import type { TimelineTask } from "@legion/contracts/dispatch-api-v2";
 import { PaletteScope, SegmentedControl } from "@legion/design/ui";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
@@ -27,6 +27,7 @@ import { LoadingLine } from "../../../components/LoadingLine";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
+import { standsFailed } from "../../refs/reference-target";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useSetFocusedNode } from "../focused-node";
@@ -37,7 +38,7 @@ import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
-import { FailedLineLeaves, FailedReadLine, RefusedReadLine } from "../slots/failed-read-line";
+import { FailedLineLeaves, RefusedReadLine } from "../slots/failed-read-line";
 import { ownDocumentRefs, showsWork } from "../timeline/own-documents";
 import { Timeline, TimelineLate } from "../timeline/Timeline";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
@@ -244,10 +245,10 @@ export function PlanFilterBody({
   );
   const timeline = timelineRead.data;
   const milestones = milestonesRead.data;
-  const milestonesFailed = milestonesRead.isError && milestones === undefined;
+  const milestonesFailed = standsFailed(milestonesRead);
   const lands = (key: string): boolean =>
     timeline === undefined
-      ? !timelineRead.isError
+      ? !standsFailed(timelineRead)
       : timeline.tasks.some(
           (task) => task.key === key && task.in_plan && task.issue_key === undefined
         );
@@ -356,8 +357,10 @@ export function PlanFilterBody({
           ) : null}
           {chartless && milestonesFailed ? (
             <div className="mb-3" data-plan-unreadable="milestones">
-              <FailedReadLine
+              <RefusedReadLine
+                error={milestonesRead.error}
                 failure={milestonesRead.errorUpdateCount}
+                hashes={[hashKey(milestonesQuery.queryKey)]}
                 message={TIMELINE_WORDS.milestones_unreadable}
                 onRetry={() => void milestonesRead.refetch()}
                 retrying={milestonesRead.fetchStatus !== "idle"}

@@ -304,7 +304,7 @@ export function openList(
   form: Form,
   reads: Reads,
   client = newClient(),
-  options?: { readonly dialog?: boolean; readonly margin?: boolean }
+  options?: { readonly dialog?: boolean; readonly main?: boolean; readonly margin?: boolean }
 ): OpenedList {
   const dialog = options?.dialog ?? false;
   let mounts = 0;
@@ -324,6 +324,8 @@ export function openList(
                 {panel}
               </DialogPopup>
             </Dialog>
+          ) : options?.main === true ? (
+            <main>{panel}</main>
           ) : (
             panel
           )}

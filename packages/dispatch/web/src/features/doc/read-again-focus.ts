@@ -153,8 +153,12 @@ export function useReadAgainFocus({
     if (focusLost()) {
       const lost = focused.current?.row;
       focusOn(undefined);
-      if (goneRow === "holder" && lost !== undefined && rowOf(lost) === null) {
-        holder.current?.focus({ preventScroll: true });
+      if (goneRow === "holder" && lost !== undefined) {
+        const row = rowOf(lost);
+        const instead = standIn === undefined ? null : (row ?? standIn(lost));
+        const target = instead ?? (row === null ? holder.current : null);
+        if (instead !== null && land !== undefined) land(instead);
+        else target?.focus({ preventScroll: true });
       }
     }
     const kept = held.current;

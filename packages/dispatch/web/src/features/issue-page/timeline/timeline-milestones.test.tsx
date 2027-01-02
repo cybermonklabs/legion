@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
+import { refusal } from "../../../__tests__/kept-page";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
@@ -67,7 +69,7 @@ function renderWith(
   milestones: readonly MilestoneRead[] | undefined,
   seed?: (client: QueryClient) => void
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seed?.(client);
@@ -546,6 +548,76 @@ test("on an open issue, an opened milestone offers a due-day box named for it: E
     send.mockRestore();
   }
 });
+
+const DUE_MILESTONE = milestone({
+  due_date: "2026-11-23",
+  due_date_by: LEAD,
+  due_date_set_at: iso(-24),
+  tasks: ["b"],
+});
+
+test("Clear of a milestone's due day, pressed with a key, gives the focus to the milestone's row", async () => {
+  const user = userEvent.setup();
+  const send = spyOn(api, "send").mockReturnValue(new Promise<never>(() => {}));
+  let client: QueryClient | undefined;
+  const view = renderWith(timelineRead(TASKS), [DUE_MILESTONE], (made) => {
+    client = made;
+  });
+  try {
+    const group = await openMilestone(view, user);
+    const clear = view.getByRole("button", { name: "Clear the due day of First part" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clear).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(group).toHaveFocus();
+  } finally {
+    view.unmount();
+    if (client !== undefined) writesOf(client).clear();
+    send.mockRestore();
+  }
+});
+
+test.each([
+  ["milestones", "getIssueMilestones", issueMilestonesQuery(TIMELINE_KEY).queryKey],
+  ["timeline", "getIssueTimeline", issueTimelineQuery(TIMELINE_KEY).queryKey],
+] as const)(
+  "a due day that the reader saves gives the focus to the failed line once the read of the %s after it is refused",
+  async (_what, method, queryKey) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockResolvedValue({
+      milestones: [{ ...DUE_MILESTONE, due_date: "2026-12-10" }],
+      milestones_change: {},
+    } as never);
+    const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([DUE_MILESTONE]);
+    const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead(TASKS));
+    spyOn(api, method).mockRejectedValue(refusal());
+    let client: QueryClient | undefined;
+    const view = renderWith(timelineRead(TASKS), [DUE_MILESTONE], (made) => {
+      client = made;
+    });
+    try {
+      await openMilestone(view, user);
+      const box = view.getByLabelText("Due day of First part");
+      await user.click(box);
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste("2026-12-10");
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      await act(async () => void client?.refetchQueries({ exact: true, queryKey }));
+      await waitFor(() => expect(box).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toHaveAccessibleName("Retry");
+    } finally {
+      view.unmount();
+      if (client !== undefined) writesOf(client).clear();
+      send.mockRestore();
+      milestones.mockRestore();
+      timeline.mockRestore();
+    }
+  }
+);
 
 test("on a closed issue, an opened milestone offers no due-day box and still says who set its due day", async () => {
   const user = userEvent.setup();

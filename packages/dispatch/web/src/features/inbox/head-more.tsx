@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
 import { CopyNote } from "../../components/CopyNote";
-import { firstFocusableIn } from "../../components/focus-place";
+import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -88,7 +88,11 @@ export function AskMoreMenu({
   const owner = useRef<HTMLAnchorElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
   const pin = useHeadPin(acts);
-  const close = () => setOpen(false);
+  const close = () => {
+    const more = box.current?.querySelector<HTMLElement>('[data-ask-more][aria-expanded="true"]');
+    if (focusLost()) more?.focus({ preventScroll: true });
+    setOpen(false);
+  };
   useEffect(() => {
     const head = headControls(box.current);
     if (!open || head === null) return;
