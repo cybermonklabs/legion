@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -21,6 +22,7 @@ type EnvoySessions struct {
 	Found     func(sessionID string) (listenerwire.ResolvedSession, error)
 	// Unregistered is every session that runs with no registration.
 	Unregistered func() []listenerwire.UnregisteredSession
+	Resolved     func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 
 	mu    sync.Mutex
 	asked []string
@@ -67,6 +69,14 @@ func (s *EnvoySessions) Read(_ context.Context, request listenerwire.SendsResolv
 	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &found}, nil
 }
 
+func (s *EnvoySessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest, _ func() bool) (listenerwire.SendsResolveAnswer, error) {
+	s.ask("resolve", request.SessionID)
+	if s.Resolved == nil {
+		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeConnected}, nil
+	}
+	return s.Resolved(request)
+}
+
 func (s *EnvoySessions) Successors(_ context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
 	s.ask("successors", sessionID)
 	return listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}}, nil
@@ -100,4 +110,48 @@ func (s *EnvoySessions) Present(_ context.Context, ids []string) (map[string]pre
 func (s *EnvoySessions) EverySession(context.Context) ([]presence.SessionPresence, error) {
 	s.ask("every session")
 	return nil, nil
+}
+
+// EnvoyPublisher stands in for the stream under an envoy.Direct. It stores each message whose id is new.
+type EnvoyPublisher struct {
+	Failed func(subject string, item listenerwire.Envelope) error
+
+	mu     sync.Mutex
+	stored []EnvoyPublication
+}
+
+// EnvoyPublication is one stored message: its subject, its publication id and the envelope.
+type EnvoyPublication struct {
+	Subject, ID string
+	Item        listenerwire.Envelope
+}
+
+// Stored is each stored message so far, in order.
+func (p *EnvoyPublisher) Stored() []EnvoyPublication {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.stored)
+}
+
+func (p *EnvoyPublisher) PublishStoredAck(_ context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	if p.Failed != nil {
+		if err := p.Failed(subject, item); err != nil {
+			return envoybus.StoredAck{}, err
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if at := slices.IndexFunc(p.stored, func(held EnvoyPublication) bool { return held.ID == id }); at >= 0 {
+		return envoybus.StoredAck{Sequence: uint64(at) + 1, Duplicate: true}, nil
+	}
+	p.stored = append(p.stored, EnvoyPublication{Subject: subject, ID: id, Item: item})
+	return envoybus.StoredAck{Sequence: uint64(len(p.stored))}, nil
+}
+
+func (p *EnvoyPublisher) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, _ listenerwire.DirectSend, _ string) (envoybus.StoredAck, error) {
+	return p.PublishStoredAck(ctx, subject, item, id)
+}
+
+func (p *EnvoyPublisher) RecordDirectSendOrigin(context.Context, envoybus.DirectSendAttempt, envoybus.DirectSendPublication, envoybus.StoredAck) error {
+	return nil
 }
