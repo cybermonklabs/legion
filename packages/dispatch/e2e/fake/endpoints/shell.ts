@@ -1,4 +1,5 @@
-import type { AuthenticatedUser, ProjectV2 } from "../../../web/src/api/types";
+import type { AuthenticatedUser } from "@legion/contracts";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";

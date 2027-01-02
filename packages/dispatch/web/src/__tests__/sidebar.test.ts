@@ -1,19 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { CredentialPendingRow, IssueSummary, MyRepliesResponse } from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
-import type {
-  CredentialPendingRow,
-  IssueSummary,
-  MyRepliesResponse,
-  PrioritiesV2,
-  ProjectV2,
-} from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";

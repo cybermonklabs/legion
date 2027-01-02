@@ -1,6 +1,5 @@
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { type ReactNode, useState } from "react";
-
-import type { ProjectV2 } from "../api/types";
 import { dangerText } from "../theme/shell-classes";
 import { listFieldLabel } from "./list-field-look";
 import { MultiSelect } from "./MultiSelect";

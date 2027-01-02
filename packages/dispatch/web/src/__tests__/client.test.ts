@@ -1,7 +1,7 @@
 import { expect, jest, mock, test } from "bun:test";
+import type { BroadcastRead, BroadcastSummary } from "@legion/contracts/dispatch-api-v2";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-
 import { isText } from "../api/artifact-version";
 import {
   AnswerNotKeptError,
@@ -35,7 +35,6 @@ import {
   type WriteRequest,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
-import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -899,6 +898,8 @@ test("a second try can help after a lost answer, a busy server, a sign-in that e
   ]);
   expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
   expect(canReadAgain(notOfferedYetError())).toBe(true);
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  expect(canReadAgain(noAnswer)).toBe(true);
 });
 
 test("of several failed reads, one that a second try can help decides", () => {
