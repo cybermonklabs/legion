@@ -686,7 +686,31 @@ On a hub with no auth callout, copy `natsgrant.Topology()` into the topology use
 Each server needs room for 1,181,116,007 more bytes within its `maxFileStoreGb`: the store's limit of 1 GiB and a tenth of it.
 To make this store alone, run `envoy-infra topology apply` with `--stores KV_envoy_transfers` and without `--set`.
 
-The Job changes the configuration of `ENVOY_NOTIFICATIONS` in one way, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
+Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
+Nothing is to be set on the Job for that.
+From then on nats-server refuses every delete and every purge of a message in this stream, so `nats stream rmm` and `nats stream purge` fail there, and a message leaves only by the stream's age and size limits.
+Fan-out waits until both are on, because it reads the stream by number and a deleted number looks to it like a lost message.
+
+There is no way back: nats-server refuses an update that turns either of them off.
+Only a delete of the whole stream ends them, and that loses every message in it.
+
+Before the Job runs, update each auth service that answers the hub, since it gives the Job the right to update the stream.
+An older one refuses the update, and the run fails with the refused call in its error.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+
+Make the first such run while no listener starts.
+A listener that starts writes the stream's whole configuration too, so the later of two writes at one time undoes the earlier one, or is refused if it would turn one of the two settings off.
+
+The Job sends both settings in one update, and only under a leader that has led the stream for a minute; until then it runs again every second.
+It prints `stream ENVOY_NOTIFICATIONS: set deny_delete from false to true` and the same for `deny_purge`.
+A later run sends no update and prints `stream ENVOY_NOTIFICATIONS holds deny_delete and deny_purge: nothing to set`.
+`envoy-infra topology check` prints each of the two that is off as a difference, and exits 1.
+
+The Job does not ask whether messages were deleted before.
+To see that, read `num_deleted` in the `state` of the stream's info; it is absent when none was.
+A number deleted among the newest 20,000 can hold up fan-out's first start until the stream's first number has passed it.
+
+The Job changes one more part of that configuration, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
 The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`.
 Follow this order on each hub:
 
