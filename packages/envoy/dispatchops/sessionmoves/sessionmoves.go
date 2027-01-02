@@ -132,7 +132,7 @@ type Reservation struct {
 
 type RecordInput struct {
 	routing.Chain
-	SessionID string `path:"session_id" doc:"The session that moved."`
+	SessionID string `path:"session_id" pattern:"^\\S+$" doc:"The session that moved."`
 	Body      MoveRecord
 }
 

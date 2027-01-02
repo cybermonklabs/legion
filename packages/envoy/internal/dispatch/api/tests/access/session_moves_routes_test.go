@@ -104,6 +104,8 @@ func TestTheRecordOfAMoveTakesTheMembersOfItsState(t *testing.T) {
 			apitest.RequireRefused(t, record(body), http.StatusBadRequest, "INVALID_INPUT")
 		})
 	}
+	apitest.RequireRefused(t, apitest.AgentRequest(t, handler, http.MethodPatch, "/api/internal/session-moves/"+session+"%20", consumed, token),
+		http.StatusBadRequest, "INVALID_INPUT")
 	apitest.RequireTaken(t, "the reservation is still there to consume", record(consumed), http.StatusOK)
 	var moves int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from session_moves`).Scan(&moves); err != nil || moves != 1 {
