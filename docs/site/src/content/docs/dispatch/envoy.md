@@ -1490,7 +1490,7 @@ The `envoy_role_get` tool shows the expiry and the holder a successor can name a
 A named successor can take over through the predecessor rule.
 
 A handoff DELETE with `retain_presence=1` and `client_instance_id` leaves that process's presence at its existing timestamp.
-The listener returns `400` if the request omits `client_instance_id`.
+The listener returns `400` if the request omits `client_instance_id` or gives `retain_presence` a value other than `1`.
 During `/clear`, a channel can request this after a successful renewal so the role service continues to see the same holder through the live window.
 An ordinary DELETE removes presence when it ends the registration.
 For a role the role service serves, the listener writes presence after DELETE only if the service reports that the same session, process, and epoch still hold the role.

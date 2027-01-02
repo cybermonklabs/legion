@@ -280,14 +280,14 @@ func (a Admission) provenBy(proof string) bool {
 	return a.admitted.record.ProvesRegistration(proof)
 }
 
-func (held KnownSession) ProvesRegistration(proof string) bool {
-	if proof == "" || held.ProofHash == "" {
+func (k KnownSession) ProvesRegistration(proof string) bool {
+	if proof == "" || k.ProofHash == "" {
 		return false
 	}
 	hash := sha256.Sum256([]byte(proof))
 	var encoded [sha256.Size * 2]byte
 	hex.Encode(encoded[:], hash[:])
-	return subtle.ConstantTimeCompare(encoded[:], []byte(held.ProofHash)) == 1
+	return subtle.ConstantTimeCompare(encoded[:], []byte(k.ProofHash)) == 1
 }
 
 // Moving distinguishes a fenced handoff from an ordinary registration that may proceed without

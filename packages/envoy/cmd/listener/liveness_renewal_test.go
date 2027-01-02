@@ -345,6 +345,107 @@ func TestLivenessRenewalSurvivesDeliveryDelete(t *testing.T) {
 	}
 }
 
+func TestLivenessRenewalSurvivesARegistrationInFlightBeforeDelete(t *testing.T) {
+	r := newClearRenewRig(t, storelessListener{})
+	before := r.seed()
+	requireStatus(t, r.renew(clearProcess, before.HolderEpoch()), http.StatusNoContent, "renew before DELETE")
+	renewed := r.held()
+	if renewed.LivenessRenewedAt == 0 || renewed.Revision <= before.Revision {
+		t.Fatalf("preflight left the claim at %+v, want an explicit renewal at a newer revision", renewed)
+	}
+
+	r.advance(time.Second)
+	r.register(clearHolder, clearProcess)
+	registered := r.held()
+	if registered.Revision <= renewed.Revision || registered.HolderEpoch() != renewed.HolderEpoch() {
+		t.Fatalf("normal registration left the claim at %+v, want a higher revision at epoch %d", registered, renewed.HolderEpoch())
+	}
+	r.stop()
+	r.register(clearChallenger, clearOtherProcess)
+	requireStatus(t, r.take(clearChallenger, clearOtherProcess, ""), http.StatusConflict, "refuse an unnamed contender after the acknowledged renewal")
+}
+
+func TestLivenessRenewalDoesNotAcknowledgeACompetingClaimWrite(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		nextGrant bool
+		status    int
+	}{
+		{"a heartbeat of the same grant", false, http.StatusServiceUnavailable},
+		{"a newer grant of the same process", true, http.StatusConflict},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newClearRenewRig(t, storelessListener{})
+			before := r.seed()
+			written := before
+			written.RenewedAt = r.rig.harness.sessionClock.Now().Add(time.Second).UnixMilli()
+			if row.nextGrant {
+				written.GrantID = "0123456789abcdef0123456789abcdef"
+				written.BoundGrantID = written.GrantID
+				written.BoundEpoch = before.HolderEpoch() + 1
+			}
+			value, err := json.Marshal(written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := &bucketWriteProbe{}
+			probe.beforeUpdate = func(key string) {
+				if key != clearRole {
+					return
+				}
+				probe.set(func() { probe.beforeUpdate = nil })
+				if _, err := probe.KeyValue.Update(key, value, before.Revision); err != nil {
+					t.Errorf("plant the competing write before the explicit update: %v", err)
+				}
+			}
+			swapRegistryRoleHandle(t, r.rig.deps.registry, probe.wrap)
+			answer := r.renew(clearProcess, before.HolderEpoch())
+			if after := r.held(); probe.conflicts.Load() != 1 || after.Revision <= before.Revision ||
+				after.HolderEpoch() != written.HolderEpoch() || after.LivenessRenewedAt != 0 ||
+				after.RenewedAt != written.RenewedAt {
+				t.Fatalf("the competing write did not win the write race: %+v after %d conflicts, compared to %+v",
+					after, probe.conflicts.Load(), before)
+			}
+			requireStatus(t, answer, row.status, "report that the exact claim was not renewed")
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error == "" {
+				t.Errorf("renewal response = %s, want a readable API error", answer.Body.String())
+			}
+			if row.nextGrant && !strings.Contains(answer.Body.String(), `"reason":"superseded"`) {
+				t.Errorf("renewal response = %s, want a superseded role refusal", answer.Body.String())
+			}
+		})
+	}
+}
+
+func TestAdoptingALegacyClaimDoesNotInheritALivenessRenewal(t *testing.T) {
+	r := newClearRenewRig(t, storelessListener{})
+	r.register(clearHolder, clearProcess)
+	registry := r.rig.deps.registry
+	before := mustGrantEpochRole(t, registry, clearHolder, "", clearRole)
+	if before.ClientInstanceID != "" || before.RenewedWithoutProcess {
+		t.Fatalf("the claim is %+v, want an adoptable claim without a process", before)
+	}
+	before.LivenessRenewedAt = r.rig.harness.sessionClock.Now().UnixMilli()
+	copied, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registryRoleKV(t, registry).Update(clearRole, copied, before.Revision); err != nil {
+		t.Fatal(err)
+	}
+
+	r.advance(time.Second)
+	r.register(clearHolder, clearProcess)
+	after := r.held()
+	if after.ClientInstanceID != clearProcess || after.HolderEpoch() <= before.HolderEpoch() {
+		t.Fatalf("normal registration left the claim at %+v, want process %s at a later epoch", after, clearProcess)
+	}
+	if after.LivenessRenewedAt != 0 {
+		t.Errorf("the adopted claim kept the earlier grant's liveness renewal at %d", after.LivenessRenewedAt)
+	}
+}
+
 func TestLivenessRenewalAllowsPredecessorTakeover(t *testing.T) {
 	for _, process := range []string{clearProcess, clearOtherProcess} {
 		name := "same process"
@@ -447,6 +548,41 @@ func TestLivenessRenewalRefusesRevokedRegistrationScope(t *testing.T) {
 	}
 }
 
+func TestLivenessRenewalRefusesRevokedRegistrationScopeAfterDelete(t *testing.T) {
+	const role = "INFRA.clear-reviewer"
+	r := newClearRenewRig(t, storelessListener{})
+	broad := r.owner.token(r.accessCase, clearHolder, "INFRA", "PRIV")
+	narrow := r.owner.token(r.accessCase, clearHolder, "INFRA")
+	call := func(token, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.owner.call(t, r.accessCase, token, method, path, body)
+	}
+	register := `{"session_id":"` + clearHolder + `","client_instance_id":"` + clearProcess +
+		`","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"confirmed"}}`
+	requireStatus(t, call(broad, http.MethodPost, subscribeRoute, register), http.StatusOK, "register with both projects")
+	claim := `{"session_id":"` + clearHolder + `","client_instance_id":"` + clearProcess + `","role":"` + role + `","soft":true}`
+	requireStatus(t, call(broad, http.MethodPost, "/v1/roles/set", claim), http.StatusOK, "claim a role in the project the narrow token still admits")
+	held := epochLeaderClaim(t, r.rig.deps.registry, role)
+	if held.HolderSessionID != clearHolder || held.HolderEpoch() == 0 {
+		t.Fatalf("the initial claim is %+v, want an epoch for %s", held, clearHolder)
+	}
+	answer := call(broad, http.MethodDelete, "/v1/sessions/"+clearHolder+"?client_instance_id="+clearProcess, "")
+	requireStatus(t, answer, http.StatusOK, "DELETE the delivery registration")
+	if _, found, err := r.rig.deps.sessions.ReadEntry(t.Context(), clearHolder); err != nil || found {
+		t.Fatalf("read the deleted registration: found %t, %v", found, err)
+	}
+	known, recorded, err := r.rig.deps.known.ReadMoveRegistration(t.Context(), clearHolder)
+	if err != nil || !recorded || !reflect.DeepEqual(known.ScopeProjects(), []string{"INFRA", "PRIV"}) {
+		t.Fatalf("the known registration records %v (found %t, %v), want [INFRA PRIV]", known.ScopeProjects(), recorded, err)
+	}
+	body := clearRenewBody(t, clearHolder, clearProcess, role, held.HolderEpoch())
+	requireStatus(t, call(narrow, http.MethodPost, clearRenewPath, body), http.StatusForbidden, "refuse the narrowed token after DELETE")
+	if after := epochLeaderClaim(t, r.rig.deps.registry, role); after.Revision != held.Revision {
+		t.Errorf("the refused caller renewed the claim from revision %d to %d", held.Revision, after.Revision)
+	}
+	requireStatus(t, call(broad, http.MethodPost, clearRenewPath, body), http.StatusNoContent, "renew with the full registration scope after DELETE")
+}
+
 func TestLivenessRenewalRequiresAuthorityAfterDelete(t *testing.T) {
 	listener := storelessListener{}
 	r := newClearRenewRig(t, listener)
@@ -512,11 +648,62 @@ func TestLivenessRenewalRefusesStaleEpochAndAdoptsNoClaim(t *testing.T) {
 	if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil || !reflect.DeepEqual(result.RoleRefusals, want) {
 		t.Errorf("role renewal refusals = %s, want %+v", answer.Body.String(), want)
 	}
+	if result.Error == "" {
+		t.Errorf("role renewal response = %s, want a readable API error alongside the role refusals", answer.Body.String())
+	}
 	if after := r.held(); after.Revision != held.Revision {
 		t.Errorf("the stale epoch rewrote the claim to revision %d", after.Revision)
 	}
 	if after := epochLeaderClaim(t, r.rig.deps.registry, "other-role"); after.Revision != unidentified.Revision || after.ClientInstanceID != "" {
 		t.Errorf("a renewal adopted the unidentified claim: %+v", after)
+	}
+}
+
+func TestLivenessRenewalKeepsPresenceOnItsOwnKeyAfterDelete(t *testing.T) {
+	r := newClearRenewRig(t, storelessListener{})
+	kv, err := r.rig.harness.client.JS().KeyValue(native.PresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.PresenceKey(clearHolder, clearProcess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, sessionID, process string
+	}{
+		{"another session", clearChallenger, clearProcess},
+		{"another process", clearHolder, clearOtherProcess},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			copied, err := native.EncodePresence(native.Presence{
+				SessionID: row.sessionID, ClientInstanceID: row.process, Title: "copied",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior, err := kv.Put(key, copied)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := session.SessionEntry{SessionID: clearHolder, ClientInstanceID: clearProcess, Title: "renewed"}
+			if err := r.rig.deps.presence.renewed(t.Context(), entry); err != nil {
+				t.Fatalf("renew the process's own presence: %v", err)
+			}
+			if wrong := clearPresenceRevision(t, kv, row.sessionID, row.process); wrong != 0 {
+				t.Errorf("renewal wrote the copied destination %s's process %s at revision %d", row.sessionID, row.process, wrong)
+			}
+			stored, err := kv.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			present, err := native.DecodePresence(stored.Value())
+			if err != nil || stored.Revision() <= prior || present.SessionID != clearHolder ||
+				present.ClientInstanceID != clearProcess || present.Title != "renewed" {
+				t.Errorf("own presence after renewal = %+v at revision %d (%v), want the renewed presence past revision %d",
+					present, stored.Revision(), err, prior)
+			}
+		})
 	}
 }
 

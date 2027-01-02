@@ -506,10 +506,14 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 			presence := &presenceRecords{kv: kv}
 			clk := r.harness.sessionClock
 			clk.Advance(max(0, presence.storedAt(t, sidesHolder, clearProcess).Sub(clk.Now())) + time.Millisecond)
-			requireStatus(t, r.call(t, http.MethodDelete, oldToken, "/v1/sessions/"+sidesHolder+"?client_instance_id="+clearProcess, ""),
-				http.StatusOK, "DELETE the old registration and presence")
-			if clearPresenceRevision(t, kv, sidesHolder, clearProcess) != 0 {
-				t.Fatal("the old process's presence survived the DELETE")
+			query := "?client_instance_id=" + clearProcess
+			if running {
+				query += "&retain_presence=1"
+			}
+			requireStatus(t, r.call(t, http.MethodDelete, oldToken, "/v1/sessions/"+sidesHolder+query, ""),
+				http.StatusOK, "DELETE the old registration")
+			if present := clearPresenceRevision(t, kv, sidesHolder, clearProcess) != 0; present != running {
+				t.Fatalf("the old process's presence after DELETE = %t, want %t", present, running)
 			}
 			body := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, before.HolderEpoch)
 			renew := func() *httptest.ResponseRecorder {
@@ -526,6 +530,12 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 				if held.Holder == nil || held.Holder.HolderState != native.HolderLive || held.HolderEpoch != before.HolderEpoch {
 					t.Errorf("the service role after renewal = %+v, want the original live holder", held)
 				}
+			} else {
+				answer := renew()
+				if after := clearPresenceRevision(t, kv, sidesHolder, clearProcess); after != 0 {
+					t.Errorf("late renewal after ordinary DELETE recreated presence at revision %d", after)
+				}
+				requireStatus(t, answer, http.StatusNotFound, "refuse renewal after ordinary DELETE removed presence")
 			}
 			otherToken := r.register(t, sidesOther, clearOtherProcess, "INFRA")
 			if !running {
@@ -565,6 +575,78 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 	}
 }
 
+func TestServiceRoleRenewalWithASupersededEpochLeavesPresenceUnchanged(t *testing.T) {
+	r := onlyService(t)
+	owner := r.register(t, sidesHolder, clearProcess, "INFRA")
+	other := r.register(t, sidesOther, clearOtherProcess, "INFRA")
+	oldEpoch := r.takes(t, owner, sidesHolder, sidesRole)
+	r.takes(t, other, sidesOther, sidesRole)
+	newEpoch := r.takes(t, owner, sidesHolder, sidesRole)
+	held := r.storedHolder(t, sidesRole)
+	if newEpoch <= oldEpoch || held.session != sidesHolder || held.process != clearProcess || held.epoch != newEpoch {
+		t.Fatalf("the service lease is %+v, want the original process at the new epoch %d above %d", held, newEpoch, oldEpoch)
+	}
+	kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := clearPresenceRevision(t, kv, sidesHolder, clearProcess)
+	if before == 0 {
+		t.Fatal("the registered process has no presence")
+	}
+	stale := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, oldEpoch)
+	requireStatus(t, r.call(t, http.MethodPost, owner, clearRenewPath, stale), http.StatusConflict, "refuse the previous epoch")
+	if after := clearPresenceRevision(t, kv, sidesHolder, clearProcess); after != before {
+		t.Errorf("the refused renewal changed presence from revision %d to %d", before, after)
+	}
+	current := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, newEpoch)
+	requireStatus(t, r.call(t, http.MethodPost, owner, clearRenewPath, current), http.StatusNoContent, "renew the current epoch")
+	if after := clearPresenceRevision(t, kv, sidesHolder, clearProcess); after <= before {
+		t.Errorf("the current renewal changed presence from revision %d to %d, want a later revision", before, after)
+	}
+}
+
+func TestLivenessRenewalInFlightCannotRecreateStoppedPresence(t *testing.T) {
+	r := onlyService(t)
+	later := r.serviceOnAClock(t)
+	owner := r.register(t, sidesHolder, clearProcess, "INFRA")
+	epoch := r.takes(t, owner, sidesHolder, sidesRole)
+	kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedAt := (&presenceRecords{kv: kv}).storedAt(t, sidesHolder, clearProcess)
+	clk := r.harness.sessionClock
+	clk.Advance(max(0, storedAt.Sub(clk.Now())) + time.Millisecond)
+	checkingLease, resume := make(chan struct{}), make(chan struct{})
+	resumeRead := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(resumeRead)
+	restore := r.atCall(1, func() {
+		close(checkingLease)
+		<-resume
+	})
+
+	body := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, epoch)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- r.call(t, http.MethodPost, owner, clearRenewPath, body)
+	}()
+	testwait.Receive(t, "renewal to pause after using the delivery registration", checkingLease)
+	requireStatus(t, r.call(t, http.MethodDelete, owner, "/v1/sessions/"+sidesHolder+"?client_instance_id="+clearProcess, ""),
+		http.StatusOK, "stop the process while renewal waits")
+	if revision := clearPresenceRevision(t, kv, sidesHolder, clearProcess); revision != 0 {
+		t.Fatalf("ordinary DELETE left the process's presence at revision %d", revision)
+	}
+	later(session.LiveWindow + time.Second)
+	resumeRead()
+	answer := testwait.Receive(t, "the renewal to finish after DELETE", answered)
+	restore()
+	if after := clearPresenceRevision(t, kv, sidesHolder, clearProcess); after != 0 {
+		t.Errorf("renewal in flight recreated presence at revision %d", after)
+	}
+	requireStatus(t, answer, http.StatusNotFound, "refuse renewal for the stopped process")
+}
+
 func TestServiceRolePresenceAcrossHandoffDelete(t *testing.T) {
 	for _, row := range []struct {
 		name, query               string
@@ -589,6 +671,11 @@ func TestServiceRolePresenceAcrossHandoffDelete(t *testing.T) {
 		},
 		{
 			name: "retain without process", query: "?retain_presence=1",
+			person: sidesAnother, process: clearOtherProcess,
+			deleteStatus: http.StatusBadRequest, claimStatus: http.StatusConflict, keepsPresence: true,
+		},
+		{
+			name: "retain spelled otherwise", query: "?client_instance_id=" + clearProcess + "&retain_presence=true",
 			person: sidesAnother, process: clearOtherProcess,
 			deleteStatus: http.StatusBadRequest, claimStatus: http.StatusConflict, keepsPresence: true,
 		},

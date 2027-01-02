@@ -928,6 +928,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		query := r.URL.Query()
 		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(query.Get("client_instance_id"))}
 		retainPresence := query.Get("retain_presence") == "1"
+		if query.Has("retain_presence") && !retainPresence {
+			writeJSONError(w, http.StatusBadRequest, "retain_presence must be 1", "retain_presence")
+			return
+		}
 		if retainPresence && conditions.ClientInstanceID == "" {
 			writeJSONError(w, http.StatusBadRequest, "retain_presence requires client_instance_id", "client_instance_id")
 			return
