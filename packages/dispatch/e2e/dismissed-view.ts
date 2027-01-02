@@ -1,6 +1,6 @@
 import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { isDismissedPage, beforeOfPageBelow, pageIds } from "./dismissed-seed";
+import { beforeOfPageBelow, isDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
 

@@ -6,10 +6,10 @@ import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getInbox, listMyReplies } from "./api";
 import {
+  beforeOfPageBelow,
   countDismissedThreads,
   dismissedPageQuery,
   isDismissedPage,
-  beforeOfPageBelow,
   seedDismissedThreads,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
@@ -79,7 +79,11 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await page.keyboard.press("Enter");
     await fourth;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(800);
-    expect(nextPages).toEqual([opened.below, beforeOfPageBelow(secondAnswer), beforeOfPageBelow(thirdAnswer)]);
+    expect(nextPages).toEqual([
+      opened.below,
+      beforeOfPageBelow(secondAnswer),
+      beforeOfPageBelow(thirdAnswer),
+    ]);
 
     await box.evaluate((scroller) => {
       scroller.scrollTop = 0;

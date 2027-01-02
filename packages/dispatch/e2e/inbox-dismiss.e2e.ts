@@ -12,7 +12,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
-import { countDismissedThreads, isDismissedPage, beforeOfPageBelow } from "./dismissed-seed";
+import { beforeOfPageBelow, countDismissedThreads, isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";

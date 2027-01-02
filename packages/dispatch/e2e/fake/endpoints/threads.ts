@@ -1,6 +1,6 @@
-import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
+import type { Actor, AskRead, CommentWithTrees, IssueAskRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
-import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import type { MeInbox, MeInboxEntry, MyThreadV2 } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
@@ -135,7 +135,7 @@ function row(world: World, thread: AskThread, login: string) {
     unread: unread > 0,
     unread_count: unread,
     version: replies.length,
-  } satisfies MyReplyRow;
+  } satisfies MyThreadV2;
 }
 
 function replyRows(world: World, issue?: string) {
