@@ -56,7 +56,7 @@ beforeEach(() => {
   sockets = installFakeLiveSockets();
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([agent]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({})
   );
 });

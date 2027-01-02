@@ -33,9 +33,9 @@ func delegationOperations(prefix string, scene apitest.DelegationScene) []apites
 		{Name: "document anchored comment", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On the project notes.", "anchor": map[string]any{"artifact": scene.Document, "quote": "A project document."}}},
 		{Name: "document thread reply", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "A document reply.", "reply_to": scene.DocumentComment}},
 		{Name: "mention delivery reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Mentioned + commentReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The mentioned subject answers.", "attempt": 1, "reply_to_block": "b1", "quote": "Can you answer?", "occurrence": 0}},
-		{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "message.created", Body: map[string]any{"body": "A message from the subject."}},
-		{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "message.answered", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
-		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "message", Event: "message.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
+		{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message from the subject."}},
+		{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
+		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
 		{Name: "resolve thread", Method: resolveMethod, Path: resolvePath, Kind: "resolution", Event: "comment.resolved", Body: resolveBody},
 	}
 }
@@ -59,7 +59,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				suffix = "/replies"
 			}
 			operation := apitest.DelegationOperation{
-				Name: "own conversation reply", Method: http.MethodPost, Kind: "message", Event: "message.answered",
+				Name: "own conversation reply", Method: http.MethodPost, Kind: "comment", Event: "comment.answered",
 				Path: prefix + "/messages/" + scene.Conversation + suffix,
 				Body: map[string]any{"attempt": 1, "body": "The stopped subject's conversation answer."},
 			}

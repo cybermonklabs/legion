@@ -101,15 +101,14 @@ test.each([
   ["tag alone", "ARTIFACT_NOT_FOUND: document not found", "", 500],
   ["different native 404", "NOT_FOUND: no route for GET", "dispatch: status: 404\n", 404],
   ["native 410", "ARTIFACT_DELETED: document deleted", "dispatch: status: 410\n", 410],
-] as const)("a record document read handles %s", async (name, stdout, stderr, status) => {
+] as const)("a record document read handles %s", async (_name, stdout, stderr, status) => {
   const result = readRecordDocument(
     async () => dispatchApiAnswer(1, stdout, stderr),
     "REC",
     "owner-proxy-record-2026-12-10-md",
     "owner-proxy-record-2026-12-10.md"
   );
-  if (name === "native artifact 404") expect(await result).toBeNull();
-  else await expect(result).rejects.toThrow(`answered ${status}`);
+  await expect(result).rejects.toThrow(`answered ${status}`);
 });
 
 test("a record document read with a null success body does not establish absence", async () => {
@@ -120,7 +119,7 @@ test("a record document read with a null success body does not establish absence
       "owner-proxy-record-2026-12-10-md",
       "owner-proxy-record-2026-12-10.md"
     )
-  ).rejects.toThrow("answered no document");
+  ).rejects.toThrow("answered an unexpected offset");
 });
 
 test("dispatch api output that is not JSON is a failure, never a crash", () => {

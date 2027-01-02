@@ -1,7 +1,7 @@
 import { type DispatchGet, Unreadable } from "./command-answers.ts";
 import { readMarkedEntries } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
-import { JudgeReadHttpAnswer, requireDispatchReadAnswer } from "./judge-read-failures.ts";
+import { requireDispatchReadAnswer } from "./judge-read-failures.ts";
 
 export interface CommandText {
   ok: boolean;
@@ -72,11 +72,7 @@ function isBlock(value: unknown): value is Block {
   );
 }
 
-async function readArtifact(
-  get: DispatchGet,
-  path: string,
-  name: string
-): Promise<{ body: unknown } | null> {
+async function readArtifact(get: DispatchGet, path: string, name: string): Promise<unknown> {
   let answer: Awaited<ReturnType<DispatchGet>>;
   try {
     answer = await get(path);
@@ -85,16 +81,9 @@ async function readArtifact(
     throw new Unreadable(`${name} cannot be read: ${path} failed: ${why}`);
   }
   try {
-    return { body: requireDispatchReadAnswer(path, answer) };
+    return requireDispatchReadAnswer(path, answer);
   } catch (cause) {
     const error = stringField(answer.body, "error");
-    if (
-      cause instanceof JudgeReadHttpAnswer &&
-      cause.status === 404 &&
-      error.startsWith("ARTIFACT_NOT_FOUND:")
-    ) {
-      return null;
-    }
     throw new Unreadable(
       `${name} cannot be read: ${path} answered ${answer.status}${error === "" ? "" : `: ${error}`}`,
       { cause }
@@ -108,11 +97,33 @@ export async function readRecordDocument(
   slug: string,
   name: string
 ): Promise<RecordDocument | null> {
-  const metaPath = `/api/v1/projects/${project}/artifacts/${slug}`;
-  const meta = await readArtifact(get, metaPath, name);
-  if (meta === null) return null;
-  const id = stringField(meta.body, "id");
-  if (id === "" || field(meta.body, "kind") !== "doc") {
+  const query = new URLSearchParams({ issue: "none", slug, limit: "2" });
+  const metaPath = `/api/v2/projects/${encodeURIComponent(project)}/artifacts?${query}`;
+  const page = await readArtifact(get, metaPath, name);
+  const items = field(page, "items");
+  const total = field(page, "total");
+  if (field(page, "offset") !== 0)
+    throw new Unreadable(`${name} cannot be read: ${metaPath} answered an unexpected offset`);
+  if (total === 0 && items === null) return null;
+  if (
+    !Array.isArray(items) ||
+    items.length !== total ||
+    items.some((row) => stringField(row, "slug") === "")
+  ) {
+    throw new Unreadable(
+      `${name} cannot be read: ${metaPath} answered an incomplete artifact page`
+    );
+  }
+  const matches = items.filter((row) => field(row, "slug") === slug);
+  if (matches.length === 0) return null;
+  if (matches.length !== 1) {
+    throw new Unreadable(
+      `${name} cannot be read: ${metaPath} named multiple artifacts at that slug`
+    );
+  }
+  const meta = matches[0];
+  const id = stringField(meta, "id");
+  if (id === "" || field(meta, "kind") !== "doc") {
     throw new Unreadable(`${name} cannot be read: ${metaPath} answered no document`);
   }
   return readDocumentText(get, id, name);
@@ -123,8 +134,11 @@ export async function readDocumentText(
   id: string,
   name: string
 ): Promise<RecordDocument> {
-  const textPath = `/api/v1/artifacts/${id}/text?blocks=true`;
-  const text = (await readArtifact(get, textPath, name))?.body;
+  const textPath = `/api/v2/artifacts/${encodeURIComponent(id)}?include=text,blocks`;
+  const text = await readArtifact(get, textPath, name);
+  if (field(text, "id") !== id || field(text, "kind") !== "doc") {
+    throw new Unreadable(`${name} cannot be read: ${textPath} answered no matching document`);
+  }
   const markdown = field(text, "markdown");
   const token = field(text, "token");
   const blocks = field(text, "blocks");
