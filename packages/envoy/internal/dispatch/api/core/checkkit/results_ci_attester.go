@@ -147,7 +147,7 @@ func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.Pla
 	}
 	tree, err := stored.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+		return nil, planWordsError{fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)}
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -165,8 +165,10 @@ func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.Pla
 }
 
 type storedPlanError struct {
-	words string
-	cause error
+	words   string
+	cause   error
+	issue   string
+	version int
 }
 
 func (e *storedPlanError) Error() string { return e.words }
@@ -182,9 +184,9 @@ func storedPlanErrorTold(ctx context.Context, q store.Queryer, issue string, ver
 	case errors.Is(viewerErr, core.ErrNoRequestViewer):
 		return err
 	case viewerErr == nil && core.IssueKeySeen(ctx)(issue):
-		return &storedPlanError{words: fmt.Sprintf("The stored plan of %s at version %d could not be read.", issue, version), cause: err}
+		return &storedPlanError{words: fmt.Sprintf("The stored plan of %s at version %d could not be read.", issue, version), cause: err, issue: issue, version: version}
 	}
-	return &storedPlanError{words: "A stored plan could not be read.", cause: err}
+	return &storedPlanError{words: "A stored plan could not be read.", cause: err, issue: issue, version: version}
 }
 
 func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.PlanTask {
