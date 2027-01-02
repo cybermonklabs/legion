@@ -247,7 +247,7 @@ func readConversationScaleInTime(t *testing.T, scale conversationScale) {
 	read := func(after *displaymodel.IssueTreeEnd) (ConversationPage, time.Duration) {
 		t.Helper()
 		start := time.Now()
-		page, err := source.Conversation(ctx, after, ConversationLimit, keepConversationText)
+		page, err := source.Conversation(ctx, after, ConversationLimit, false, keepConversationText)
 		if err != nil {
 			t.Fatal(err)
 		}

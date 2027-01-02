@@ -23,13 +23,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
+		Description: "Write the issue's requirement, check and criterion nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
-			"create {kind: requirement|check, text, under, after, serves, informed_by, fields}, text {node, text}, " +
+			"create {kind: requirement|check|criterion, text, under, after, serves, informed_by, fields}, text {node, text}, " +
 			"set {node, any of fields, serves and informed_by}, " +
 			"move {node, under, after}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment, on a document's text or not, an agent's comment a person " +
-			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
+			"replied to, a constraint every reader of the issue sees, for a requirement a criterion of the issue that is not gone, " +
+			"or for a check a requirement it serves; a check with no " +
 			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
 			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
 			"that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. A create " +
@@ -64,7 +65,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
 			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
 			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
-			"a requirement or a check of the issue, or an ask or a comment of the issue, each one that every reader sees, and no " +
+			"a requirement, a check or a criterion of the issue, or an ask or a comment of the issue, each one that every reader sees, and no " +
 			"deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
 			"with that id, in every op. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
 			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
@@ -83,15 +84,23 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"requirement that is not gone it supersedes the branch without an agreement, and with one the requirements wait for it. " +
 			"settle, unsettle, delete and restore follow the rules above; text, set and move of one are 400 NODE_OPERATION_INPUT. A " +
 			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
-			"or restore is 409 SUPERSESSION_EXISTS. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
+			"or restore is 409 SUPERSESSION_EXISTS. create {kind: criterion, text, under, after} writes a criterion, " +
+			"dispatch://criterion/<uuid>: the writer's own words, kept as sent, under an ask or a comment of the issue that every " +
+			"reader sees, a message by its dispatch://{key}/message/<uuid> address included, else 400 NODE_NEEDS_SOURCE, also " +
+			"under a requirement, a check, a constraint or another criterion. It takes no serves, informed_by or fields (400 " +
+			"NODE_OPERATION_INPUT). Its state follows the rules above, so text, move, settle, unsettle, delete and restore act on it " +
+			"as on a requirement, and a restore brings it back only under an ask or a comment a create could name. A delete of a " +
+			"criterion leaves what stands under it in place; a requirement under a criterion that is gone is restored only " +
+			"once the criterion is. Any open issue takes a criterion: the route does not ask whether the issue keeps its spec " +
+			"in its documents or in its nodes. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
-			"changes a node appends one node.changed event of the issue naming each requirement, check and supersession it changed and each " +
+			"changes a node appends one node.changed event of the issue naming each requirement, check, criterion and supersession it changed and each " +
 			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
 			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
 			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
 			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
-			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
+			"the author session of each requirement, check, criterion and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
 		Resource: "node-operations", Kind: routing.KindCollection,

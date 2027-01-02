@@ -177,7 +177,7 @@ func TestConversationOrdersNodesByRankOnEveryPage(t *testing.T) {
 		}
 		return got
 	}
-	whole, err := source.Conversation(ctx, nil, ConversationLimit, keepConversationText)
+	whole, err := source.Conversation(ctx, nil, ConversationLimit, false, keepConversationText)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestConversationOrdersNodesByRankOnEveryPage(t *testing.T) {
 		var got []string
 		var after *displaymodel.IssueTreeEnd
 		for range len(order) + 1 {
-			page, err := source.Conversation(ctx, after, limit, keepConversationText)
+			page, err := source.Conversation(ctx, after, limit, false, keepConversationText)
 			if err != nil {
 				t.Fatal(err)
 			}

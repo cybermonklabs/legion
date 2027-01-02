@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -21,15 +23,19 @@ import (
 )
 
 type IssueTreeQuery struct {
-	Branch         string `query:"branch"`
-	Kind           string `query:"kind" enum:"issue"`
-	Cursor         string `query:"cursor"`
-	CommentsBefore string `query:"comments_before"`
-	View           string `query:"view" enum:"plan,conversation"`
+	Branch         string   `query:"branch"`
+	Kind           string   `query:"kind" enum:"issue"`
+	Cursor         string   `query:"cursor"`
+	CommentsBefore string   `query:"comments_before"`
+	View           string   `query:"view" enum:"plan,conversation"`
+	Include        []string `query:"include,comma" enum:"criteria"`
 }
+
+const treeIncludeCriteria = "criteria"
 
 type TreeQuery struct {
 	Branch, Kind, View, Reader string               `json:"-" dispatch:"private"`
+	Criteria                   bool                 `json:"-" dispatch:"private"`
 	Before                     *treeCommentPosition `json:"-" dispatch:"private"`
 	Cursor                     *TreeCursor          `json:"-" dispatch:"private"`
 }
@@ -40,6 +46,7 @@ type TreeCursor struct {
 	SourceArtifact                              string                     `json:",omitempty"`
 	Window                                      *issuetree.CommentWindow   `json:",omitempty"`
 	View, Snapshot                              string                     `json:",omitempty"`
+	Criteria                                    bool                       `json:",omitempty"`
 	Offset                                      int                        `json:",omitempty"`
 	Placement                                   int64                      `json:",omitempty"`
 	Node                                        *displaymodel.IssueTreeEnd `json:",omitempty"`
@@ -85,6 +92,10 @@ func ParseIssueTreeQuery(query IssueTreeQuery, who model.Actor, projectScope str
 	if asked.View != "" && (asked.Branch != "" || asked.Kind != "" || query.CommentsBefore != "") {
 		return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "view=%s does not go beside branch, kind or comments_before", asked.View)
 	}
+	asked.Criteria = slices.Contains(query.Include, treeIncludeCriteria)
+	if asked.Criteria && asked.View != requestkit.ConversationView {
+		return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "include=%s goes only with view=%s", treeIncludeCriteria, requestkit.ConversationView)
+	}
 	if before := query.CommentsBefore; before != "" {
 		if asked.Branch != "" || asked.Kind != "" {
 			return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
@@ -103,7 +114,8 @@ func ParseIssueTreeQuery(query IssueTreeQuery, who model.Actor, projectScope str
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor TreeCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.Reader || cursor.Kind != asked.Kind || cursor.View != asked.View || cursor.Before != query.CommentsBefore {
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.Reader || cursor.Kind != asked.Kind || cursor.View != asked.View ||
+			cursor.Criteria && !asked.Criteria || cursor.Before != query.CommentsBefore {
 			return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {

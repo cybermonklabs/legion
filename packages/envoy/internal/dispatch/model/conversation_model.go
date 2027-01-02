@@ -1,10 +1,10 @@
 package model
 
-// NodeChangedEventType is the event one write of an issue's requirement, check and supersession nodes appends on
-// the issue, in the write's own transaction: a batch of POST /api/v2/issues/{key}/node-operations,
-// which also names each ask and each comment its moves gave a new place in the issue's tree, and a
-// write of the v1 settle and state routes on a requirement or a check. A write that changes no node
-// appends none.
+// NodeChangedEventType is the event one write of an issue's requirement, check, criterion and
+// supersession nodes appends on the issue, in the write's own transaction: a batch of POST
+// /api/v2/issues/{key}/node-operations, which also names each ask and each comment its moves gave a
+// new place in the issue's tree, and a write of the v1 settle and state routes on a requirement or a
+// check. A write that changes no node appends none.
 const NodeChangedEventType = "node.changed"
 
 // The acts a node.changed names for a node. proposed is a node an agent wrote, a supersession,
@@ -47,7 +47,7 @@ type NodeChangedEventPayload struct {
 // are no more private than the event.
 type ChangedNode struct {
 	Address     string            `json:"address"`
-	Kind        string            `json:"kind" enum:"requirement,check,supersession,ask,comment"`
+	Kind        string            `json:"kind" enum:"requirement,check,criterion,supersession,ask,comment"`
 	Text        string            `json:"text"`
 	TextCut     bool              `json:"text_cut"`
 	Under       string            `json:"under"`

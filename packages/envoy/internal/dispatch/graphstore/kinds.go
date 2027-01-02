@@ -88,6 +88,7 @@ var (
 	TypeCheck                  = declareType(KindCheck, KindCheck)
 	TypeComment                = declareType(KindComment, KindComment)
 	TypeConstraint             = declareType(KindConstraint, KindConstraint)
+	TypeCriterion              = declareType(KindCriterion, KindCriterion)
 	TypeDecision               = declareType(blockKind, "decision")
 	TypeDocument               = declareType(KindArtifact, SupertagDocument)
 	TypeInteraction            = declareType(KindInteraction, KindInteraction)

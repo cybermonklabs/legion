@@ -490,7 +490,14 @@ export const NODE_CHANGED_ACTS = [
 
 const NODE_CHANGED_STATES = ["proposed", "settled", "gone", "live", "overtaken"] as const;
 
-const NODE_CHANGED_KINDS = ["requirement", "check", "supersession", "ask", "comment"] as const;
+const NODE_CHANGED_KINDS = [
+  "requirement",
+  "check",
+  "criterion",
+  "supersession",
+  "ask",
+  "comment",
+] as const;
 
 export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "NodeChangedEventPayloadSchema",
