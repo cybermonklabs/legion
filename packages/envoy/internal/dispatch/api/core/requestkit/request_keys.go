@@ -821,6 +821,9 @@ func (s *Server) SettleRequestKey(
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
+	if settlement.NoPoint {
+		headers[core.StoredNoPoint] = []string{}
+	}
 	var response []byte
 	if !answer.Passed {
 		if apirefusal.IsProblem(headers) {
@@ -868,7 +871,7 @@ func (s *Server) SettleRequestKey(
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
-	if route, mounted := core.MountedRoute(r.Context()); pointless && status/100 == 2 && mounted && route.Keyed().NeedsPoint {
+	if route, mounted := core.MountedRoute(r.Context()); pointless && !settlement.NoPoint && status/100 == 2 && mounted && route.Keyed().NeedsPoint {
 		s.Log().Error("dispatch: a write that its Recovery answers kept no recovery point", "method", route.Method, "route", route.Pattern)
 	}
 }

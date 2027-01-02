@@ -157,6 +157,7 @@ const (
 	SearchVectorArmsLead        = wirekit.SearchVectorArmsLead
 	ServerTransactionBound      = wirekit.ServerTransactionBound
 	ServiceLoginPrefix          = wirekit.ServiceLoginPrefix
+	StoredNoPoint               = wirekit.StoredNoPoint
 	StoredOwnRefusal            = wirekit.StoredOwnRefusal
 	StoredSuccessorValue        = wirekit.StoredSuccessorValue
 	StoredWriter                = wirekit.StoredWriter

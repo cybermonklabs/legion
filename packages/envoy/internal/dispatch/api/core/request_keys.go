@@ -172,6 +172,7 @@ type HeldRequestKey struct {
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
 	Writer           string                            `json:"-" dispatch:"private"`
+	NoPoint          bool                              `json:"-" dispatch:"private"`
 
 	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
@@ -190,7 +191,7 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
-	case route.NeedsPoint && held.Succeeded():
+	case route.NeedsPoint && held.Succeeded() && !held.NoPoint:
 		return KeyCommitted
 	case held.Status != nil:
 		return KeyAnswered
