@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -443,6 +444,25 @@ func nameStoredFormatAskDocuments(t *testing.T, path string, recorded any) {
 	}
 }
 
+func nameDispatchInStoredFormatCarries(t *testing.T, path string, recorded any) {
+	t.Helper()
+	answer, _ := recorded.(map[string]any)
+	reviews, ok := answer["body"].([]any)
+	if !ok {
+		t.Fatalf("%s: the recorded reviews body is not an array", path)
+	}
+	for index, value := range reviews {
+		review, _ := value.(map[string]any)
+		actor, ok := review["actor"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded review %d has no actor object", path, index)
+		}
+		if review["carries_version"] != nil {
+			actor["act"] = map[string]any{"agent": model.ActAgentDispatch}
+		}
+	}
+}
+
 func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAnswer) any {
 	t.Helper()
 	object, ok := recorded.(map[string]any)
@@ -531,6 +551,9 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		default:
 			if name == "GET /api/v1/issues/{key}/decisions" {
 				nameStoredFormatAskDocuments(t, path, recorded)
+			}
+			if name == "GET /api/v1/artifacts/{id}/reviews" {
+				nameDispatchInStoredFormatCarries(t, path, recorded)
 			}
 			recorded = storedFormatCallerCache(t, recorded, answers[name])
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
