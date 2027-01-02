@@ -2,7 +2,9 @@ package agentrun
 
 import (
 	"context"
+	"math/rand/v2"
 	"slices"
+	"strconv"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
@@ -21,7 +23,7 @@ func (r *runner) controllerStart() []*item {
 	if r.settings.Agent.Role != string(claim.RoleController) {
 		return nil
 	}
-	id := controllerStartMessage(r.settings.Run)
+	id := controllerStartMessage(r.settings.Run + "/" + strconv.FormatUint(rand.Uint64(), 36)) // MUTANT M2: an ID of each launcher process.
 	if r.journal.Message(id).State == journal.MessageStarted {
 		return nil
 	}
