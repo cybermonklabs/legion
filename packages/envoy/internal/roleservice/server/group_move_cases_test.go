@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -60,7 +61,7 @@ func (p *programs) startSecondListener(t *testing.T) *programs {
 
 func (p *programs) startsOnSecondMachine(t *testing.T) {
 	t.Helper()
-	p.startListener(t, "ENVOY_MACHINE_ID="+secondMachine, natscred.ServiceTokenFileEnvVar+"="+p.tokenFile(t, secondAccount, hubAudience, ""))
+	p.startListener(t, "NATS_URLS="+cmp.Or(p.secondHub, p.hub), "ENVOY_MACHINE_ID="+secondMachine, natscred.ServiceTokenFileEnvVar+"="+p.tokenFile(t, secondAccount, hubAudience, ""))
 }
 
 type agent struct {
@@ -366,15 +367,13 @@ func (f *traffic) sendsNext(t *testing.T, by *programs, l *line) (accepted bool)
 
 const burst = 32
 
-func (f *traffic) sendsAtOnce(t *testing.T, by *programs, roles ...string) {
+func (f *traffic) sendsAtOnce(t *testing.T, by *programs, name string, roles ...string) {
 	t.Helper()
-	answers := make(chan bool, burst)
 	for n := range burst {
-		l := &line{role: roles[n%len(roles)], name: fmt.Sprintf("single %d", len(f.single))}
+		l := &line{role: roles[n%len(roles)], name: fmt.Sprintf("%s message %d", name, n)}
 		f.single = append(f.single, l)
-		f.done.Go(func() { answers <- f.sendsNext(t, by, l) })
+		f.done.Go(func() { f.sendsNext(t, by, l) })
 	}
-	require.True(t, testwait.Receive(t, "the first answer to messages that were sent at once", answers))
 }
 
 func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {

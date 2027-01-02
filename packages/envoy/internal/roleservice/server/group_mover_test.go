@@ -32,6 +32,8 @@ type groupMover struct {
 	away      []*agent
 	note      roles.Group
 	openings  []opening
+
+	replicasEndStops bool
 }
 
 type letter struct {
@@ -64,7 +66,7 @@ func (m *groupMover) awaitNote(t *testing.T) {
 	m.awaitNoteRead(t)
 	seen := time.Now()
 	testwait.Eventually(t, "each listener and each replica to end the long pause that it was in", func() bool {
-		return time.Since(seen) >= listenerLooks && time.Since(written) >= replicaLooks
+		return time.Since(seen) >= listenerLooks && (!m.replicasEndStops || time.Since(written) >= replicaLooks)
 	})
 }
 

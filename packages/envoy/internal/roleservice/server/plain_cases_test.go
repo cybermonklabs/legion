@@ -102,6 +102,7 @@ type programs struct {
 	port       int
 	canStop    bool
 	reconnects bool
+	secondHub  string
 
 	open, private    *session
 	dispatch, daemon sender

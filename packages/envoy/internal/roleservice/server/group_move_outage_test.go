@@ -1,10 +1,14 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -60,17 +64,29 @@ func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
 
 func TestAMoveHoldsWhenAListenerStandsStill(t *testing.T) {
 	t.Parallel()
-	b := startMoveBench(t, startSingleHub(t), smallGroup)
-	b.outlives(t, []*programs{b.p}, func(rolemove.Action) func() { return b.standsStill(t, b.second, b.second.listener.Process) }, duringTheCopying, rightBeforeTheStop)
+	p := startSingleHub(t)
+	out := startWayOut(t, p.hub)
+	p.secondHub = out.url
+	b := startMoveBench(t, p, smallGroup)
+	b.outlives(t, []*programs{p}, func(rolemove.Action) func() {
+		b.awaitsAWrite(t, b.second, out)
+		return standsStill(t, b.second.listener.Process, out)
+	}, duringTheCopying, rightBeforeTheStop)
 }
 
 func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 	t.Parallel()
 	b := startMoveBench(t, startSingleHub(t), smallGroup)
-	first := b.p.service
-	next := *b.p
-	next.startRoleService(t, next.tokenFile(t, roleServiceAccount, hubAudience, ""))
-	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() { return b.standsStill(t, b.p, first) }, duringTheCopying, rightBeforeTheStop)
+	out := startWayOut(t, b.p.hub)
+	second := *b.p
+	second.hub = out.url
+	second.startRoleService(t, second.tokenFile(t, roleServiceAccount, hubAudience, ""))
+	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() {
+		if b.helper.note.Side == roles.GroupService {
+			b.awaitsAWrite(t, b.p, out)
+		}
+		return standsStill(t, second.service, out)
+	}, duringTheCopying, rightBeforeTheStop)
 }
 
 func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
@@ -110,6 +126,7 @@ func TestAGroupServesAgainWhenItsMoverDiesInTheStop(t *testing.T) {
 		t.Run("to the "+string(goal), func(t *testing.T) {
 			t.Parallel()
 			b := startMoveBench(t, startSingleHub(t), smallGroup)
+			b.helper.replicasEndStops = true
 			holder := b.p.newAgent(t, "ses_starts")
 			holder.takesRole(t, b.starts)
 			if goal == rolelease.SideListener {
@@ -165,13 +182,100 @@ func kills(t *testing.T, process *cmdtest.Process) {
 	testwait.Receive(t, "the killed process to end", process.Exited)
 }
 
-func (b *moveBench) standsStill(t *testing.T, by *programs, process *cmdtest.Process) (goesOn func()) {
+func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) {
 	t.Helper()
-	b.traffic.sendsAtOnce(t, by, b.here.role, b.there.role)
+	name := fmt.Sprintf("burst %d", len(b.traffic.single)/burst)
+	shut := out.shutsAt(name + " ")
+	b.traffic.sendsAtOnce(t, by, name, b.here.role, b.there.role)
+	testwait.Receive(t, "the part to store a message of "+name, shut)
+}
+
+func standsStill(t *testing.T, process *cmdtest.Process, out *wayOut) (goesOn func()) {
+	t.Helper()
 	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGSTOP))
 	return func() {
 		time.Sleep(away)
+		out.opens()
 		require.NoError(t, process.Cmd.Process.Signal(syscall.SIGCONT))
+	}
+}
+
+type wayOut struct {
+	url string
+
+	mu   sync.Mutex
+	at   []byte
+	shut chan struct{}
+	open chan struct{}
+}
+
+func startWayOut(t *testing.T, hub string) *wayOut {
+	t.Helper()
+	parts, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	out := &wayOut{url: "nats://" + parts.Addr().String(), open: make(chan struct{})}
+	close(out.open)
+	t.Cleanup(func() {
+		_ = parts.Close()
+		out.opens()
+	})
+	go func() {
+		for {
+			part, err := parts.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", strings.TrimPrefix(hub, "nats://"))
+			if err != nil {
+				_ = part.Close()
+				continue
+			}
+			go func() {
+				_, _ = io.Copy(part, server)
+				_ = part.Close()
+			}()
+			go out.passes(server, part)
+		}
+	}()
+	return out
+}
+
+func (w *wayOut) passes(server, part net.Conn) {
+	defer func() { _ = server.Close() }()
+	sent := make([]byte, 64<<10)
+	for {
+		n, err := part.Read(sent)
+		<-w.opening(sent[:n])
+		if _, failed := server.Write(sent[:n]); err != nil || failed != nil {
+			return
+		}
+	}
+}
+
+func (w *wayOut) opening(sent []byte) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.at) > 0 && bytes.Contains(sent, w.at) {
+		w.at, w.open = nil, make(chan struct{})
+		close(w.shut)
+	}
+	return w.open
+}
+
+func (w *wayOut) shutsAt(words string) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.at, w.shut = []byte(words), make(chan struct{})
+	return w.shut
+}
+
+func (w *wayOut) opens() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case <-w.open:
+	default:
+		close(w.open)
 	}
 }
 
@@ -240,6 +344,7 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next r
 		b.awaitBack(t)
 		b.helper.listeners = every
 		require.Empty(t, places, "the places at which the part has not stopped on the way to the %s", goal)
+		b.finishes(t, b.newMover(t, goal))
 	}
 	b.goesOn(t)
 	t.Logf("%d calls met an outage and were sent again", b.traffic.unanswered.Load())
