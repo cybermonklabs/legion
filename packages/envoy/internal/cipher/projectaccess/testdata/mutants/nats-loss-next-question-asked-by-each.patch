@@ -1,0 +1,15 @@
+# nats-loss-next-question-asked-by-each: after a loss each request that waited asks Dispatch by itself, so a crowd asks it as often as without the shared question.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -334,6 +334,9 @@
+ 		if cached, ok := c.cachedAnswer(key); ok && takes(cached) {
+ 			return cached, nil
+ 		}
++		if again {
++			return c.readProject(ctx, key)
++		}
+ 		answer, joined, err := c.askTogether(ctx, key)
+ 		if err != nil || !joined || again || takes(answer) {
+ 			return answer, err

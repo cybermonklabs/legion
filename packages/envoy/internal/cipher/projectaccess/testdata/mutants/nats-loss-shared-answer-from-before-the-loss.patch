@@ -1,0 +1,14 @@
+# nats-loss-shared-answer-from-before-the-loss: a request that starts after a loss takes the answer of a question that began before it, so somebody who lost a project is let in once more.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -335,7 +335,7 @@
+ 			return cached, nil
+ 		}
+ 		answer, joined, err := c.askTogether(ctx, key)
+-		if err != nil || !joined || again || takes(answer) {
++		if err != nil || !joined || again || !answer.at.Before(since) {
+ 			return answer, err
+ 		}
+ 	}

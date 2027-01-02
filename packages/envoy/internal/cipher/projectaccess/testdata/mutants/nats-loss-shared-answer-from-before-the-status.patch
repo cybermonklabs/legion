@@ -1,0 +1,14 @@
+# nats-loss-shared-answer-from-before-the-status: a check of a membership as of the read of a project takes the answer of a question that began before that read.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAProjectQuestionFromBeforeTheStatusIsNoProofOfMembership
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -335,7 +335,7 @@
+ 			return cached, nil
+ 		}
+ 		answer, joined, err := c.askTogether(ctx, key)
+-		if err != nil || !joined || again || takes(answer) {
++		if err != nil || !joined || again || basis.takes(answer.counts, answer.refuses(basis)) {
+ 			return answer, err
+ 		}
+ 	}

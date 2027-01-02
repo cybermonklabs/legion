@@ -1,0 +1,14 @@
+# nats-people-shared-question-ends-with-its-asker: the question about a person and a project ends with the request that asked first, and fails all others that wait for it.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestACallerWhoseTimeEndsLeavesTheProjectQuestionToTheOthers
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -371,7 +371,7 @@
+ 			delete(c.projects, key)
+ 			c.mu.Unlock()
+ 			close(flight.done)
+-		}(context.WithoutCancel(ctx))
++		}(ctx)
+ 	case c.now().Sub(flight.startedAt) >= ttl:
+ 		c.mu.Unlock()
+ 		return cachedAnswer{}, true, fmt.Errorf("%w: dispatch has been asked about project %s for over %s with no answer", errStillAsking, key.project, ttl)
