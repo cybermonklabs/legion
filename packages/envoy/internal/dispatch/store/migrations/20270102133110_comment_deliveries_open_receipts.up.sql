@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20270102063942_comment_deliveries_open_receipts.up.sql
+-- 20270102133110_comment_deliveries_open_receipts.up.sql
 -- The settling pass (conversations.settleCommentReceipts) walks the attempts whose write receipt is
 -- still pending, by (session_id, comment_id, target, attempt), a page at a time. Few attempts are
 -- pending at once, since a session answers its promise within seconds, so this partial index stays
