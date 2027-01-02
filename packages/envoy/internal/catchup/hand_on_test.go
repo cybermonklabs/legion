@@ -309,7 +309,7 @@ func TestTheReaderOfOldMailSendsNoPageOnceALoginWasReplaced(t *testing.T) {
 	judged <- struct{}{}
 	ms, err := strconv.ParseUint(string(b.answer(t, "word")), 10, 32)
 	require.NoError(t, err)
-	requireWait(t, ms, calls.RetryMin, calls.RetryMax)
+	requireWait(t, ms, soonMin, soonMax)
 }
 
 func TestTheReaderOfOldMailGoesByTheRightsOfTheSession(t *testing.T) {

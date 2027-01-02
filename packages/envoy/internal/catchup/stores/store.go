@@ -52,8 +52,8 @@ func New(conns Conns, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, 
 	return s, nil
 }
 
-// MetSilence reports whether a read has waited more than a second for its answer, with its wait for a place, and so has
-// used up time of its call.
+// MetSilence reports whether a read has waited more than a second for its answer, with its wait for a place, or the call
+// for the list of private projects (NotesWait), and so has used up time of its call.
 func (s *Store) MetSilence() bool { return s.metSilence.Load() }
 
 // RequestWithContext accounts for each bus request, including index reads and retries.
@@ -62,7 +62,7 @@ func (s *Store) RequestWithContext(ctx context.Context, subject string, data []b
 	if err != nil {
 		return nil, err
 	}
-	defer s.notesWait(time.Now())
+	defer s.NotesWait(time.Now())
 	if _, stream, asksIndex := strings.Cut(subject, infoRequest); asksIndex {
 		return s.askIndex(ctx, conn, stream, subject, data)
 	}

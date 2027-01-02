@@ -163,6 +163,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A question beyond that number is given up after its second, so its place always comes free and lost questions cannot keep the other calls out.
   A read for a page of mail waits for a place as long as its call has time, and every other read for a second.
   The store of the CI events is asked for its values alone, since the login may not ask for that store's state.
+  Before all that, a `mail` and a `list` wait until 2 seconds before their end for each storage login of the service to be connected, and only then note the connections that their answer is judged on.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
   It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
