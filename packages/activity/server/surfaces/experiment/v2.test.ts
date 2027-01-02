@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { spanMembershipSource } from "../../../shared/contract";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
@@ -2305,13 +2304,13 @@ test.each([
 test("a span membership line that is not complete reaches sessions_unknown beside the count, as new sessions being added do", async () => {
   using model = provedMeasuredDay();
   const quiet = await get(model, idItem, window);
-  model.db.run("INSERT OR REPLACE INTO coverage VALUES (?, NULL, NULL, 'partial', ?, NULL)", [
-    spanMembershipSource,
-    spanReadDetail,
-  ]);
+  model.db.run(
+    "INSERT OR REPLACE INTO coverage VALUES ('experiment membership from spans', NULL, NULL, 'partial', ?, NULL)",
+    [spanReadDetail]
+  );
   const spans = await get(model, idItem, window);
   // Control: the sessions-being-added line reaches the same member.
-  model.db.run("DELETE FROM coverage WHERE source = ?", [spanMembershipSource]);
+  model.db.run("DELETE FROM coverage WHERE source = 'experiment membership from spans'");
   model.db.run(
     "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', ?, NULL)",
     ["Twelve sessions wait for the next refresh."]
