@@ -63,6 +63,10 @@ For a broker-backed hub, configure the broker's callout in `authorization.callou
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
+An entry admits every task that runs as the role, because the token names the role and not the task.
+To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker. Its open connections end with their logins, within about an hour.
+No test has signed in with a token that AWS made. Before a stack depends on this way, start one listener with it on your account and check that it connects.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).

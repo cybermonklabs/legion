@@ -1161,7 +1161,7 @@ type Config struct {
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_AWS_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
@@ -1330,7 +1330,9 @@ type Config struct {
 	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
 	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
+	// BROKER_NATS_AWS_AUDIENCE the audience an AWS role's token must carry, verified against
+	// BROKER_AWS_OIDC_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
 	// needs neither.
@@ -1360,7 +1362,7 @@ type Config struct {
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
 	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
 	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
-	// auth service, and it refuses to start where a seed file, one of the two audiences,
+	// auth service, and it refuses to start where a seed file, one of the three audiences,
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the

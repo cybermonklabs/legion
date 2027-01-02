@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -118,7 +119,9 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
 	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
 	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker, noIssuers)
+	const role = "arn:aws:iam::111122223333:role/envoy/example-listener"
+	task := "listener/example-task/*=" + role
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+task, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -128,6 +131,7 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
+		{Kind: NATSListener, MachineID: "example-task", Account: identity.Account{Kind: aws.Kind, Address: role}, AllProjects: true, Text: task},
 	}, services)
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)

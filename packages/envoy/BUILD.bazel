@@ -297,6 +297,13 @@ go_vet(
 
 # keep
 go_vet(
+    name = "go_vet_cipher_no_aws",
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_aws,testhooks"]},
+)
+
+# keep
+go_vet(
     name = "go_vet_darwin",
     tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
