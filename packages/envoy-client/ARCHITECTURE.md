@@ -565,6 +565,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
+  Oh My Pi saves the position of a new follow before its line, so at that line a time from the leave or later counts as the one of the new follow.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.

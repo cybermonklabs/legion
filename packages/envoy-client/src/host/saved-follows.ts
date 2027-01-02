@@ -167,6 +167,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       for (const topic of topics) {
         if (before?.topics.has(topic) === true) continue;
         addedAt.set(topic, record.recordedAt);
+        if ((position?.follows[topic] ?? 0) >= (leftAt.get(topic) ?? Number.POSITIVE_INFINITY))
+          timesAtEnd.delete(topic);
         if (change.native?.list !== undefined)
           for (const form of formsOf(topic)) leftSinceListed.delete(form);
       }
