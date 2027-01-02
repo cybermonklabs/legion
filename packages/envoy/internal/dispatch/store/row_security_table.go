@@ -265,12 +265,12 @@ type RowSecurityParent struct {
 //
 // GeneratorMarks is what only the generator of the migrations reads, so a build with no tag holds nothing in it.
 //
-// KeysEnded says that a newer table holds the rows, and that this release reads them there alone. So the key fill takes no
-// step for the table, and no parent passes its keys on to it. Its stamp, its policies and its rights stay until the
-// table goes, because the release before writes it.
-//
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
+//
+// Leaving names the migration from which on the key fill and the propagations pass the table by, because a later release
+// drops it. Its own triggers, rights and policies stay until then, because a server of the release before still writes rows
+// into it.
 type RowSecurityTable struct {
 	GeneratorMarks
 
@@ -286,7 +286,6 @@ type RowSecurityTable struct {
 	Answered                        RowSecurityParent
 	ErrorAuthorFrom                 string
 	KeysOfParent                    bool
-	KeysEnded                       bool
 	Targets                         []RowSecurityParent
 	Placed                          string
 	HomeOnly                        string
@@ -338,6 +337,7 @@ type RowSecurityTable struct {
 	OrdersRestamp                   bool
 	MeetsInOneRow                   string
 	LockOrder                       int
+	Leaving                         string
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.

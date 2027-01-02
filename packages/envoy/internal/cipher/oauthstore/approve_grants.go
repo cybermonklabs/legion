@@ -24,8 +24,8 @@ func placeholderSHA256(placeholder string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, credentialID, placeholder string) (MintedGrant, error) {
-	grant.PlaceholderSHA256 = placeholderSHA256(placeholder)
+func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, credentialID, password string) (MintedGrant, error) {
+	grant.PlaceholderSHA256 = placeholderSHA256(password)
 	extra, err := json.Marshal(grant.Claims)
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: encode the approve grant's claims: %w", err)
@@ -48,6 +48,10 @@ func (g ApproveGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string
 	return g.live(ctx, `a.placeholder_sha256 = $1`, sha256Hex)
 }
 
+func (g ApproveGrants) MintedByApplicationHashes(ctx context.Context, historical, compact string) (MintedGrant, error) {
+	return g.live(ctx, `a.placeholder_sha256 in ($1, $2)`, historical, compact)
+}
+
 func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return MintedGrant{}, ErrMintedGrantNotLive
@@ -55,11 +59,11 @@ func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, 
 	return g.live(ctx, `a.id = $1`, id)
 }
 
-func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant, error) {
+func (g ApproveGrants) live(ctx context.Context, where string, args ...any) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
 	err := g.Store.db(ctx).QueryRow(ctx, `select a.id::text, a.placeholder_sha256, a.subject, a.session, a.principal, a.scopes, a.extra, a.expires_at, a.entry_digest
-		from `+approveGrantsLive+` and `+where, arg).
+		from `+approveGrantsLive+` and `+where, args...).
 		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive

@@ -316,6 +316,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			request.Header.Set("If-None-Match", kept.etag)
 		}
 	}
+	// arch: sends id=daemon-github-read in="Legion daemon" to="GitHub" via="HTTPS REST" crosses="Pull requests, branch and role files, repository settings, and rate limits" direction="two-way" when="dispatch_url"
 	response, err := through.Do(request)
 	if err != nil {
 		return 0, "", "", nil, err

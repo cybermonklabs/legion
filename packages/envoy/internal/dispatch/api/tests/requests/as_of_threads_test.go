@@ -485,6 +485,11 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 		t.Fatalf("begin the history after the edits: %v", err)
 	}
 
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin", "cormorant")
+}
+
+func requireBodyAbsentAtTheCut(t *testing.T, world *testserver.AsOfThreadWorld, cut asof.Cut, ask, comment string, words ...string) {
+	t.Helper()
 	issue := "/api/v1/issues/" + world.Issue
 	for _, read := range []struct{ name, target string }{
 		{"the issue's comments", issue + "/comments"},
@@ -495,7 +500,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.ReadAt(t, read.target, cut)
-			for _, held := range apitest.StringsHolding(doc, "gannet", "puffin", "cormorant") {
+			for _, held := range apitest.StringsHolding(doc, words...) {
 				t.Errorf("%s gives part of a body the comment did not hold at the cut, or that no record holds", held)
 			}
 			posts := apitest.PostsByID(doc)[comment]
@@ -516,6 +521,71 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	}
 }
 
+// TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent: an edit after the cut whose index has not run has left
+// no correction in text_editions, so no read knows the body that it replaced. The answers give neither that edit's words
+// nor an empty body.
+func TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOW")
+	database := api.ServerDepsForTest(world.Served).Store
+	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
+		map[string]any{"question": "Which body did the reply hold?"})).ID
+	comment := world.Comment(t, map[string]any{"body": "The first body: gannet.", "ask_id": ask})
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+	world.Settle(t)
+	if doc, _ := world.ReadAt(t, "/api/v1/comments/"+comment, cut); len(apitest.StringsHolding(doc, "gannet")) == 0 {
+		t.Fatalf("the read at the cut does not give the first body while its correction stands: %s", apitest.AbbreviateValue(doc))
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from text_editions where comment_id = $1 and correction_id is not null`, comment); err != nil {
+		t.Fatalf("take out the comment's correction: %v", err)
+	}
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin")
+}
+
+// TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce: the save of an edit keeps the words that it replaced, whether an
+// index of the comment stands, waits or never ran.
+func TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOE")
+	database := api.ServerDepsForTest(world.Served).Store
+	waits := func(t *testing.T, comment string) { apitest.OweItemIndex(t, database, refs.ItemComment, comment) }
+	for _, state := range []struct {
+		name          string
+		before, after func(t *testing.T, comment string)
+	}{
+		{name: "the index stands"},
+		{name: "the index waits before the edit", before: waits},
+		{name: "the index waits after the edit", after: waits},
+		{name: "no index has read the words", before: func(t *testing.T, comment string) {
+			apitest.ForgetCommentParts(t, database, comment)
+			waits(t, comment)
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			comment := world.Comment(t, map[string]any{"body": "The first body: gannet."})
+			cut := takeCut()
+			apitest.AwaitDatabasePast(t, database, cut.Time())
+			if state.before != nil {
+				state.before(t, comment)
+			}
+			apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+			if state.after != nil {
+				state.after(t, comment)
+			}
+			doc, absent := world.ReadAt(t, "/api/v1/comments/"+comment, cut)
+			posts := apitest.PostsByID(doc)[comment]
+			if len(posts) != 1 {
+				t.Fatalf("the answer at the cut holds the comment %d times, want once: %s", len(posts), apitest.AbbreviateValue(doc))
+			}
+			if body := posts[0].Object["body"]; body != "The first body: gannet." {
+				t.Errorf("the body at the cut is %v, want the one that the edit replaced; absent are %v", body, absent)
+			}
+		})
+	}
+}
+
 // TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
 // reply event dates, as attempts written before the receipts read (here stored as sent with an
 // envelope and no event), holds no state the records at the cut give. The comment and message
@@ -526,8 +596,8 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
 // out the same members of it. A message is a comment, so the message's attempt is stored as the
-// comment's is, and the message is marked moved, as the bridge marks each message of the release
-// before, so the issue's message list holds it.
+// comment's is, and the message is marked moved, as each message of the release before is,
+// so the issue's message list holds it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOS")
@@ -744,7 +814,8 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 // row says now, and one closed before it is not. Two rows are written as no write today leaves
 // them: one closed half an hour before the cut, as a server whose clock runs behind the database's
 // would stamp it, and one closed with no time. A third is dated half an hour after the cut, and its
-// event before it. since takes an ask that opened at its very time.
+// event before it. since takes an ask that opened at its very time. The Inbox lists the same asks as the
+// open asks of the project.
 func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOO")
@@ -820,7 +891,16 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	world.Settle(t)
 
 	listed := func(doc any) []string {
-		asks, _ := doc.(map[string]any)["asks"].([]any)
+		asks, _ := doc.([]any)
+		if answer, ok := doc.(map[string]any); ok {
+			asks, _ = answer["asks"].([]any)
+			entries, _ := answer["items"].([]any)
+			for _, entry := range entries {
+				if entry := entry.(map[string]any); entry["kind"] == "ask" {
+					asks = append(asks, entry["ask"])
+				}
+			}
+		}
 		found := []string{}
 		for _, ask := range asks {
 			found = append(found, names[ask.(map[string]any)["id"].(string)])
@@ -836,7 +916,10 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	now := []string{"closed before the cut, reopened after it", "its row dated after the cut, its event before it", "never closed"}
 	nowInTheProject := append(slices.Clone(now), "opened after the cut")
 	session := apitest.SessionActor()["id"].(string)
-	for target, now := range map[string][]string{"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now} {
+	for target, now := range map[string][]string{
+		"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now,
+		"/api/v1/inbox": nowInTheProject, "/api/v1/inbox?project=ASOO": nowInTheProject, "/api/v2/me/inbox?waiting_on=anyone": nowInTheProject,
+	} {
 		if got := listed(world.ReadNow(t, target)); !slices.Equal(got, now) {
 			t.Fatalf("GET %s at the present lists %q, want %q", target, got, now)
 		}
@@ -932,7 +1015,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries")
 		if took.Rows > most {
 			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most, strings.Join(took.Scans, "\n"))
 		}
@@ -973,7 +1056,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 		}); err != nil {
 			t.Fatalf("lengthen the log: %v", err)
 		}
-		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+		vacuum(" events, comments, comment_deliveries")
 	}
 	vacuum("")
 	lengthen()
@@ -1086,6 +1169,42 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		t.Helper()
 		owners()
 		analyze("asks, events, issues, artifacts")
+	})
+}
+
+// TestTheInboxAtACutBuildsNoAskThatWasClosedThen: the Inbox at a cut lists the 40 asks that were open
+// then, and 250 more that were answered hours before it add no read of an event. An ask at a cut is
+// built from its events, and most asks of a server are closed. A count may rise by less than half a
+// group.
+func TestTheInboxAtACutBuildsNoAskThatWasClosedThen(t *testing.T) {
+	t.Parallel()
+	recorder := &testserver.EventReads{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASIB", "name": "An Inbox at a cut"}, "alice")
+	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASIB", "title": "An Inbox at a cut"}).Key
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	ask := func(count int, answered bool) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), askedQuestions, issue, count, cut.Time().Add(-3*time.Hour), "asks-here", answered); err != nil {
+			t.Fatalf("write %d asks: %v", count, err)
+		}
+	}
+	const open, group = 40, 250
+	ask(open, false)
+	apitest.RequireNoMoreWork(t, []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone"}, group/2, func(target string) apitest.RowsRead {
+		t.Helper()
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
+		if listed := strings.Count(took.Answer, `"A question?"`); listed != open {
+			t.Fatalf("GET %s as of the cut lists %d asks, want the %d that were open then", target, listed, open)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		ask(group, true)
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) asks, events, issues, projects, people`); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
@@ -1779,7 +1898,7 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, request, maps.Clone(summary))).Ask.ID
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph that moves the request.\n"}},
 		"summary": "The spec's second version",
 	}, "alice")
