@@ -10,7 +10,7 @@ Dispatch's web app reads comment threads, single comments and the batched read o
 
 ## Why
 
-INFRA-10574 moves the page's reads of comments to `/api/v2` before the `/api/v1` routes end on 6 January. The whole lists of comments follow in a second pull request.
+INFRA-10574 moves the page's reads of comments to `/api/v2` before INFRA-10465 begins to end the `/api/v1` routes on 4 January, 16:00 UTC. The whole lists of comments follow in a second pull request.
 
 ## Before this merges
 
@@ -32,11 +32,13 @@ Production serves the three addresses already. Its present commit, `750766b91417
 | What | How | Result |
 |---|---|---|
 | a person sees the same rows, in the same order, as fast | @@ROWS@@ | @@ROWSRESULT@@ |
-| the browser tests that this changes | on a real server, PostgreSQL 18, chromium and iphone | @@REAL@@ |
+| the browser tests that this changes | on a real server, PostgreSQL 18, chromium and iphone | 852 rows: 845 pass and 7 are skipped by their own rule. One more, `ask-body-today:717`, ran into its limit of 60 s while 6 workers shared the machine. Alone it passes 4 of 4, in 16 to 19 s; this change does not touch that row |
 | | `main`'s form of the same tests, with the new page | red: 74 of 777 rows fail, and each of the 74 passes in its new form |
 | the rows that expect *no* such request can still see one | `refresh-freshness:289`, `issue-threads-tab:909`, `issue-page-threads:3338` on a real server | 3 pass |
 | | the same three, with one request to the new address sent inside the page | red: each fails and names the new address |
-| the rows that replay a recording | all 176 | 175 pass; the other is the row of `shell.stub.e2e.ts` above, @@SHELL@@ |
+| the rows that replay a recording | all 176 | 175 pass; the other is the row of `shell.stub.e2e.ts` above, which is repaired |
+| that repair | the whole file 5 times; the repaired row 5 times, held open until the page sends the late read | 55 and 5 pass |
+| | the same held row without the repair | red: 5 of 5 fail and name that read |
 | | the new page with the recordings before this change | red: 62 of 176 fail |
 | unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,228, 5,007 and 743 pass, none fails |
 | Go | `internal/dispatch/api/tests/rest`, `internal/dispatch/accesslog`, `internal/contracts` | pass |
@@ -46,7 +48,8 @@ Production serves the three addresses already. Its present commit, `750766b91417
 
 ## Not proven
 
-- The comparison of the old and the new page, and the reads on production with the rows of #11493, are still to come.
+@@COMPARISON@@- The reads on production with the rows of #11493. They are compared as soon as production runs #11493, before this merges.
+- The pages of an agent's conversation and of a project's document are not in the comparison, because this pull request does not change their reads.
 
 ## Contract change census
 
@@ -64,6 +67,15 @@ No contract of the server changes. This is what the page gets at each address:
 
 ## Verification
 
-The runs on this head are under way. This section is written when they have ended.
+The rows above ran on `63eda89c1a90`. The head differs from it in `packages/dispatch/e2e/shell.stub.e2e.ts` alone (`git diff --stat 63eda89c1a90 9d785c11512d`), and that file ran again with its change.
 
-Checks: `dispatch results --issue INFRA-10574` at `63eda89c1a902855c7f03ab8eb481b03dc7da3c0`
+```
+bun run typecheck   (packages/dispatch, packages/contracts)
+bunx biome check --diagnostic-level=warn --max-diagnostics=none .   (packages/dispatch, packages/contracts)
+bun test --parallel=4 --timeout 60000 (packages/dispatch, with its four preloads)   25228 pass, 0 fail
+bunx playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone <changed specs>
+bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 <changed specs>
+bun run e2e:stub --repeat-each=5 shell.stub   55 passed
+```
+
+Checks: `dispatch results --issue INFRA-10574` at `9d785c11512dbdcd8d355ad70cefdfa9abf538a3`
