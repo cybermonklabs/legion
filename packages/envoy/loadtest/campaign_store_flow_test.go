@@ -519,3 +519,34 @@ func TestCampaignRefusesATenTimesRecordThatTimesNoStepNamingTheFormItNeeds(t *te
 			err, tc.cluster.creates)
 	}
 }
+
+func TestThrowawayRunLifeOfThirdJanuary(t *testing.T) {
+	hour := func(h float64) campaignDuration { return campaignDuration(h * float64(time.Hour)) }
+	for _, tc := range []struct {
+		life     float64
+		clone    float64
+		headroom []string
+		refused  bool
+	}{
+		{16, 3, []string{"1.2", "1-07", "1-21"}, true},
+		{17.5, 3, []string{"1.2", "1-07", "1-21"}, true},
+		{17.75, 3, []string{"1.2", "1-07", "1-21"}, false},
+		{18, 3, []string{"1.2", "1-07", "1-21"}, false},
+		{16, 1, []string{"1.2", "1-07", "1-21"}, false},
+		{13, 3, []string{"1.2"}, true},
+		{14, 3, []string{"1.2"}, true},
+		{15, 3, []string{"1.2"}, false},
+	} {
+		for _, later := range []shapeRunKind{shapeKindFirst, shapeKindSecond} {
+			shape := tableShape{Name: "one", Restarts: []string{"restart"}, RunLife: hour(tc.life), LaterSteps: []shapeRunKind{later}, ReadLimitIOPS: 15000, ReadLimitMiBps: 1200}
+			c := &campaign{table: shapeTable{Shapes: []tableShape{shape}}, st: &campaignState{Config: campaignConfig{Clone: hour(tc.clone), Warmup: hour(0.5), Window: hour(1),
+				Headroom: tc.headroom, HeadroomDuration: hour(0.25), PrewarmDuration: hour(0.75), PrewarmAt: campaignDuration(38 * time.Minute), PrewarmSessionMiBps: 100, PrewarmProbeMs: 1,
+				ReplayArgs: []string{expectSearchReadFlag, "a line"}}}}
+			err := c.refuseShortLife()
+			t.Logf("life %gh, clone %gh, %d headroom steps, later steps in the %s run: %v", tc.life, tc.clone, len(tc.headroom), later, err)
+			if (err != nil) != tc.refused {
+				t.Errorf("refused is %t, want %t", err != nil, tc.refused)
+			}
+		}
+	}
+}
