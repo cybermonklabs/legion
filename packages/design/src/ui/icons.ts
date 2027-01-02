@@ -27,6 +27,7 @@ export const ICONS = {
   "arrow-left": ["M13.5 8h-11M6.5 4 2.5 8l4 4"],
   "chevron-left": ["M9.75 4.5 6.25 8l3.5 3.5"],
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
+  "chevron-up": ["M4.5 9.75 8 6.25l3.5 3.5"],
   calendar: [
     "M3.5 3.5h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
     "M2.5 6.75h11M5.25 2v2.75M10.75 2v2.75",
