@@ -425,7 +425,8 @@ func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.
 	apitest.SeedAsk(t, rig.Database, rig.public, ask, "Which one?")
 	since := apitest.EventHead(t, rig.Database)
 	unjudged := []string{"issue.unjudged", "message.unjudged"}
-	rowsFollowPullRequests := []string{"issue.pull_request_closed", "merge_bot.group_recorded"}
+	rowsFollowPullRequests := []string{"issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed",
+		"merge_bot.group_recorded", "merge_window.stack_lending_changed"}
 	rows, err := rig.Database.Pool.Query(t.Context(), `
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select $1, 1000 + n, kind, '{"kind": "user", "id": "alice"}'::jsonb,

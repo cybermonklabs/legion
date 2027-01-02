@@ -223,6 +223,10 @@ func borrowedTie(t *testing.T, rig *testserver.DelegationAPIRig, want bool) {
 	}
 }
 
+// rowsThatFollowSessions take their keys from the record of a session that they name, so a first use that stays moves the
+// keys of the rows that were there before it, and nothing else of them.
+var rowsThatFollowSessions = []string{"graph_nodes", "graph_tuples"}
+
 func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string]string {
 	t.Helper()
 	testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
@@ -237,6 +241,14 @@ func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string
 		}
 		state[table+" of other sessions"] = others
 	}
+	for _, table := range rowsThatFollowSessions {
+		var facts string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) || ':' || coalesce(sum(hashtextextended((to_jsonb(t) - $1::text[])::text, 0)), 0) from `+table+` t`,
+			store.RowSecurityClasses.KeyColumns(table)).Scan(&facts); err != nil {
+			t.Fatal(err)
+		}
+		state[table+" without its keys"] = facts
+	}
 	return state
 }
 
@@ -247,6 +259,12 @@ func borrowedUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before ma
 	for _, table := range mayStay {
 		delete(before, table)
 		delete(after, table)
+	}
+	if slices.Contains(mayStay, "agent_sessions") {
+		for _, table := range rowsThatFollowSessions {
+			delete(before, table)
+			delete(after, table)
+		}
 	}
 	for table, prior := range before {
 		if after[table] != prior {

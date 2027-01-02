@@ -2883,7 +2883,6 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
   The writes that change only when something was read or is read again, or why it cannot be read, take none.
-
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
@@ -2892,7 +2891,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling.
   While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
   No server opens that pool yet, so a `worker` settles every mark.
-
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
 
 - A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.

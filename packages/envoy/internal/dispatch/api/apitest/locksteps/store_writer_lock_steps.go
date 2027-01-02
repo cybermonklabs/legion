@@ -181,19 +181,19 @@ func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
-				Name: "the run's row", Order: apitest.ProjectionStep,
-				Hold: holdTableWrites(r, "going_requests"), At: apitest.GoingRequestInsertStatement,
-				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
-			},
-			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
-				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.GoingRequestInsertStatement,
+				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{
 				Name: "the run's tuples", Order: apitest.TupleStep,
 				Hold: holdTableWrites(r, "graph_tuples"), At: apitest.TupleAppendStatement,
 				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+			},
+			{
+				Name: "the run's row", Order: apitest.ProjectionStep, Names: "the run's interaction node",
+				Hold: holdTableWrites(r, "going_requests"), At: apitest.GoingRequestInsertStatement,
+				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
 			},
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
@@ -863,7 +863,8 @@ func (r *StoreWriterRig) heldBlockTuplesStep() apitest.StoreStep {
 	step := r.blockTuplesStep()
 	step.Hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 		t.Helper()
-		apitest.HoldStateUnderTheNextEvents(t, ctx, holder, run.Made.Type.Kind(), run.Made.ID, run.Made.State)
+		r.gateWrites(t, ctx, holder, "graph_tuples", fmt.Sprintf("before insert on %%s for each row when (new.from_kind = '%s' and new.from_id = '%s')",
+			run.Made.Type.Kind(), run.Made.ID))
 	}
 	return step
 }
@@ -878,17 +879,21 @@ func GivesItsKeys(step apitest.StoreStep) apitest.StoreStep {
 func holdTableWrites(r *StoreWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
 		t.Helper()
-		key := 1_150_000_000 + apitest.GateKeys.Add(1)
-		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before insert or update or delete on %s for each statement execute function lock_steps_gate('%d')`,
-			key, table, key)
-		for _, statement := range []string{apitest.GateFunction, trigger} {
-			if _, err := r.Database.Pool.Exec(ctx, statement); err != nil {
-				t.Fatalf("make the gate of the writes of %s: %v", table, err)
-			}
+		r.gateWrites(t, ctx, holder, table, "before insert or update or delete on %s for each statement")
+	}
+}
+
+func (r *StoreWriterRig) gateWrites(t *testing.T, ctx context.Context, holder pgx.Tx, table, when string) {
+	t.Helper()
+	key := 1_150_000_000 + apitest.GateKeys.Add(1)
+	trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d `+when+` execute function lock_steps_gate('%d')`, key, table, key)
+	for _, statement := range []string{apitest.GateFunction, trigger} {
+		if _, err := r.Database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the gate of the writes of %s: %v", table, err)
 		}
-		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
-			t.Fatalf("hold the writes of %s: %v", table, err)
-		}
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
+		t.Fatalf("hold the writes of %s: %v", table, err)
 	}
 }
 
@@ -929,7 +934,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
 							writer.Name, step.Name, lock, other.Name, other.Name, step.Name, held)
 					}
-					if locked := rig.rowsLocked(t, ctx, backend, lock.Table); len(locked) > 0 {
+					if locked := rig.rowsHeldFromWriters(t, ctx, backend, lock.Table); len(locked) > 0 {
 						t.Errorf("%s held at %s has locked rows %v of %s, which %s takes, a later step: it took %s before %s",
 							writer.Name, step.Name, locked, lock.Table, other.Name, other.Name, step.Name)
 					}
@@ -963,6 +968,26 @@ func (r *StoreWriterRig) rowsLocked(t *testing.T, ctx context.Context, backend u
 		t.Fatalf("read the rows of %s backend %d has locked: %v", table, backend, err)
 	}
 	return locked
+}
+
+// rowsHeldFromWriters leaves out the rows that the backend only shares by their key: the source locks of the graph's keys
+// share each row that the later steps name, and a share holds no writer of such a row back.
+func (r *StoreWriterRig) rowsHeldFromWriters(t *testing.T, ctx context.Context, backend uint32, table string) []string {
+	t.Helper()
+	locked := r.rowsLocked(t, ctx, backend, table)
+	if len(locked) == 0 {
+		return nil
+	}
+	rows, err := r.Database.Pool.Query(ctx, `select free.ctid::text from `+pgx.Identifier{table}.Sanitize()+` free
+		where free.ctid = any($1::text[]::tid[]) for no key update skip locked`, locked)
+	if err != nil {
+		t.Fatalf("try the rows %v of %s that backend %d has locked: %v", locked, table, backend, err)
+	}
+	shared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("try the rows %v of %s that backend %d has locked: %v", locked, table, backend, err)
+	}
+	return slices.DeleteFunc(locked, func(row string) bool { return slices.Contains(shared, row) })
 }
 
 type StoreWriterRig struct {
