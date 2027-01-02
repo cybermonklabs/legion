@@ -650,3 +650,172 @@ test("tree-typing-fails-when-paste: in a check's Fails when, words pasted from t
   await expect(field, "the field holds the pasted words").toHaveValue(PASTED);
   expect(await caretOf(field)).toEqual([PASTED.length, PASTED.length]);
 });
+
+const PROBE_ROUNDS = 30;
+
+interface ProbeState {
+  readonly editor: string | null;
+  readonly label: string | null;
+  readonly row: string | null;
+  readonly seen: readonly string[];
+  readonly tag: string;
+  readonly value: string | null;
+}
+
+async function probeState(page: Page): Promise<ProbeState> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      editor: active?.getAttribute("data-tree-editor") ?? null,
+      label: active?.getAttribute("aria-label") ?? null,
+      row: active?.closest("[data-tree-row]")?.getAttribute("data-tree-row") ?? null,
+      seen: [...((window as unknown as { probe?: string[] }).probe ?? [])],
+      tag: active?.tagName ?? "",
+      value: active instanceof HTMLTextAreaElement ? active.value.slice(0, 24) : null,
+    };
+  });
+}
+
+async function probeTap(page: Page, key: string, rows: number, detail: boolean): Promise<string> {
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(treeOf(page).locator('[data-tree-row^="comment/"]')).toHaveCount(rows);
+  await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    const start = performance.now();
+    const at = () => Math.round(performance.now() - start);
+    const place = (node: Node | null | undefined) => {
+      const element = node instanceof Element ? node : node?.parentElement;
+      const row = element?.closest("[data-tree-row]")?.getAttribute("data-tree-row");
+      if (row) return `${row.slice(0, 17)}${element?.closest("[data-tree-words]") ? ":words" : ""}`;
+      if (element?.closest("[data-tree-blank]")) return "BLANK";
+      return element?.tagName ?? "-";
+    };
+    const box = (rect: DOMRectReadOnly | undefined) =>
+      rect === undefined
+        ? "none"
+        : `x${Math.round(rect.x)} y${rect.y.toFixed(1)} w${Math.round(rect.width)} h${rect.height.toFixed(1)}`;
+    const blankBox = () => document.querySelector("[data-tree-blank]")?.getBoundingClientRect();
+    const lastLine = (row: Element | null | undefined) => {
+      const words = row?.querySelector("[data-tree-words]");
+      if (!words) return undefined;
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      return [...range.getClientRects()]
+        .filter((rect) => rect.height > 0)
+        .sort((a, b) => b.bottom - a.bottom)[0];
+    };
+    const rowAbove = () => {
+      const blank = blankBox();
+      let best: Element | null = null;
+      let bottom = Number.NEGATIVE_INFINITY;
+      for (const row of document.querySelectorAll("[data-tree-row]")) {
+        const rect = row.getBoundingClientRect();
+        if (blank && rect.bottom <= blank.top + 1 && rect.bottom > bottom) {
+          best = row;
+          bottom = rect.bottom;
+        }
+      }
+      return best;
+    };
+    const where = () => {
+      const above = rowAbove();
+      return `vp=${innerWidth}x${innerHeight} sy=${scrollY.toFixed(1)} blank=[${box(blankBox())}] above=${above?.getAttribute("data-tree-row")?.slice(0, 17)} aboveRow=[${box(above?.getBoundingClientRect())}] aboveLastLine=[${box(lastLine(above))}]`;
+    };
+    Object.assign(window, { probe: seen });
+    seen.push(`installed@${at()} ${where()}`);
+    addEventListener("scroll", () => seen.push(`scroll@${at()} sy=${scrollY.toFixed(1)}`), true);
+    for (const type of ["touchstart", "pointerdown", "touchend", "pointerup", "click", "focusin"]) {
+      addEventListener(
+        type,
+        (event) => {
+          const touch = "changedTouches" in event ? (event as TouchEvent).changedTouches[0] : undefined;
+          const x = touch?.clientX ?? (event as MouseEvent).clientX;
+          const y = touch?.clientY ?? (event as MouseEvent).clientY;
+          const point = x === undefined ? "" : ` at=${x.toFixed(1)},${y.toFixed(1)}`;
+          const target = event.target instanceof Element ? event.target : null;
+          seen.push(
+            `${type}@${at()} target=${place(target)}${point} targetLastLine=[${box(lastLine(target?.closest("[data-tree-row]")))}] ${where()}`
+          );
+        },
+        true
+      );
+    }
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const shift = entry as unknown as {
+          readonly sources: readonly {
+            readonly currentRect: DOMRectReadOnly;
+            readonly node?: Node;
+            readonly previousRect: DOMRectReadOnly;
+          }[];
+        };
+        seen.push(
+          `shift@${at()} ${shift.sources
+            .map(
+              (source) =>
+                `${place(source.node)}:${Math.round(source.previousRect.top)}>${Math.round(source.currentRect.top)}`
+            )
+            .join(" ")}`
+        );
+      }
+    }).observe({ type: "layout-shift" });
+  });
+  await page.locator("[data-tree-blank]").tap();
+  let state = await probeState(page);
+  for (let wait = 0; wait < 50 && state.label !== "Row words"; wait += 1) {
+    await page.waitForTimeout(100);
+    state = await probeState(page);
+  }
+  const touches = state.seen.filter((line) => line.startsWith("touchstart@")).length;
+  const tapped = state.seen.findIndex((line) => line.startsWith("touchstart@"));
+  const shifted = state.seen
+    .slice(Math.max(0, tapped))
+    .filter((line) => line.startsWith("shift@") || line.startsWith("scroll@"));
+  const moves = state.seen.filter((line) => line.startsWith("shift@") || line.startsWith("scroll@"));
+  if (state.label === "Row words" && state.value === "" && !state.editor?.startsWith("comment/")) {
+    for (const letter of TYPED) {
+      await page.keyboard.type(letter);
+      await page.waitForTimeout(30);
+    }
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+    return `blank attempts=${touches} moves=${moves.length} moves-after-first-touch=${shifted.length}${detail ? ` | ${state.seen.join(" ; ")}` : ""}`;
+  }
+  const kind = state.editor?.startsWith("comment/") ? "OTHER-POST-OPEN" : "NOTHING-OPEN";
+  await page.keyboard.press("Escape");
+  return `${kind} editor=${state.editor} tag=${state.tag} row=${state.row} value=${JSON.stringify(state.value)} | ${state.seen.join(" ; ")}`;
+}
+
+test.describe("probe: the blank line of a tree on a phone", () => {
+  test.use({
+    deviceScaleFactor: 2,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 664, width: 390 },
+  });
+
+  for (const part of [1, 2, 3, 4]) {
+    test(`probe-blank-tap part ${part}`, async ({ page }) => {
+      test.setTimeout(3_600_000);
+      const short = await seededTree(`Probe short ${part}`, SHORT);
+      const long = await seededTree(`Probe long ${part}`, LONG);
+      const lines: string[] = [];
+      for (let round = 0; round < PROBE_ROUNDS; round += 1) {
+        for (const [name, key, rows] of [
+          ["short", short, SHORT],
+          ["long", long, LONG],
+        ] as const) {
+          const line = `r${round} ${name} ${await probeTap(page, key, rows, round < 2)}`;
+          console.log(`PROBE ${part} ${line}`);
+          lines.push(line);
+        }
+      }
+      const missed = lines.filter((line) => !/^r\d+ \w+ blank/.test(line));
+      console.log(`PROBE part ${part} missed ${missed.length} of ${lines.length}`);
+      expect(missed, `PROBE part ${part}: ${missed.length} of ${lines.length} taps missed the blank line`).toEqual([]);
+    });
+  }
+});
