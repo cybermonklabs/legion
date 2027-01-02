@@ -1,5 +1,5 @@
 Fault: The re-parent seed reads the new parent from Dispatch before composing the message
-Expect: the re-parent seed called Dispatch: GET
+Expect: the re-parent seed called Dispatch: \[GET /api/v2/issues/LEGION-208\]
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
