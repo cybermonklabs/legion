@@ -43,6 +43,10 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
+func WithNoLeaderReadsReturned() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.noLeaderReadsReturned = true })
+}
+
 func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -137,7 +141,7 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard
 	}
-	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
+	ctx, cancel := hangGuard(c.ownWaits(ctx), guard)
 	defer cancel()
 	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
