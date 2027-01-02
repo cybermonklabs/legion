@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"sync"
@@ -60,6 +61,33 @@ func (l *checkWaitLimits) release(caller string) {
 func refuseCheckWait(w http.ResponseWriter, status int, refusal listenerwire.APIError) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(checkWaitRetryAfter/time.Second)))
 	writeJSON(w, status, refusal)
+}
+
+func releaseOnceGone(client *bus.Client, name string, release func()) {
+	time.AfterFunc(checkWaitRetryAfter, func() {
+		select {
+		case <-client.Stopped():
+			return
+		default:
+		}
+		if checkWaitConsumerGone(client, name) {
+			release()
+			return
+		}
+		releaseOnceGone(client, name, release)
+	})
+}
+
+func checkWaitConsumerGone(client *bus.Client, name string) bool {
+	deleting, cancelDelete := context.WithTimeout(context.Background(), checkWaitCleanupTimeout)
+	defer cancelDelete()
+	if client.DeleteNotificationConsumer(deleting, name) == nil {
+		return true
+	}
+	reading, cancelRead := context.WithTimeout(context.Background(), checkWaitCleanupTimeout)
+	defer cancelRead()
+	missing, err := client.NotificationConsumerMissing(reading, name)
+	return err == nil && missing
 }
 
 func checkWaitCaller(r *http.Request) string {

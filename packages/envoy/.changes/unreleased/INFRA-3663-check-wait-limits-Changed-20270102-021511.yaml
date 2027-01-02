@@ -9,8 +9,8 @@ body: |-
   so do the sessions: the limits keep the check waits of six listeners on one hub to an eighth of
   the stream's 24,000 consumers. A wait gives its slot back when it ends, after it deletes its
   consumer, also when its client goes away. A wait whose consumer the listener could not delete
-  keeps its slot for the consumer's one-minute inactivity threshold, after which the server has
-  removed it. A wait that sends a request body is refused `400`
+  keeps its slot until the listener, asking every 10 seconds, deletes the consumer or reads that
+  the server has removed it. A wait that sends a request body is refused `400`
   before it takes a slot, since the server would not notice its client go away.
 time: 2027-01-02T02:15:11Z
 custom:

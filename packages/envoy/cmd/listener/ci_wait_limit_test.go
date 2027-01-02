@@ -97,9 +97,11 @@ func TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit(t *testing.T) {
 	}
 }
 
-// A wait whose consumer the listener could not delete keeps its slot: the consumer stays on the
-// stream until the server's inactivity threshold (checkWaitInactive) removes it, so its caller opens
-// no other wait meanwhile, while another caller is admitted.
+// A wait whose consumer the listener could not delete keeps its slot while the consumer stays, so
+// its caller opens no other wait meanwhile, while another caller is admitted. The listener asks
+// again every checkWaitRetryAfter: a delete NATS denies, and a read that finds the consumer, keep
+// the slot; a read that finds it gone frees the slot. The server removes such a consumer only after
+// its inactivity threshold (checkWaitInactive), and not always by then, so no timer frees the slot.
 func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 	t.Parallel()
 	const machine = "ci-wait-limit-kept"
@@ -118,17 +120,52 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 	settled := publishCIWaitFixture(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	first := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	ended := time.Now()
 	if first.Code != http.StatusOK || strings.TrimSpace(first.Body.String()) != settled {
 		t.Fatalf("ada's first wait answered HTTP %d %s, want HTTP 200 %s", first.Code, first.Body, settled)
 	}
-	if got := ciWaitConsumers(t, admin); got != 1 {
-		t.Fatalf("the stream holds %d check wait consumers after ada's first wait, want its 1, whose delete NATS denied", got)
+	var names []string
+	for name := range admin.JS().ConsumerNames(bus.Stream) {
+		if strings.HasPrefix(name, "ci-wait-") {
+			names = append(names, name)
+		}
+	}
+	if len(names) != 1 {
+		t.Fatalf("the stream holds the check wait consumers %q after ada's first wait, want its 1, whose delete NATS denied", names)
 	}
 	kept := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
 	requireCIWaitRefusal(t, "ada's wait while her first wait's consumer stays", kept, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
 	admitted := askCIWaitLimit(routes, "bob@example.com", 43, "3s")
 	if admitted.Code != http.StatusOK || strings.TrimSpace(admitted.Body.String()) != settled {
 		t.Fatalf("bob's wait answered HTTP %d %s, want HTTP 200 %s", admitted.Code, admitted.Body, settled)
+	}
+
+	recheck := time.NewTimer(time.Until(ended.Add(checkWaitRetryAfter + 2*time.Second)))
+	defer recheck.Stop()
+	testwait.Receive(t, "the listener's first recheck of ada's consumer", recheck.C)
+	stays := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	requireCIWaitRefusal(t, "ada's wait after the listener's recheck found her first wait's consumer", stays, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+	if _, err := admin.JS().ConsumerInfo(bus.Stream, names[0]); err != nil {
+		t.Fatalf("ada's first wait's consumer %s after the listener's recheck: %v, want it still on the stream", names[0], err)
+	}
+
+	if err := admin.JS().DeleteConsumer(bus.Stream, names[0]); err != nil {
+		t.Fatalf("delete ada's first wait's consumer %s: %v", names[0], err)
+	}
+	gone := time.Now()
+	for {
+		again := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+		if again.Code == http.StatusOK {
+			if strings.TrimSpace(again.Body.String()) != settled {
+				t.Fatalf("ada's wait after her first wait's consumer went answered HTTP 200 %s, want %s", again.Body, settled)
+			}
+			break
+		}
+		requireCIWaitRefusal(t, "ada's wait before the listener reads that her first wait's consumer went", again, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+		if waited := time.Since(gone); waited > checkWaitRetryAfter+5*time.Second {
+			t.Fatalf("ada's wait was still refused %s after her first wait's consumer went, want it admitted within one recheck (%s)", waited, checkWaitRetryAfter)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

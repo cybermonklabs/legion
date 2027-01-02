@@ -70,10 +70,10 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			refuseCheckWait(w, status, refusal)
 			return
 		}
-		consumerKept := false
+		keptConsumer := ""
 		defer func() {
-			if consumerKept {
-				time.AfterFunc(checkWaitInactive+checkWaitCleanupTimeout, release)
+			if keptConsumer != "" {
+				releaseOnceGone(d.client, keptConsumer, release)
 				return
 			}
 			release()
@@ -125,7 +125,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			}, func(err error) { consumerKept = err != nil })
+			}, func(name string) { keptConsumer = name })
 			if cleanup != nil {
 				defer func() {
 					if r.Context().Err() == nil {
@@ -198,7 +198,7 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, deleted func(error)) (_ string, cleanup func(), err error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, kept func(string)) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return "", nil, context.Cause(ctx)
 	}
@@ -212,7 +212,9 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
-		deleted(client.DeleteNotificationConsumer(cleanup, name))
+		if client.DeleteNotificationConsumer(cleanup, name) != nil {
+			kept(name)
+		}
 	}
 	refused := false
 	defer func() {

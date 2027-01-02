@@ -270,6 +270,30 @@ func (c *Client) DeleteNotificationConsumer(ctx context.Context, name string) er
 	return nil
 }
 
+// NotificationConsumerMissing reads the named consumer on the client's current connection and
+// reports whether the server answers that the stream holds no consumer of that name.
+func (c *Client) NotificationConsumerMissing(ctx context.Context, name string) (bool, error) {
+	response, _, err := Bounded(ctx, nil, func() (consumerResponse, error) {
+		var response consumerResponse
+		err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response)
+		return response, err
+	})
+	switch {
+	case err != nil:
+		return false, err
+	case response.Error == nil:
+		return false, nil
+	case errors.Is(response.Error, jetstream.ErrConsumerNotFound):
+		return true, nil
+	}
+	return false, response.Error
+}
+
+// Stopped is closed once the client's Close or Drain begins.
+func (c *Client) Stopped() <-chan struct{} {
+	return c.stopCh
+}
+
 // Next pulls one message, with the same idle heartbeat bound as JetStream Fetch.
 func (p *NotificationPull) Next(ctx context.Context, expires time.Duration) (*nats.Msg, error) {
 	const interval = 5 * time.Second
