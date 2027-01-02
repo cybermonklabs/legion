@@ -676,7 +676,7 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 	for _, arms := range []bool{true, false} {
 		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: arms, SearchOneKeywordList: true, KeywordListWideRows: 1})
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: allVectorArms(arms), SearchOneKeywordList: true, KeywordListWideRows: 1})
 			host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
 			written := 0
 			write := func(text string, similarity int) string {

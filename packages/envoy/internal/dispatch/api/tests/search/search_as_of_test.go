@@ -769,7 +769,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, home, "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: core.MeaningVectorArmsAll}, home, "Rig the schooner", "The rigging plan.")
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")

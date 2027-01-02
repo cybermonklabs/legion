@@ -50,7 +50,7 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := buildVectorArmWorld(t, row.project, testserver.TestServerOptions{MeaningVectorArms: row.arms, MeaningVectorExactWindows: row.bound})
+			w := buildVectorArmWorld(t, row.project, testserver.TestServerOptions{MeaningVectorArms: allVectorArms(row.arms), MeaningVectorExactWindows: row.bound})
 			graphs(t, w.database)
 			if row.bound < 0 {
 				w.prewarm(t, row.project)
@@ -91,7 +91,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)
 	w.meaning, w.served.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
-	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = true
+	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = core.MeaningVectorArmsAll
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
 	w.settle(t)
@@ -104,7 +104,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	const related = "/api/v1/projects/HOME/related"
 	w.relatedAnswer(t, http.MethodPost, related, check, hiddenRowsReader)
-	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
+	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = core.MeaningVectorArmsOff
 
 	send := func(t *testing.T, method, target string, body any, reader, header string) (*httptest.ResponseRecorder, map[string]bool) {
 		t.Helper()
@@ -141,10 +141,10 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	}{
 		{"no header", present, "", false},
 		{"another value", present, "off", false},
-		{"the header", present, "on", true},
-		{"the header on the older route", "/api/v1/search" + query, "on", true},
-		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false},
+		{"the header", present, "all", true},
+		{"the header on the older route", "/api/v1/search" + query, "all", true},
+		{"the header on the v2 route", "/api/v2/search-results" + query, "all", true},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "all", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)
@@ -168,13 +168,13 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		})
 	}
 	t.Run("control: the header from a reader of PRIV", func(t *testing.T) {
-		named, shape, _ := search(t, present, hiddenRowsScopedReader, "on")
+		named, shape, _ := search(t, present, hiddenRowsScopedReader, "all")
 		if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) || len(named) == 0 || !w.hidden[hiddenRowsReader][named[0]] {
 			t.Errorf("the search ran the shape %q and answered %s; want one ending in %s and a row of PRIV first", shape, w.labelled(named), core.SearchShapeVectorsForTest)
 		}
 	})
 	t.Run("the related-item check and its leg to other projects", func(t *testing.T) {
-		response, read := send(t, http.MethodPost, related, check, hiddenRowsReader, "on")
+		response, read := send(t, http.MethodPost, related, check, hiddenRowsReader, "all")
 		offered := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		if len(read) != 0 {
 			t.Errorf("the check read the slices %v of meaning_vectors, want none", read)
@@ -188,10 +188,17 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		apitest.SeedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
 		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
 		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
-		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) || len(read) != 0 {
+		if _, shape, read := search(t, present, hiddenRowsReader, "all"); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) || len(read) != 0 {
 			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)
 		}
 	})
+}
+
+func allVectorArms(run bool) core.MeaningVectorArms {
+	if run {
+		return core.MeaningVectorArmsAll
+	}
+	return core.MeaningVectorArmsOff
 }
 
 func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {

@@ -253,7 +253,7 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, list
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
-		if options.MeaningVectorArms {
+		if options.MeaningVectorArms != core.MeaningVectorArmsOff {
 			apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
 		}
 		twin := depthWorldOn(t, "twin", twinDatabase, options, lists)
