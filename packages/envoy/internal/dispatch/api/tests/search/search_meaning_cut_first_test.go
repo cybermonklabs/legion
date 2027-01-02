@@ -99,7 +99,7 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 		from unnest(array[$1, 'VCUB-1', 'VCUC-1', 'VCUD-1'], array[1250, 1200, 150, 1250]) s(key, size) cross join lateral generate_series(1, size) n`, w.issue)
 	apitest.SeedExec(t, w.database, "the questions' vectors", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
 		select 'ask_part', case when s.equal and s.n % 2 = 0 then 'ask/' || lag(m.id) over (partition by m.project_key order by s.n) || '#b2' else 'ask/' || m.id || '#b1' end, m.question, md5(m.question), md5(m.question),
-		       (select array_agg(s.size * (($1::vector::real[])[u.n] + s.far * case when s.equal and u.n <= 1024 then sin(u.n * 7) else sin(u.n * s.n + length(m.project_key) + ascii(right(m.project_key, 1))) end) order by u.n)
+		       (select array_agg(s.size * (($1::real[])[u.n] + s.far * case when s.equal and u.n <= 1024 then sin(u.n * 7) else sin(u.n * s.n + length(m.project_key) + ascii(right(m.project_key, 1))) end) order by u.n)
 		          from generate_series(1, 1536) u(n))::vector,
 		       $2, now(), '{}', m.project_key
 		  from (select m.id, m.question, i.project_key, substr(m.question, 6)::int as place from asks m join issues i on i.key = m.issue_key where m.question like 'note %') m
@@ -157,7 +157,7 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 	nearest := func(project string, rows int) (ids []string) {
 		t.Helper()
 		if err := w.database.Pool.QueryRow(t.Context(), `select array_agg(id) from (select id from meaning_vectors where kind = 'ask_part' and project_key = $1
-			order by embedding <=> $2::vector::halfvec(1536) limit $3) v`, project, apitest.QueryVector(), rows).Scan(&ids); err != nil {
+			order by embedding <=> $2::real[]::vector::halfvec(1536) limit $3) v`, project, apitest.QueryVector(), rows).Scan(&ids); err != nil {
 			t.Fatal(err)
 		}
 		return ids
@@ -194,9 +194,8 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 		{name: "a filter", parameters: filtered, walks: -1, exacts: -1},
 		{name: "two texts have a copy in a project before theirs", parameters: parameters, copied: append(nearest("VCUC", 2), nearest("VCUD", 1)...), walks: 2, exacts: 2, read: 1},
 	} {
-		apitest.SeedExec(t, w.database, "no text waits", `delete from embedding_queue`)
-		apitest.SeedExec(t, w.database, "a changed text waits for its vector", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-			select kind, id, 'A changed text', md5('another text'), covers, project_key from embeddings where kind = 'ask_part' and id = any($1)`, row.waiting)
+		apitest.SeedExec(t, w.database, "no text waits", `update embeddings set content_hash = embedded_hash where kind = 'ask_part' and content_hash <> embedded_hash`)
+		apitest.SeedExec(t, w.database, "a changed text waits for its vector", `update embeddings set content_hash = md5('another text') where kind = 'ask_part' and id = any($1)`, row.waiting)
 		apitest.SeedExec(t, w.database, "a copy in a project that its question is not of", `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 			select 'VCUB', kind, id, owner_id, model, embedding from meaning_vectors where kind = 'ask_part' and id = any($1)`, row.copied)
 		walkCut = cmp.Or(row.cut, cut)
