@@ -1410,7 +1410,8 @@ func TestTheProjectsClaimSurvivesTheStore(t *testing.T) {
 		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
 		"BROKER_VM_SERVICES="+pinnedFleetService+"="+pinnedFleetAccount,
 		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
-		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceID,
+		"BROKER_VM_UNIQUE_IDS="+pinnedFleetAccount+"="+pinnedFleetUniqueID,
 		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.Await(t, "project access check")
