@@ -201,6 +201,7 @@ export function MessageBox({
           deafOutlineMessage={undefined}
           failedTone={pageFailedText}
           hasOutlineAnswers={false}
+          inThread={false}
           mutedTone={pageMutedText}
           outboundMode={notices.outboundMode}
           plainMode={plainMode}
