@@ -31,7 +31,9 @@ func (s *Store) DayEndedStagingLeft(ctx context.Context, repo string, day time.T
 func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.named_pull_requests,
-  t.told_at is not null,coalesce(t.comment_id,''),coalesce(i.project_key,'')
+  t.told_at is not null,coalesce(t.comment_id,''),coalesce(i.project_key,''),
+  (select m->'rank' from merge_bot_groups g cross join lateral jsonb_array_elements(case when jsonb_typeof(g.members)='array' then g.members else '[]'::jsonb end) m
+   where g.repo=s.repo and g.id=s.group_id and (m->>'number')::int=l.number and m->>'head'=l.head limit 1)
   from merge_bot_stagings s join merge_bot_staging_left l on l.repo=s.repo and l.staging=s.id
   left join merge_bot_tells t on t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head
   left join issues i on i.key=l.issue_key
@@ -42,7 +44,12 @@ func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.StagingLeftTold, error) {
 		var l mergebot.StagingLeftTold
-		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Named, &l.Told, &l.CommentID, &l.IssueProject)
+		var staged *rankRow
+		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Named, &l.Told, &l.CommentID, &l.IssueProject, &staged)
+		if staged != nil {
+			rank := staged.rank()
+			l.StagedRank = &rank
+		}
 		return l, err
 	})
 }

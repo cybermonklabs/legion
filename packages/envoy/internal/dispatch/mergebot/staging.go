@@ -346,7 +346,7 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 			}
 			below = lower.Head
 		}
-		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
+		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below, BelowNumber: m.Lower})
 	}
 	return req, true
 }
@@ -443,7 +443,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return b.stagingWorkerError(ctx, s, err)
 		}
-		if answer.Conflict != nil {
+		if answer.Conflict != nil || len(answer.Conflicts) > 0 || len(answer.Commits) != len(s.Members) {
 			return b.leaveStagingConflicts(ctx, s, answer)
 		}
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
@@ -467,7 +467,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return b.stagingWorkerError(ctx, s, err)
 		}
-		if answer.Changed {
+		if answer.Changed || answer.Conflict != nil || len(answer.Conflicts) > 0 {
 			return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
 		}
 		if !answer.Pushed || answer.SHA != s.SHA {
@@ -478,32 +478,31 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	return b.stepTester(ctx, s, push, dbNow, cache)
 }
 
-// leaveStagingConflicts goes on with a staging whose build left members out (R3, R14). Each member
-// that did not merge leaves with the conflict and its files, and each stack layer above it leaves
-// with it. The staging then holds the other members, at the commit that the worker built from them,
-// and goes on to its push. It ends in conflict where no member merged, or where the worker stopped
-// at the first conflict and built nothing, as a worker of the release before does. It also ends in
-// conflict where the worker's count of commits is not the count of the other members, which no
-// worker answers, so that no member lands from a commit that lacks it.
 func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer conflicts.StageAnswer) (bool, error) {
 	found := answer.Conflicts
-	if len(found) == 0 {
+	if len(found) == 0 && answer.Conflict != nil {
 		found = []conflicts.StageConflict{*answer.Conflict}
 	}
 	var left []StagingLeft
+	seen := make(map[int]bool, len(found))
+	valid := true
 	for _, c := range found {
-		left = append(left, stagingLefts(s, []int{c.Number}, LeftConflict, 0, strings.Join(c.Files, ", "), nil)...)
+		m, ok := memberNumber(s.Members, c.Number)
+		if !ok || seen[c.Number] {
+			valid = false
+			continue
+		}
+		seen[c.Number] = true
+		left = append(left, stagingLeft(s, m, LeftConflict, 0, strings.Join(c.Files, ", "), nil))
 	}
 	left = withLayersAbove(s, left, 0)
-	rest := slices.DeleteFunc(slices.Clone(s.Members), func(m Member) bool {
-		return slices.ContainsFunc(left, func(l StagingLeft) bool { return l.Number == m.Number })
-	})
-	if len(rest) == 0 || answer.SHA == "" || len(answer.Conflicts) == 0 {
+	kept := len(s.Members) - len(left)
+	if kept == 0 || answer.Conflict != nil && len(answer.Conflicts) == 0 {
 		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
 	}
-	if len(answer.Commits) != len(rest) {
-		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker built another count of commits than the members that merged; the staging ends in conflict",
-			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", len(rest))
+	if !valid || len(answer.Commits) != kept || answer.SHA == "" {
+		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members",
+			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid)
 		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
 	}
 	return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits, b.departureIssues(s, left)...))
@@ -749,8 +748,6 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	return stagingCAS(ended, err)
 }
 
-// departureIssues sets the issue of each departure in left, but a not_ready one, to the issue of its
-// member at its head in the latest window snapshot that the bot holds (evaluatedDepartureIssue).
 func (b *Bot) departureIssues(s Staging, left []StagingLeft) []StagingLeft {
 	for i := range left {
 		if left[i].Reason == LeftNotReady {

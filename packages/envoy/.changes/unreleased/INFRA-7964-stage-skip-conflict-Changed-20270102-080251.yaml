@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A merge bot staging no longer ends when one of its pull requests does not merge into the staging commit. The staging worker leaves that pull request out, with each stack layer above it, and builds the others. The merge bot tells each one that left, with the files of the conflict, and the staging runs with the others. It ends with verdict conflict only when no pull request merges. Before, one conflict ended the staging, and the next staging tested the others.
+time: 2027-01-02T08:02:51Z
+custom:
+  Issue: INFRA-7964

@@ -354,6 +354,9 @@ func mergeBotDepartureVisible(viewer model.Viewer, l mergebot.StagingLeftTold, m
 			return mergeBotSees(viewer, member.Rank)
 		}
 	}
+	if l.StagedRank != nil {
+		return mergeBotSees(viewer, *l.StagedRank)
+	}
 	return true
 }
 

@@ -85,11 +85,15 @@ func TestStagePushesNothingWhereAMemberDoesNotMerge(t *testing.T) {
 	r := newStageSkipRig(t)
 	first := conflicts.StageMember{Number: 1, Head: r.o.Commit(t, r.work, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})}
 	clash := conflicts.StageMember{Number: 2, Head: r.o.Commit(t, r.work, r.base, "member that conflicts with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})}
+	stale := conflicts.StageMember{Number: 3, Below: first.Head, Head: r.o.Commit(t, r.work, r.base, "stale layer", map[string]string{"stale.txt": "stale\n"})}
+	if _, err := r.client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: r.base, Members: []conflicts.StageMember{first, stale}}); err == nil {
+		t.Fatal("control: the stale layer without an earlier conflict succeeded")
+	}
 	rest := r.stage(t, first)
 	if rest.SHA == "" || rest.Conflict != nil {
 		t.Fatalf("control: the first member alone = %+v", rest)
 	}
-	got, err := r.client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: r.base, Members: []conflicts.StageMember{first, clash},
+	got, err := r.client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: r.base, Members: []conflicts.StageMember{first, clash, stale},
 		Push: true, Ref: stagingRef, ExpectSHA: rest.SHA})
 	if err != nil {
 		t.Fatal(err)

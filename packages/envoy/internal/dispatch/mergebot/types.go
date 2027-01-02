@@ -488,10 +488,13 @@ type StagingLeft struct {
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
-// no comment when the pull request has no Dispatch issue.
+// no comment when the pull request has no Dispatch issue. StagedRank is the rank that the
+// staging's group recorded for the departed member at its head, nil where the group records none:
+// a member that the build left out is no member of the staging, so it is where its rank stays.
 type StagingLeftTold struct {
 	StagingLeft
 	Told         bool
 	CommentID    string
 	IssueProject string
+	StagedRank   *mergewindow.DeliveryRank
 }

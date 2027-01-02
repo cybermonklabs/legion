@@ -13,9 +13,10 @@ import (
 )
 
 type StageMember struct {
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Below  string `json:"below"`
+	Number      int    `json:"number"`
+	Head        string `json:"head"`
+	Below       string `json:"below"`
+	BelowNumber int    `json:"below_number,omitempty"`
 }
 
 type StageRequest struct {
@@ -39,11 +40,11 @@ type StageConflict struct {
 	FileCount int      `json:"file_count"`
 }
 
-// StageAnswer is the staging commit of a StageRequest (repository.stage). Commits holds one commit
-// for each member that merged, in order, SHA the last of them and Tree its tree; each is empty where
-// no member merged. Conflicts names each member that did not merge, in order, with its files; the
-// stack layers above such a member are left out with it and named nowhere. Conflict is the first of
-// Conflicts, for a bot of the release before, which ends its staging on it.
+// StageAnswer holds the commits built in request order, their last commit ID (SHA) and its tree.
+// They are empty when no member merged. A push stops on its first conflict. Conflicts names the
+// members whose changes did not merge, in order, with their files.
+// Layers above a conflicting member are left out and omitted from Conflicts. Conflict is the
+// first entry in Conflicts, for an older bot that ends its staging on it.
 type StageAnswer struct {
 	Commits   []string        `json:"commits"`
 	SHA       string          `json:"sha"`
@@ -105,10 +106,14 @@ func parseStage(req StageRequest) (StageRequest, error) {
 	if req.Proxy, err = parseProxy(req.Proxy); err != nil {
 		return StageRequest{}, err
 	}
+	heads := make(map[int]string, len(req.Members))
 	for i := range req.Members {
 		member := &req.Members[i]
 		if member.Number < 1 {
 			return StageRequest{}, fmt.Errorf("members[%d].number must be positive", i)
+		}
+		if heads[member.Number] != "" {
+			return StageRequest{}, fmt.Errorf("members[%d].number repeats pull request #%d", i, member.Number)
 		}
 		if member.Head, err = parseCommit(fmt.Sprintf("members[%d].head", i), member.Head); err != nil {
 			return StageRequest{}, err
@@ -118,6 +123,10 @@ func parseStage(req StageRequest) (StageRequest, error) {
 				return StageRequest{}, err
 			}
 		}
+		if member.BelowNumber != 0 && (member.Below == "" || heads[member.BelowNumber] != member.Below) {
+			return StageRequest{}, fmt.Errorf("members[%d].below_number must name an earlier member at below", i)
+		}
+		heads[member.Number] = member.Head
 	}
 	if req.Push {
 		if req.Ref, err = parseStagingRef(req.Ref); err != nil {
@@ -165,14 +174,6 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	respond(w, answer)
 }
 
-// stage builds the staging commit of req's members on req.Base: one squash commit for each member,
-// in order, each on the one before it. A member whose change does not merge onto the commit before
-// it is left out, with each stack layer above it (a member whose Below is the head of one left
-// out), and the members after them still go in. The answer names each member that did not merge,
-// in order (Conflicts), and the first of them again (Conflict), which a bot of the release before
-// reads as the end of its staging. Where no member merges, the answer holds no commit. A push
-// carries the members of a commit the bot recorded, so where one of them no longer merges it
-// pushes nothing and answers that the staging changed.
 func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
 	shas := make([]string, 0, 1+2*len(req.Members))
 	shas = append(shas, req.Base)
@@ -196,10 +197,15 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
 	tip := req.Base
-	leftOut := make(map[string]bool)
+	leftOut := make(map[int]bool)
+	leftOutHeads := make(map[string]bool)
 	for _, member := range req.Members {
-		if member.Below != "" && leftOut[member.Below] {
-			leftOut[member.Head] = true
+		lowerLeftOut := leftOut[member.BelowNumber]
+		if member.BelowNumber == 0 {
+			lowerLeftOut = leftOutHeads[member.Below]
+		}
+		if lowerLeftOut {
+			leftOut[member.Number], leftOutHeads[member.Head] = true, true
 			continue
 		}
 		var options []string
@@ -220,7 +226,10 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		if merged.conflicted {
 			files, count := capFiles(normalNames(merged.paths))
 			answer.Conflicts = append(answer.Conflicts, StageConflict{Number: member.Number, Files: files, FileCount: count})
-			leftOut[member.Head] = true
+			if req.Push {
+				break
+			}
+			leftOut[member.Number], leftOutHeads[member.Head] = true, true
 			continue
 		}
 		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
@@ -232,8 +241,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		answer.Tree = merged.tree
 	}
 	if len(answer.Conflicts) > 0 {
-		first := answer.Conflicts[0]
-		answer.Conflict = &first
+		answer.Conflict = &answer.Conflicts[0]
 	}
 	if len(answer.Commits) > 0 {
 		answer.SHA = tip

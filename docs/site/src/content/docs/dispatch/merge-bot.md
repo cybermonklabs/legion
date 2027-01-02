@@ -140,11 +140,12 @@ from the [registered setting declarations](https://github.com/cybermonklabs/legi
 and [ParseGroupSizes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/size.go).
 
 GitHub's queue capacity and recorded outcomes do not change N. A label, numeric level or fix of
-`main` does not jump the shared delivery-rank order. Equally ranked heads go in the order of their
-recorded readiness time, the earliest first and a head with no recorded time last, and the lower
-pull request number breaks a tie ([CompareAdmissionReadiness](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/queuecap.go)).
+`main` does not jump the shared delivery-rank order. In the admission order, equally ranked heads
+go in the order of their recorded readiness time, the earliest first and a head with no recorded
+time last, and the lower pull request number breaks a tie ([CompareAdmissionReadiness](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/queuecap.go)).
 GitHub's readiness observation does not say when the pull request became ready, so a head judged
-ready from it has no recorded time, and among such heads the number decides.
+ready from it has no recorded time, and among such heads the number decides. In a staging, the
+layers of a stack still go in bottom first.
 Infra component inputs are documented in
 the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md).
 
@@ -424,8 +425,8 @@ completion (`renewed`), how many pull requests it made unread
 
 The store admits one in-flight staging per repository. Its inputs are an explicit base and an
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
-commit per member in that order, each with one parent, the commit before it, and returns each
-commit, the final commit and its tree. Each commit's subject is
+commit for each member that merges, in that order, each with one parent, the commit before it, and
+returns each commit, the final commit and its tree. Each commit's subject is
 `merge bot staging: <head> (#<number>)`, with the member's whole head: the chain has one
 parent per commit, so its subjects are where a reader of it finds which head each commit staged,
 and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
@@ -438,9 +439,11 @@ that did not merge, with its files. The bot records each of them as a `conflict`
 each layer above one as a `layer_below_left` departure, in the same transaction that records the
 build, and takes them out of the staging's members: the staging holds exactly the members of its
 commit, and goes on to its push and run. A `conflict` departure keeps that head out of later
-stagings until the head changes. The staging ends `conflict` only where no member merges. A worker
-of the release before stops at the first member that does not merge and builds nothing; the bot
-then ends the staging `conflict` with that member, and the next staging takes the others.
+stagings until the head changes. The staging ends `conflict` where no member merges, and where the
+worker's answer does not match the staging's members: a count of commits that is not the count of
+the members that stay, or a departure of a number that is no member. A worker of the release before
+stops at the first member that does not merge and answers no staging commit; the bot then ends the
+staging `conflict` with that member, and the next staging takes the others.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -879,7 +882,8 @@ layer leaves, the layers above it wait for it in the next group, and the layers 
 more.
 
 A layer cannot stay in a staging without the layer below it. When a staging ends with
-departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
+departures, or its build leaves a member out, each layer above a departed member that has no
+departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
 landing stops and the staging is discarded. The bot writes that departure and the landing's failure

@@ -170,6 +170,45 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	}
 }
 
+// A member that the build of its staging left out is no member of the staging, so the rank that its
+// group recorded keeps the readers of its departure: a reader who does not see the project of its
+// staged issue reads no conflict files of it, also where the departure names no issue.
+func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "OLD")
+	apitest.SeedExec(t, db, "private staged project", `update projects set owner='bob', visibility='private' where key='OLD'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	kept := stagingDayMemberRow{Number: 8, Head: "head-eight", Rank: stagingDayRankRow{Known: true}}
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: kept.Number, Head: kept.Head, Rank: mergewindow.DeliveryRank{Known: true}}})
+	members, err := json.Marshal([]stagingDayMemberRow{
+		{Number: 7, Head: "head-seven", Rank: stagingDayRankRow{Known: true, HasIssue: true, IssueKey: "OLD-7", Project: "OLD"}},
+		kept,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := uuid.Must(uuid.NewV7())
+	apitest.SeedExec(t, db, "the staging's group, which holds the member the build left out", `insert into merge_bot_groups
+		(repo,id,pass_at,judgement,base_sha,members,size,left_out,mode) values ('acme/widgets',$1,$2,1,'base',$3,4,'[]','land')`, group, day, members)
+	apitest.SeedExec(t, db, "the staging of the group", `update merge_bot_stagings set group_id=$2 where id=$1`, id, group)
+	apitest.SeedExec(t, db, "the build's departure, which names no issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','','conflict',0,'private/secret.go')`, id)
+	for _, tc := range []struct{ login, files string }{
+		{"bob", "private/secret.go"},
+		{"alice", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			departure := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)[0].(map[string]any)
+			if departure["number"] != float64(7) || departure["test"] != tc.files {
+				t.Fatalf("departure = %+v; want #7 with files %q", departure, tc.files)
+			}
+		})
+	}
+}
+
 // A check ID comes from a project's issue, so a viewer who does not see every project reads no test
 // of a check_not_proven departure, also where the staging holds only pull requests the viewer sees.
 func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t *testing.T) {

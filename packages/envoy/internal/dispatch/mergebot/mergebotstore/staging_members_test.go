@@ -52,7 +52,8 @@ func TestStagingBuildTakesOutTheMembersItLeavesOut(t *testing.T) {
 	database := storetest.Open(t)
 	st := mergebotstore.New(database.Pool)
 	kept := mergebot.Member{Number: 9, Head: "third", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "TEST-9", Project: "TEST", BoardRank: "B"}}
-	members := []mergebot.Member{{Number: 7, Head: "first"}, {Number: 8, Head: "second", Lower: 7}, kept}
+	keptLayer := mergebot.Member{Number: 3, Head: "fourth", Lower: kept.Number}
+	members := []mergebot.Member{kept, {Number: 7, Head: "first"}, {Number: 8, Head: "second", Lower: 7}, keptLayer}
 	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", Members: members, StartedMode: mergebot.ModeStage}
 	if ok, err := st.StartStaging(t.Context(), staging, nil); err != nil || !ok {
 		t.Fatalf("start = %t, %v", ok, err)
@@ -62,25 +63,54 @@ func TestStagingBuildTakesOutTheMembersItLeavesOut(t *testing.T) {
 		{Repo: staging.Repo, Staging: staging.ID, Number: 8, Head: "second", Reason: mergebot.LeftLayerBelow, Test: "#7", Named: []int{7}},
 	}
 	stranger := mergebot.StagingLeft{Repo: staging.Repo, Staging: staging.ID, Number: 99, Head: "other", Reason: mergebot.LeftConflict, Test: "a.txt"}
-	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"commit"}, append(slices.Clone(left), stranger)...); err == nil || ok {
-		t.Fatalf("a build that leaves out #99, no member, = %t, %v; want an error", ok, err)
+	wrongHead := left[0]
+	wrongHead.Head = "earlier-head"
+	for _, bad := range []struct {
+		name    string
+		commits []string
+		left    []mergebot.StagingLeft
+	}{
+		{"non-member", []string{"one", "commit"}, append(slices.Clone(left), stranger)},
+		{"earlier head", []string{"one", "commit"}, []mergebot.StagingLeft{wrongHead, left[1]}},
+		{"duplicate departure", []string{"one", "commit"}, append(slices.Clone(left), left[0])},
+		{"too few commits", []string{"commit"}, left},
+		{"layer left without its lower member", []string{"one", "two", "commit"}, left[:1]},
+	} {
+		if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", bad.commits, bad.left...); err == nil || ok {
+			t.Fatalf("%s: build = %t, %v; want an error", bad.name, ok, err)
+		}
 	}
 	if read, _, err := st.Staging(t.Context(), staging.Repo, staging.ID); err != nil || read.SHA != "" || !reflect.DeepEqual(read.Members, members) {
 		t.Fatalf("after the refused build the staging = %+v, %v; want no commit and every member", read, err)
 	}
-	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"commit"}, left...); err != nil || !ok {
+	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"one", "commit"}, left...); err != nil || !ok {
 		t.Fatalf("build = %t, %v", ok, err)
 	}
+	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "other-sha", "other-tree", []string{"another", "other-sha"}, left...); err != nil || ok {
+		t.Fatalf("competing build = %t, %v; want a compare-and-swap miss", ok, err)
+	}
+	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, left, nil, mergebot.ModeStage); err != nil || ok {
+		t.Fatalf("end after the build won = %t, %v; want a compare-and-swap miss", ok, err)
+	}
+	held := left[0]
+	held.Reason = mergebot.LeftNotReady
+	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingNotReady, []mergebot.StagingLeft{held}, nil, mergebot.ModeStage); err != nil || ok {
+		t.Fatalf("end using a removed member = %t, %v; want a compare-and-swap miss", ok, err)
+	}
 	read, found, err := st.Staging(t.Context(), staging.Repo, staging.ID)
-	if err != nil || !found || read.SHA != "commit" || !reflect.DeepEqual(read.Members, []mergebot.Member{kept}) {
-		t.Fatalf("staging = %+v, found=%t, err=%v; want commit holding only %+v", read, found, err, kept)
+	if err != nil || !found || read.SHA != "commit" || read.Verdict != "" || !reflect.DeepEqual(read.Members, []mergebot.Member{kept, keptLayer}) {
+		t.Fatalf("staging = %+v, found=%t, err=%v; want an active build holding %+v", read, found, err, []mergebot.Member{kept, keptLayer})
+	}
+	var units int
+	if err := database.Pool.QueryRow(t.Context(), `select unit_count from merge_bot_stagings where repo=$1 and id=$2`, staging.Repo, staging.ID).Scan(&units); err != nil || units != 1 {
+		t.Fatalf("unit_count = %d, %v; want one stack", units, err)
 	}
 	rows, err := database.Pool.Query(t.Context(), `select number,head,issue_key,reason,test from merge_bot_staging_left where repo=$1 and staging=$2 order by number`, staging.Repo, staging.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	type row struct {
-		number                          int
+		number                        int
 		head, issue, reason, evidence string
 	}
 	var got []row

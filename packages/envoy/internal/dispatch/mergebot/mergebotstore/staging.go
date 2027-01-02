@@ -292,25 +292,42 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 // RecordStagingBuild records the staging commit of staging id, which has none yet, with left, the
 // departures of the members that the build left out: in the same transaction each of them leaves
 // the staging's members and its departure is recorded, so the staging holds exactly the members of
-// its commit. A departure of a number that is no member of the staging is an error.
+// its commit. It returns false if another writer already recorded the build.
 func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if sha == "" || tree == "" || len(commits) == 0 {
 		return false, errors.New("empty staging build")
 	}
-	numbers := make([]int, len(left))
-	for i, l := range left {
-		numbers[i] = l.Number
-	}
 	return s.transition(ctx, repo, id, 0, 0, func(tx pgx.Tx) (bool, error) {
-		if len(numbers) > 0 {
-			var held int
-			if err := tx.QueryRow(ctx, `select count(distinct (m->>'number')::int) from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) m
-				where s.repo=$1 and s.id=$2 and (m->>'number')::int = any($3::int[])`, repo, id, numbers).Scan(&held); err != nil {
-				return false, err
+		var members []memberRow
+		err := tx.QueryRow(ctx, `select members from merge_bot_stagings where repo=$1 and id=$2 and sha is null`, repo, id).Scan(&members)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+
+		numbers := make([]int, 0, len(left))
+		departed := make(map[int]bool, len(left))
+		for _, l := range left {
+			if departed[l.Number] || !matchesStagingDeparture(members, l) {
+				return false, fmt.Errorf("staging %s has an invalid build departure for #%d at %s", id, l.Number, l.Head)
 			}
-			if held != len(numbers) {
-				return false, fmt.Errorf("the build of staging %s leaves out %v, and the staging holds only %d of them", id, numbers, held)
+			numbers = append(numbers, l.Number)
+			departed[l.Number] = true
+		}
+		kept := 0
+		for _, m := range members {
+			if departed[m.Number] {
+				continue
 			}
+			if departed[m.Lower] {
+				return false, fmt.Errorf("staging %s keeps #%d without its lower layer #%d", id, m.Number, m.Lower)
+			}
+			kept++
+		}
+		if len(commits) != kept {
+			return false, fmt.Errorf("staging %s has %d build commits for %d kept members", id, len(commits), kept)
 		}
 		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,
 			members=(select coalesce(jsonb_agg(m order by ord),'[]'::jsonb) from jsonb_array_elements(members) with ordinality x(m,ord)
@@ -319,10 +336,8 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		if err != nil || tag.RowsAffected() != 1 {
 			return false, err
 		}
-		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
-				return false, err
-			}
+		if err := insertStagingLeft(ctx, tx, repo, id, left); err != nil {
+			return false, err
 		}
 		return true, nil
 	})
@@ -455,6 +470,17 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {
 			return false, err
 		}
+		if expectPush == 0 && len(left) > 0 {
+			var members []memberRow
+			if err := tx.QueryRow(ctx, `select members from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&members); err != nil {
+				return false, err
+			}
+			for _, l := range left {
+				if !matchesStagingDeparture(members, l) {
+					return false, nil
+				}
+			}
+		}
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
 			var err error
@@ -465,14 +491,13 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		}
 		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,
 			ended_at=case when $6='land' and started_mode='land' and $3 in ('passed','lands') then null else now() end,
-			tested_at=case when $3 in ('passed','lands') then now() else tested_at end,ended_mode=$6 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, halves, count, mode)
+			tested_at=case when $3 in ('passed','lands') then now() else tested_at end,ended_mode=$6
+			where repo=$1 and id=$2 and verdict is null and ($3<>'conflict' or sha is null)`, repo, id, verdict, halves, count, mode)
 		if err != nil || tag.RowsAffected() != 1 {
 			return false, err
 		}
-		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
-				return false, err
-			}
+		if err := insertStagingLeft(ctx, tx, repo, id, left); err != nil {
+			return false, err
 		}
 		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, delivery.MergeWindowRefreshChannel); err != nil {
@@ -483,8 +508,21 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 	})
 }
 
+func matchesStagingDeparture(members []memberRow, left mergebot.StagingLeft) bool {
+	return slices.ContainsFunc(members, func(m memberRow) bool { return m.Number == left.Number && m.Head == left.Head })
+}
+
 func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []any {
 	return []any{repo, staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, text.StorableReplacement(l.Log), l.Named}
+}
+
+func insertStagingLeft(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, left []mergebot.StagingLeft) error {
+	for _, l := range left {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored

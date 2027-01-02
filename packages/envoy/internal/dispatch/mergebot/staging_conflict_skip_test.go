@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -13,8 +14,6 @@ import (
 
 const conflictSkipRepo = "o/r"
 
-// conflictSkipRig stages real commits of an origin with the real conflict worker: a base whose
-// a.txt has three lines, and members the test makes on it.
 type conflictSkipRig struct {
 	*stagingRig
 	o      *mergewindowtest.Origin
@@ -42,8 +41,6 @@ func (r *conflictSkipRig) member(t *testing.T, number int, parent, message strin
 	return mergebot.Member{Number: number, Head: r.o.Commit(t, r.work, parent, message, files)}
 }
 
-// stageAlone is the worker's staging commit of members alone, with no bot: the commit a staging of
-// exactly those members holds.
 func (r *conflictSkipRig) stageAlone(t *testing.T, members ...mergebot.Member) conflicts.StageAnswer {
 	t.Helper()
 	req := conflicts.StageRequest{Repo: conflictSkipRepo, Base: r.base}
@@ -62,7 +59,6 @@ func (r *conflictSkipRig) stageAlone(t *testing.T, members ...mergebot.Member) c
 	return answer
 }
 
-// stage records a group of members at the base and takes one staging step.
 func (r *conflictSkipRig) stage(t *testing.T, members ...mergebot.Member) {
 	t.Helper()
 	r.group.Repo, r.group.BaseSHA, r.group.Members = conflictSkipRepo, r.base, members
@@ -110,8 +106,6 @@ func (r *conflictSkipRig) left(t *testing.T) []conflictSkipLeft {
 	return out
 }
 
-// requireRest asserts that the one staging is still in flight, holds exactly want as its members,
-// holds the commit that want staged alone gives, and pushed it to its ref.
 func (r *conflictSkipRig) requireRest(t *testing.T, want []mergebot.Member, alone conflicts.StageAnswer) {
 	t.Helper()
 	all := r.stagings(t)
@@ -157,16 +151,40 @@ func TestMergeBotStagingAConflictingMemberLeavesAndTheRestRun(t *testing.T) {
 func TestMergeBotStagingALayerAboveAConflictingMemberLeavesWithIt(t *testing.T) {
 	r := newConflictSkipRig(t)
 	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
-	clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
-	upper := r.member(t, 3, clash.Head, "layer above the second member", map[string]string{"upper.txt": "upper\n"})
+	lower := r.member(t, 2, r.base, "lower layer", map[string]string{"lower.txt": "lower\n"})
+	clash := r.member(t, 3, lower.Head, "second layer, in conflict with the first member", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	clash.Lower = lower.Number
+	upper := r.member(t, 4, clash.Head, "third layer", map[string]string{"upper.txt": "upper\n"})
 	upper.Lower = clash.Number
-	fourth := r.member(t, 4, r.base, "fourth member", map[string]string{"b.txt": "fourth\n"})
-	alone := r.stageAlone(t, first, fourth)
+	top := r.member(t, 5, upper.Head, "fourth layer", map[string]string{"top.txt": "top\n"})
+	top.Lower = upper.Number
+	last := r.member(t, 6, r.base, "last member", map[string]string{"b.txt": "last\n"})
+	alone := r.stageAlone(t, first, lower, last)
 
-	r.stage(t, first, clash, upper, fourth)
+	r.stage(t, first, lower, clash, upper, top, last)
 
-	r.requireRest(t, []mergebot.Member{first, fourth}, alone)
-	want := []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}, {3, upper.Head, mergebot.LeftLayerBelow, "#2"}}
+	r.requireRest(t, []mergebot.Member{first, lower, last}, alone)
+	want := []conflictSkipLeft{{3, clash.Head, mergebot.LeftConflict, "a.txt"}, {4, upper.Head, mergebot.LeftLayerBelow, "#3"}, {5, top.Head, mergebot.LeftLayerBelow, "#4"}}
+	if got := r.left(t); !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}
+
+func TestMergeBotStagingDistinguishesTwoPullRequestsAtTheSameHead(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "conflict", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	skipped := r.member(t, 3, clash.Head, "undo the conflicting change and add a file", map[string]string{"a.txt": "one\ntwo\nthree\n", "b.txt": "added\n"})
+	skipped.Lower = clash.Number
+	independent := mergebot.Member{Number: 4, Head: skipped.Head}
+	upper := r.member(t, 5, independent.Head, "layer of the independent pull request", map[string]string{"upper.txt": "upper\n"})
+	upper.Lower = independent.Number
+	alone := r.stageAlone(t, first, independent, upper)
+
+	r.stage(t, first, clash, skipped, independent, upper)
+
+	r.requireRest(t, []mergebot.Member{first, independent, upper}, alone)
+	want := []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}, {3, skipped.Head, mergebot.LeftLayerBelow, "#2"}}
 	if got := r.left(t); !slices.Equal(got, want) {
 		t.Fatalf("departures = %+v; want %+v", got, want)
 	}
@@ -187,6 +205,55 @@ func TestMergeBotStagingEndsInConflictOnlyWhereNoMemberMerges(t *testing.T) {
 	}
 	want := []conflictSkipLeft{{1, clash.Head, mergebot.LeftConflict, "a.txt"}, {2, upper.Head, mergebot.LeftLayerBelow, "#1"}}
 	if got := r.left(t); !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}
+
+type oldWorkerPushConflict struct{ mergebot.StagingBuilder }
+
+func (w oldWorkerPushConflict) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if req.Push {
+		return conflicts.StageAnswer{Conflict: &conflicts.StageConflict{Number: req.Members[0].Number, Files: []string{"a.txt"}, FileCount: 1}}, nil
+	}
+	return w.StagingBuilder.Stage(ctx, req)
+}
+
+func TestMergeBotStagingEndsBuildChangedOnOldWorkerPushConflict(t *testing.T) {
+	r := newConflictSkipRig(t)
+	member := r.member(t, 1, r.base, "member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	r.b.Builder = oldWorkerPushConflict{StagingBuilder: r.worker}
+
+	r.stage(t, member)
+
+	all := r.stagings(t)
+	if len(all) != 1 || all[0].Verdict != mergebot.StagingBuildChanged || len(all[0].Pushes) != 1 || !all[0].Pushes[0].SentAt.IsZero() {
+		t.Fatalf("stagings = %+v; want one ended with build_changed and an unsent push; %s", all, r.logs.String())
+	}
+	if got := r.left(t); len(got) != 0 {
+		t.Fatalf("push conflict wrote departures %+v", got)
+	}
+}
+
+func TestMergeBotRebuildsPartialStagingAfterStoppingBeforeRecord(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "conflict", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	last := r.member(t, 3, r.base, "last", map[string]string{"last.txt": "last\n"})
+	stop := &stagingStop{at: "after_build_answer"}
+	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: stop}
+
+	r.stage(t, first, clash, last)
+
+	before := r.stagings(t)
+	if !stop.hit || len(before) != 1 || before[0].SHA != "" || len(before[0].Members) != 3 || len(r.left(t)) != 0 {
+		t.Fatalf("interrupted staging = %+v, stop hit = %t; want all members and no recorded build or departures", before, stop.hit)
+	}
+	r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.worker,
+		Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log, Rules: r.b.Rules}
+	r.step(t)
+
+	r.requireRest(t, []mergebot.Member{first, last}, r.stageAlone(t, first, last))
+	if got, want := r.left(t), []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}}; !slices.Equal(got, want) {
 		t.Fatalf("departures = %+v; want %+v", got, want)
 	}
 }
