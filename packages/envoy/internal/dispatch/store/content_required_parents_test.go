@@ -172,7 +172,7 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDA', 100, 7, now(), 'row', to_tsvector('simple', 'retained issue source')),
 		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDB', 101, 8, now(), 'row', to_tsvector('simple', 'later retained source')),
 		('issue', 'RETAINED-2', 'RETAINED-2', 'SEEDA', 102, 8, now(), 'row', to_tsvector('simple', 'other retained source')),
-		('comment', 'COMMENT-HISTORY', null, 'SEEDA', 103, 7, now(), 'comment source', 'row', to_tsvector('simple', 'comment source'))`)
+		('comment', 'COMMENT-HISTORY', null, 'SEEDA', 103, 7, now(), 'row', to_tsvector('simple', 'comment source'))`)
 	contentWant(t, database, `select count(*)::text from issues where key in ('RETAINED-1', 'RETAINED-2')`, "0")
 	const insert = `insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token)
 		values ($1, $2, 'row', 'b5000000-0000-4000-8000-000000000001')`

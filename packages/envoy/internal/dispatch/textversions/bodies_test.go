@@ -67,8 +67,8 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 			var body, bodyFrom string
 			var equal bool
 			if err := database.Pool.QueryRow(t.Context(), `
-				select body, body_from, search = search_vector('', search_text($3))
-				  from search_text_versions where kind = 'comment' and id = $1 and event_id = $2
+				select `+store.TextVersionWords("v")+`, v.body_from, v.search = search_vector('', search_text($3))
+				  from search_text_versions v where v.kind = 'comment' and v.id = $1 and v.event_id = $2
 			`, comment.id, comment.event, first).Scan(&body, &bodyFrom, &equal); err != nil {
 				t.Fatalf("read the comment.created row: %v", err)
 			}

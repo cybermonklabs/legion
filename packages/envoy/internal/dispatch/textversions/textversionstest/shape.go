@@ -20,13 +20,13 @@ import (
 )
 
 type ProductionKind struct {
-	Kind                   string
-	Rows, Items            int
-	BodyBytes, SearchBytes int64
+	Kind        string
+	Rows, Items int
+	SearchBytes int64
 }
 
 func (k ProductionKind) BytesARow() float64 {
-	return float64(k.BodyBytes+k.SearchBytes) / float64(k.Rows)
+	return float64(k.SearchBytes) / float64(k.Rows)
 }
 
 func (k ProductionKind) RowsAnIssue() float64 {
@@ -34,10 +34,10 @@ func (k ProductionKind) RowsAnIssue() float64 {
 }
 
 var Production = []ProductionKind{
-	{Kind: "issue", Rows: 110_761, Items: 16_958, BodyBytes: 14_009_678, SearchBytes: 2_038_488_807},
-	{Kind: "comment", Rows: 271_557, Items: 269_480, BodyBytes: 280_008_780, SearchBytes: 370_694_271},
-	{Kind: "ask", Rows: 28_403, Items: 13_303, BodyBytes: 28_856_686, SearchBytes: 36_106_125},
-	{Kind: "message", Rows: 31_857, Items: 31_820, BodyBytes: 26_598_782, SearchBytes: 36_546_530},
+	{Kind: "issue", Rows: 110_761, Items: 16_958, SearchBytes: 2_038_488_807},
+	{Kind: "comment", Rows: 271_557, Items: 269_480, SearchBytes: 370_694_271},
+	{Kind: "ask", Rows: 28_403, Items: 13_303, SearchBytes: 36_106_125},
+	{Kind: "message", Rows: 31_857, Items: 31_820, SearchBytes: 36_546_530},
 }
 
 const ProductionRetitleRows = 2_165
