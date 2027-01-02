@@ -4,8 +4,9 @@ import { createServer as createUnixServer } from "node:net";
 import { join } from "node:path";
 
 import { runDeclareWaitCommand } from "../dispatch-launcher-cli";
+import { sendToDispatch } from "../dispatch-launcher-send";
 import { runTaskStartCommand } from "../dispatch-launcher-task-start-command";
-import { readSavedRequest } from "../dispatch-saved-request";
+import { readSavedRequest, saveRequest } from "../dispatch-saved-request";
 import {
   AGENT_IDENTITY,
   cleanupAll,
@@ -407,6 +408,122 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
     const sentParsed = JSON.parse(sentBody!);
     expect(sentParsed.task_wait.own_job).toBe(false);
   });
+
+  test("old envelope with own_job: true replays saved body unchanged through sender", async () => {
+    const dir = tempDir();
+    const oldBody =
+      '{ "task_wait" :  { "task_key" : "do-the-thing" , "attempt" : "attempt-abc" , "launch" : 1 , "session" : "test-session-1" , "team_run" : "run-uuid-1" , "binding_id" : "bind-xyz" , "waiting_on" : "old-request" , "wake_at" : "2027-01-01T00:00:00Z" } }';
+    expect(JSON.stringify(JSON.parse(oldBody))).not.toBe(oldBody);
+
+    saveRequest(dir, {
+      key: "old-true-key",
+      kind: "wait",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/workflow/waits/old-true-key",
+      body: oldBody,
+      own_job: true,
+      issue: "INFRA-100",
+      attempt: "attempt-abc",
+      launch: 1,
+      binding_id: "bind-xyz",
+      session: "test-session-1",
+      saved_at: "2026-12-01T00:00:00.000Z",
+    });
+
+    const read = readSavedRequest(join(dir, "old-true-key.json"));
+    expect(read.body).toBe(oldBody);
+    expect(read).toMatchObject({ kind: "wait", own_job: true });
+    const parsed = JSON.parse(read.body);
+    expect(parsed.task_wait.own_job).toBeUndefined();
+
+    let emittedBody: string | undefined;
+    let emittedKey: string | undefined;
+    const outcome = await sendToDispatch({
+      method: read.method,
+      path: read.path,
+      key: read.key,
+      body: read.body,
+      savedDir: dir,
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: "Bearer test" }),
+            secret: () => "",
+          },
+        },
+      }),
+      fetchImpl: async (_url, init) => {
+        emittedBody = typeof init?.body === "string" ? init.body : undefined;
+        const h = new Headers(init?.headers as HeadersInit);
+        emittedKey = h.get("Idempotency-Key") ?? undefined;
+        return echoKeyResponse(init, "{}", 200);
+      },
+    });
+    expect(emittedBody).toBe(oldBody);
+    expect(emittedKey).toBe(read.key);
+    expect(outcome.kind).toBe("final");
+  });
+
+  test("old envelope with own_job: false replays saved body unchanged through sender", async () => {
+    const dir = tempDir();
+    const oldBody =
+      '{ "task_wait" :  { "task_key" : "do-the-thing" , "attempt" : "attempt-abc" , "launch" : 1 , "session" : "test-session-1" , "team_run" : "run-uuid-1" , "binding_id" : "bind-xyz" , "waiting_on" : "external-review" , "wake_at" : "2027-01-01T00:00:00Z" } }';
+    expect(JSON.stringify(JSON.parse(oldBody))).not.toBe(oldBody);
+
+    saveRequest(dir, {
+      key: "old-false-key",
+      kind: "wait",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/workflow/waits/old-false-key",
+      body: oldBody,
+      own_job: false,
+      issue: "INFRA-100",
+      attempt: "attempt-abc",
+      launch: 1,
+      binding_id: "bind-xyz",
+      session: "test-session-1",
+      saved_at: "2026-12-01T00:00:00.000Z",
+    });
+
+    const read = readSavedRequest(join(dir, "old-false-key.json"));
+    expect(read.body).toBe(oldBody);
+    expect(read).toMatchObject({ kind: "wait", own_job: false });
+    const parsed = JSON.parse(read.body);
+    expect(parsed.task_wait.own_job).toBeUndefined();
+
+    let emittedBody: string | undefined;
+    let emittedKey: string | undefined;
+    const outcome = await sendToDispatch({
+      method: read.method,
+      path: read.path,
+      key: read.key,
+      body: read.body,
+      savedDir: dir,
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: "Bearer test" }),
+            secret: () => "",
+          },
+        },
+      }),
+      fetchImpl: async (_url, init) => {
+        emittedBody = typeof init?.body === "string" ? init.body : undefined;
+        const h = new Headers(init?.headers as HeadersInit);
+        emittedKey = h.get("Idempotency-Key") ?? undefined;
+        return echoKeyResponse(init, "{}", 200);
+      },
+    });
+    expect(emittedBody).toBe(oldBody);
+    expect(emittedKey).toBe(read.key);
+    expect(outcome.kind).toBe("final");
+  });
 });
 
 describe("declare-wait: identity fields in task_wait body", () => {
@@ -460,8 +577,8 @@ describe("task start: saved report and saved wait notices", () => {
       v: 1,
       key,
       kind: "report",
-      method: "POST",
-      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",
@@ -479,7 +596,7 @@ describe("task start: saved report and saved wait notices", () => {
       key,
       kind: "wait",
       method: "PUT",
-      path: "/api/internal/issues/INFRA-100/waits/" + key,
+      path: "/api/v2/issues/INFRA-100/workflow/waits/" + key,
       body: JSON.stringify({
         task_wait: {
           waiting_on: "review",

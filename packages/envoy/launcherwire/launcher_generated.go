@@ -918,13 +918,13 @@ type SavedReport struct {
 	// A UUID, made once. It names the file, and it is the Idempotency-Key of each send, by the
 	// dispatch command and by the launcher.
 	Key string `json:"key"`
-	// The HTTP method of the request to Dispatch.
+	// Always PUT. It marks the form of the file, and it is not the method of the send.
 	Method string `json:"method"`
-	// The path of the request to Dispatch: /api/internal/issues/{issue}/runs/{attempt}/reports, with
-	// the issue and the attempt of this file. A file that an older command saved has the method PUT
-	// and the path /api/v2/issues/{issue}/runs/{attempt}/reports. The launcher does not read the path.
-	// It sends each repeat, of an older and of a newer file, to the address that its own version
-	// calls, which can be the older one.
+	// Always /api/v2/issues/{issue}/runs/{attempt}/reports, with the issue and the attempt of this
+	// file. It marks the form of the file, and it is not the address of the send: the dispatch command
+	// and the launcher each send to the address that their own version calls. A dispatch command of
+	// another version in the same launch skips a file with another value here, and then gives its own
+	// request a number that is too low.
 	Path string `json:"path"`
 	// The exact text of the request's body, as the dispatch command and the launcher send it. It has
 	// no field session, which Dispatch refuses from a worker. It can hold saved_at beside the facts of
@@ -1000,13 +1000,13 @@ type SavedWait struct {
 	// A UUID, made once. It names the file, it is the Idempotency-Key of each send, and it is the ID
 	// of the wait in Dispatch.
 	Key string `json:"key"`
-	// The HTTP method of the request to Dispatch.
+	// Always PUT. It marks the form of the file, and it is not the method of the send.
 	Method string `json:"method"`
-	// The path of the request to Dispatch: /api/internal/issues/{issue}/waits/{key}, with the issue
-	// and the key of this file. A file that an older command saved has the path
-	// /api/v2/issues/{issue}/workflow/waits/{key}. The launcher does not read the path. It sends each
-	// repeat, of an older and of a newer file, to the address that its own version calls, which can be
-	// the older one.
+	// Always /api/v2/issues/{issue}/workflow/waits/{key}, with the issue and the key of this file. It
+	// marks the form of the file, and it is not the address of the send: the dispatch command and the
+	// launcher each send to the address that their own version calls. A dispatch command of another
+	// version in the same launch skips a file with another value here, and then gives its own request
+	// a number that is too low.
 	Path string `json:"path"`
 	// The exact text of the request's body, so a repeat has the same bytes. It is a
 	// WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the

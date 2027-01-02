@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   `dispatch report` sends its report with `POST /api/internal/issues/{key}/runs/{run}/reports`, and `dispatch declare-wait` its wait with `PUT /api/internal/issues/{key}/waits/{id}`.
-  The command sends each request once. The launcher sends the repeats, of an older saved file and of a newer one, with the key and the body of the file, and still to `PUT /api/v2`, until the daemon's own calls move.
-  A file that an older command saved still counts.
+  The command sends each request once. The launcher sends the repeats, with the key and the body of the saved file, and still to `PUT /api/v2`, until the daemon's own calls move.
+  The saved file keeps its form, so an older command and a newer one in the same launch read each other's files.
   While Dispatch does not serve these addresses, the report or the wait stays saved, and the launcher sends it again.
 time: 2027-01-02T03:52:55Z
 custom:

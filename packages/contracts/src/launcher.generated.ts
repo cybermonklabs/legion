@@ -542,14 +542,14 @@ export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSav
      */
     key: z.string(),
     kind: z.literal("report"),
-    /** The HTTP method of the request to Dispatch. */
+    /** Always PUT. It marks the form of the file, and it is not the method of the send. */
     method: z.string(),
     /**
-     * The path of the request to Dispatch: /api/internal/issues/{issue}/runs/{attempt}/reports, with
-     * the issue and the attempt of this file. A file that an older command saved has the method PUT and
-     * the path /api/v2/issues/{issue}/runs/{attempt}/reports. The launcher does not read the path. It
-     * sends each repeat, of an older and of a newer file, to the address that its own version calls,
-     * which can be the older one.
+     * Always /api/v2/issues/{issue}/runs/{attempt}/reports, with the issue and the attempt of this
+     * file. It marks the form of the file, and it is not the address of the send: the dispatch command
+     * and the launcher each send to the address that their own version calls. A dispatch command of
+     * another version in the same launch skips a file with another value here, and then gives its own
+     * request a number that is too low.
      */
     path: z.string(),
     /**
@@ -608,14 +608,14 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
      */
     key: z.string(),
     kind: z.literal("wait"),
-    /** The HTTP method of the request to Dispatch. */
+    /** Always PUT. It marks the form of the file, and it is not the method of the send. */
     method: z.string(),
     /**
-     * The path of the request to Dispatch: /api/internal/issues/{issue}/waits/{key}, with the issue and
-     * the key of this file. A file that an older command saved has the path
-     * /api/v2/issues/{issue}/workflow/waits/{key}. The launcher does not read the path. It sends each
-     * repeat, of an older and of a newer file, to the address that its own version calls, which can be
-     * the older one.
+     * Always /api/v2/issues/{issue}/workflow/waits/{key}, with the issue and the key of this file. It
+     * marks the form of the file, and it is not the address of the send: the dispatch command and the
+     * launcher each send to the address that their own version calls. A dispatch command of another
+     * version in the same launch skips a file with another value here, and then gives its own request a
+     * number that is too low.
      */
     path: z.string(),
     /**

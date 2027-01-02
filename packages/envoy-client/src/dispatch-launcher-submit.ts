@@ -21,7 +21,6 @@ import {
   isAllowedWaitPath,
   newIdempotencyKey,
   readTaskFile,
-  reportPath,
   type SavedRequestFields,
   saveRequest,
   waitPath,
@@ -153,6 +152,13 @@ function failureCode(error: unknown): string {
   return errorCode(error) ?? "unknown cause";
 }
 
+function addressOf(kind: Submission["kind"], issue: string, attempt: string, key: string) {
+  const path = `/api/internal/issues/${encodeURIComponent(issue)}`;
+  return kind === "report"
+    ? { method: "POST", path: `${path}/runs/${encodeURIComponent(attempt)}/reports` }
+    : { method: "PUT", path: `${path}/waits/${encodeURIComponent(key)}` };
+}
+
 export async function submit(
   body: Submission,
   env: Readonly<Record<string, string | undefined>>,
@@ -184,20 +190,19 @@ export async function submit(
     const { task_key, team_run, ...request } = task;
     const key = newIdempotencyKey();
     const saved_at = new Date().toISOString();
-    const common = { ...request, key, saved_at };
+    const common = { ...request, key, saved_at, method: "PUT" as const };
     let fields: SavedRequestFields;
     if (body.kind === "report") {
       for (const field of ["launch", "binding_id"] as const) {
         if (field in body.body && body.body[field] !== request[field])
           return refuse(`body ${field} does not match identity ${field}`);
       }
-      const path = reportPath(task.issue, task.attempt);
+      const path = `/api/v2/issues/${task.issue}/runs/${task.attempt}/reports`;
       if (!isAllowedReportPath(path))
         return refuse(`generated path ${path} is not a valid report path`);
       fields = {
         ...common,
         kind: "report",
-        method: "POST",
         path,
         body: JSON.stringify({
           ...body.body,
@@ -214,7 +219,6 @@ export async function submit(
       fields = {
         ...common,
         kind: "wait",
-        method: "PUT",
         path,
         own_job: body.body.own_job,
         body: JSON.stringify({
@@ -230,8 +234,7 @@ export async function submit(
       if (body.kind === "wait" && !(await maySendWait(socket, key, io)))
         return refuse("launcher could not read the saved wait");
       const outcome = await sendToDispatch({
-        method: fields.method,
-        path: fields.path,
+        ...addressOf(body.kind, task.issue, task.attempt, key),
         key,
         body: fields.body,
         savedDir,
