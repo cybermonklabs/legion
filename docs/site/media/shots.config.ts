@@ -213,7 +213,7 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
     },
     {
-      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its Advances row.`,
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in the Advances row of Where it sits.`,
       id: id("add-priority"),
       ready: async (page) => {
         await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();

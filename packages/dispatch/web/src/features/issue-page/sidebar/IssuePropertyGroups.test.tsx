@@ -26,7 +26,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { emulateChromiumFocusFixup } from "../../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields, movedMessage } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
-import { realClock } from "../../../__tests__/fake-clock";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { framesByHand } from "../../../__tests__/held-frames";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
@@ -39,14 +39,15 @@ import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { primarySpec } from "../../../api/issue-cache";
+import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../../api/query-refresh";
-import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { pageFailedText } from "../../../theme/classes";
+import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { labelsControlName } from "../../issue/IssueLabels";
@@ -65,6 +66,11 @@ import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
 import { stoppedWriteNote } from "../../writes/keyed-write";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "../details-drawer-fixture";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {
@@ -88,6 +94,7 @@ import {
   type MarginDrawer,
   type MarginDrawerCause,
   MarginSlotProvider,
+  useMarginDrawer,
   useMarginSlotFill,
 } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
@@ -114,6 +121,7 @@ import { IssueWritesProvider, useIssueHeaderWrites } from "../useIssueHeaderWrit
 import { appClient, focusPastStaleness, restoreWindowFocus } from "../window-focus-fixture";
 import { IssuePropertyGroups } from "./IssuePropertyGroups";
 import { PROPERTY_GROUPS } from "./property-folds";
+import { RELATION_TITLES_WAIT_MS } from "./relation-titles";
 import { PARENT_ERROR_ID } from "./WhereItSitsGroup";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -147,6 +155,10 @@ function refusedBeforeItsKey(): ApiError {
     undefined,
     true
   );
+}
+
+function issueLinkName(key: string): RegExp {
+  return new RegExp(`^${key}(?: |$)`, "u");
 }
 
 function keysFrom2(count: number): string[] {
@@ -200,6 +212,10 @@ function renderDetails(
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const legion = legionIssueQuery("CORE-1").queryKey;
+  if (queryClient.getQueryData(legion) === undefined) {
+    queryClient.setQueryData(legion, { ...configuredFalse, issue: "CORE-1", project: "CORE" });
+  }
   const view = render(tree(drawer));
   return {
     queryClient,
@@ -511,7 +527,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
   const { unmount } = renderDetails();
 
   try {
-    expect(await screen.findByRole("link", { name: "CORE-2" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: issueLinkName("CORE-2") })).toBeInTheDocument();
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
@@ -531,7 +547,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
-    expect(await screen.findByRole("link", { name: "CORE-3" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: issueLinkName("CORE-3") })).toBeInTheDocument();
 
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
@@ -643,12 +659,18 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
   }
 });
 
-test("closing Where it sits keeps the blocked-by editor, its typed list and a refusal that lands after the close", async () => {
+test("closing Where it sits keeps the blocked-by editor and its typed list, and a refusal that lands after the close unfolds it to say the refusal", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const saving = Promise.withResolvers<Issue>();
   patchIssue.mockImplementationOnce(() => saving.promise);
-  const { queryClient, unmount } = renderDetails();
+  const calls: DrawerCall[] = [];
+  const { queryClient, unmount } = renderDetails(
+    undefined,
+    undefined,
+    detailsQueryClient(),
+    refusalPanel(calls)
+  );
 
   try {
     await user.click(
@@ -676,7 +698,16 @@ test("closing Where it sits keeps the blocked-by editor, its typed list and a re
     );
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
-    await user.click(where);
+    await waitFor(() =>
+      expect(
+        groupFold("where"),
+        "the refusal that landed while Where it sits was closed left it closed"
+      ).toHaveAttribute("aria-expanded", "true")
+    );
+    expect(
+      calls.filter(({ cause }) => cause === "refusal"),
+      "the refusal opened a Details that was open already"
+    ).toEqual([]);
     expect(
       screen.queryAllByLabelText("Issues CORE-1 waits on"),
       "closing Where it sits threw away the open blocked-by editor"
@@ -1221,11 +1252,15 @@ test("the issues an issue waits on are drawn from its needs, and from blocked_by
     await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) });
     drawIssue(getIssue, queryClient, { ...issue, blocked_by: null, needs: ["CORE-2"] });
     await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) });
-    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-2" });
+    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+      name: issueLinkName("CORE-2"),
+    });
 
     drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"], needs: null });
     await waitFor(() =>
-      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" })
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+        name: issueLinkName("CORE-3"),
+      })
     );
   } finally {
     unmount();
@@ -1291,7 +1326,11 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
     expect(
       document.activeElement,
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
-    ).toBe(within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" }));
+    ).toBe(
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+        name: issueLinkName("CORE-3"),
+      })
+    );
   } finally {
     unmount();
     restore();
@@ -1432,7 +1471,7 @@ test("Details' Blocks is read again when another issue starts waiting on this on
     );
     const row = detailsRow(PROPERTY_LABELS.blocks);
     expect(
-      await within(row).findByRole("link", { name: "CORE-5" }),
+      await within(row).findByRole("link", { name: issueLinkName("CORE-5") }),
       "Blocks does not draw the issue that started waiting on CORE-1"
     ).toHaveAttribute("href", "/issues/CORE-5");
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
@@ -1454,7 +1493,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
 
   try {
     const row = await waitFor(() => detailsRow(PROPERTY_LABELS.blocks));
-    await within(row).findByRole("link", { name: "CORE-5" });
+    await within(row).findByRole("link", { name: issueLinkName("CORE-5") });
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
 
     title = "Ship the second release";
@@ -1496,7 +1535,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     );
 
     drawIssue(getIssue, queryClient, { ...issue, blocks: ["CORE-5", "CORE-6"] });
-    await blocksRow().findByRole("link", { name: "CORE-6" });
+    await blocksRow().findByRole("link", { name: issueLinkName("CORE-6") });
     await waitFor(() => expect(titleReads(titles, newcomer)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
@@ -1568,7 +1607,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
       blocked_by: ["CORE-3", "CORE-4"],
       needs: ["CORE-3", "CORE-4"],
     });
-    await blockedBy().findByRole("link", { name: "CORE-4" });
+    await blockedBy().findByRole("link", { name: issueLinkName("CORE-4") });
     await waitFor(() => expect(titleReads(titles, added)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
@@ -1595,8 +1634,8 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
   getIssue.mockResolvedValue({
     ...issue,
     blocked_by: ["CORE-3"],
-    needs: ["CORE-3"],
     blocks: ["CORE-5"],
+    needs: ["CORE-3"],
   });
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
     issueNames(refs, { "CORE-3": "Fix the build", "CORE-5": "Ship the release" })
@@ -1627,9 +1666,9 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
       "the titles line does not say the titles drawn are the last loaded"
     ).toHaveTextContent(TITLES_NOT_REFRESHED);
     expect(
-      within(detailsRow(PROPERTY_LABELS.blocked_by)).queryByRole("alert"),
-      "Blocked by says the titles failure a second time"
-    ).toBeNull();
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("alert"),
+      "Blocked by does not say that its titles drawn are the last loaded"
+    ).toHaveTextContent(TITLES_NOT_REFRESHED);
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
       "Blocked by took away the titles its failed refresh left it"
@@ -1645,6 +1684,80 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
   }
 });
 
+test("Blocked by and Blocks draw each issue as a link named by its key, after its status as an image named by the status word, with its title and no title attribute", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: ["CORE-3"],
+    blocks: ["CORE-5"],
+    needs: ["CORE-3"],
+  });
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: (
+      issueNames(refs, { "CORE-3": "Fix the build", "CORE-5": "Ship the release" }).targets ?? []
+    ).map((target) => ({
+      ...target,
+      status: target.name === "Fix the build" ? "todo" : "in_progress",
+    })),
+  }));
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    for (const [label, key, status, title] of [
+      [PROPERTY_LABELS.blocked_by, "CORE-3", "Todo", "Fix the build"],
+      [PROPERTY_LABELS.blocks, "CORE-5", "In progress", "Ship the release"],
+    ] as const) {
+      await waitFor(() => expect(detailsRow(label)).toHaveTextContent(title));
+      const line = within(detailsRow(label)).getByRole("link", { name: key }).parentElement;
+      if (line === null) throw new Error(`${label} draws ${key} in no line`);
+      expect(
+        within(line).getByRole("img", { name: status }),
+        `${label}: ${key} draws its status as no image`
+      ).toBeInTheDocument();
+      expect(line, `${label}: ${key} draws no title`).toHaveTextContent(title);
+      expect(
+        detailsRow(label).querySelectorAll("[title]"),
+        `${label} carries a title`
+      ).toHaveLength(0);
+    }
+  } finally {
+    unmount();
+    titles.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  ["no route and no claim", { claim: null, route: null }, STATE_LINES.route_goes_to_spec],
+  ["a claim", { claim: sessionClaim, route: null }, STATE_LINES.route_claim_copy],
+  [
+    "a claim and a route",
+    { claim: sessionClaim, route: "role:reviewer" },
+    STATE_LINES.route_claim_copy,
+  ],
+  ["a route and no claim", { claim: null, route: "role:reviewer" }, null],
+] as const)("with %s, Messages go to says where a person's comment goes", async (_, read, line) => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, ...read });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await waitFor(() => expect(detailsRow(PROPERTY_LABELS.route)).toBeDefined());
+    await waitFor(() =>
+      expect(detailsRow(PROPERTY_LABELS.claim)).toHaveTextContent(
+        read.claim === null ? CONTROL_LABELS.none : /\S/
+      )
+    );
+    const said = [STATE_LINES.route_goes_to_spec, STATE_LINES.route_claim_copy].filter((words) =>
+      detailsRow(PROPERTY_LABELS.route).textContent?.includes(words)
+    );
+    expect(said, "Messages go to says the wrong line").toEqual(line === null ? [] : [line]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 test("a read that fails again in the same words is said again, while Retry keeps the focus", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -1653,13 +1766,13 @@ test("a read that fails again in the same words is said again, while Retry keeps
   const retried = Promise.withResolvers<ReferenceTargets>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
+  const blockedByRow = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(1));
-    const failed = await blocksRow().findByRole("alert");
-    const retry = blocksRow().getByRole("button", { name: TITLES_RETRY });
+    const failed = await blockedByRow().findByRole("alert");
+    const retry = blockedByRow().getByRole("button", { name: TITLES_RETRY });
 
     titles.mockImplementationOnce(() => retried.promise);
     act(() => retry.focus());
@@ -1672,14 +1785,14 @@ test("a read that fails again in the same words is said again, while Retry keeps
       )
     );
 
-    const failedAgain = blocksRow().getByRole("alert");
+    const failedAgain = blockedByRow().getByRole("alert");
     expect(failedAgain).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
       failedAgain,
       "the second failure's words were not drawn afresh in the alert, so a screen reader would not say them"
     ).not.toBe(failed);
     expect(
-      blocksRow().getByRole("button", { name: TITLES_RETRY }),
+      blockedByRow().getByRole("button", { name: TITLES_RETRY }),
       "the line came back with another Retry"
     ).toBe(retry);
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
@@ -1705,7 +1818,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     const retry = await waitFor(() => blocksRow().getByRole("button", { name: TITLES_RETRY }));
     expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
-      blocksRow().getByRole("link", { name: "CORE-5" }),
+      blocksRow().getByRole("link", { name: issueLinkName("CORE-5") }),
       "Blocks drew no issue whose title it could not read"
     ).toHaveAttribute("href", "/issues/CORE-5");
     expect(
@@ -1743,8 +1856,8 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
   getIssue.mockResolvedValue({
     ...issue,
     blocked_by: ["CORE-3"],
-    needs: ["CORE-3"],
     blocks: ["CORE-5"],
+    needs: ["CORE-3"],
   });
   const titles = spyOn(api, "getReferenceTargets")
     .mockRejectedValueOnce(readFailure())
@@ -1790,6 +1903,10 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
 
 const MANY = 2 * PAGE_SIZE + 5;
 
+const GROUP_PAGE = 10;
+
+const GROUP_MANY = 2 * GROUP_PAGE + 5;
+
 function numbered(stem: string, count: number): string[] {
   return Array.from(
     { length: count },
@@ -1798,24 +1915,26 @@ function numbered(stem: string, count: number): string[] {
 }
 
 const MANY_ENTRIES: IssueDetails = {
-  ...withNotes(MANY - 1),
-  blocks: keysFrom2(MANY),
+  ...withNotes(GROUP_MANY - 1),
+  blocked_by: keysFrom2(GROUP_MANY),
+  blocks: keysFrom2(GROUP_MANY),
   components: {
-    ids: numbered("panel-", 25),
+    ids: numbered("panel-", 15),
     inherited_from: null,
     mode: "explicit",
     reason: null,
-    unknown: numbered("retired-", MANY - 25),
+    unknown: numbered("retired-", GROUP_MANY - 15),
   },
   external_links: [
-    ...numbered("", MANY).map((number) => ({
+    ...numbered("", GROUP_MANY).map((number) => ({
       kind: "github_pr" as const,
       url: `https://github.com/acme/web/pull/${number}`,
     })),
-    ...numbered("", MANY).map((number) => ({
+    ...numbered("", GROUP_MANY).map((number) => ({
       url: `https://github.com/acme/web/issues/${number}`,
     })),
   ],
+  needs: keysFrom2(GROUP_MANY),
 };
 
 const MANY_PINS = [
@@ -1853,61 +1972,66 @@ function drawnChips(testId: string): HTMLElement[] {
 interface PagedList {
   readonly box: () => HTMLElement;
   readonly entries: () => readonly Element[];
+  readonly total: number;
 }
 
-const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
+const PAGED_LISTS: readonly (readonly [string, number, PagedList])[] = [
   [
     "Components, the retired ones after the live ones",
+    GROUP_PAGE,
     {
       box: () => detailsRow(PROPERTY_LABELS.components),
       entries: () => drawnChips("issue-components"),
+      total: GROUP_MANY,
     },
   ],
   [
     "Pinned, the history's lines after the comments",
+    PAGE_SIZE,
     {
       box: () => screen.getByRole("region", { name: CONTROL_LABELS.pinned }),
       entries: () =>
         within(screen.getByRole("region", { name: CONTROL_LABELS.pinned })).getAllByRole(
           "listitem"
         ),
+      total: MANY,
     },
   ],
 ];
 
 test.each(PAGED_LISTS)(
-  "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
-  async (_name, list) => {
+  "%s: %d entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
+  async (_name, page, list) => {
     const user = userEvent.setup();
     const restoreReads = stubManyEntries();
     const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
     try {
       await waitFor(() =>
-        expect(list.entries(), "the list does not draw its first 20 entries").toHaveLength(
-          PAGE_SIZE
+        expect(list.entries(), `the list does not draw its first ${page} entries`).toHaveLength(
+          page
         )
       );
       const more = within(list.box()).getByRole("button", { name: SHOW_MORE });
-      expect(more.textContent).toBe(showMoreName(MANY - PAGE_SIZE));
+      expect(more.textContent).toBe(showMoreName(list.total - page));
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(list.entries(), "Show more did not draw the next 20 entries").toHaveLength(
-        2 * PAGE_SIZE
+      expect(list.entries(), `Show more did not draw the next ${page} entries`).toHaveLength(
+        2 * page
       );
-      expect(more.textContent).toBe(showMoreName(MANY - 2 * PAGE_SIZE));
+      expect(more.textContent).toBe(showMoreName(list.total - 2 * page));
       expect(
-        list.entries()[PAGE_SIZE]?.contains(document.activeElement),
+        list.entries()[page]?.contains(document.activeElement),
         "Show more did not move the focus to the first entry it drew"
       ).toBe(true);
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(list.entries()).toHaveLength(MANY);
+      expect(list.entries()).toHaveLength(list.total);
       expect(more.isConnected, "Show more stayed once every entry was drawn").toBe(false);
       expect(
-        list.entries()[2 * PAGE_SIZE]?.contains(document.activeElement),
+        list.entries()[2 * page]?.contains(document.activeElement),
         "Show more went with the last entries and did not move the focus to the first it drew"
       ).toBe(true);
     } finally {
@@ -1917,50 +2041,47 @@ test.each(PAGED_LISTS)(
   }
 );
 
-const CAPPED_LISTS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
+const PAGED_ROWS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
+  [PROPERTY_LABELS.blocked_by, () => drawnRow(PROPERTY_LABELS.blocked_by)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
-  [PROPERTY_LABELS.files, (user) => openFiles(user, MANY)],
+  [PROPERTY_LABELS.files, (user) => openFiles(user, GROUP_MANY)],
 ];
 
-test.each(CAPPED_LISTS)(
-  "%s: 10 entries under +N, which says how many are left and draws them all, then Show fewer draws 10 again, and the focus stays on the control",
-  async (label, opened) => {
+test.each(PAGED_ROWS)(
+  "%s: 10 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
+  async (_label, opened) => {
     const user = userEvent.setup();
     const restoreReads = stubManyEntries();
     const { unmount } = renderDetails(undefined, OPEN_DRAWER);
-    const words = label.toLowerCase();
 
     try {
       const box = await opened(user);
       const entries = () => within(box).getAllByRole("link");
       await waitFor(() =>
-        expect(entries(), "the list does not draw its first 10 entries").toHaveLength(
-          LAYOUT_GROUP_MAX
-        )
+        expect(entries(), "the list does not draw its first 10 entries").toHaveLength(GROUP_PAGE)
       );
-      const more = within(box).getByRole("button", {
-        name: `+${MANY - LAYOUT_GROUP_MAX}, show all ${MANY} ${words}`,
-      });
-      expect(more, "+N does not say how many entries are left").toHaveTextContent(
-        `+${MANY - LAYOUT_GROUP_MAX}`
-      );
+      const more = within(box).getByRole("button", { name: SHOW_MORE });
+      expect(more.textContent).toBe(showMoreName(GROUP_MANY - GROUP_PAGE));
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries(), "+N did not draw every entry").toHaveLength(MANY);
+      expect(entries(), "Show more did not draw the next 10 entries").toHaveLength(2 * GROUP_PAGE);
+      expect(more.textContent).toBe(showMoreName(GROUP_MANY - 2 * GROUP_PAGE));
       expect(
-        within(box).getByRole("button", { name: `Show fewer ${words}` }),
-        "+N was not drawn again as Show fewer once every entry was drawn"
-      ).toBe(more);
-      expect(document.activeElement, "+N lost the focus as it drew every entry").toBe(more);
+        entries()[GROUP_PAGE]?.contains(document.activeElement),
+        "Show more did not move the focus to the first entry it drew"
+      ).toBe(true);
 
+      act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries(), "Show fewer did not draw the first 10 entries again").toHaveLength(
-        LAYOUT_GROUP_MAX
-      );
-      expect(document.activeElement, "Show fewer lost the focus").toBe(more);
+      expect(entries()).toHaveLength(GROUP_MANY);
+      expect(more.isConnected, "Show more stayed once every entry was drawn").toBe(false);
+      expect(
+        entries()[2 * GROUP_PAGE]?.contains(document.activeElement),
+        "Show more went with the last entries and did not move the focus to the first it drew"
+      ).toBe(true);
     } finally {
       unmount();
       restoreReads();
@@ -1973,8 +2094,8 @@ test("in Details, a window focus past 30 s reads no title of the issues it waits
   getIssue.mockResolvedValue({
     ...issue,
     blocked_by: ["CORE-3"],
-    needs: ["CORE-3"],
     blocks: ["CORE-12"],
+    needs: ["CORE-3"],
   });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
@@ -2061,7 +2182,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
   });
   const view = renderDetails();
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await user.click(
       within(detailsRow(PROPERTY_LABELS.advances)).getByRole("button", {
         name: addPriorityControlName("CORE-1"),
@@ -2399,7 +2520,7 @@ test("Repository's None on an empty repository row opens the box, with the focus
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     expect(listProjects).toHaveBeenCalled();
     const none = within(detailsRow(PROPERTY_LABELS.repository)).getByRole("button", {
@@ -2439,7 +2560,7 @@ test("Repository's text on a row that inherits its repository opens the box, whi
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     const text = await within(detailsRow(PROPERTY_LABELS.repository)).findByRole("button", {
       name: repoTextControlName("CORE-1", { resolvedRepo: "acme/web", words: CONTROL_NAME_WORDS }),
@@ -2470,12 +2591,103 @@ test("Repository's text on a row that inherits its repository opens the box, whi
   }
 });
 
+const { happyDOM } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+};
+
+function OpenDetails(): ReactNode {
+  const details = useMarginDrawer();
+  return (
+    <button onClick={() => details?.setOpen(true, "reader")} type="button">
+      Open Details
+    </button>
+  );
+}
+
+test("a repository typed in Details keeps its words, its selection and the focus while Details moves into the dock at 1280 px and out of it", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const typedIssue = { ...advancesOnly, repo: null, resolved_repo: "acme/web" };
+  getIssue.mockResolvedValue(typedIssue);
+  const width = window.innerWidth;
+  happyDOM.setViewport({ width: 1279 });
+  const queryClient = detailsDrawerClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, typedIssue);
+  queryClient.setQueryData(legionIssueQuery("CORE-1").queryKey, {
+    ...configuredFalse,
+    issue: "CORE-1",
+    project: "CORE",
+  });
+  const { unmount } = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <ReferenceNamesProvider>
+          <FollowingReaderActsProvider>
+            <NoTooltips>
+              <DetailsDrawerShell docked>
+                <OpenDetails />
+                <DetailsDrawerPane>
+                  <CachedIssue>
+                    {(details, state) => <Details issue={details} state={state} />}
+                  </CachedIssue>
+                </DetailsDrawerPane>
+              </DetailsDrawerShell>
+            </NoTooltips>
+          </FollowingReaderActsProvider>
+        </ReferenceNamesProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Open Details" }));
+    const shell = screen.getByTestId("desktop-margin-shell");
+    expect(shell, "Details was docked at 1279 px").not.toHaveAttribute("data-docked");
+    const text = await within(detailsRow(PROPERTY_LABELS.repository)).findByRole("button", {
+      name: repoTextControlName("CORE-1", { resolvedRepo: "acme/web", words: CONTROL_NAME_WORDS }),
+    });
+    await user.click(text);
+    const box = await screen.findByRole("combobox", { name: repoControlName("CORE-1") });
+    await waitFor(() => expect(box, "Repository's text put no focus in its box").toHaveFocus());
+    await user.keyboard("acme/wid");
+    act(() => (box as HTMLInputElement).setSelectionRange(2, 5));
+
+    for (const [to, docked] of [
+      [1280, true],
+      [1279, false],
+    ] as const) {
+      act(() => {
+        happyDOM.setViewport({ width: to });
+        window.dispatchEvent(new Event("resize"));
+      });
+      await waitFor(() =>
+        expect(shell.hasAttribute("data-docked"), `at ${to} px Details did not move`).toBe(docked)
+      );
+      expect(box, `at ${to} px the move took the repository's box away`).toBeInTheDocument();
+      expect(box, `at ${to} px the move lost the typed words`).toHaveValue("acme/wid");
+      expect(box, `at ${to} px the move took the focus out of the box`).toHaveFocus();
+      const field = box as HTMLInputElement;
+      expect(
+        [field.selectionStart, field.selectionEnd],
+        `at ${to} px the move lost the selected words`
+      ).toEqual([2, 5]);
+    }
+    expect(patchIssue, "the move wrote the typed repository").not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    happyDOM.setViewport({ width });
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 function dueDateTextName(day: string | null): string {
   return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
 }
 
 // If this test fails because it is brittle, delete it.
-test("Where it sits draws Advances, Parent, Due date, Checklist, Blocked by and Blocks in that order", async () => {
+test("Where it sits draws Advances, Parent, Children, All under it, Due date, Checklist, Blocked by and Blocks in that order", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
   const { unmount } = renderDetails();
@@ -2491,6 +2703,8 @@ test("Where it sits draws Advances, Parent, Due date, Checklist, Blocked by and 
     ).toEqual([
       PROPERTY_LABELS.advances,
       PROPERTY_LABELS.parent,
+      CONTROL_LABELS.children,
+      CONTROL_LABELS.whole_tree,
       PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.tasks,
       PROPERTY_LABELS.blocked_by,
@@ -2517,7 +2731,7 @@ test("Due date's None on an issue without one opens the box, with the focus in i
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     const none = within(detailsRow(PROPERTY_LABELS.due_date)).getByRole("button", {
       name: dueDateTextName(null),
@@ -3021,7 +3235,9 @@ test("Details keeps its parent editor through a preset switch and drawer close w
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-9" });
+    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: issueLinkName("CORE-9"),
+    });
   } finally {
     view.unmount();
     priorities.mockRestore();
@@ -3543,7 +3759,7 @@ test("a press at a closed issue's Parent row, which draws no opener, presses not
   const { press, stayed, unmount } = renderPressAt("parent");
 
   try {
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    const link = await screen.findByRole("link", { name: issueLinkName("CORE-2") });
     expect(firstUsableIn(rowAt("parent")), "the parent's link takes no press").toBe(link);
     expect(
       rowAt("parent").querySelector(`[${DETAILS_OPENER_ATTRIBUTE}]`),
@@ -3605,7 +3821,7 @@ test("Details clears the parent with an empty editor save", async () => {
   const { unmount } = renderDetails();
 
   try {
-    await screen.findByRole("link", { name: "CORE-9" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-9") });
     await user.click(
       within(detailsRow(PROPERTY_LABELS.parent)).getByRole("button", {
         name: CONTROL_LABELS.edit_parent,
@@ -3625,7 +3841,7 @@ test("Details clears the parent with an empty editor save", async () => {
         "the Parent row still offers to edit a parent the issue no longer has"
       ).toHaveTextContent(CONTROL_LABELS.set_parent)
     );
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: issueLinkName("CORE-9") })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();
@@ -4012,7 +4228,7 @@ test("leaving the parent's or the route's editor gives the focus back to its row
       )
     );
 
-    await within(rowAt("parent")).findByRole("link", { name: "CORE-9" });
+    await within(rowAt("parent")).findByRole("link", { name: issueLinkName("CORE-9") });
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.edit_parent }));
     await user.click(within(rowAt("parent")).getByRole("button", { name: CONTROL_LABELS.cancel }));
     expect(document.activeElement, "Cancel of the parent's editor left the focus on the page").toBe(
@@ -4131,7 +4347,7 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    const link = await screen.findByRole("link", { name: issueLinkName("CORE-2") });
     act(() => link.focus());
     drawIssue(getIssue, queryClient, { ...closedIssue, parent: "CORE-2" });
     await waitFor(() =>
@@ -4975,16 +5191,18 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { waiting: ["CORE-6"] },
       before: { waiting: ["CORE-5", "CORE-6"] },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", { name: "CORE-5" }),
+        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", {
+          name: issueLinkName("CORE-5"),
+        }),
     },
   ],
   [
-    "Blocks' +1, the issues that wait falling to 10",
+    "Blocks' Show more, the issues that wait falling to 10",
     {
-      after: { waiting: keysFrom2(LAYOUT_GROUP_MAX) },
-      before: { waiting: keysFrom2(LAYOUT_GROUP_MAX + 1) },
+      after: { waiting: keysFrom2(GROUP_PAGE) },
+      before: { waiting: keysFrom2(GROUP_PAGE + 1) },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("button", { name: /^\+1, / }),
+        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("button", { name: SHOW_MORE }),
     },
   ],
   [
@@ -4995,16 +5213,20 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
         issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"], needs: ["CORE-2", "CORE-3"] },
       },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
     "Blocked by's last link, that blocker taken away in another session",
     {
-      after: { issue: { ...issue, blocked_by: [] } },
+      after: { issue: { ...issue, blocked_by: [], needs: [] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2"], needs: ["CORE-2"] } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
@@ -5013,7 +5235,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, parent: null } },
       before: { issue: { ...issue, parent: "CORE-2" } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
@@ -5119,14 +5343,12 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Files' +1, the files falling to 10",
+    "Files' Show more, the files falling to 10",
     {
-      after: { issue: withNotes(LAYOUT_GROUP_MAX - 1) },
-      before: { issue: withNotes(LAYOUT_GROUP_MAX) },
+      after: { issue: withNotes(GROUP_PAGE - 1) },
+      before: { issue: withNotes(GROUP_PAGE) },
       focused: async (user) =>
-        within(await openFiles(user, LAYOUT_GROUP_MAX + 1)).findByRole("button", {
-          name: /^\+1, /,
-        }),
+        within(await openFiles(user, GROUP_PAGE + 1)).findByRole("button", { name: SHOW_MORE }),
     },
   ],
   [
@@ -5273,24 +5495,25 @@ test.each(TAKEN_AWAY)(
 );
 
 test("each file in Details has the sign and the word of its kind, and the sign is hidden from a screen reader", async () => {
+  const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const noted = withNotes(2);
-  getIssue.mockResolvedValue({
-    ...noted,
-    artifacts: (noted.artifacts ?? []).map((artifact, index) => ({
-      ...artifact,
-      kind: ["doc", "image", "file"][index] ?? artifact.kind,
-    })),
-  });
-  const user = userEvent.setup();
+  const artifacts = (noted.artifacts ?? []).map((artifact, index) => ({
+    ...artifact,
+    kind: ["doc", "image", "file"][index] ?? artifact.kind,
+  }));
+  getIssue.mockResolvedValue({ ...noted, artifacts });
   const { unmount } = renderDetails();
   try {
-    const files = within(await openFiles(user, 3)).getAllByRole("link");
+    await user.click(
+      await screen.findByRole("button", { name: `${PROPERTY_LABELS.files} ${artifacts.length}` })
+    );
+    const files = within(await screen.findByTestId("issue-files")).getAllByRole("link");
     expect(
       files.map((file) => {
         const sign = file.querySelector("svg");
         return {
-          hidden: sign?.closest("[aria-hidden]")?.getAttribute("aria-hidden"),
+          hidden: sign?.getAttribute("aria-hidden"),
           sign: sign?.getAttribute("data-sign"),
           word: file.lastElementChild?.firstChild?.textContent,
         };
@@ -5306,7 +5529,7 @@ test("each file in Details has the sign and the word of its kind, and the sign i
   }
 });
 
-test("a stale approval draws no approval control until a request for it waits on the reader", async () => {
+test("a stale approval of the primary document draws Approve of its latest version and Request changes, before and after a request for it waits on the reader", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
   const approval = {
     at: "2026-09-10T00:00:00Z",
@@ -5327,9 +5550,9 @@ test("a stale approval draws no approval control until a request for it waits on
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const actions = () =>
-    within(screen.getByTestId("issue-details-approval-steps")).queryAllByRole("button", {
-      name: /^(Approve|Request changes)\b/,
-    });
+    within(screen.getByTestId("issue-details-approval-steps"))
+      .queryAllByRole("button", { name: /^(Approve|Request changes)\b/ })
+      .map((button) => button.textContent?.trim());
 
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
@@ -5344,8 +5567,8 @@ test("a stale approval draws no approval control until a request for it waits on
     expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(
       actions(),
-      "Details draws approval controls on a stale approval no request waits on"
-    ).toEqual([]);
+      "Details draws no Approve of the latest version or no Request changes on the primary document's stale approval"
+    ).toEqual(["Approve v3", "Request changes"]);
 
     pinReads.asks.mockImplementation(async (_key, state) =>
       state === "open"
@@ -5379,13 +5602,157 @@ test("a stale approval draws no approval control until a request for it waits on
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "open"] });
     });
-    await waitFor(() =>
-      expect(
-        actions().length,
-        "a request for the stale approval waiting on the reader drew no approval control"
-      ).toBeGreaterThan(0)
-    );
+    await waitFor(() => expect(pinReads.asks).toHaveBeenLastCalledWith("CORE-1", "open"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      actions(),
+      "a request for the stale approval waiting on the reader took an approval control away"
+    ).toEqual(["Approve v3", "Request changes"]);
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("on an issue with no gate, Review names the spec step and links the version that waits for approval, as main's Details does", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 2,
+    state: "awaiting",
+    version: 2,
+  };
+  getIssue.mockResolvedValue({
+    ...issue,
+    approval_gate: [],
+    artifacts: [{ ...specArtifact, approval }],
+  } satisfies IssueDetails);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    const spec = steps.querySelector<HTMLElement>('[data-approval-step="spec"]');
+    expect(spec, "Review draws no spec step for the primary document").not.toBeNull();
+    if (spec === null) return;
+    expect(within(spec).getByText("Spec"), "Review does not name the spec step").not.toBeNull();
+    expect(
+      spec.querySelector(`[data-approval-artifact="${specArtifact.id}"]`),
+      "the spec step draws no approval of the primary document"
+    ).not.toBeNull();
+    const version = within(spec).getByRole("link", { name: "spec.md, version 2" });
+    expect(version.getAttribute("href")).toBe(
+      buildIssuePath({ key: "CORE-1", kind: "artifact", slug: specArtifact.slug, version: 2 })
+    );
+    expect(
+      within(spec)
+        .getAllByRole("button", { name: /^(Approve|Request changes)$/ })
+        .map((button) => button.textContent?.trim()),
+      "Review's one approval does not keep Approve and Request changes under their own names"
+    ).toEqual(["Approve", "Request changes"]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+function gatedReview(relations: Pick<IssueDetails, "blocked_by" | "blocks" | "needs" | "parent">) {
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
+  return {
+    ...issue,
+    ...relations,
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
+    ],
+    artifacts: [{ ...specArtifact, approval }],
+  } satisfies IssueDetails;
+}
+
+test("with no parent, no blocker and no blocked issue, Review draws its approval at once and reads no titles", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(gatedReview({ blocked_by: [], blocks: [], needs: [], parent: null }));
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(
+    () => new Promise(() => undefined)
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const steps = await screen.findByTestId(
+      "issue-details-approval-steps",
+      {},
+      { timeout: RELATION_TITLES_WAIT_MS / 3 }
+    );
+    expect(
+      within(steps).getAllByRole("button", { name: /^(Approve|Request changes)\b/ }).length,
+      "Review draws no Approve or Request changes"
+    ).toBe(2);
+    expect(
+      titles,
+      "Review waited on a read of titles the issue has none of"
+    ).not.toHaveBeenCalled();
+  } finally {
+    titles.mockRestore();
+    unmount();
+    restore();
+  }
+});
+
+function approvalHeld(): { held: boolean; reachable: number } {
+  const steps = screen.queryByTestId("issue-details-approval-steps");
+  const group = document.getElementById("issue-property-group-review");
+  const line = group === null ? null : within(group).queryByText(ANSWER_LINES.loading_review);
+  return {
+    held: steps === null && line?.getAttribute("role") === "status",
+    reachable: screen.queryAllByRole("button", { name: /^(Approve|Request changes)\b/ }).length,
+  };
+}
+
+test("while the titles of a blocker are out, Review draws its heading and no approval, and a read that hangs keeps Approve away no longer than the short wait", async () => {
+  jest.useFakeTimers();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(
+    gatedReview({ blocked_by: ["CORE-3"], blocks: [], needs: ["CORE-3"], parent: null })
+  );
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(
+    () => new Promise(() => undefined)
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await tick(500, 50);
+    expect(titles, "Where it sits asked for no titles").toHaveBeenCalled();
+    expect(
+      groupFold("review"),
+      "Review's heading does not stand while the titles are out"
+    ).toBeTruthy();
+    expect(approvalHeld(), "Review showed its approval before the titles above it landed").toEqual({
+      held: true,
+      reachable: 0,
+    });
+
+    await tick(RELATION_TITLES_WAIT_MS - 1_000, 50);
+    expect(approvalHeld(), "Review showed its approval before the short wait ended").toEqual({
+      held: true,
+      reachable: 0,
+    });
+
+    await tick(1_000, 50);
+    expect(
+      approvalHeld(),
+      "a title read that hangs kept Approve and Request changes away past the short wait"
+    ).toEqual({ held: false, reachable: 2 });
+  } finally {
+    realClock();
+    titles.mockRestore();
     unmount();
     restore();
   }
@@ -5427,7 +5794,7 @@ test("Review says why the primary document was sent back, after its chip", async
 
   try {
     const review = await screen.findByTestId("issue-review");
-    expect(within(review).getByText("Changes requested")).not.toBeNull();
+    expect(await within(review).findByText("Changes requested")).not.toBeNull();
     await waitFor(() =>
       expect(
         review.querySelector('[data-approval-step-reason="spec"]')?.textContent,

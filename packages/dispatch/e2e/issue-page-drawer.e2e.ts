@@ -3,6 +3,8 @@
  *  across the drawer's moves, each drawer control's write, a refused write that opens the drawer,
  *  Blocked by's editor, the reads of a first load, a write held between the head and the drawer,
  *  the Retry of a refused read and of a refused unsubscribe, and the body's edges */
+
+import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import {
   createComment,
   createIssue,
@@ -62,11 +64,11 @@ const BESIDE_THE_BODY = [
   { height: 720, width: 1280 },
 ] as const;
 
-async function seedReplyBox(): Promise<string> {
+async function seedReplyBox(): Promise<{ readonly key: string; readonly thread: string }> {
   await createProject({ key: "SDB", name: "Sidebar" });
   const { key } = await createIssue({ project: "SDB", title: "The drawer beside the body" });
   const { id } = await createComment(key, { body: "Does the drawer leave the reply box alone?" });
-  return `/issues/${key}/threads/${id}`;
+  return { key, thread: `/issues/${key}/threads/${id}` };
 }
 
 async function coveredPoints(parts: Readonly<Record<string, Locator>>) {
@@ -100,7 +102,7 @@ for (const viewport of BESIDE_THE_BODY) {
   test(`at ${viewport.width}x${viewport.height} with Details open no point of the body, of a reply box or of the tabs lies under Details`, async ({
     page,
   }) => {
-    const thread = await seedReplyBox();
+    const { thread } = await seedReplyBox();
     await page.setViewportSize(viewport);
     await gotoIssue(page, thread);
     const column = page.getByTestId("issue-body");
@@ -114,6 +116,34 @@ for (const viewport of BESIDE_THE_BODY) {
     });
     expect(sampled, "no point was sampled").toBeGreaterThan(100);
     expect(covered, `${covered.length} of ${sampled} points lie under Details`).toEqual([]);
+  });
+}
+
+for (const viewport of BESIDE_THE_BODY) {
+  test(`${ROWS.contentsRoom} at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    const { key } = await seedReplyBox();
+    await page.setViewportSize(viewport);
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await closeDetails(page);
+    const pane = page.locator("aside").filter({ has: page.locator("[data-tree-map-pane]") });
+    const column = pane.locator("xpath=following-sibling::div[1]");
+    await expect(pane, "the Contents pane does not stand with the drawer shut").toBeVisible();
+    await openDetails(page);
+    await expect(marginShell(page)).toBeVisible();
+    await expect
+      .poll(async () => {
+        if (!(await pane.isVisible())) return "the pane folds";
+        const room = await column.evaluate((box) => {
+          const style = getComputedStyle(box);
+          return (
+            box.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight)
+          );
+        });
+        return room >= 600 ? "the body keeps 600 px" : `the body keeps ${room} px`;
+      })
+      .toMatch(/^the (pane folds|body keeps 600 px)$/);
   });
 }
 
@@ -206,6 +236,7 @@ test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async 
   const scene = await seedConversation();
   await page.setViewportSize(viewportAt(1024));
   await gotoIssue(page, scene.path);
+  await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   for (const width of [1023, 1024]) {
     await resizeTo(page, viewportAt(width));
@@ -247,7 +278,7 @@ async function valueControl(page: Page, label: string, name: RegExp): Promise<vo
   await property(page, label).getByRole("button", { name }).click();
 }
 
-// SLOW(>=2s): a seeded issue with a claim and an approval, then nine writes, each
+// SLOW(>=2s): a seeded issue with a claim and an approval, then nine writes, each read back from the server and again from the page after a reload.
 test(ROWS.writes, async ({ page }) => {
   test.setTimeout(180_000);
   const scene = await seedWrites();
@@ -583,7 +614,7 @@ const REFUSED_READ = {
   status: 500,
 };
 
-// SLOW(>=2s): a seeded issue with a subscriber; the collaborators' read and the subscribers' read
+// SLOW(>=2s): a seeded issue with a subscriber; the collaborators' read and the subscribers' read are refused and retried, then an unsubscribe is refused and retried.
 test(ROWS.retries, async ({ page }) => {
   test.setTimeout(120_000);
   const scene = await seedDrawerIssue();
@@ -619,7 +650,7 @@ test(ROWS.retries, async ({ page }) => {
 
   await test.step("the collaborators' read", async () => {
     const row = property(page, "Collaborators");
-    await row.getByRole("button", { exact: true, name: "Count them" }).click();
+    await row.getByRole("button", { exact: true, name: "Collaborators Count them" }).click();
     const alert = row.getByRole("alert");
     await expect(alert, "a refused read of the collaborators draws no line").toHaveText(
       "Couldn't load who worked this issue.",
@@ -668,12 +699,11 @@ test(ROWS.retries, async ({ page }) => {
   });
 });
 
-// SLOW(>=2s): a seeded issue; a route save from the drawer held at the network while the head
+// SLOW(>=2s): an issue with no children; a route save from the drawer held at the network while the head closes the issue, then let through.
 test(ROWS.heldWrite, async ({ page }) => {
   test.setTimeout(120_000);
-  const scene = await seedDrawerIssue();
-  const key = scene.issue;
-  for (const child of scene.children.slice(1)) await patchIssue(child, { status: "done" });
+  await createProject({ key: "SDB", name: "Sidebar" });
+  const { key } = await createIssue({ project: "SDB", title: "A lone issue the head closes" });
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const sent: string[] = [];
   await page.route(`**/api/v1/issues/${key}`, async (route) => {
@@ -693,7 +723,10 @@ test(ROWS.heldWrite, async ({ page }) => {
   await page.getByRole("button", { exact: true, name: "Save route" }).click();
   await expect.poll(() => sent.length, { message: "the route save sent no write" }).toBe(1);
   await close.click();
-  await expect(close, "the head does not say that it closes").toHaveAttribute("aria-busy", "true");
+  await expect(
+    close,
+    "Close pressed while the drawer's write is out was not kept as Closing…"
+  ).toHaveText(ANSWER_LINES.saving_close);
   await nextFrames(page);
   await page.waitForTimeout(500);
   expect(sent.length, "the head sent a second write while the first was out").toBe(1);
@@ -702,10 +735,13 @@ test(ROWS.heldWrite, async ({ page }) => {
   await expect(route, "the drawer does not show the saved route").toContainText("role:legion-held");
   await expect
     .poll(async () => (await getIssue(key)).status, {
-      message: "the Close that was pressed during the write was not sent after it",
+      message: "the Close kept during the drawer's write did not go once that write landed",
     })
     .toBe("done");
-  expect(sent.length, "the Close was sent more than once").toBe(2);
+  const bodies = sent.map((body) => JSON.parse(body) as Record<string, unknown>);
+  expect(bodies.length, "the head sent the Close more than once, or not at all").toBe(2);
+  expect(bodies[0]?.route, "the first write was not the drawer's route").toBe("role:legion-held");
+  expect(bodies[1]?.status, "the second write was not the kept Close").toBe("done");
 });
 
 // SLOW(>=2s): a seeded issue loaded at 1280 px with a stored drawer width of 560 px.
@@ -721,10 +757,18 @@ test(ROWS.bodyEdges, async ({ page }) => {
   const edges = await page.getByTestId("issue-body").evaluate((column) => {
     const box = column.getBoundingClientRect();
     const aside = document.querySelector("aside[data-details]")?.getBoundingClientRect();
-    const parts = [...column.children]
-      .flatMap((child) => [child, ...child.children])
-      .map((part) => part.getBoundingClientRect())
-      .filter((part) => part.width > 0 && part.height > 0);
+    const parts: DOMRect[] = [];
+    const range = document.createRange();
+    const texts = document.createTreeWalker(column, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const parent = text.parentElement;
+      if ((text.textContent ?? "").trim() === "" || parent === null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      range.selectNodeContents(text);
+      parts.push(
+        ...[...range.getClientRects()].filter((part) => part.width > 0 && part.height > 0)
+      );
+    }
     const right = Math.min(box.right, aside?.left ?? box.right);
     return {
       left: Math.min(...parts.map((part) => part.left)) - box.left,

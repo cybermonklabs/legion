@@ -87,6 +87,7 @@
           "^packages/dispatch/web/src/features/conversation-tree/kept-lines\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/row-name\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-here\\.ts$",
+          "^packages/dispatch/web/src/features/conversation-tree/tree-replaces-list\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-reply\\.tsx$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-text-writes\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-words\\.ts$",

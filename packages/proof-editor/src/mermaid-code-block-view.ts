@@ -9,7 +9,18 @@ import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-nam
 export const EDIT_REDRAW_DELAY_MS = 300;
 
 const EDITOR_SHEET =
-  "svg{display:block;width:100%;min-width:640px;height:auto}@media (max-width:720px){svg{min-width:520px}}";
+  "svg{display:block;flex:none;margin:auto;height:auto;width:clamp(calc(var(--proof-mermaid-width,100%) * 0.8),100%,var(--proof-mermaid-width,100%))}";
+
+const PIXELS = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/;
+
+type FrameState = "drawing" | "drawn" | "refused" | "unavailable";
+
+function naturalWidth(svg: SVGSVGElement): number | null {
+  const width = PIXELS.exec(svg.getAttribute("width") ?? "")?.[1];
+  const fromBox = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/)[2];
+  const natural = Number(width ?? fromBox);
+  return Number.isFinite(natural) && natural > 0 ? natural : null;
+}
 
 const MERMAID_LANGUAGE = "mermaid";
 
@@ -19,6 +30,7 @@ class MermaidCodeBlockView implements NodeView {
   readonly dom: HTMLDivElement;
   readonly contentDOM: HTMLElement;
 
+  private readonly frame: HTMLDivElement;
   private readonly preview: HTMLDivElement;
   private readonly status: HTMLDivElement;
   private readonly sourceDetails: HTMLDetailsElement;
@@ -42,6 +54,11 @@ class MermaidCodeBlockView implements NodeView {
     this.dom = document.createElement("div");
     this.dom.className = "proof-code-block";
 
+    this.frame = document.createElement("div");
+    this.frame.className = "proof-mermaid-frame";
+    this.frame.hidden = drawMermaid === undefined;
+    this.frame.setAttribute("contenteditable", "false");
+
     this.preview = document.createElement("div");
     this.preview.className = "proof-mermaid-preview";
     this.preview.hidden = true;
@@ -51,6 +68,7 @@ class MermaidCodeBlockView implements NodeView {
     this.status.className = "proof-mermaid-status";
     this.status.hidden = true;
     this.status.setAttribute("contenteditable", "false");
+    this.frame.append(this.preview, this.status);
 
     this.sourceDetails = document.createElement("details");
     this.sourceDetails.className = "proof-mermaid-source";
@@ -142,8 +160,9 @@ class MermaidCodeBlockView implements NodeView {
 
   private showMermaidLayout(): void {
     this.dom.classList.add("proof-mermaid-block");
+    this.frame.dataset.state = "drawing" satisfies FrameState;
     this.sourceDetails.append(this.pre);
-    this.dom.replaceChildren(this.preview, this.status, this.sourceDetails);
+    this.dom.replaceChildren(this.frame, this.sourceDetails);
   }
 
   private showPlainLayout(): void {
@@ -181,12 +200,16 @@ class MermaidCodeBlockView implements NodeView {
 
   private show(drawing: MermaidDrawing): void {
     this.unobserveSvg();
+    let state: FrameState;
     if ("svg" in drawing) {
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
       this.preview.hidden = false;
       this.status.hidden = true;
       this.status.textContent = "";
+      state = "drawn";
       const svg = this.preview.shadowRoot?.querySelector("svg") ?? null;
+      const natural = svg === null ? null : naturalWidth(svg);
+      if (natural !== null) svg?.style.setProperty("--proof-mermaid-width", `${natural}px`);
       if (svg !== null && this.sizes !== undefined) {
         this.sizes.observe(svg);
         this.observedSvg = svg;
@@ -196,9 +219,12 @@ class MermaidCodeBlockView implements NodeView {
       this.preview.hidden = true;
       this.status.textContent = drawing.error;
       this.status.hidden = false;
+      state = "refused";
     } else {
       this.clearPreview();
+      state = "unavailable";
     }
+    this.frame.dataset.state = state;
     if (this.observedSvg === null) this.syncScrollerNames();
   }
 

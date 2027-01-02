@@ -420,8 +420,9 @@ stays open or closed as you left it, on every issue, in this browser:
   and **Blocks**, each with its status. Pick a due date in the box, or clear it, and the change
   saves when you leave the box or press Enter; Escape puts back the day the issue holds. A closed
   issue's due date can't be changed until the issue is reopened.
-- **Review**: the approval of the issue's spec, or the steps of the project's approval gate, with
-  **Approve** and **Request changes** while a request waits on you.
+- **Review**: the approval of the issue's spec, or the steps of the project's approval gate, each
+  with its state and a link to the version that waits. **Approve** and **Request changes** stand on
+  the spec, and on another document while a request for it waits on you.
 - **Code**: the repository the issue's work lands in, its components, its **Pull requests**, each
   with its state and checks, its other links, and its files and documents. Each list shows ten and
   then **+N**.

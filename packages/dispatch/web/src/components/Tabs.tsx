@@ -7,8 +7,8 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef } from "react";
 
+import { ROOMS_GIVEN_UP } from "./count-room";
 import { useKeptCounts } from "./kept-counts";
-import { Pill } from "./Pill";
 import { TabCount } from "./TabCount";
 
 export interface TabDefinition<Id extends string> {
@@ -29,6 +29,7 @@ interface TabRowProps<Id extends string> {
   children?: ReactNode;
   compact?: boolean;
   offRow?: ReadonlySet<Id>;
+  roomsGivenUp?: boolean;
   rowRef?: RefObject<HTMLDivElement | null>;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
    *  the subject stays, and a count shown for one subject keeps no room for another. */
@@ -42,6 +43,7 @@ export function TabRow<Id extends string>({
   children,
   compact = false,
   offRow,
+  roomsGivenUp = false,
   rowRef,
   subject = "",
   tabProps,
@@ -54,7 +56,7 @@ export function TabRow<Id extends string>({
   const list = (
     <TabList
       aria-label={ariaLabel}
-      className={offRow === undefined ? `${margin} [overflow-anchor:none]` : "flex-nowrap!"}
+      className={`${offRow === undefined ? `${margin} [overflow-anchor:none]` : "flex-nowrap!"} ${roomsGivenUp ? ROOMS_GIVEN_UP : ""}`}
       inert={noneInRow}
       lineBelow={offRow === undefined}
     >
@@ -91,26 +93,12 @@ export function TabWords({
   kept?: string | undefined;
   tab: TabDefinition<string>;
 }): ReactNode {
+  if (tab.counted !== true && tab.count === undefined && kept === undefined) return tab.label;
   return (
-    <>
+    <span>
       {tab.label}
-      {tab.counted === true ? (
-        <TabCount count={tab.count} />
-      ) : tab.count !== undefined ? (
-        <>
-          {" "}
-          <Pill>{tab.count}</Pill>
-        </>
-      ) : kept === undefined ? null : (
-        <Pill
-          aria-hidden="true"
-          className="invisible before:content-[attr(data-kept)]"
-          data-kept={kept}
-        >
-          {null}
-        </Pill>
-      )}
-    </>
+      <TabCount count={tab.count} kept={kept} />
+    </span>
   );
 }
 
