@@ -537,6 +537,12 @@ export function encodeRoleSendRequest(request: RoleSendRequest): string {
   return checkedEncode({ ...request, authority }, decodeRoleSendRequest);
 }
 
+/** The bytes of `request` as `encodeRoleSendRequest` writes it, also where that is more than a service takes. */
+export function roleSendRequestBytes(request: RoleSendRequest): number {
+  const authority = normalAuthority(request.authority);
+  return textBytes(encodeRecord({ ...request, authority })).length;
+}
+
 function holderValue(r: RecordReader): RoleSendHolder {
   r.keys(["session"], ["process", "holder_epoch", "holder_state"]);
   return {
