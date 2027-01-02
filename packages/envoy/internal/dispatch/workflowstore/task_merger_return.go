@@ -40,62 +40,6 @@ func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	return false
 }
 
-func mergerAttempt(a *TaskAttempt) bool {
-	return a.Definition.Role == generatedMerger || GeneratedMerger(a.TaskKey)
-}
-
-func launchMayRun(launch AttemptLaunch) bool {
-	return !launch.Retired && launch.EndedAt == nil && launch.ScopeEndedAt == nil
-}
-
-func mergerLaunchPull(a *TaskAttempt, place *report.Placement) report.ResultPullRequest {
-	if place == nil || place.PullRequest <= 0 {
-		return report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
-	}
-	return report.ResultPullRequest{Repository: place.Repository, Number: place.PullRequest, RepositoryID: place.RepositoryID, PullID: place.PullID}
-}
-
-func provedOtherPull(a, b report.ResultPullRequest) bool {
-	return a.RepositoryID > 0 && a.PullID > 0 && b.RepositoryID > 0 && b.PullID > 0 &&
-		(a.RepositoryID != b.RepositoryID || a.PullID != b.PullID)
-}
-
-func (w *TaskWorkflow) mergerOccupiesPull(ref report.ResultPullRequest, except *TaskAttempt) bool {
-	if ref.Number <= 0 {
-		return false
-	}
-	return slices.ContainsFunc(w.Attempts, func(a TaskAttempt) bool {
-		return mergerAttempt(&a) && (except == nil || a.ID != except.ID) &&
-			slices.ContainsFunc(a.Launches, func(launch AttemptLaunch) bool {
-				held := mergerLaunchPull(&a, launch.Placement)
-				return launchMayRun(launch) && held.Number == ref.Number && !provedOtherPull(held, ref)
-			})
-	})
-}
-
-func (w *TaskWorkflow) recordedPull(source *TaskAttempt) report.ResultPullRequest {
-	if source == nil || ResultPullRequest(source) == nil {
-		return report.ResultPullRequest{}
-	}
-	return *w.RecordedResultPull(source)
-}
-
-func (w *TaskWorkflow) mergerAwaitsPull(a *TaskAttempt) bool {
-	if !mergerAttempt(a) {
-		return false
-	}
-	ref := mergerLaunchPull(a, nil)
-	if latest := a.LatestLaunch(); latest != nil {
-		if launchMayRun(*latest) {
-			return false
-		}
-		ref = mergerLaunchPull(a, latest.Placement)
-	} else if GeneratedMerger(a.TaskKey) {
-		ref = w.recordedPull(w.MergerSource(a))
-	}
-	return w.mergerOccupiesPull(ref, a)
-}
-
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
 // merger serves. It is nil for any other attempt.
 func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {

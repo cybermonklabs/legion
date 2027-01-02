@@ -250,7 +250,7 @@ func (w *TaskWorkflow) derive() {
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if !mergerAttempt(a) {
+		if a.Definition.Role != "merger" && !GeneratedMerger(a.TaskKey) {
 			continue
 		}
 		held := ""
