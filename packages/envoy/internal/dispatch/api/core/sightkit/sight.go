@@ -277,6 +277,7 @@ var SightRows = map[routing.ProjectPath]SightRow{
 	routing.ProjectPathMessage:  {value: "id", Kind: "comment", Code: apicode.MessageNotFound, Noun: "message"},
 	routing.ProjectPathSession:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
 	routing.ProjectPathResult:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
+	routing.ProjectPathFolder:   {value: "id", Code: apicode.FolderNotFound, Noun: "folder"},
 }
 
 var (
@@ -286,6 +287,7 @@ var (
 	SightCommentStatement  = `select ` + access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2"), "$2") + ` from comments c where c.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+	sightFolderStatement   = `select ` + access.StoreNodeClause("n", "$2") + ` from graph_nodes n where n.kind = 'folder' and n.id = $1 and n.state <> 'gone'`
 )
 
 func sightIssueBy(viewer string) string {
@@ -376,6 +378,8 @@ func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, 
 		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
 	case routing.ProjectPathResult:
 		row = q.QueryRow(ctx, sightResultStatement, value, visibility)
+	case routing.ProjectPathFolder:
+		row = q.QueryRow(ctx, sightFolderStatement, value, visibility)
 	default:
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}

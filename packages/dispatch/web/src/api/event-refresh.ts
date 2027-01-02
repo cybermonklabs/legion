@@ -1119,6 +1119,7 @@ export const QUESTION_MAP_RULES: Record<
   "artifact.changes_requested": "none",
   "artifact.created": "none",
   "artifact.human_edited": "none",
+  "artifact.placed": "none",
   "artifact.removed": "delete",
   "artifact.renamed": "none",
   "artifact.restored": "delete",
@@ -1158,6 +1159,10 @@ export const QUESTION_MAP_RULES: Record<
   "deploy.recorded": "none",
   "deploy.written": "none",
   "document.retired": "none",
+  "folder.created": "none",
+  "folder.moved": "none",
+  "folder.removed": "none",
+  "folder.renamed": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
@@ -1744,6 +1749,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
   else if (changesListedTimeline(event)) targets.push(timelinesListing([key]));
+  if (
+    event.type === "artifact.placed" ||
+    event.type === "folder.created" ||
+    event.type === "folder.moved" ||
+    event.type === "folder.removed" ||
+    event.type === "folder.renamed"
+  ) {
+    targets.push({ queryKey: ["folders", key] });
+    return targets;
+  }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;

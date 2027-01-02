@@ -189,6 +189,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(documents.PatchFolderInput{}), "parent_id"}:              rawField{Fragment: map[string]any{"type": "string", "format": "uuid"}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                      rawField{Fragment: openAPIIssueKey, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "priority"}:                rawField{Fragment: openAPIIssuePriority, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                    rawField{Fragment: openAPIIssuePriority, Nullable: true},

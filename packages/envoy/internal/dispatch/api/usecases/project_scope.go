@@ -32,6 +32,8 @@ func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool)
 		return s.projectOfMessage, true
 	case routing.ProjectPathResult:
 		return requestkit.Of(s.Server).ProjectOfCheckResult, true
+	case routing.ProjectPathFolder:
+		return requestkit.Of(s.Server).ProjectOfFolder, true
 	}
 	return nil, false
 }
