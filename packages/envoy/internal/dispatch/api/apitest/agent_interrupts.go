@@ -15,6 +15,8 @@ const OtherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
+const AgentTestPath = "/agents/" + InterruptTestSession
+
 func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {
 	t.Helper()
 	if ids == nil {

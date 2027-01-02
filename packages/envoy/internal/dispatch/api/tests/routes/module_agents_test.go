@@ -14,7 +14,6 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"GET /api/v2/agents/{session_id}/answers",
-	"PATCH /api/v2/agents/{session_id}",
 })
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
@@ -41,6 +40,14 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"POST /api/v2/agents/{session_id}/interrupts": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
 		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
+	"PATCH /api/v2/agents/{session_id}": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
+		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidBody},
+		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidBody},
+		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidBody},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},

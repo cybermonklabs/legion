@@ -18,7 +18,12 @@ type Memory struct {
 	watchSeen     map[string]int
 	interrupt     map[string]Frame
 	interruptSeen map[string][]string
+	set           map[string]error
+	setSeen       map[string][]Change
 }
+
+// Change is one call of Memory.Set.
+type Change struct{ Setting, Value, Writer string }
 
 type historyKey struct {
 	sessionID string
@@ -34,6 +39,8 @@ func NewMemory() *Memory {
 		watchSeen:     make(map[string]int),
 		interrupt:     make(map[string]Frame),
 		interruptSeen: make(map[string][]string),
+		set:           make(map[string]error),
+		setSeen:       make(map[string][]Change),
 	}
 }
 
@@ -92,6 +99,7 @@ func (m *Memory) ResetAnswers() {
 	clear(m.replay)
 	clear(m.responder)
 	clear(m.interrupt)
+	clear(m.set)
 }
 
 func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID, _ string) (Frame, error) {
@@ -118,6 +126,32 @@ func (m *Memory) Interrupts(sessionID string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.interruptSeen[sessionID])
+}
+
+// Set answers what SetAnswer gave for the session, and ErrNoResponder before that.
+func (m *Memory) Set(_ context.Context, sessionID, setting, value, writer string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setSeen[sessionID] = append(m.setSeen[sessionID], Change{setting, value, writer})
+	answer, ok := m.set[sessionID]
+	if !ok {
+		return ErrNoResponder
+	}
+	return answer
+}
+
+// SetAnswer is what each later Set of the session answers, and nil is a change that the session made.
+func (m *Memory) SetAnswer(sessionID string, answer error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set[sessionID] = answer
+}
+
+// Sets are the calls of Set for the session, the oldest first.
+func (m *Memory) Sets(sessionID string) []Change {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.setSeen[sessionID])
 }
 
 func (m *Memory) Watch(sessionID string) error {
