@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type answeringRunner struct {
@@ -1114,6 +1116,68 @@ func assertAmbiguousCollectedMergeRefused(t *testing.T, working Workspace, opera
 	}
 	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", copyRecoveryFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("recovery checkpoint after the refused launch: %v, want it absent", err)
+	}
+}
+
+func TestCollectedMergeMismatchKeepsCandidateSummaryInThePaneError(t *testing.T) {
+	for _, count := range []int{2, 400} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			t.Parallel()
+			const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			const tree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			recorded := strings.Repeat("c", 128)
+			dir := t.TempDir()
+			var inventory, commits strings.Builder
+			var candidates []string
+			for i := 1; i <= count; i++ {
+				id := fmt.Sprintf("%012x%028x", i, i)
+				candidates = append(candidates, id)
+				fmt.Fprintf(&inventory, "commit %s\n", id)
+				fmt.Fprintf(&commits, "%s %s %s %s\n", id, tree, head, strings.Repeat("d", 40))
+			}
+			run := answeringRunner{Runner: NewRunner(procgroup.NoReaper, testTimeout, nil), answer: func(command Command) (Result, bool) {
+				switch {
+				case slices.Contains(command.Argv, "working-copy"):
+					return Result{Stdout: fmt.Sprintf("Current operation: OperationId(%q)\nCurrent tree: MergedTree { tree_ids: Resolved(TreeId(%q)), labels: Unlabeled, .. }\n", recorded, tree)}, true
+				case command.readStdout != nil:
+					if err := command.readStdout(strings.NewReader(inventory.String())); err != nil {
+						t.Fatal(err)
+					}
+					return Result{}, true
+				case slices.Contains(command.Argv, "rev-list"):
+					return Result{stdoutBytes: []byte(commits.String())}, true
+				default:
+					t.Fatalf("unexpected merge scan command %q", command.Argv)
+					return Result{}, false
+				}
+			}}
+			copy := staleWorkspace{t.Context(), run, Workspace{Dir: dir, Clone: dir, TaskCopy: true}}
+			if _, err := copy.findCollectedMerge(recorded, head); err == nil || !taskCheckoutLayoutMismatch(err) {
+				t.Fatalf("merge scan with %d candidates = %v, want a typed checkout mismatch", count, err)
+			} else {
+				full := err.Error()
+				capped := shimwire.CutAnswerError(full)
+				summary := []string{"checkout mismatch in " + dir, "operation " + recorded[:12] + " was collected", fmt.Sprintf("%d merges match", count)}
+				if count == 2 {
+					summary = append(summary, candidates[0][:12], candidates[1][:12])
+				} else {
+					if len(capped) >= len(full) {
+						t.Fatal("the large fixture must exercise the actual error cap")
+					}
+					summary = append(summary, candidates[0][:12], " more")
+				}
+				for _, want := range summary {
+					if !strings.Contains(capped, want) {
+						t.Errorf("capped error does not contain %q", want)
+					}
+				}
+				for _, id := range candidates {
+					if !strings.Contains(full, id) {
+						t.Errorf("full error does not name %s", id)
+					}
+				}
+			}
+		})
 	}
 }
 

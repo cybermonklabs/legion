@@ -180,6 +180,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testgolden",
