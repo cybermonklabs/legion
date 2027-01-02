@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Marking Inbox threads as read no longer meets a deadlock with another write that locks a document
+  and an issue at once, such as the pass over stale excerpts. Before, the database ended one of the
+  two after a second.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-7423

@@ -2883,7 +2883,6 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 						settled := rig.history(t, notes, issue)
 						typeParagraph(t, peer, "Typed once the close had settled the document.", true)
 						rig.awaitStored(t, notes, issue, settled, "the browser's later paragraph")
-						testserver.AwaitBackgroundWrites(t, rig.Served)
 						text, before = rig.liveText(t, notes), storedApartFromFences(t, rig.fenceRig)
 						rig.watched.Store(&notes)
 					})
