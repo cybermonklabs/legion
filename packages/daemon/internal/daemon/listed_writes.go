@@ -565,6 +565,18 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 	if recorded.StoppedBy != "" || !linked && !atTodo {
 		return nil, nil
 	}
+	if atTodo {
+		beneath, err := store.ReadOnly(ctx, w.pool, "read the issues recorded beneath the root of a listing", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			return recordedBeneath(ctx, tx, w.dispatchProject, recorded.Key)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// The park would stop each of them, also one whose own todo is newer.
+		if atTodo = len(beneath) == 0; !linked && !atTodo {
+			return nil, nil
+		}
+	}
 	missed, _, unread := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
 	if unread != nil {
 		unread = fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), unread)
