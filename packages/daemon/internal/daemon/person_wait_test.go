@@ -833,13 +833,156 @@ func handoffClaim(t *testing.T, current string, abandoned bool, sessions map[str
 
 func queuedAnswerTask(t *testing.T, pool *store.Pool) (int, string) {
 	t.Helper()
+	return queuedPersonTask(t, pool, gapAnswerID)
+}
+
+func queuedPersonTask(t *testing.T, pool *store.Pool, identity string) (int, string) {
+	t.Helper()
 	var count int
 	var task string
 	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'task'), '') from outbox
-		where issue = 'CAPTURE-100' and kind = 'supervise' and payload->>'role' = 'architect' and payload->>'waitId' = $1`, gapAnswerID).Scan(&count, &task); err != nil {
+		where issue = 'CAPTURE-100' and kind = 'supervise' and payload->>'role' = 'architect' and payload->>'waitId' = $1`, identity).Scan(&count, &task); err != nil {
 		t.Fatal(err)
 	}
 	return count, task
+}
+
+func TestAPersonsActNoDeclaredWaitTookReachesTheNextArchitect(t *testing.T) {
+	t.Parallel()
+	const link = "dispatch://CAPTURE-100/ask/ask-q"
+	asker := dispatch.Actor{Kind: "session", ID: "session-asker"}
+	for _, tc := range []struct {
+		name     string
+		snapshot func() dispatch.WorkflowSnapshot
+		events   []json.RawMessage
+		identity string
+		told     bool
+	}{
+		{name: "an answer to the question's revision after the one its wait was declared on", identity: gapAnswerID, told: true,
+			snapshot: func() dispatch.WorkflowSnapshot {
+				s := answeredBefore(gapAnswer)
+				s.People.Waits = []dispatch.WorkflowWait{{ID: "wait-1", AskID: "ask-q", AskRevision: 7, Link: link,
+					Declared: &dispatch.WorkflowPeopleSource{EventID: 1007, Sequence: 7, At: askerRegistered, Actor: asker}}}
+				return s
+			}},
+		{name: "a person's reply that hands the question back to the agent", identity: "person/ask/ask-q/reply/1012", told: true,
+			snapshot: func() dispatch.WorkflowSnapshot {
+				s := answeredBefore(gapAnswer)
+				s.People.Asks[0].State, s.People.Asks[0].WaitingOn, s.People.Asks[0].Answered = "open", "agent", nil
+				s.People.Asks[0].Opened = &dispatch.WorkflowPeopleSource{EventID: 1005, Sequence: 5, At: askerRegistered, Actor: asker}
+				return s
+			},
+			events: []json.RawMessage{
+				askEvent(4, "comment.created", alice, map[string]any{"id": "comment-0", "ask_id": "ask-q", "ask_state": "open", "ask_waiting_on": "agent"}),
+				askEvent(12, "comment.created", alice, map[string]any{"id": "comment-1", "ask_id": "ask-q", "ask_state": "open", "ask_waiting_on": "agent"}),
+			}},
+		{name: "an answer a declared wait took, though the wait was acknowledged", identity: gapAnswerID,
+			snapshot: func() dispatch.WorkflowSnapshot {
+				s := answeredBefore(gapAnswer)
+				s.People.Waits = []dispatch.WorkflowWait{{ID: "wait-1", AskID: "ask-q", AskRevision: 9, Link: link, Current: true,
+					Declared:            &dispatch.WorkflowPeopleSource{EventID: 1009, Sequence: 9, At: askerRegistered, Actor: asker},
+					Answered:            s.People.Asks[0].Answered,
+					AcknowledgedEventID: new(int64(1013))}}
+				return s
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w, client := handoffClaim(t, "session-next", true,
+				map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered})
+			client.events = tc.events
+			client.snapshot = tc.snapshot()
+			for range 2 {
+				if err := w.reconcilePersonWaits(t.Context(), client.snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			count, task := queuedPersonTask(t, pool, tc.identity)
+			if !tc.told {
+				if count != 0 {
+					t.Fatalf("queued %d architect tasks %q, want none: the declared wait took that act", count, task)
+				}
+				return
+			}
+			if count != 1 || !strings.Contains(task, link) || !strings.Contains(task, "session-asker") || !strings.Contains(task, "alice") {
+				t.Fatalf("queued %d architect tasks %q under %s, want one that names the ask, the person and the asking session", count, task, tc.identity)
+			}
+			current, err := currentPersonDelivery(t.Context(), client, "CAPTURE-100", tc.identity, w.clockNow())
+			if err != nil || !current {
+				t.Fatalf("the delivery %s is current %t, error %v; want it current", tc.identity, current, err)
+			}
+			t.Logf("one task %q", task)
+		})
+	}
+}
+
+func TestAStopThatEndsAPersonsTaskBeforeTheArchitectGetsItQueuesItAgainOnceLifted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, w, client := handoffClaim(t, "session-next", true,
+		map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered})
+	client.snapshot = answeredBefore(gapAnswer)
+	if err := w.reconcilePersonWaits(ctx, client.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = 'CAPTURE-100' and payload->>'waitId' = $1`, gapAnswerID).Scan(&id); err != nil {
+		t.Fatalf("find the queued answer task: %v", err)
+	}
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(project, "CAPTURE-100", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := func(row int64) {
+		t.Helper()
+		if tag, err := pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, string(architect), row); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the stop row of %s to %d: %v", architect, row, err)
+		}
+	}
+	stop(id)
+	var row record.OutboxRow
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		row, found, err = record.NewStore().ClaimRow(ctx, tx, id, time.Now(), time.Minute)
+		if err == nil && !found {
+			err = errors.New("the row is not due")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("lease the answer task: %v", err)
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends *finishedWith
+	if start, ok := payload.(record.SuperviseRequest); !ok || !errors.As(endsStopped(start, architect), &ends) {
+		t.Fatalf("the answer task %#v does not end as a stopped architect start", payload)
+	}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "CAPTURE", records: record.NewStore(), project: project, now: time.Now}
+	if err := runner.finish(ctx, row, ends); err != nil {
+		t.Fatalf("finish the start that the stop cut short: %v", err)
+	}
+	if count, _ := queuedAnswerTask(t, pool); count != 0 {
+		t.Fatalf("%d answer tasks stay queued after the stop ended the start, want none", count)
+	}
+	if err := w.reconcilePersonWaits(ctx, client.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := queuedAnswerTask(t, pool); count != 0 {
+		t.Fatalf("queued %d answer tasks while the stop holds, want none", count)
+	}
+	stop(0)
+	if err := w.reconcilePersonWaits(ctx, client.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := queuedAnswerTask(t, pool); count != 1 {
+		t.Fatalf("queued %d answer tasks once the stop was lifted, want one: the receipt of the task the architect never got was kept", count)
+	}
 }
 
 func TestAnAnswerAfterTheAskingSessionLeftReachesTheNextArchitect(t *testing.T) {
