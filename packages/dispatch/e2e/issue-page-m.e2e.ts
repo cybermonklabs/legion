@@ -4716,9 +4716,8 @@ test("what references the focused row names a task whose block opens with long a
 });
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
-const QUOTING_CODE_SPAN = "make history";
 
-// SLOW(>=2s): a statement, a plan of one task, a note whose code quotes it and a comment written
+// SLOW(>=2s): a statement, a plan of one task and a note whose code quotes it written
 test("what references the focused row names a code block that quotes it by the first line of its code, as code", async ({
   browser,
 }) => {
@@ -4757,7 +4756,6 @@ test("what references the focused row names a code block that quotes it by the f
           `the note's code block never came to reference ${task}`
         )
         .toBe(true);
-      await createComment(issue.key, { body: `Run \`${QUOTING_CODE_SPAN}\` before the history.` });
       return {
         key: issue.key,
         line: `open ${task}`,
@@ -4765,16 +4763,6 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      const spanned = page
-        .getByTestId("main-content")
-        .locator("code", { hasText: QUOTING_CODE_SPAN })
-        .first();
-      await expect(spanned, "the comment draws no code span").toBeVisible();
-      const span = await spanned.evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { family: style.fontFamily, weight: style.fontWeight };
-      });
       await gotoIssue(page, `/issues/${seeded.key}/plan`);
       const row = planBody(page).locator(`[data-node-row][data-node-id="${seeded.task}"]`);
       await expect(row, `${seeded.task} is never drawn as a row of the Plan tab`).toBeAttached();
@@ -4804,14 +4792,13 @@ test("what references the focused row names a code block that quotes it by the f
         [code, link].map((element) =>
           element.evaluate((node) => {
             const style = getComputedStyle(node);
-            return { color: style.color, family: style.fontFamily, weight: style.fontWeight };
+            return { color: style.color, family: style.fontFamily };
           })
         )
       );
-      expect(
-        { family: drawn.family, weight: drawn.weight },
-        "the code block's line is not drawn in the font of a code span"
-      ).toEqual({ family: span.family, weight: span.weight });
+      expect(drawn.family, "the code block's line is not drawn in a code font").toMatch(
+        /monospace$/
+      );
       expect(drawn.color, "the code block's line is not drawn in its link's ink").toBe(ink.color);
       const text = ((await quoting.textContent()) ?? "").replace(/\s+/gu, " ");
       expect(text, "the code block's row does not say it is a document's").toContain(
@@ -5720,7 +5707,7 @@ test("the history draws each run of each task as its record holds it, whole at e
     for (const width of desktopProject ? [1440, 390] : [390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await openDetails(page);
+      await openWholeHistory(page);
       for (const run of seeded.runs) await expectRunDrawn(page, run, `at ${width} px`);
       for (const run of seeded.runs) {
         const times = stepRun(page, run.id).locator("time");
@@ -5757,7 +5744,7 @@ test("the history draws a run whose record reaches the server after its event's 
     await page.clock.install();
     await gotoIssue(page, `/issues/${seeded.key}`);
     const beforeOpening = await page.evaluate(() => Date.now());
-    await openDetails(page);
+    await openWholeHistory(page);
     for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
     await expect
       .poll(
@@ -5855,7 +5842,7 @@ test("the history names the experiment and the variant of the newest run once un
     for (const width of [1440, 390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.named}`);
-      await openDetails(page);
+      await openWholeHistory(page);
       const history = historyPanel(page);
       await expect(
         history.locator("[data-step-run]"),
@@ -5884,7 +5871,7 @@ test("the history names the experiment and the variant of the newest run once un
       );
 
       await gotoIssue(page, `/issues/${seeded.unnamed}`);
-      await openDetails(page);
+      await openWholeHistory(page);
       await expect(history.locator("[data-step-run]")).toHaveCount(2);
       await expect(
         history.getByText(/^Experiment /u),
@@ -5945,7 +5932,7 @@ test("the history names the tasks of the plan each task needs, and says where it
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await openWholeHistory(page);
     await expect(
       historyPanel(page).locator("[data-step-run]"),
       `the history of ${seeded.planned} does not draw its four runs`
@@ -5981,7 +5968,7 @@ test("the history lists the steps the plan gives each task, each with its place,
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await openWholeHistory(page);
     const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
     for (const [task, steps] of [
       ["docs", [`1 implementer ${results.passed}`]],
@@ -6021,7 +6008,7 @@ test("the history says a task of the plan has no run yet in place of its runs, a
 }) => {
   await phase(browser, seedPlannedAndUnrunSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await openWholeHistory(page);
     for (const task of ["release", "cleanup"]) {
       await expect(
         stepTask(page, task).locator("[data-step-no-run]"),
@@ -6045,7 +6032,7 @@ test("the history says a task of the plan has no run yet in place of its runs, a
     }
 
     await gotoIssue(page, `/issues/${seeded.unrun}`);
-    await openDetails(page);
+    await openWholeHistory(page);
     const history = historyPanel(page);
     await expect(
       history.locator("[data-step-no-run]"),

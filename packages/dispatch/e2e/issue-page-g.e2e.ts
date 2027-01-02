@@ -1,27 +1,23 @@
-import type { Actor, IssueDecisions } from "@legion/contracts";
+import type { Actor, DecisionLink, IssueDecisions } from "@legion/contracts";
 import type { Locator } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { chipWords } from "../web/src/features/issue-page/node-row-chip";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { POST_MARK_WORDS } from "../web/src/features/refs/post-marks";
 import { setLiveSessions } from "./agents";
-import { createComment, deleteComment } from "./api";
+import { createComment, createIssue, createProject, deleteComment } from "./api";
 import { nextFrames } from "./frames";
 import { seedReviewList } from "./issue-layout-seed";
+import { gotoIssue } from "./issue-page";
 import {
-  expectSeedDrawn,
   focusThePage,
-  nodeRow,
   openIssue,
   PHONE,
   phase,
-  rowWords,
-  seedRows,
   seedWideNote,
-  unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { treeRow } from "./issue-page-m";
+import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -45,16 +41,30 @@ async function belowWhatStays(row: Locator): Promise<number | undefined> {
   });
 }
 
-// SLOW(>=2s): a seeded issue of every kind of node, its rows and their names waited for, a
+const TREE_POSTS = 80;
+
+async function seedLongTree(): Promise<{ readonly key: string }> {
+  await createProject({ key: "STAY", name: "Rows that stay in sight" });
+  const { key } = await createIssue({ project: "STAY", title: "A tree longer than a phone" });
+  for (let post = 1; post <= TREE_POSTS; post += 1) {
+    await createComment(key, {
+      body: `Post ${post} of a tree longer than a phone.`,
+      under: `dispatch://${key}`,
+    });
+  }
+  return { key };
+}
+
+// SLOW(>=2s): eighty posts seeded and loaded at 390 px, a scroll, a focus and t s.
 // If this test fails because it is brittle, delete it.
-test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll and after t s", async ({
+test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll, and t s leaves the focus on the Spec tab in sight", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedRows, async (page, seeded) => {
+  await phase(browser, seedLongTree, async (page, seeded) => {
     await page.setViewportSize(PHONE);
     await openIssue(page, seeded.key);
-    await expectSeedDrawn(page, seeded);
+    await expect(page.locator('[role="tree"] [data-tree-row]')).toHaveCount(TREE_POSTS);
     await focusThePage(page);
     const id = await page.evaluate(() => {
       let band = document.querySelector("[data-filter-row]");
@@ -63,18 +73,18 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
       }
       const stays = band?.getBoundingClientRect().height ?? 0;
       const room = document.documentElement.scrollHeight - window.innerHeight;
-      for (const row of document.querySelectorAll<HTMLElement>("[data-node-row]")) {
+      for (const row of document.querySelectorAll<HTMLElement>('[role="tree"] [data-tree-row]')) {
         const top = row.getBoundingClientRect().top + window.scrollY;
         const at = top - stays + 10;
         if (top > window.innerHeight && at < room) {
           window.scrollTo(0, at);
-          return row.getAttribute("data-node-id");
+          return row.getAttribute("data-tree-row");
         }
       }
       return null;
     });
     expect(id, "no row has room below it to be scrolled under the view row").not.toBeNull();
-    const row = nodeRow(page, id ?? "").first();
+    const row = treeRow(page, id ?? "");
     await nextFrames(page);
     expect(
       (await belowWhatStays(row)) ?? 0,
@@ -94,17 +104,24 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
     await expect(page, "t s did not open Spec").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "spec")}$`)
     );
-    const first = page.locator("[data-node-row]:focus");
-    await expect(first, "t s focused no row").toHaveCount(1);
-    await expect
-      .poll(async () => (await belowWhatStays(first)) ?? -1, {
-        message: "after t s the focused row's top lies under the view row that stays at the top",
-      })
-      .toBeGreaterThanOrEqual(0);
+    const tab = viewTab(page, "Spec");
+    await expect(tab, "t s did not select the Spec tab").toHaveAttribute("aria-selected", "true");
+    await expect(tab, "t s left the focus off the Spec tab").toBeFocused();
+    await expect(tab, "after t s the Spec tab is not whole on the screen").toBeInViewport({
+      ratio: 1,
+    });
+    expect(
+      await tab.evaluate((element) => {
+        const { bottom, left, right, top } = element.getBoundingClientRect();
+        const middle = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        return middle !== null && element.contains(middle);
+      }),
+      "after t s something covers the Spec tab"
+    ).toBe(true);
   });
 });
 
-// SLOW(>=2s): an issue with one note seeded and loaded at 390 px, and its table waited for until
+// SLOW(>=2s): an issue with one post seeded and loaded at 390 px, and its table waited for until
 // If this test fails because it is brittle, delete it.
 test("at 390 px a note's table of sixteen columns scrolls inside its row, and the page is no wider than the screen", async ({
   browser,
@@ -113,15 +130,11 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
   await phase(browser, seedWideNote, async (page, seeded) => {
     await page.setViewportSize(PHONE);
     await openIssue(page, seeded.key);
-    const table = rowWords(nodeRow(page, seeded.note)).locator("table");
+    const table = treeRow(page, seeded.note).locator("table");
     await expect
-      .poll(
-        async () => {
-          await unfoldEveryBranch(page);
-          return table.locator("th").count();
-        },
-        { message: "the note's row never drew the heads of its table" }
-      )
+      .poll(() => table.locator("th").count(), {
+        message: "the note's row never drew the heads of its table",
+      })
       .toBe(WIDE_NOTE_COLUMNS);
     await expect(table, "the note's table is not drawn").toBeVisible();
     const widths = await page.evaluate(() => ({
@@ -160,23 +173,51 @@ async function seedDeletedComment() {
     { capabilities: [], roles: [], session_id: corrector.id, title: CORRECTOR_TITLE },
   ]);
   const asCorrector = { actor: corrector, as: "agent" as const };
-  const comment = await createComment(
+  const kept = await createComment(
+    seeded.key,
+    { body: "The ledger replays once at 03:00.\nThe second line." },
+    asCorrector
+  );
+  const gone = await createComment(
     seeded.key,
     { body: "The ledger replays twice at 02:00." },
     asCorrector
   );
-  await deleteComment(comment.id, asCorrector);
-  return { ...seeded, comment: `dispatch://${seeded.key}/comment/${comment.id}` };
+  await deleteComment(gone.id, asCorrector);
+  return { ...seeded, gone: gone.id, kept: kept.id };
 }
 
-// SLOW(>=2s): a seeded issue with a comment written and deleted, the outline loaded at 360 px on a
+function commentLink(
+  link: DecisionLink,
+  key: string,
+  id: string,
+  node: Partial<DecisionLink["to"]>
+): DecisionLink {
+  return {
+    ...link,
+    to: {
+      changed_at: null,
+      changed_by: null,
+      id,
+      issue_key: key,
+      kind: "comment",
+      made_at: null,
+      made_by: [corrector],
+      parent: null,
+      parent_version: null,
+      ref: `dispatch://${key}/comment/${id}`,
+      ...node,
+    },
+  };
+}
+
+// SLOW(>=2s): a seeded issue with a comment kept and one deleted, the Decisions tab loaded at 360 px on a faked read.
 // If this test fails because it is brittle, delete it.
-test("a decision's chip naming a deleted comment stays inside its row at 360 px, on a decisions read the row fakes", async ({
+test("a decision's link to a comment reads its first line and its link to a deleted comment reads Deleted, each inside its card at 360 px, on a decisions read the page fakes", async ({
   browser,
 }) => {
   test.setTimeout(60_000);
   await phase(browser, seedDeletedComment, async (page, seeded) => {
-    const decision = blockNodeId(seeded.specSlug, seeded.tiedOlder);
     await page.route(
       new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {
@@ -189,49 +230,51 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
         if (tied === undefined || link === undefined) {
           throw new Error(`the decisions read answers no shaped link of ${seeded.tiedOlder}`);
         }
-        const id = seeded.comment.slice(seeded.comment.lastIndexOf("/") + 1);
-        const to = {
-          ...link.to,
-          block_id: undefined,
-          id,
-          kind: "comment" as const,
-          ref: seeded.comment,
-        };
-        tied.shaped = [...(tied.shaped ?? []), { ...link, to }];
+        tied.shaped = [
+          ...(tied.shaped ?? []),
+          commentLink(link, seeded.key, seeded.kept, {
+            state: "live",
+            text: "The ledger replays once at 03:00.\nThe second line.",
+          }),
+          commentLink(link, seeded.key, seeded.gone, {
+            deleted_at: new Date().toISOString(),
+            deleted_by: corrector,
+            state: "gone",
+          }),
+        ];
         await route.fulfill({ json: read, response });
       }
     );
     await page.setViewportSize({ height: PHONE.height, width: 360 });
-    await openIssue(page, seeded.key);
-    const chip = nodeRow(page, decision)
-      .first()
-      .locator("[data-node-chip]")
-      .filter({ has: page.locator("[data-post-deleted]") });
-    await expect
-      .poll(
-        async () => {
-          await unfoldEveryBranch(page);
-          return chip.count();
-        },
-        { message: "the decision draws no chip for the deleted comment" }
-      )
-      .toBe(1);
-    await expect(
-      chip.locator("[data-chip-name]"),
-      "the chip reads the comment otherwise"
-    ).toHaveText(
-      `${chipWords(`${seeded.key} · comment by ${CORRECTOR_TITLE}`)} · ${chipWords(
-        `${CONTROL_LABELS.post_deleted_by} ${CORRECTOR_TITLE}`
-      )}`
+    await gotoIssue(page, presetPath(seeded.key, "decisions"));
+    const card = page.locator(`#issue-decisions-panel li[data-decision="${seeded.tiedOlder}"]`);
+    const links = card.locator("[data-decision-statements] > li");
+    const kept = links.filter({ hasText: "The ledger replays once at 03:00." });
+    await expect(kept.getByRole("link"), "the kept comment's link").toHaveText(
+      "The ledger replays once at 03:00."
     );
-    const outside = await chip.evaluate((element) => {
-      const row = element.closest("[data-node-row]")?.getBoundingClientRect();
-      if (row === undefined) return ["the chip sits in no row"];
-      return [...element.getClientRects()]
-        .filter((line) => line.left < row.left - 0.5 || line.right > row.right + 0.5)
-        .map((line) => `${line.left}-${line.right} in ${row.left}-${row.right}`);
-    });
-    expect(outside, "the chip runs past its row at 360 px").toEqual([]);
+    await expect(kept.getByRole("link")).toHaveAttribute(
+      "href",
+      `/issues/${seeded.key}/comments/${seeded.kept}`
+    );
+    const gone = links.filter({ hasText: POST_MARK_WORDS.deleted });
+    await expect(gone, "the decision draws no entry for the deleted comment").toHaveText([
+      POST_MARK_WORDS.deleted,
+    ]);
+    await expect(gone.getByRole("link"), "the deleted comment is still a link").toHaveCount(0);
+    for (const [name, entry] of [
+      ["kept", kept],
+      ["deleted", gone],
+    ] as const) {
+      const outside = await entry.evaluate((element) => {
+        const box = element.closest("li[data-decision]")?.getBoundingClientRect();
+        if (box === undefined) return ["the entry sits in no card"];
+        return [...element.getClientRects()]
+          .filter((line) => line.left < box.left - 0.5 || line.right > box.right + 0.5)
+          .map((line) => `${line.left}-${line.right} in ${box.left}-${box.right}`);
+      });
+      expect(outside, `the ${name} comment's entry runs past its card at 360 px`).toEqual([]);
+    }
     await assertPageFits(page);
   });
 });

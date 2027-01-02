@@ -84,7 +84,10 @@ function labelPlacement(view: EditorView): { schedule(): void; destroy(): void }
     frame = undefined;
     if (view.isDestroyed) return;
     const labels = view.dom.querySelectorAll<HTMLElement>(".proof-collab-cursor__label");
-    const placed = Array.from(labels, (label) => ({ label, ...labelFit(label, editorWindow) }));
+    const placed = Array.from(labels, (label) => ({
+      label,
+      ...labelFit(label, view.dom, editorWindow),
+    }));
     for (const { inward, label } of placed) label.classList.toggle(INWARD_LABEL_CLASS, inward);
     const boxes = new Set<Element>();
     for (const { box } of placed) if (box !== null && box !== view.dom) boxes.add(box);
@@ -112,15 +115,20 @@ function labelPlacement(view: EditorView): { schedule(): void; destroy(): void }
 
 function labelFit(
   label: HTMLElement,
+  editor: HTMLElement,
   editorWindow: Window
 ): { box: Element | null; inward: boolean } {
   const caret = label.parentElement;
   if (caret === null || foldAnchor(caret) !== caret) return { box: null, inward: false };
   const { box, end, start } = unscrolledBox(caret, editorWindow);
+  const edges = editor.getBoundingClientRect();
   const bar = caret.getBoundingClientRect();
   const at = bar.left + bar.width / 2;
   const { width } = label.getBoundingClientRect();
-  return { box, inward: at + width > end && at - width >= start };
+  return {
+    box,
+    inward: at + width > Math.min(end, edges.right) && at - width >= Math.max(start, edges.left),
+  };
 }
 
 function unscrolledBox(

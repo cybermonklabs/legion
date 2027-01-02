@@ -83,7 +83,7 @@ function HeadBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 any-pointer-coarse:h-12 any-pointer-coarse:max-[761px]:h-2 md:h-9 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 min-[761px]:h-9 any-pointer-coarse:h-11 any-pointer-coarse:max-[761px]:h-2 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="w-12 max-[761px]:hidden" />
         <Skeleton className="w-32 max-[761px]:hidden" />
@@ -98,7 +98,7 @@ function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
   return (
     <div className="@container/tab" data-testid="issue-loading-body">
       <div
-        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
+        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 any-pointer-coarse:max-[1025px]:h-9 md:any-pointer-coarse:max-[1025px]:h-8 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
       >
         <Skeleton className="w-36 min-[1025px]:hidden" line="title" />
         {contents ? <Skeleton className="ml-auto w-18 lg:hidden" line="title" /> : null}
