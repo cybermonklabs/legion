@@ -1283,7 +1283,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 	}
 	held := unowned.lockHeld(ctx)
 	for {
-		if err := awaitConnectedFor(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn, unowned); err != nil {
 			return nil, err
 		}
 		beforeHeldStateRead(conn)
