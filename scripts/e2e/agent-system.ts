@@ -85,8 +85,12 @@ if (values.help || !backend || !values.binaries || !existsSync(join(values.binar
 
 function settingsOf(file?: string): Settings {
   if (!file) return {};
-  const lines = readFileSync(file, "utf8").split("\n").filter((line) => /^[A-Z_]+=/.test(line));
-  return Object.fromEntries(lines.map((line) => [line.replace(/=.*/, ""), line.replace(/^[^=]*=/, "")]));
+  const lines = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => /^[A-Z_]+=/.test(line));
+  return Object.fromEntries(
+    lines.map((line) => [line.replace(/=.*/, ""), line.replace(/^[^=]*=/, "")])
+  );
 }
 
 const built = resolve(values.binaries);
@@ -131,11 +135,15 @@ type Broker = Awaited<ReturnType<typeof startBroker>>;
 async function writeTokens({ api }: Cluster, broker: Broker) {
   for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
     if (pod || at === namespace) continue;
-    const asked = await api.call("POST", `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`, {
-      apiVersion: "authentication.k8s.io/v1",
-      kind: "TokenRequest",
-      spec: { audiences: [audience], expirationSeconds: 3600 },
-    });
+    const asked = await api.call(
+      "POST",
+      `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`,
+      {
+        apiVersion: "authentication.k8s.io/v1",
+        kind: "TokenRequest",
+        spec: { audiences: [audience], expirationSeconds: 3600 },
+      }
+    );
     keep(`${file}.new`, asked.status.token);
     renameSync(`${file}.new`, file);
   }
@@ -151,7 +159,11 @@ async function start() {
   const secret = values["webhook-secret"];
   const { project, person, repository } = values;
   const daemonOwn = ownAddress();
-  const { doors, host: doorsHost, ...planned } = await planDoors(namespace, {
+  const {
+    doors,
+    host: doorsHost,
+    ...planned
+  } = await planDoors(namespace, {
     dispatch: `http://${dispatchName}:${ports.dispatch}`,
     envoy: `http://${listenerName}:${ports.listener}`,
     model: values.model,
@@ -193,7 +205,10 @@ async function start() {
     },
   });
   if (values["services-only"])
-    return { addresses: described(await startServices(settings, await startStores(settings))), env: {} };
+    return {
+      addresses: described(await startServices(settings, await startStores(settings))),
+      env: {},
+    };
 
   const github = await startGithub(processes, {
     directory,
@@ -238,12 +253,15 @@ async function start() {
   });
   atEnd.push(() => broker.stop());
   await writeTokens(cluster, broker);
-  setInterval(() => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)), 1_200_000);
+  setInterval(
+    () => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)),
+    1_200_000
+  );
   const services = await startServices(
     {
       ...settings,
       dispatchEnv: { ...broker.dispatchEnv, ...github.dispatchEnv, ...settings.dispatchEnv },
-      listenerEnv: { ...broker.listenerEnv, ...settings.listenerEnv },
+      listenerEnv: { ...broker.listenerEnv, ...github.listenerEnv, ...settings.listenerEnv },
     },
     stores
   );
@@ -302,6 +320,7 @@ async function start() {
       STAGING_RUN_DISPATCH_URL: services.dispatch,
       STAGING_RUN_DISPATCH_BIN: join(built, "legion/pi-envoy/bin/dispatch"),
       STAGING_RUN_SCRATCH_TOKEN: services.dispatchToken,
+      STAGING_RUN_PERSON: person,
       STAGING_RUN_GITHUB_URL: github.url,
       STAGING_RUN_BROKER_URL: broker.url,
     },

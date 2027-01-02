@@ -1,8 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { startBroker } from "../agent-broker";
-import { type Cluster, apply } from "./cluster";
 import type { Kube } from "./api";
+import { apply, type Cluster } from "./cluster";
 import { type Model, modelSettings, tokenOf } from "./models";
 import { tell, until } from "./processes";
 import { keep, random, type Services } from "./services";
@@ -43,7 +43,8 @@ const modelKeyName = "legion-model-key";
 
 /** Lays one object over another: a mapping into a mapping, anything else in its place. */
 export function laidOver(base: Kube, over: Kube): Kube {
-  const mapping = (value: Kube) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const mapping = (value: Kube) =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
   if (!mapping(base) || !mapping(over)) return over === undefined ? base : over;
   const keys = new Set([...Object.keys(base), ...Object.keys(over)]);
   return Object.fromEntries([...keys].map((key) => [key, laidOver(base[key], over[key])]));
@@ -103,7 +104,11 @@ export async function startDaemon(own: DaemonSettings) {
       apiVersion: "rbac.authorization.k8s.io/v1",
       kind: "ClusterRoleBinding",
       metadata: { name: daemonName },
-      roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "cluster-admin" },
+      roleRef: {
+        apiGroup: "rbac.authorization.k8s.io",
+        kind: "ClusterRole",
+        name: "cluster-admin",
+      },
       subjects: [{ kind: "ServiceAccount", name: daemonName, namespace }],
     },
     {
@@ -141,7 +146,12 @@ export async function startDaemon(own: DaemonSettings) {
   const config = `${Bun.YAML.stringify(configOf(own, model), null, 2)}\n`;
   writeFileSync(join(own.directory, "legion.yaml"), config);
   const map = { apiVersion: "v1", kind: "ConfigMap", metadata: { name: configName, namespace } };
-  await apply(cluster.kubeconfig, kubectl, [{ ...map, data: { "legion.yaml": config } }], fieldManager);
+  await apply(
+    cluster.kubeconfig,
+    kubectl,
+    [{ ...map, data: { "legion.yaml": config } }],
+    fieldManager
+  );
   const { AGENT_SECRETS_MACHINE_TOKEN_FILE: _, ...broking } = broker.daemonEnv;
   const env = {
     ...broking,
@@ -175,7 +185,10 @@ export async function startDaemon(own: DaemonSettings) {
                 fromSecret("LEGION_POSTGRES_DSN"),
               ],
               ports: [{ name: "http", containerPort: 13370 }],
-              readinessProbe: { httpGet: { host: own.addresses.daemonOwn, path: "/healthz", port: 13370 }, periodSeconds: 2 },
+              readinessProbe: {
+                httpGet: { host: own.addresses.daemonOwn, path: "/healthz", port: 13370 },
+                periodSeconds: 2,
+              },
               volumeMounts: [
                 { name: "config", mountPath: "/etc/legion-config" },
                 { name: "secret", mountPath: "/etc/legion" },
@@ -206,12 +219,17 @@ export async function startDaemon(own: DaemonSettings) {
   await until("the daemon", 240, async () => {
     const { items } = await cluster.api.get(pods);
     for (const { status } of items)
-      for (const { restartCount } of status?.containerStatuses ?? []) ends = Math.max(ends, restartCount);
+      for (const { restartCount } of status?.containerStatuses ?? [])
+        ends = Math.max(ends, restartCount);
     return ends >= 3 || ((await cluster.api.get(at)).status?.availableReplicas ?? 0) > 0;
   });
-  if (ends >= 3) throw new Error(`the daemon ended ${ends} times, see ${join(own.directory, "node/logs")}`);
+  if (ends >= 3)
+    throw new Error(`the daemon ended ${ends} times, see ${join(own.directory, "node/logs")}`);
   tell("the daemon is ready");
   const tokens = join(own.directory, "tokens");
   mkdirSync(tokens, { recursive: true, mode: 0o700 });
-  return { operatorTokenFile: keep(join(tokens, "operator"), operatorToken), config: join(own.directory, "legion.yaml") };
+  return {
+    operatorTokenFile: keep(join(tokens, "operator"), operatorToken),
+    config: join(own.directory, "legion.yaml"),
+  };
 }
