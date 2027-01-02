@@ -1100,6 +1100,26 @@ test("a timeline read again that is refused draws no row of the answer before, o
   }
 });
 
+test("a timeline that an ordinary read finds refused, with nothing saved, leaves the focus of its row alone", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const fetched = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  try {
+    await user.click(rowOf(view, "z"));
+    await afterFrameAndTasks();
+    act(() => refreshQueries(client, [{ queryKey: issueTimelineQuery(TIMELINE_KEY).queryKey }]));
+    await view.findByRole("button", { name: "Retry" });
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
 test("a timeline read again that is refused gives the focus it held to the Retry, and takes none it did not hold", async () => {
   for (const held of [true, false]) {
     const user = userEvent.setup();

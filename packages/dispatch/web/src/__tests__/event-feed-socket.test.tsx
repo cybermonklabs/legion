@@ -532,12 +532,12 @@ test.each(["an ended subscription", "a closed socket"])(
 test("the first answer after a gap and after a replay that is not complete counts as one after a lost connection, and that of an ordinary read or a change of access does not", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  const { queryKey } = issueTimelineQuery("CORE-1");
+  const queryKey: QueryKey = issueTimelineQuery("CORE-1").queryKey;
   queryClient.setQueryData(queryKey, { read: 0 });
   let read = 0;
   const observer = new QueryObserver<{ read: number }>(queryClient, {
     queryFn: async () => ({ read: ++read }),
-    queryKey: [...queryKey] as QueryKey,
+    queryKey,
   });
   const answers: boolean[] = [];
   let drawn = 0;

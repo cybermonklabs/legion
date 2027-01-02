@@ -258,6 +258,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
+      if (isReadRefusal(action.error)) noteGapAnswer(state, query);
       if (query.queryKey[0] === "handoffs" && isReadRefusal(action.error)) {
         for (const handoff of otherReadsOf(cache, query)) {
           owe(state, handoff, Date.now());
@@ -378,10 +379,6 @@ export function ownQuery(
   };
 }
 
-/** Marks a query stale and, while something renders it or a fetch of it is out, records that it
- *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
- *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
- *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
 function noteGap(state: SchedulerState, query: Query): void {
   const hash = query.queryHash;
   const out = query.state.fetchStatus === "idle" ? undefined : query.promise;
@@ -389,20 +386,32 @@ function noteGap(state: SchedulerState, query: Query): void {
   state.gaps.set(hash, { before: standing === undefined ? out : standing.before, out });
 }
 
+function readsEnded({
+  dataUpdateCount,
+  errorUpdateCount,
+}: Pick<Query["state"], "dataUpdateCount" | "errorUpdateCount">): number {
+  return dataUpdateCount + errorUpdateCount;
+}
+
 function noteGapAnswer(state: SchedulerState, query: Query): void {
   const hash = query.queryHash;
   const gap = state.gaps.get(hash);
   if (gap === undefined || query.state.fetchMeta?.fetchMore !== undefined) return;
   const { promise } = query;
-  if (promise !== gap.before) state.gapAnswers.set(hash, query.state.dataUpdateCount);
+  if (promise !== gap.before) state.gapAnswers.set(hash, readsEnded(query.state));
   if (promise !== gap.out) state.gaps.delete(hash);
 }
 
 export function answerAfterGap(queryClient: QueryClient, queryKey: QueryKey): number | undefined {
   const answer = schedulers.get(queryClient)?.gapAnswers.get(hashKey(queryKey));
-  return answer === queryClient.getQueryState(queryKey)?.dataUpdateCount ? answer : undefined;
+  const read = queryClient.getQueryState(queryKey);
+  return read !== undefined && answer === readsEnded(read) ? answer : undefined;
 }
 
+/** Marks a query stale and, while something renders it or a fetch of it is out, records that it
+ *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
+ *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
+ *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
 function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   query.invalidate();
   if (

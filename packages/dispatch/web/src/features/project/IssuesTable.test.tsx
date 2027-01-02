@@ -663,6 +663,19 @@ test("a listing refused in the background while the focus stands on its Retry le
   expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
 });
 
+test("a listing refused in the background while the focus stands on a row moves no focus of a reader who saved nothing", async () => {
+  restores.push(emulateChromiumFocusFixup());
+  const { client, listing } = table([issue("CORE-1")], "", { inMain: true });
+  const box = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  act(() => box.focus());
+  listing.mockRejectedValueOnce(new ApiError(403, { code: "TEST", error: "no" }));
+  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  await waitFor(() => expect(box).not.toBeInTheDocument());
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(document.body);
+});
+
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);

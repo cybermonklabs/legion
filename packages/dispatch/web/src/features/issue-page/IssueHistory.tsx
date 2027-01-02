@@ -1,6 +1,8 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
+  hashKey,
+  type QueryKey,
   replaceEqualDeep,
   type UseQueryResult,
   useInfiniteQuery,
@@ -18,7 +20,7 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { type RowAnswer, useReadState, useRowAnswer } from "../../api/page-error";
+import { type RowAnswer, useCachedReads, useReadState, useRowAnswer } from "../../api/page-error";
 import {
   handoffsQuery,
   issueAsksQuery,
@@ -28,6 +30,7 @@ import {
 } from "../../api/queries";
 import { answerAfterGap } from "../../api/query-refresh";
 import { LoadingLine } from "../../components/LoadingLine";
+import { useErrorControl } from "../../components/PageError";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -83,21 +86,25 @@ function HistoryReadLine({
   failed,
   heading,
   notRefreshed,
+  queryKey,
   read,
   unread,
 }: {
   failed: boolean;
   heading: RefObject<HTMLElement | null>;
   notRefreshed: string;
+  queryKey: QueryKey;
   read: RowAnswer<UseQueryResult<unknown>>;
   unread: string;
 }): ReactNode {
   const handOff = useRetryHandOff(() => heading.current);
+  const control = useErrorControl(useCachedReads([hashKey(queryKey)]));
   const neverRead = standsFailed(read);
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
       error={read.error}
+      errorControl={control}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
@@ -453,12 +460,17 @@ export function IssueHistory({
       );
     }
   };
+  const logFailed = standsFailed(log);
+  const logControl = useErrorControl(useCachedReads([hashKey(historyLogKey(issueKey))]));
+  const gapAnswers = [historyLogKey(issueKey), runsQuery.queryKey, handoffsRead.queryKey].map(
+    (queryKey) => answerAfterGap(queryClient, queryKey)
+  );
   const listFocus = useReadAgainFocus({
     attribute: HISTORY_ENTRY_ATTRIBUTE,
-    gapAnswers: [answerAfterGap(queryClient, historyLogKey(issueKey))],
+    gapAnswers,
     holder: heading,
     land: handTo,
-    readingAgain: !listDrawn,
+    readingAgain: !listDrawn && (!logFailed || gapAnswers[0] !== undefined),
     rows: anchorRoot,
   });
   useLayoutEffect(() => {
@@ -524,35 +536,39 @@ export function IssueHistory({
     open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
-  const logFailed = standsFailed(log);
   const parts = [
     {
       failed: commentsFailed,
       notRefreshed: STATE_LINES.comments_not_refreshed,
+      queryKey: commentsQuery.queryKey,
       read: comments,
       unread: STATE_LINES.comments_unreadable,
     },
     {
       failed: messagesFailed,
       notRefreshed: STATE_LINES.messages_not_refreshed,
+      queryKey: messagesQuery.queryKey,
       read: messages,
       unread: STATE_LINES.messages_unreadable,
     },
     {
       failed: asksFailed,
       notRefreshed: STATE_LINES.asks_not_refreshed,
+      queryKey: asksQuery.queryKey,
       read: asks,
       unread: STATE_LINES.asks_unreadable,
     },
     {
       failed: runsFailed,
       notRefreshed: ANSWER_LINES.steps_not_refreshed,
+      queryKey: runsQuery.queryKey,
       read: runs,
       unread: ANSWER_LINES.steps_unreadable,
     },
     {
       failed: handoffsFailed,
       notRefreshed: ANSWER_LINES.handoffs_not_refreshed,
+      queryKey: handoffsRead.queryKey,
       read: handoffs,
       unread: ANSWER_LINES.handoffs_unreadable,
     },
@@ -564,6 +580,7 @@ export function IssueHistory({
       <div ref={failure} {...listFocus}>
         <DetailsErrorLine
           error={(pageFailure ?? log).error}
+          errorControl={logControl}
           failure={pageFailure?.failure ?? log.errorUpdateCount}
           message={
             notRefreshed ? ANSWER_LINES.history_not_refreshed : ANSWER_LINES.history_unreadable

@@ -167,6 +167,11 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const place = useRef<ChartPlace | undefined>(undefined);
   const placing = useRef(false);
   const heldFocus = useRef(false);
+  const gapAnswers = [timelineQuery, milestonesQuery].map(({ queryKey }) =>
+    answerAfterGap(queryClient, queryKey)
+  );
+  const afterGap = useRef(false);
+  afterGap.current = gapAnswers[0] !== undefined;
   const heldRun = useRef<string | null>(null);
   const sectionBox = useCallback((element: HTMLElement | null) => {
     section.current = element;
@@ -180,15 +185,13 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const failedBox = useCallback((element: HTMLDivElement | null) => {
     if (element === null || !heldFocus.current) return;
     heldFocus.current = false;
-    if (focusLost()) {
+    if (afterGap.current && focusLost()) {
       element.querySelector<HTMLElement>(FAILED_READ_RETRY)?.focus({ preventScroll: true });
     }
   }, []);
   const focus = useReadAgainFocus({
     attribute: "data-timeline-task",
-    gapAnswers: [timelineQuery, milestonesQuery].map(({ queryKey }) =>
-      answerAfterGap(queryClient, queryKey)
-    ),
+    gapAnswers,
     holder: section,
     land: (element) => {
       const held = heldRun.current;
