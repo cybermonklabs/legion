@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The architect of a reopened root now starts again when its process ends during its first turn
+  after it moved the root to testing or needs_review. The readmission launch gate took only todo and
+  in_progress, and the relaunch still carried the served generation of the closed change, so the
+  gate refused each start as a launch wait with no charge. The automatic close of the reopened root
+  waits until that architect serves its turn, so the root stayed open with no architect until a
+  person moved it. Only the root's own architect session can move a task root to testing or
+  needs_review, so the gate now takes those statuses, and the read of the root's events after its
+  readmission no longer takes such a move as a stop. A move to retro, a park and a close still stop
+  the start.
+time: 2027-01-02T11:41:29Z
+custom:
+  Issue: INFRA-7352

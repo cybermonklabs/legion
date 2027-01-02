@@ -1280,7 +1280,8 @@ func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
 }
 
-// TaskRootStartSuperseded also permits the daemon's own promotion to in progress.
+// TaskRootStartSuperseded also permits the daemon's own promotion to in progress and a move to
+// testing or needs_review, which on a task root only the root's architect session can write.
 func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
 }
@@ -1296,8 +1297,8 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			if err != nil {
 				return err
 			}
-			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
-			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
+			kept := allowPromotion && ((payload.Status == "in_progress" && event.daemonActor()) || record.ArchitectDisplayStatus(payload.Status))
+			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !kept) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
 		return nil

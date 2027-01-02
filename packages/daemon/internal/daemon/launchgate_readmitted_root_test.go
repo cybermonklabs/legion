@@ -48,6 +48,11 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 	behind := open
 	behind.LastSeq = readmittedAt - 1
 	unread := errors.New("Dispatch did not answer")
+	at := func(status string) dispatch.Issue {
+		shown := open
+		shown.Status = status
+		return shown
+	}
 	for _, tc := range []struct {
 		name   string
 		answer dispatch.Issue
@@ -55,6 +60,13 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 		starts bool
 	}{
 		{"the root is open and handed over at its readmission", open, nil, true},
+		{"the root is in progress", at("in_progress"), nil, true},
+		{"the root architect shows the root in testing", at("testing"), nil, true},
+		{"the root architect shows the root in review", at("needs_review"), nil, true},
+		{"the root is in retro", at("retro"), nil, false},
+		{"the root is parked in backlog", at("backlog"), nil, false},
+		{"the root is parked in icebox", at("icebox"), nil, false},
+		{"the root is back in triage", at("triage"), nil, false},
 		{"the root moved on after its readmission", moved, nil, false},
 		{"the root is in another project", elsewhere, nil, false},
 		{"the root has a parent now", child, nil, false},

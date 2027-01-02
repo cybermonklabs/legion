@@ -122,6 +122,14 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 		{name: "different actor changes status", changes: []string{
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"in_progress","changed":["status"]}`,
 		}, superseded: true},
+		{name: "the root architect shows testing and then review", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect"},"payload":{"status":"testing","changed":["status"]}`,
+			`"actor":{"kind":"session","id":"ses-architect"},"payload":{"status":"needs_review","changed":["status"]}`,
+		}},
+		{name: "a person parks the root in review", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect"},"payload":{"status":"needs_review","changed":["status"]}`,
+			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"backlog","changed":["status"]}`,
+		}, superseded: true},
 		{name: "label removed and re-added", changes: []string{
 			`"payload":{"changed":["labels"],"legion_label_change":"removed"}`,
 			`"payload":{"changed":["labels"],"legion_label_change":"added"}`,

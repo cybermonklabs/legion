@@ -148,8 +148,8 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Key != c.Issue || root.Project != w.dispatchProject || root.LastSeq < readmission.Seq ||
-		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
+	if root.Key != c.Issue || root.Project != w.dispatchProject || root.LastSeq < readmission.Seq || !root.HandedOver ||
+		(root.Status != "todo" && root.Status != "in_progress" && !record.ArchitectDisplayStatus(root.Status)) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	linked := issue.Parent != nil || root.Parent != nil
