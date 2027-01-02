@@ -103,7 +103,7 @@ export function dispatch_results() {
         .optional(),
       as_of: asOfArgument(
         z,
-        "Read the issue's checks and results as recorded by that time. Dispatch omits commit comparisons and makes no GitHub reads. Use with issue and omit --at.",
+        "Read the issue's checks and results as recorded by that time. The checks come from the version of the Verification document that was approved by that time, or from its newest version at that time where none was or where no approval of it counts. An approval counts where the issue has a parent in its own project, or its project gates a step. Dispatch omits commit comparisons and makes no GitHub reads. Use with issue and omit --at.",
         { json: true }
       ),
       json: z
