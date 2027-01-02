@@ -102,7 +102,7 @@ Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected 
 `returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
 Only `cross-build-driver.ts` starts a stack that allows this reset; a stack from the ordinary launcher refuses it, also when `DISPATCH_E2E_TERMINAL_CASE=1` is set by hand.
 Once Playwright has asked `cross-build-driver.ts` for its stack, it sends the driver its exit code in its `exit` event.
-The driver ends a process that has not closed 2 s later and keeps that code.
+The driver ends a process that has not closed 2 s later, and keeps that code unless the process has an exit code or a signal of its own.
 A stack that does not stop cleanly fails its run: each stop still runs, and each failure is reported.
 When the stop of a Postgres that `pg_ctl` started fails, its data directory stays on disk, because the reaper's `pg_ctl -D <pgdata> -m immediate -w stop` reads it to stop that server after the run ends; the rest of what the stop's clear removes still goes.
 The reaper's plan on disk never removes more than the stop's clear removes in the mode the run ends in, also when the run is killed before its clear or a write of the plan fails.
@@ -189,6 +189,7 @@ Each paragraph below holds the record of one setting of `e2e/playwright.config.t
 In Playwright's runner and in each worker, `process.exit` runs every `exit` listener and then replaces the process with `sh -c 'exit <code>'`.
 This skips Node's own shutdown, which can wait forever for V8's worker threads ([nodejs/node#64274](https://github.com/nodejs/node/issues/64274)).
 Node 26.15.1 has the fix: delete `process-exit.ts`, its test and its import once these runs use a release that has it.
+The 2 s limit in `cross-build-driver.ts` and the exit code that `cross-build-channel.ts` sends are there for the same fault, so delete them then too.
 
 `stub-phone`:
 `stub-phone` selects `@phone` and `@phone-only`; `stub` excludes `@phone-only`. Both exclude `@engine-only`.

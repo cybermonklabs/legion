@@ -8,6 +8,7 @@ const scratch = temporaryDirectories("harness-restart");
 const directory = join(import.meta.dir, "..");
 const pool = join(import.meta.dir, "harness-pool.ts");
 const suiteTeardown = join(import.meta.dir, "global-teardown.ts");
+const harnessStart = join(import.meta.dir, "harness-start.ts");
 const postgresModule = join(import.meta.dir, "harness-postgres.ts");
 const reaperModule = join(import.meta.dir, "harness-reaper.ts");
 const listeners = join(import.meta.dir, "harness-listeners.ts");
@@ -427,6 +428,43 @@ async function runPoolScript(
   if (code === 124 || code === 137) throw new Error(`stack stop child did not end: ${stderr}`);
   return { code, stderr, stdout };
 }
+
+test("a harness's stop ends with the last output of its servers in their logs", async () => {
+  const root = scratch();
+  const logDir = join(root, "logs");
+  const server = `
+trap 'head -c 4194304 /dev/zero | tr "\\0" x; echo; echo "the last line"; exit 0' TERM
+echo "port 1"
+while :; do sleep 0.1; done
+`;
+  const driver = `
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { startHarness } from ${JSON.stringify(harnessStart)};
+const harness = await startHarness({
+  logDir: ${JSON.stringify(logDir)},
+  listeners: [{
+    key: "dispatch", name: "the talkative server", id: "talkative", deployed: false,
+    argv: ["bash", "-c", ${JSON.stringify(server)}],
+    report: (line) => (line === "port 1" ? 1 : undefined),
+  }],
+});
+await harness.stop();
+const log = openSync(${JSON.stringify(join(logDir, "talkative.log"))}, "r");
+const { size } = fstatSync(log);
+const end = Buffer.alloc(Math.min(size, 15));
+readSync(log, end, 0, end.length, size - end.length);
+closeSync(log);
+console.log(JSON.stringify(end.toString()));
+process.exit(0);
+`;
+  const child = Bun.spawn(
+    ["timeout", "--kill-after=5s", `${childSeconds}s`, process.execPath, "-e", driver],
+    { cwd: directory, stdout: "pipe", stderr: "inherit" }
+  );
+  const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toBe("\nthe last line\n");
+}, 20_000);
 
 test("a stack stop runs every stop and the directory cleanup, and throws each failure", async () => {
   const result = await runPoolScript(`
