@@ -1223,6 +1223,7 @@ type mixRecord struct {
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
 	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
+	SizedReads        []sizedReadDraw       `json:"sized_reads,omitempty"`
 	ItemPolls         *mixItemPolls         `json:"item_polls,omitempty"`
 	EventReads        []mixEventReads       `json:"event_reads,omitempty"`
 	IssueWrites       *mixIssueWrites       `json:"issue_writes,omitempty"`
@@ -1339,7 +1340,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.ItemPolls, out.IssueWrites = s.itemPolls(mr.ids), mr.issueWrites.record()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
-	out.ItemsFile, out.ItemDraws = s.itemsSource(), s.itemDraws
+	out.ItemsFile, out.ItemDraws, out.SizedReads = s.itemsSource(), s.itemDraws, s.sizedDraws
 	out.AnswerSizes = s.answerSizes(recs)
 	out.NotServed = mr.addresses.notServed()
 	mr.targetRecordMu.Lock()

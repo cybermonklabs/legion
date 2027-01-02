@@ -1286,6 +1286,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.mix.setup.measureRedraws(ctx, a, lg); err != nil {
 			return err
 		}
+		if err := st.mix.setup.measureSizedReads(ctx, a, st.mix.ids, lg); err != nil {
+			return err
+		}
 		if err := st.primeAgentSessions(ctx, a, st.cfg.mixReplay.opt.multiple()); err != nil {
 			return err
 		}

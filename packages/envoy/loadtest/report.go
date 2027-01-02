@@ -180,6 +180,7 @@ type reportRun struct {
 	SetAside              *setAsideSummary           `json:"set_aside,omitempty"`
 	ItemsFile             *mixItemsSource            `json:"items_file,omitempty"`
 	ItemDraws             []routeItemDraw            `json:"item_draws,omitempty"`
+	SizedReads            []sizedReadDraw            `json:"sized_reads,omitempty"`
 }
 
 func (r reportRun) harnessIdentityNote() string {

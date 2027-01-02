@@ -220,6 +220,8 @@ func mixFormQuery(mount, form string) (query, why string) {
 	return strings.Join(pairs, "&"), ""
 }
 
+var mixUnnotedForms = map[string]string{"GET /api/v1/issues/{key}/references": "versions=latest"}
+
 type mixFormDraw struct {
 	query string
 	upTo  float64
@@ -227,7 +229,13 @@ type mixFormDraw struct {
 
 func (e *mixEntry) plannedForms() []mixFormDraw {
 	held := e.heldForms()
-	if len(held) == 0 || e.Kind != kindRead || e.poll || e.Query != "" || e.source.Method != e.Method || e.source.Route != e.Route {
+	if e.Kind != kindRead || e.poll || e.Query != "" || e.source.Method != e.Method || e.source.Route != e.Route {
+		return nil
+	}
+	if query := mixUnnotedForms[e.Method+" "+e.Route]; query != "" && !slices.ContainsFunc(held, func(form mixFormShare) bool { return form.Form != mixPlainForm }) {
+		return []mixFormDraw{{query: query, upTo: 1}}
+	}
+	if len(held) == 0 {
 		return nil
 	}
 	out := make([]mixFormDraw, 0, len(held))

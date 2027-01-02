@@ -2635,6 +2635,7 @@ func renderReportMarkdown(r report) string {
 	renderClosesMarkdown(&b, r.Closes)
 	renderAnswerSizesMarkdown(&b, r.AnswerSizes)
 	renderItemDrawsMarkdown(&b, r.Run.ItemDraws)
+	renderSizedReadsMarkdown(&b, r.Run.SizedReads)
 	renderRouteCallsMarkdown(&b, r.RouteCalls)
 	renderRefusalsMarkdown(&b, r.Refusals)
 	renderNotServedMarkdown(&b, r.NotServed)
