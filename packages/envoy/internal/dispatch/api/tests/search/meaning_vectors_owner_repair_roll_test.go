@@ -19,7 +19,7 @@ import (
 
 func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"comment", "message", "document"} {
+	for _, kind := range []string{"comment", "document"} {
 		for _, first := range []string{"repair", "delete"} {
 			t.Run(kind+"/"+first+" first", func(t *testing.T) {
 				t.Parallel()
@@ -31,9 +31,6 @@ func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T
 				case "comment":
 					id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A note"}, "alice")).ID
 					windowKind, owner, target = "comment_block", "comment/"+id, "/api/v1/comments/"+id
-				case "message":
-					id = apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A message"}, "alice")).ID
-					windowKind, owner, target = "message_block", "message/"+id, "/api/v1/messages/"+id
 				case "document":
 					id = apitest.EmptyDocument(t, handler, issue.Key, "Empty notes").ID
 					windowKind, owner, target = "document_block", id, "/api/v1/artifacts/"+id

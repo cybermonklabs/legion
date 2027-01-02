@@ -18,7 +18,7 @@ The fixtures place issues through Dispatch's board moves and read their rank, cr
 The admission cases use a fake claim runtime, not a fake Dispatch or rank answer.
 The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//plugins/pi-dispatch:dispatch_cli_bundle`.
 The two clients have separate homes and state directories.
-The Codex tool tests run separately in `//packages/claude-envoy:bun_test_codex`.
+The Codex tool tests run separately in `//packages/claude-envoy:bun_test_codex_dispatch_tool_hook` and `//packages/claude-envoy:bun_test_codex_dispatch_tool_rest`.
 
 ## Direct shell invocation
 
