@@ -174,6 +174,14 @@ for (const { name, reason, attempt, words, never = false } of [
     words: "unknown session id 01a2d294-8a6a-7a12-afcb-6bb61817d588",
   },
   {
+    name: "a cause that says Codex archived its session keeps the word",
+    reason:
+      "session 01a2d294-8a6a-7a12-afcb-6bb61817d588 is archived. Run `codex unarchive 01a2d294-8a6a-7a12-afcb-6bb61817d588` to unarchive it first.",
+    attempt: {},
+    words:
+      "session 01a2d294-8a6a-7a12-afcb-6bb61817d588 is archived. Run `codex unarchive 01a2d294-8a6a-7a12-afcb-6bb61817d588` to unarchive it first.",
+  },
+  {
     name: "a cause that refuses an agent's id names the agent",
     reason: 'no message can go to session "a b": the id holds a space',
     attempt: {},

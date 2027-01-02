@@ -804,7 +804,7 @@ const CAUSE_SESSIONS = new RegExp(
 const MODE_REFUSAL = /^session (?=\S+ .*does not advertise )/s;
 
 const SESSION_BY_ID =
-  /\bsession (?=["'`]?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-]|\.\w))/g;
+  /\bsession (?=["'`]?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-]|\.\w| is archived))/g;
 
 export function deliveryCauseText(cause: string): string {
   return MODE_REFUSAL.test(cause)
