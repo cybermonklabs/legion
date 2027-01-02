@@ -67,7 +67,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	switch {
 	case op.Op != OpMove:
 		return refuse(apicode.NodeOperationInput,
-			"%s is %s, and an ask or a comment takes only a move: %s writes a requirement or a check", address, article(key.kind), op.Op)
+			"%s is %s, and an ask or a comment takes only a move or a change_kind: %s writes a requirement or a check", address, article(key.kind), op.Op)
 	case op.Text != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil:
 		return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 	}

@@ -640,6 +640,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
 	s.NearestAsks = searchkit.NewNearestAsks(s.Server)
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
+	s.PostsOfTree = (&apiconversations.Server{Server: s.Server}).TreePosts
 	apiissues2.RegisterIssueMapsState(s.Server)
 	apigraph.RegisterQuestionsState(s.Server, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)

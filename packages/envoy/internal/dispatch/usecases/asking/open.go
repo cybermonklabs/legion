@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// NewAsk is an ask as its writer gives it.
+// NewAsk is an ask as its writer gives it. Quiet says that the ask takes the place of an item whose
+// words it carries: the event that opens it wakes nobody, and the people its words name are not
+// told again.
 type NewAsk struct {
 	Owner                   Owner
 	Kind, Question, Urgency string
@@ -20,6 +22,7 @@ type NewAsk struct {
 	Quote                   *model.AnchorInput
 	Compared                Compared
 	Under                   *Under
+	Quiet                   bool
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
 }
@@ -62,7 +65,6 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var waitsOn string
 	var openedEvent *model.Event
 	var appended []*model.Event
-	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string
 	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
@@ -70,19 +72,8 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		return a.Server.ClaimQuoted(ctx, tx, ask.Owner, ask.Quote)
-	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
-		if err != nil {
-			return err
-		}
-		if ask.Under != nil && ask.Owner.IssueKey != nil {
-			if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under, opening.ID, opening.At); err != nil {
-				return err
-			}
-		}
-		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
-		opening.Options, opening.Multiple, opening.Urgency, opening.AskedOf = ask.Options, ask.Multiple, ask.Urgency, ask.AskedOf
-		if err := opening.RefuseUnread(ctx, tx); err != nil {
+	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) (err error) {
+		if appended, openedEvent, err = a.openIn(ctx, joined, tx, ledger, lock, ask, who, &written); err != nil {
 			return err
 		}
 		if read == nil {
@@ -92,50 +83,9 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			}
 		}
 		if ask.Owner.IssueKey != nil && status != nil {
-			written.Advice = a.Server.Advise(ctx, tx, *ask.Owner.IssueKey, who, opening.ID, *status)
+			written.Advice = a.Server.Advise(ctx, tx, *ask.Owner.IssueKey, who, written.Ask.ID, *status)
 		}
-		quoted, err := a.Server.Quote(joined, tx, ledger, ask.Owner, ask.Quote, opening.ID, who)
-		if err != nil {
-			return err
-		}
-		written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
-		opening.Anchor, opening.AnchorBefore = quoted.Anchor, quoted.AnchorBefore
-		opening.Beside = func(opened asks.Ask) error {
-			return a.Server.Mention(ctx, tx, ledger, threads.Write{
-				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
-				ID: opened.ID, At: opened.CreatedAt, Author: who, Question: true,
-			}, named, &written.People)
-		}
-		opened, event, err := asks.Open(joined, ledger.Asks, lock, opening)
-		if err != nil {
-			return err
-		}
-		written.Ask, written.Sent = opened, ask.Sent
-		if opening.Under != nil {
-			written.Under = opening.Under.Address
-		}
-		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return keep(ctx, b, written) }); err != nil {
-			return err
-		}
-		if quoted.VersionEvent != nil {
-			version, err := quoted.VersionEvent()
-			if err != nil {
-				return err
-			}
-			appended = append(appended, version)
-		}
-		if openedEvent, err = a.appendAskEvent(ledger, event); err != nil {
-			return err
-		}
-		appended = append(appended, openedEvent)
-		if event.Next != nil {
-			refreshed, err := a.appendAskEvent(ledger, event.Next)
-			if err != nil {
-				return err
-			}
-			appended = append(appended, refreshed)
-		}
-		return nil
+		return ledger.AfterWrites(func(b *store.WriteBatch) error { return keep(ctx, b, written) })
 	})
 	if err != nil {
 		return Written{}, err
@@ -145,4 +95,78 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil
+}
+
+// OpenIn opens an ask of an issue in its caller's transaction, under the lock of the ask's owner that
+// lock holds, through the caller's ledger, which the caller sends or commits: the write of Open but
+// for the transaction, the advice and what a repeat of the request keeps. The events it returns hold
+// what they stored once the ledger's queue has run.
+func (a *Asks) OpenIn(ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, ask NewAsk, who model.Actor) (asks.Ask, []*model.Event, error) {
+	var written Written
+	appended, _, err := a.openIn(ctx, ledger.ReadContext(ctx), tx, ledger, lock, ask, who, &written)
+	return written.Ask, appended, err
+}
+
+func (a *Asks) openIn(
+	ctx, joined context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, ask NewAsk, who model.Actor, written *Written,
+) ([]*model.Event, *model.Event, error) {
+	opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ask.Under != nil && ask.Owner.IssueKey != nil {
+		if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under, opening.ID, opening.At); err != nil {
+			return nil, nil, err
+		}
+	}
+	opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
+	opening.Options, opening.Multiple, opening.Urgency, opening.AskedOf = ask.Options, ask.Multiple, ask.Urgency, ask.AskedOf
+	if err := opening.RefuseUnread(ctx, tx); err != nil {
+		return nil, nil, err
+	}
+	quoted, err := a.Server.Quote(joined, tx, ledger, ask.Owner, ask.Quote, opening.ID, who)
+	if err != nil {
+		return nil, nil, err
+	}
+	written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
+	opening.Anchor, opening.AnchorBefore, opening.Quiet = quoted.Anchor, quoted.AnchorBefore, ask.Quiet
+	var named []string
+	if !ask.Quiet {
+		named = threads.PeopleIn(ask.Question, a.Origins)
+	}
+	opening.Beside = func(opened asks.Ask) error {
+		return a.Server.Mention(ctx, tx, ledger, threads.Write{
+			ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
+			ID: opened.ID, At: opened.CreatedAt, Author: who, Question: true,
+		}, named, &written.People)
+	}
+	opened, event, err := asks.Open(joined, ledger.Asks, lock, opening)
+	if err != nil {
+		return nil, nil, err
+	}
+	written.Ask, written.Sent = opened, ask.Sent
+	if opening.Under != nil {
+		written.Under = opening.Under.Address
+	}
+	var appended []*model.Event
+	if quoted.VersionEvent != nil {
+		version, err := quoted.VersionEvent()
+		if err != nil {
+			return nil, nil, err
+		}
+		appended = append(appended, version)
+	}
+	openedEvent, err := a.appendAskEvent(ledger, event)
+	if err != nil {
+		return nil, nil, err
+	}
+	appended = append(appended, openedEvent)
+	if event.Next != nil {
+		refreshed, err := a.appendAskEvent(ledger, event.Next)
+		if err != nil {
+			return nil, nil, err
+		}
+		appended = append(appended, refreshed)
+	}
+	return appended, openedEvent, nil
 }

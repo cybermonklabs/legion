@@ -118,7 +118,9 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	return read, nil
 }
 
-func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []conversationnodes.NodeOperation) ([]conversationnodes.Written, []model.Event, error) {
+func (s *Server) ApplyNodeOperations(
+	ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []conversationnodes.NodeOperation, posts conversationnodes.Posts,
+) ([]conversationnodes.Written, []model.Event, error) {
 	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
 		return nil, nil, fmt.Errorf("lock the issue %s: %w", issue, err)
 	}
@@ -128,6 +130,15 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 			named = append(named, conversationKey{kind, id})
 		}
 	}
+	under, err := readRowsUnderChanges(ctx, tx, issue, ops)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, key := range under {
+		if !slices.Contains(named, key) {
+			named = append(named, key)
+		}
+	}
 	before, err := readNodeSnapshots(ctx, tx, named)
 	if err != nil {
 		return nil, nil, err
@@ -135,18 +146,55 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	if err := readSiblingsOfMoves(ctx, tx, issue, ops, before); err != nil {
 		return nil, nil, err
 	}
-	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops)
+	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops, posts)
 	if err != nil {
 		return nil, nil, err
 	}
 	var keys []conversationKey
-	for _, node := range written {
-		if key := (conversationKey{kind: node.Kind, id: node.ID}); !slices.Contains(keys, key) {
+	add := func(key conversationKey) {
+		if !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
-	changed, err := s.queueNodeChanged(ctx, tx, writer, issue, keys, before)
+	quiet := true
+	for index, node := range written {
+		if ops[index].Op != conversationnodes.OpChangeKind {
+			quiet = false
+			add(conversationKey{kind: node.Kind, id: node.ID})
+			continue
+		}
+		kind, id, _ := conversationnodes.NamedNode(issue, ops[index].Node)
+		for _, key := range []conversationKey{{kind, id}, {node.Kind, node.ID}} {
+			if graphstore.IsConversationKind(key.kind) {
+				add(key)
+			}
+		}
+	}
+	for _, key := range under {
+		add(key)
+	}
+	changed, err := s.queueNodeChanged(ctx, tx, writer, issue, keys, before, quiet)
 	return written, changed, err
+}
+
+func readRowsUnderChanges(ctx context.Context, q store.Queryer, issue string, ops []conversationnodes.NodeOperation) ([]conversationKey, error) {
+	var under []conversationKey
+	for _, op := range ops {
+		kind, id, ok := conversationnodes.NamedNode(issue, op.Node)
+		if !ok || op.Op != conversationnodes.OpChangeKind {
+			continue
+		}
+		placed, err := graphstore.CurrentIn(ctx, q, kind, id, []string{graphstore.TuplePartOf})
+		if err != nil {
+			return nil, err
+		}
+		for _, tuple := range placed {
+			if key := (conversationKey{tuple.FromKind, tuple.FromID}); !slices.Contains(under, key) {
+				under = append(under, key)
+			}
+		}
+	}
+	return under, nil
 }
 
 func readSiblingsOfMoves(ctx context.Context, q store.Queryer, issue string, ops []conversationnodes.NodeOperation, held map[conversationKey]nodeSnapshot) error {
@@ -204,10 +252,12 @@ func (s *Server) queueNodeStateChanged(ctx context.Context, tx pgx.Tx, writer mo
 		return nil, nil
 	}
 	was.state = previous
-	return s.queueNodeChanged(ctx, tx, writer, issue, []conversationKey{key}, map[conversationKey]nodeSnapshot{key: was})
+	return s.queueNodeChanged(ctx, tx, writer, issue, []conversationKey{key}, map[conversationKey]nodeSnapshot{key: was}, false)
 }
 
-func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, keys []conversationKey, snapshots map[conversationKey]nodeSnapshot) ([]model.Event, error) {
+func (s *Server) queueNodeChanged(
+	ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, keys []conversationKey, snapshots map[conversationKey]nodeSnapshot, quiet bool,
+) ([]model.Event, error) {
 	after, err := readNodeSnapshots(ctx, tx, keys)
 	if err != nil {
 		return nil, err
@@ -258,7 +308,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 	}
 	cutNodeTexts(nodes)
 	event, err := s.AppendEvent(ctx, tx, model.NodeChanged.New(model.Event{IssueKey: &issue}, writer,
-		model.NodeChangedEventPayload{Nodes: nodes, ByPerson: graphstore.MaySettleConversationNode(writer)}))
+		model.NodeChangedEventPayload{Nodes: nodes, ByPerson: graphstore.MaySettleConversationNode(writer), Quiet: quiet}))
 	if err != nil {
 		return nil, fmt.Errorf("append the node.changed of %s: %w", issue, err)
 	}

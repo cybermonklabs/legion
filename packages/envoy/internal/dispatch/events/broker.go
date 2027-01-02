@@ -730,16 +730,22 @@ func Quiet(e model.Event) bool {
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)
 		return err == nil && edit.Quiet
+	case "ask.opened":
+		opened, err := model.AskOpened.Payload(e)
+		return err == nil && opened.Quiet
 	case "ask.resolved":
 		resolution, err := model.AskResolved.Payload(e)
 		return err == nil && resolution.Quiet
+	case "comment.created", "comment.deleted":
+		comment, decoded := model.DecodedEventPayload(e).(model.CommentEventPayload)
+		return decoded && comment.Quiet
 	case model.CheckStateChangedEventType:
 		if quietCheckState(e) {
 			return true
 		}
 	case model.NodeChangedEventType:
 		changed, err := model.NodeChanged.Payload(e)
-		return err == nil && (!changed.ByPerson || movesPostsAlone(changed.Nodes))
+		return err == nil && (changed.Quiet || !changed.ByPerson || movesPostsAlone(changed.Nodes))
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
 		return err == nil && !added.Version.Named

@@ -28,10 +28,13 @@ const (
 // order the write's ops first name it, at most one batch's worth (100). The words of all of them
 // together are at most contracts.DispatchEventBodyMax UTF-16 units, the bound one comment's body
 // rides an event under: a node's words ride whole while they fit their share of that bound, and a
-// node whose words are longer is cut by EventBodyWithin and says so in TextCut.
+// node whose words are longer is cut by EventBodyWithin and says so in TextCut. Quiet marks the
+// event of a write whose ops are all changes of an item's kind: the words were there before, so
+// it wakes nobody (events.Quiet).
 type NodeChangedEventPayload struct {
 	Nodes    []ChangedNode `json:"nodes" nullable:"false"`
 	ByPerson bool          `json:"by_person"`
+	Quiet    bool          `json:"quiet,omitempty"`
 }
 
 // ChangedNode is one node a node.changed names: its address and kind, its words as the write left

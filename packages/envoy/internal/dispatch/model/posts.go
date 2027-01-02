@@ -226,7 +226,9 @@ func EventBodyWithin(body string, bound int) (string, bool) {
 // NoBody marks a payload read from a stored one whose body is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree a
 // `comment.created` names as the place its comment was written under, and empty on every
-// other event and on a reply, which its reply fields place.
+// other event and on a reply, which its reply fields place. Quiet marks a `comment.created` or a
+// `comment.deleted` that a change of an item's kind wrote: the words were there before, so the
+// event wakes nobody (events.Quiet).
 type CommentEventPayload struct {
 	Comment
 	NoBody             bool      `json:"-"`
@@ -251,6 +253,7 @@ type CommentEventPayload struct {
 	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
 	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 	Under          string          `json:"under,omitempty"`
+	Quiet          bool            `json:"quiet,omitempty"`
 }
 
 // Message is a short update, optionally linked to an issue and threaded under another message.
