@@ -87,9 +87,10 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
   const reports: string[] = [];
   const lists: string[] = [];
   dispatch.answer = (url, init) => {
-    const asked = /\/agents\/([^/]+)\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(
-      url.pathname
-    );
+    const asked =
+      /^\/api\/internal\/agents\/([^/]+)\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(
+        url.pathname
+      );
     const session = asked?.[1];
     if (session === undefined) return answer(url, init);
     const reported = asked?.[2];
@@ -101,7 +102,7 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
     }
     lists.push(session);
     const items = session === RECORDED_SESSION ? [...open] : [];
-    const page = () => Response.json({ items, total: items.length, limit: 200, offset: 0 });
+    const page = () => Response.json({ items, total: items.length, next: null });
     return listed === undefined ? page() : listed().then(page);
   };
   return { dispatch, open, reports, lists };

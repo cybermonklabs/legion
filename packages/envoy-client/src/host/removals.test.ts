@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
+import { until } from "@legion/test-fixtures/wait";
+import { keyedLayer } from "../../test/keyed-layer";
+import { bearerCredential } from "../bearer";
+import { DispatchClient, DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import {
   EnvoyApiError,
   EnvoyNoAnswerError,
@@ -26,7 +30,6 @@ import {
   createRoleHandBacks,
   createTopicTurns,
   type FollowRecords,
-  REMOVAL_PAGE,
   type Removal,
   type RemovalHost,
   removalClaim,
@@ -104,7 +107,7 @@ function removalHost(
   const stopping = new AbortController();
   const answers = {
     unfollow: async (): Promise<UnfollowAnswer> => "committed",
-    open: async (_offset: number): Promise<readonly UnsubscribeRequest[]> => [],
+    open: async (): Promise<readonly UnsubscribeRequest[]> => [],
     report: async (): Promise<void> => undefined,
     tell: async (): Promise<void> => undefined,
   };
@@ -123,9 +126,9 @@ function removalHost(
     sessionID: BINDING.sessionId,
     signal: stopping.signal,
     dispatch: async () => ({
-      unsubscribeRequests: async (_session, { offset }) => {
-        steps.push(`list from ${offset}`);
-        return await answers.open(offset);
+      unsubscribeRequests: async () => {
+        steps.push("list");
+        return await answers.open();
       },
       reportUnsubscribeRequest: async (_session, eventId) => {
         steps.push(`report ${eventId}`);
@@ -196,6 +199,55 @@ function removalHost(
     clock,
     stopping,
   };
+}
+
+function servedBy(
+  { host }: ReturnType<typeof removalHost>,
+  open: UnsubscribeRequest[],
+  perPage: number
+) {
+  const list = `/api/internal/agents/${BINDING.sessionId}/unsubscribe-requests`;
+  const calls: string[] = [];
+  const landed: string[] = [];
+  const missing = new Set<"list" | "report">();
+  const answer = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const { pathname, searchParams } = new URL(String(input));
+    const method = init?.method ?? "GET";
+    const reported = pathname.startsWith(`${list}/`)
+      ? pathname.slice(list.length + 1, -"/report".length)
+      : undefined;
+    calls.push(reported === undefined ? "list" : `report ${reported}`);
+    const isServed =
+      method === "GET"
+        ? pathname === list && !missing.has("list")
+        : pathname === `${list}/${reported}/report` && !missing.has("report");
+    if (!isServed) {
+      const error = `${NO_ROUTE_MESSAGE_PREFIX}${method} ${pathname}`;
+      return Response.json({ code: "NO_ROUTE", error }, { status: 404 });
+    }
+    if (reported !== undefined) {
+      const at = open.findIndex(({ event_id }) => event_id === reported);
+      open.splice(at, 1);
+      landed.push(reported);
+      return new Response(null, { status: 204 });
+    }
+    const from = open.findIndex(({ event_id }) => event_id === searchParams.get("page_token")) + 1;
+    const items = open.slice(from, from + perPage);
+    const last = items.at(-1)?.event_id;
+    const next =
+      from + perPage < open.length
+        ? `${list}?limit=${searchParams.get("limit")}&page_token=${last}`
+        : null;
+    return Response.json({ items, total: open.length, next });
+  };
+  const dispatch = async () =>
+    new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("test"),
+      keyedLayer(answer) as typeof fetch,
+      { retryNoRoute: false }
+    );
+  return { host: { ...host, dispatch }, calls, landed, missing };
 }
 
 const settled = async (): Promise<void> => {
@@ -708,7 +760,7 @@ describe("an unsubscribe request", () => {
     f.answers.open = async () => [row(REQUEST.eventId)];
     createRemovals({ ...f.host, followsBack: back.promise }, f.store).start();
     await settled();
-    expect(f.steps).toEqual(["list from 0"]);
+    expect(f.steps).toEqual(["list"]);
 
     f.followed.add(other).add(ISSUE).add(TOPIC);
     back.resolve();
@@ -743,10 +795,7 @@ describe("an unsubscribe request", () => {
       waits.resolve();
       await settled();
       expect(f.followed).toEqual(new Set([ISSUE, TOPIC]));
-      expect(f.steps).toEqual([
-        "list from 0",
-        ...(what === "the save" ? ["dispatch-7 taken-out"] : []),
-      ]);
+      expect(f.steps).toEqual(["list", ...(what === "the save" ? ["dispatch-7 taken-out"] : [])]);
     }
   );
 
@@ -883,7 +932,8 @@ describe("an unsubscribe request", () => {
 describe("the report", () => {
   test.each([
     ["an error of the server", refusal(500, "INTERNAL"), "committed", 1],
-    ["an older Dispatch", refusal(404, "NOT_FOUND"), "committed", 1],
+    ["a Dispatch without the address", refusal(404, "NO_ROUTE"), "committed", 1],
+    ["a Dispatch whose route has ended", refusal(410, "API_ROUTE_ENDED"), "committed", 1],
     ["a request that is not known", refusal(404, "UNSUBSCRIBE_REQUEST_NOT_FOUND"), "reported", 0],
     ["another session's credential", refusal(403, "SESSION_SCOPE"), "committed", 0],
     [
@@ -924,24 +974,88 @@ describe("the report", () => {
     f.followed.add(TOPIC);
     createRemovals(f.host, f.store).start();
     await settled();
-    expect(f.steps).toEqual(["list from 0", "report dispatch-7"]);
+    expect(f.steps).toEqual(["list", "report dispatch-7"]);
     expect(f.followed).toEqual(new Set([TOPIC]));
   });
 });
 
 describe("the question for open requests", () => {
-  test("reads every page before the first report", async () => {
+  test("reads every page before the first report, and reports each request once", async () => {
     const f = removalHost();
-    const rows = Array.from({ length: REMOVAL_PAGE + 1 }, (_, n) => row(`dispatch-${n}`));
-    f.answers.open = async (offset) => rows.slice(offset, offset + REMOVAL_PAGE);
-    createRemovals(f.host, new Map([["dispatch-0", { ...REQUEST, state: "committed" }]])).start();
-    const isDone = () => f.store.get(`dispatch-${REMOVAL_PAGE}`)?.state === "reported";
-    for (let round = 0; round < 1_000 && !isDone(); round += 1) await settled();
-    const last = f.steps.indexOf(`list from ${REMOVAL_PAGE}`);
-    expect(last).toBeGreaterThan(0);
-    expect(f.steps.slice(f.steps.indexOf("list from 0"), last)).toEqual(["list from 0"]);
-    expect(isDone()).toBe(true);
+    const ids = Array.from({ length: 6 }, (_, n) => `dispatch-${n}`);
+    const served = servedBy(
+      f,
+      ids.map((id) => row(id)),
+      2
+    );
+    createRemovals(
+      served.host,
+      new Map([["dispatch-0", { eventId: "dispatch-0", topics: [TOPIC], state: "committed" }]])
+    ).start();
+    await until("each request to be reported", () =>
+      ids.every((id) => f.store.get(id)?.state === "reported")
+    );
+    const first = served.calls.indexOf("list");
+    expect(served.calls.slice(first, first + 3)).toEqual(["list", "list", "list"]);
+    expect(served.calls.filter((call) => call === "list")).toHaveLength(3);
+    expect(served.landed.toSorted()).toEqual(ids);
   });
+
+  test("goes again after a Dispatch without the address, and its request then ends and is reported once", async () => {
+    const f = removalHost();
+    f.follow(TOPIC);
+    const served = servedBy(f, [row(REQUEST.eventId)], 200);
+    served.missing.add("list");
+    createRemovals(served.host).start();
+    await until("the next question to wait", () => f.pauses.length === 1);
+    expect([...f.followed]).toEqual([TOPIC]);
+    expect(f.store.size).toBe(0);
+
+    served.missing.clear();
+    f.pauses[0]?.end();
+    await until("the report", () => f.store.get(REQUEST.eventId)?.state === "reported");
+    expect([...f.followed]).toEqual([]);
+    expect(served.calls).toEqual(["list", "list", "report dispatch-7"]);
+  });
+
+  test("leaves a report that meets a Dispatch without the address owed, until one takes it once", async () => {
+    const f = removalHost();
+    f.follow(TOPIC);
+    const served = servedBy(f, [row(REQUEST.eventId)], 200);
+    served.missing.add("report");
+    createRemovals(served.host).start();
+    await until("the next report to wait", () => f.pauses.length === 1);
+    expect(f.store.get(REQUEST.eventId)?.state).toBe("committed");
+    expect(served.landed).toEqual([]);
+
+    served.missing.clear();
+    f.pauses[0]?.end();
+    await until("the report", () => f.store.get(REQUEST.eventId)?.state === "reported");
+    expect(served.landed).toEqual(["dispatch-7"]);
+    expect(f.steps.filter((step) => step.startsWith("unfollow"))).toHaveLength(1);
+  });
+
+  test.each(["SESSION_SCOPE", "ACTOR_SESSION_MISMATCH"])(
+    "ends at %s, which the log tells, and a later one brings the request",
+    async (code) => {
+      const f = removalHost();
+      f.answers.open = async () => {
+        throw refusal(403, code);
+      };
+      const removals = createRemovals(f.host);
+      removals.start();
+      await settled();
+      expect(f.pauses).toEqual([]);
+      expect(f.steps).toEqual([
+        "list",
+        `log Dispatch refused to list the unsubscribe requests: ${code}`,
+      ]);
+      f.answers.open = async () => [row(REQUEST.eventId)];
+      removals.ask();
+      await settled();
+      expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
+    }
+  );
 
   test("brings a request whose time is Go's empty time, which ends a follow as one without a time does", async () => {
     const f = removalHost();
@@ -957,7 +1071,7 @@ describe("the question for open requests", () => {
   test("goes again at growing times, at most once an hour, until Dispatch answers", async () => {
     const f = removalHost();
     f.answers.open = async () => {
-      throw refusal(404, "NOT_FOUND");
+      throw refusal(404, "NO_ROUTE");
     };
     createRemovals(f.host).start();
     for (let minutes = 1; minutes < 64; minutes *= 2) {
@@ -981,11 +1095,11 @@ describe("the question for open requests", () => {
     f.clock.now = 71 * HOUR_MS;
     removals.connected();
     await settled();
-    expect(f.steps).toEqual(["list from 0"]);
+    expect(f.steps).toEqual(["list"]);
     f.clock.now = 72 * HOUR_MS;
     removals.connected();
     await settled();
-    expect(f.steps).toEqual(["list from 0", "list from 0"]);
+    expect(f.steps).toEqual(["list", "list"]);
   });
 });
 

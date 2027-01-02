@@ -338,7 +338,7 @@ for (const [name, notServed] of [
   [
     "a Dispatch that does not know the route yet",
     () =>
-      Response.json({ code: "NOT_FOUND", error: `no route for POST ${REPORTS}` }, { status: 404 }),
+      Response.json({ code: "NO_ROUTE", error: `no route for POST ${REPORTS}` }, { status: 404 }),
   ],
   [
     "a Dispatch whose route has ended",
@@ -349,7 +349,9 @@ for (const [name, notServed] of [
     const session = reporting(`ses_not_served_${notServed().status}`);
     session.answers(notServed);
 
-    await expect(session.report()).rejects.toThrow();
+    await expect(session.report()).rejects.toThrow(
+      "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
+    );
     expect(session.rows("pending_reports")).toBe(1);
 
     const replay = session.replay();
@@ -364,6 +366,43 @@ for (const [name, notServed] of [
     expect(new Set(session.sent.map((request) => JSON.stringify(request))).size).toBe(1);
   });
 }
+
+test("a report whose input Dispatch refuses is kept as refused, and a corrected one is sent and taken", async () => {
+  const session = reporting("ses_invalid_input");
+  session.answers(() =>
+    Response.json({ code: "INVALID_INPUT", error: "summary is too long" }, { status: 400 })
+  );
+  await expect(session.report()).rejects.toThrow("INVALID_INPUT: summary is too long");
+  expect(session.rows("pending_reports")).toBe(0);
+  expect(session.rows("refused_reports")).toBe(1);
+
+  await session.replay();
+  expect(session.sent).toHaveLength(1);
+  session.answers(() => Response.json(session.receipt));
+  expect(await session.report("Done.")).toEqual(session.receipt);
+  expect(session.sent[1]?.key).not.toBe(session.sent[0]?.key);
+});
+
+test("a report refused as another session's reaches the agent, stays owed and is taken once with the right sign-in", async () => {
+  const session = reporting("ses_session_mismatch");
+  session.answers(() =>
+    Response.json(
+      { code: "ACTOR_SESSION_MISMATCH", error: "the report names another session" },
+      { status: 403 }
+    )
+  );
+  await expect(session.report()).rejects.toThrow(
+    "ACTOR_SESSION_MISMATCH: the report names another session"
+  );
+  expect(session.rows("pending_reports")).toBe(1);
+
+  session.answers(() => Response.json(session.receipt));
+  await session.replay();
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.sent).toHaveLength(2);
+  expect(session.sent[1]).toEqual(session.sent[0]);
+  expect(session.told).toEqual([]);
+});
 
 test("an agent call publishes a notice for a pull request inherited from its launch", async () => {
   const notices: Parameters<TaskReportWaitPublisher>[0][] = [];

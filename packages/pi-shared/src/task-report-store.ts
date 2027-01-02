@@ -547,7 +547,6 @@ export class TaskReportStore {
           answer !== undefined &&
           answer.status < 500 &&
           !keyInFlight &&
-          answer.code !== "API_ROUTE_ENDED" &&
           (agentWaits || (answer.status !== 401 && answer.status !== 429))
             ? answer
             : undefined;
