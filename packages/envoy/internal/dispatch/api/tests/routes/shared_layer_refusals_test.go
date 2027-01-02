@@ -593,7 +593,7 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 		return byAddress("GET /api/v2"+pattern, problemText(t, apicode.InvalidInput, sessionText, "input", "session"), problemText(t, apicode.InvalidQuery, sessionText))
 	}
 	for _, row := range []struct{ target, want string }{
-		{"/api/v2/comments/%00", problemText(t, apicode.CommentNotFound, pathText)},
+		{"/api/v2/broadcasts/%00", problemText(t, apicode.BroadcastNotFound, pathText)},
 		{"/api/v2/comments/%00/followers", byAddress("GET /api/v2/comments/{id}/followers", problemText(t, apicode.CommentNotFound, pathText), problemText(t, apicode.NULCharacter, pathText))},
 		{"/api/v2/issues/NONE-1?session=a&session=b", twoSessions("/issues/{key}")},
 		{"/api/v2/asks?session=a&session=b", twoSessions("/asks")},
