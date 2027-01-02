@@ -524,8 +524,8 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 
 		instance := uuid.NewString()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-			values ($1, '{fingerprint}', now() - interval '1 hour', $2)
+			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol, schema_version)
+			values ($1, '{fingerprint}', now() - interval '1 hour', $2, 25)
 		`, instance, store.OwnerLockProtocol); err != nil {
 			t.Fatalf("register an older process whose heartbeat lapsed: %v", err)
 		}

@@ -2408,19 +2408,17 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 	fake := filestest.NewS3Server(t, bucket)
 	ctx := context.Background()
 	seedBackfillFile(t, database)
-	var bucketless, older string
+	var bucketless string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 25, 25, false, $1) returning instance::text`,
 		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
-	if err := database.Pool.QueryRow(ctx, `
+	older := uuid.NewString()
+	storetest.PastTheTriggersWithoutTimeout(t, database, `
 		insert into server_processes (instance, commit, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'older0commit', '{fingerprint}', $1)
-		returning instance::text`, store.OwnerLockProtocol).Scan(&older); err != nil {
-		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
-	}
+		values ($1, 'older0commit', '{fingerprint}', $2)`, older, store.OwnerLockProtocol)
 
 	code, out := runBackfillFilesWithS3(database, fake, bucket)
 	if code != 1 || !rowHoldsBytes(t, database, 1) || !strings.Contains(out, bucketless) || !strings.Contains(out, older) {
@@ -2590,8 +2588,8 @@ func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispa
 	t.Helper()
 	var peer string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, 25)
 		returning instance::text`,
 		store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)

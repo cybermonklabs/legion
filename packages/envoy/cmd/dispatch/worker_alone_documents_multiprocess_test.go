@@ -330,8 +330,8 @@ func (r *workerAloneRig) seedMaintenance() {
 
 func (r *workerAloneRig) seedRegistry() {
 	r.exec(`with stale as (
-			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1, 25)
 			returning instance
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale

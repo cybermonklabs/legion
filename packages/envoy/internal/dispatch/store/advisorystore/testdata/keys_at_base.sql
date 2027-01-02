@@ -5,7 +5,7 @@
 -- -v fixture_base=false. Keep the original captures as they are.
 -- Line format: row|take mode|scope|inputs|locktype|classid|objid|objsubid|pg_locks.mode
 -- Inputs are semicolon-separated name=value pairs (empty for a constant key).
--- A tried take can grant either ExclusiveLock or ShareLock; the last column records which.
+-- A try names its mode 'tried shared' where it takes its key shared; the last column records the lock it granted.
 -- For test-hook, pid is this capture's backend PID, not a fixed key to replay.
 -- Source paths are relative to packages/envoy. Where a statement has parameters,
 -- the fixed arguments below stand in for the base's pgx bindings.
@@ -720,12 +720,198 @@ select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:
 select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
 
+begin;
+select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || :'repo' || '#7', 0)) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)'
+select 'issue-create-external', 'exclusive', 'transaction', 'reference=' || :'repo' || '#7', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/store/event_recipients_catch_up.go:266)'
+select 'recipients-catch-up', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock_shared(hashtextextended('pull-request-link-read:' || lower(:'repo') || '#7', 0)) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/api/workflow_tasks.go:1061)'
+select 'pull-request-link-read', 'tried shared', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
+-- 3925a28f internal/dispatch/store/meaning_vectors_graph_build.go:39,46, the meaning graph builds'
+-- key, which each graph build's connection holds shared for its session
+select pg_catalog.pg_advisory_lock_shared(0x4d47524150484244::pg_catalog.int8) \g /dev/null
+\echo '# captured at 3925a28f (internal/dispatch/store/meaning_vectors_graph_build.go:39,46)'
+select 'meaning-graph-builds', 'shared', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+-- 3925a28f internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91,
+-- the wait of meaning_vectors_delete_copies for each owner whose copies it deletes
+begin;
+select pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || :'mv_kind' || '/' || :'mv_id', 0)) \g /dev/null
+\echo '# captured at 3925a28f (internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91)'
+select 'meaning-vectors-owner', 'exclusive', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
+-- ac6d4737 internal/dispatch/store/key_fill_turn.go:15,34, the turn of a batch of the key fill
+begin;
+select pg_try_advisory_xact_lock(8150071::pg_catalog.int8) \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:15,34)'
+select 'key-fill-batch-turn', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- ac6d4737 internal/dispatch/store/key_fill_turn.go:46, the batch's shared try of the migration key
+begin;
+select pg_try_advisory_xact_lock_shared(8150001::pg_catalog.int8) \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:46)'
+select 'migration', 'tried shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- a5f526c0 internal/dispatch/store/session_use.go:16-18,27, a session's first-use lock
+begin;
+select pg_advisory_xact_lock(0x53455353, hashtext(:'session'::text)) \g /dev/null
+\echo '# captured at a5f526c0 (internal/dispatch/store/session_use.go:16-18,27)'
+select 'session-first-use', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- ac6d4737 internal/dispatch/store/session_use.go:32-33, a key fill batch's try of the first-use
+-- keys of the sessions it fills
+begin;
+select coalesce(bool_and(pg_try_advisory_xact_lock(0x53455353, hashtext(named.session))), true)
+from (select distinct unnest(array[:'session']::text[]) as session) named \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/session_use.go:32-33)'
+select 'session-first-use', 'tried', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- 6a8d472f internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82,
+-- events_row_security_stamp's shared take of the first-use key of a session with no row
+begin;
+select pg_advisory_xact_lock_shared(1397052243, hashtext(:'session'::text)) \g /dev/null
+\echo '# captured at 6a8d472f (internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82)'
+select 'session-first-use', 'shared', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- 969fb0aa internal/dispatch/embedqueue/upkeep_recount.go:128, the search upkeep recount's try
+begin;
+select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount')) \g /dev/null
+\echo '# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)'
+select 'search-upkeep-recount', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:54-55,280,339, a raise's shared take of the fence's
+-- activation lock
+begin;
+select pg_advisory_xact_lock_shared(0x46454E41, 0) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)'
+select 'legion-fence-activation', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126,
+-- legion_fence_activation's exclusive take of the activation lock
+begin;
+select pg_catalog.pg_advisory_xact_lock(1178947137, 0) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)'
+select 'legion-fence-activation', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:42,281,352, a raise's exclusive take of its project's
+-- gate
+begin;
+select pg_advisory_xact_lock(0x46454E43, hashtext(:'project'::text)) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)'
+select 'legion-fence-gate', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:42,159, a daemon write's shared take of its project's
+-- gate in the step before its commit
+begin;
+select pg_advisory_xact_lock_shared(0x46454E43, hashtext(:'project'::text)) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,159)'
+select 'legion-fence-gate', 'shared', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+-- a2ce8e9a internal/dispatch/store/turn.go:716-717,887-898, a turn's opening's shared try of the
+-- owners it takes shared (LockOwnersShared)
+begin;
+select listed.lock_key from pg_catalog.unnest(array['issue:' || :'issue']::text[]) as listed(lock_key)
+	where pg_catalog.pg_try_advisory_xact_lock_shared(0x4F574E52, pg_catalog.hashtext(listed.lock_key)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)'
+select 'owner-lock/issue', 'tried shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+begin;
+select listed.lock_key from pg_catalog.unnest(array['artifact:' || :'artifact']::text[]) as listed(lock_key)
+	where pg_catalog.pg_try_advisory_xact_lock_shared(0x4F574E52, pg_catalog.hashtext(listed.lock_key)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)'
+select 'owner-lock/artifact', 'tried shared', 'transaction', 'artifact=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+begin;
+select listed.lock_key from pg_catalog.unnest(array['project:' || :'project']::text[]) as listed(lock_key)
+	where pg_catalog.pg_try_advisory_xact_lock_shared(0x4F574E52, pg_catalog.hashtext(listed.lock_key)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)'
+select 'owner-lock/project', 'tried shared', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+-- a2ce8e9a internal/dispatch/store/turn.go:589-600,887-898, a turn's opening's try of the advisory
+-- keys it takes (LockAdvisory, LockAdvisories, LockAdvisoriesShared), here of the key of
+-- internal/dispatch/api/core/documentkit/agent_artifacts.go:16
+begin;
+select listed.arg from pg_catalog.unnest(array[:'session']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtext('agent-artifacts:' || listed.arg)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/api/core/documentkit/agent_artifacts.go:16)'
+select 'agent-artifacts', 'tried', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/docs/new_document.go:91
+begin;
+select listed.arg from pg_catalog.unnest(array[:'project']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtext('project-artifacts:' || listed.arg)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/docs/new_document.go:91)'
+select 'project-artifacts', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/api/going/going_plan_caller.go:52
+\set plan_run 00000000-0000-4000-8000-000000000003
+begin;
+select listed.arg from pg_catalog.unnest(array[:'plan_run']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || listed.arg, 0)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/api/going/going_plan_caller.go:52)'
+select 'going-plan-writes', 'tried', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/store/lock_sql.go:16-20,24-26 (delivery/pull_request_heads.go:1050,
+-- delivery/stored_attribution.go:563)
+begin;
+select listed.arg from pg_catalog.unnest(array[lower(:'repo') || '#7']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower(listed.arg), 0)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/store/lock_sql.go:20)'
+select 'pull-request-link-read', 'tried', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/delivery/repository_branches.go:181, which the write of the branch
+-- takes exclusive (:258) and a head write shared (:192)
+begin;
+select listed.arg from pg_catalog.unnest(array[lower(:'repo')]::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || lower(listed.arg), 0)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/delivery/repository_branches.go:181,258)'
+select 'repository-default-branch', 'tried', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+begin;
+select listed.arg from pg_catalog.unnest(array[lower(:'repo')]::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock_shared(hashtextextended('dispatch.repository-default-branch:' || lower(listed.arg), 0)) \g /dev/null
+\echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/delivery/repository_branches.go:181,192)'
+select 'repository-default-branch', 'tried shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
 -- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
 \set item 30000000-0000-4000-8000-000000000001
 begin;
 select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
+
+-- a5f526c0 internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7,
+-- the lock of one issue's search coverage row, which search_coverage_issue_refresh takes
+begin;
+select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-issue'), pg_catalog.hashtext(:'issue')) \g /dev/null
+\echo '# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)'
+select 'search-coverage-issue', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/api/access/project_proven_sessions.go:16, which a turn's opening tries
+begin;
+select listed.arg from pg_catalog.unnest(array[:'project']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext(listed.arg)) \g /dev/null
+\echo '# captured at dfad8d55 (internal/dispatch/store/turn.go:614-617,909-913; internal/dispatch/api/access/project_proven_sessions.go:16-17)'
+select 'proven-sessions', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- 072ce90e internal/dispatch/githubsend/allowances.go:86-90, the locks of the GitHub send shares
+\set share commit-pulls:4711
+begin;
+select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
+	from (select distinct hashtext(k) as h from unnest(array[:'share']::text[]) as k order by h) as locks \g /dev/null
+\echo '# captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)'
+select 'github-send-allowances', 'exclusive', 'transaction', 'share=' || :'share', * from fixture_advisory_locks;
 rollback;
 
 -- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes

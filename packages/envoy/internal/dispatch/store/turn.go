@@ -601,6 +601,7 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 }
 
 func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) error {
+	w.queue.noteStandsAt(w.turn, wants)
 	busy, err := w.standFor(ctx, tx.Tx, wants)
 	if err == nil {
 		return nil
@@ -855,19 +856,17 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	}
 	results := q.SendBatch(ctx, batch)
 	rows, err := results.Query()
-	var held []string
+	var answered []string
 	if err == nil {
-		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		answered, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	if err != nil {
 		_ = results.Close()
 		return fmt.Errorf("try %s: %w", locks[0].name(), err)
 	}
-	if missing := slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool {
-		return slices.Contains(held, lock.tryAnswer())
-	}); len(missing) > 0 {
-		t.busy, t.elsewhere = true, missing[0]
-		t.writer.queue.noteFound(t.writer.turn, missing...)
+	if busy := foundBusy(locks, mode, answered); len(busy) > 0 {
+		t.busy, t.elsewhere = true, busy[0]
+		t.writer.queue.noteFound(t.writer.turn, busy...)
 		_ = results.Close()
 		return errTurnBusy
 	}

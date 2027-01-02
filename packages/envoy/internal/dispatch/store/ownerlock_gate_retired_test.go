@@ -109,8 +109,8 @@ func TestRetiredProtocolZeroWritesAreRefusedWithoutBlockingCurrentWrites(t *test
 				t.Fatalf("seed the valid published counterpart: %v", err)
 			}
 			if _, err := database.Pool.Exec(ctx, `
-				insert into server_processes (instance, commit, dashboard_build, owner_lock_protocol)
-				values ('287b2be7-f5fe-44eb-b445-1fd6e7eb0b90', 'counterpart', 'current-publish', $1)
+				insert into server_processes (instance, commit, dashboard_build, owner_lock_protocol, schema_version)
+				values ('287b2be7-f5fe-44eb-b445-1fd6e7eb0b90', 'counterpart', 'current-publish', $1, 25)
 			`, OwnerLockProtocol); err != nil {
 				t.Fatalf("seed valid current counterparts of both entry points: %v", err)
 			}
@@ -129,7 +129,7 @@ func TestRetiredProtocolZeroWritesAreRefusedWithoutBlockingCurrentWrites(t *test
 				{"server_processes", "instance", "b8d3be98-e180-4196-a07b-be0c1a1a4c79", `
 					insert into server_processes (instance, commit, dashboard_build, signing_keys,
 						schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
-					values ($1::uuid, 'refusal-test', 'current-publish', '{}', 1, 1, '', false, $2)
+					values ($1::uuid, 'refusal-test', 'current-publish', '{}', 25, 25, '', false, $2)
 				`},
 			} {
 				_, err := database.Pool.Exec(ctx, entry.sql, entry.key, 0)

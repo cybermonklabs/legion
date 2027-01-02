@@ -22,13 +22,22 @@ func projectionLockOrderFaults(t *testing.T, database *Store) []string {
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error { source[name] = body; return nil }); err != nil {
 		t.Fatalf("read the functions: %v", err)
 	}
-	locksForShare := regexp.MustCompile(`(?i)\bfor\s+share\b(?:\s+nowait\b)?`)
+	locksForShare := regexp.MustCompile(`(?i)\bfor\s+share\b(?:\s+nowait\b)?$`)
+	statementsToAShareLock := regexp.MustCompile(`(?i)[^;]*?\bfor\s+share\b(?:\s+nowait\b)?`)
+	namesIssues := regexp.MustCompile(`(?i)\bissues\b`)
 	updatesIssues := regexp.MustCompile(`(?i)\bupdate\s+(?:only\s+)?(?:public\s*\.\s*)?"?issues"?\b`)
 	updates := map[string]bool{}
 	var faults, unread []string
+	recomputeLocks := false
 	for name, body := range source {
-		for _, lock := range locksForShare.FindAllString(body, -1) {
-			if name != "priority_members_recompute" || !strings.HasSuffix(strings.ToLower(lock), "nowait") {
+		for _, statement := range statementsToAShareLock.FindAllString(body, -1) {
+			if !namesIssues.MatchString(statement) {
+				continue
+			}
+			lock := locksForShare.FindString(statement)
+			if name == "priority_members_recompute" && strings.HasSuffix(strings.ToLower(lock), "nowait") {
+				recomputeLocks = true
+			} else {
 				faults = append(faults, name+": "+lock)
 			}
 		}
@@ -37,7 +46,7 @@ func projectionLockOrderFaults(t *testing.T, database *Store) []string {
 			unread = append(unread, name)
 		}
 	}
-	if !locksForShare.MatchString(source["priority_members_recompute"]) {
+	if !recomputeLocks {
 		faults = append(faults, "priority_members_recompute: locks no row of its targets")
 	}
 	for len(unread) > 0 {
@@ -69,7 +78,7 @@ func projectionLockOrderFaults(t *testing.T, database *Store) []string {
 	return faults
 }
 
-func TestOnlyThePriorityMembersRecomputeLocksRowsForShareAndNoDeferredTriggerUpdatesIssues(t *testing.T) {
+func TestOnlyThePriorityMembersRecomputeLocksIssuesForShareAndNoDeferredTriggerUpdatesThem(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
 	if faults := projectionLockOrderFaults(t, database); len(faults) != 0 {

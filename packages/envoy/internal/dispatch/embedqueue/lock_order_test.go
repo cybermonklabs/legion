@@ -296,8 +296,8 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 					database := storetest.Open(t)
 					deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
 					if embedder.older {
-						mustExec(t, database.Pool, `insert into server_processes (instance, commit, owner_lock_protocol)
-							values ($1, 'earlier', 1)`, uuid.New())
+						mustExec(t, database.Pool, `insert into server_processes (instance, commit, owner_lock_protocol, schema_version)
+							values ($1, 'earlier', 1, 25)`, uuid.New())
 					}
 					rows, write := windows.seed(t, database)
 					if !embedder.older {

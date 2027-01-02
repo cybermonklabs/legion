@@ -196,6 +196,9 @@ func TestAMarkedRecomputePassesWhileAnotherWriteWaitsForItsTree(t *testing.T) {
 		write func(dependencyRoles) graphWrite
 	}{
 		{"a create", createUnderBelow},
+		{"a create with a blocker", func(roles dependencyRoles) graphWrite {
+			return inOrder(marks("created"), exclusive(roles.key("left root")).take, roles.addsUnder("below"))
+		}},
 		{"a write of advances", func(roles dependencyRoles) graphWrite {
 			return inOrder(marks("tree"), exclusive(roles.key("left root")).take, advances(roles.key("below")))
 		}},

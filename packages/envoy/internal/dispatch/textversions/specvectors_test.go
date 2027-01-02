@@ -982,7 +982,7 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse signing key: %v", err)
 	}
-	head, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()}, nil)
+	head, err := processes.Register(ctx, database.Pool, processes.Instance{SchemaVersion: 25, Commit: "head", SigningKeys: keys.Fingerprints()}, nil)
 	if err != nil {
 		t.Fatalf("register head: %v", err)
 	}
