@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -109,7 +110,6 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	repositories := &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{
 		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
 	}}
-	text := agreementBody{"agent", "text"}
 	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}
 	successor := visible.Reader{Session: reader, Addressed: []string{previous}, Replaced: []string{previous}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
 	limited := func(channel []string) func(copyScope) bool {
@@ -120,58 +120,96 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 			return answer != visible.Whole && answer != visible.Cut
 		}
 	}
-	origins, seen := agreementOrigins(previous), firsts{}
-	readings := slices.DeleteFunc(slices.Clone(origins), func(origin string) bool { return !seen.add("origin", subjectReading(origin)) })
-	for _, rule := range []struct {
-		name      string
-		bodies    []agreementBody
-		withholds func(copyScope) bool
-	}{
-		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
+	const event = "github"
+	type readerRule struct {
+		name        string
+		readsEvents bool
+		withholds   func(copyScope) bool
+		shown       firsts
+		mayDrop     map[string]bool
+		decided     bool
+		wrong       int
+	}
+	rules := []*readerRule{
+		{name: "the private-project rule", withholds: func(scope copyScope) bool {
 			return privateFrameVerdict(mailAccess{receives: projects, known: true}, private, scope).action != framePass
 		}},
-		{"a limited member that replaced a session", []agreementBody{text}, limited(nil)},
-		{"a limited member that replaced a session, with a channel of its own project", []agreementBody{text}, limited(projects)},
-		{"the edge rule", []agreementBody{text, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}, func(scope copyScope) bool {
+		{name: "a limited member that replaced a session", withholds: limited(nil)},
+		{name: "a limited member that replaced a session, with a channel of its own project", withholds: limited(projects)},
+		{name: "the edge rule", readsEvents: true, withholds: func(scope copyScope) bool {
 			return edgeFrameVerdict(repositories, projects, scope).action != framePass
 		}},
-	} {
-		t.Run(rule.name, func(t *testing.T) {
-			t.Parallel()
-			decided, wrong, shown := false, 0, firsts{}
-			for _, item := range agreementItems(t, reader, previous, rule.bodies) {
-				data := marshalListenerEnvelope(t, item)
-				if rule.withholds(copyScopeOf(reader, own, own, data)) {
+	}
+	for _, rule := range rules {
+		rule.shown, rule.mayDrop = firsts{}, map[string]bool{}
+	}
+	type storedOrigin struct {
+		subject, read string
+		newReading    bool
+	}
+	var origins []storedOrigin
+	seen := firsts{}
+	for _, origin := range agreementOrigins(previous) {
+		read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
+		origins = append(origins, storedOrigin{origin, read, seen.add("origin", subjectReading(origin))})
+	}
+	bodies := []agreementBody{{"agent", "text"}, {event, `{"kind":"merge_state","repo":"acme/pub"}`}, {event, `{"kind":"merge_state","repo":"acme/secret"}`}}
+	for _, item := range agreementItems(t, reader, previous, bodies) {
+		frame, _ := copyrules.ReadStoredFrame(own, marshalListenerEnvelope(t, item))
+		without := checkedCopyScope(reader, own, frame)
+		role, _ := contracts.RoleClaimOf(item.Role)
+		reading := fmt.Sprintf("%s %s %s %s", item.Topic, role.Project, item.Source, item.Payload)
+		var onNewReading, onNewTopic []*readerRule
+		for _, rule := range rules {
+			if item.Source == event && !rule.readsEvents || rule.withholds(without) {
+				continue
+			}
+			newTopic, newReading, newRole := rule.shown.add("topic", item.Topic), rule.shown.add("reading", reading), rule.shown.add("role", item.Role)
+			if newReading || newRole {
+				onNewReading = append(onNewReading, rule)
+			}
+			if newTopic {
+				onNewTopic = append(onNewTopic, rule)
+			}
+		}
+		for _, origin := range origins {
+			judging := onNewReading
+			if !origin.newReading {
+				judging = nil
+				for _, rule := range onNewTopic {
+					if !rule.mayDrop[origin.subject] {
+						judging = append(judging, rule)
+					}
+				}
+			}
+			if len(judging) == 0 {
+				continue
+			}
+			keeps := bus.OriginNamesMore(origin.subject, item)
+			if keeps && !slices.ContainsFunc(judging, func(rule *readerRule) bool { return !rule.decided }) {
+				continue
+			}
+			with := checkedCopyScope(reader, origin.read, frame)
+			for _, rule := range judging {
+				rule.mayDrop[origin.subject] = rule.mayDrop[origin.subject] || !keeps
+				if keeps && rule.decided || !rule.withholds(with) {
 					continue
 				}
-				newTopic, newRole, newPayload := shown.add("topic", item.Topic), shown.add("role", item.Role), shown.add("payload", item.Payload)
-				judged := readings
-				if newTopic || newRole || newPayload {
-					judged = origins
+				if keeps {
+					rule.decided = true
+					continue
 				}
-				for _, origin := range judged {
-					keeps := bus.OriginNamesMore(origin, item)
-					if keeps && decided {
-						continue
-					}
-					read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
-					if !rule.withholds(copyScopeOf(reader, own, read, data)) {
-						continue
-					}
-					if keeps {
-						decided = true
-						continue
-					}
-					if wrong++; wrong <= 10 {
-						t.Errorf("a copy from origin %s with topic %s, role %q, source %s and payload %.60s is withheld with its origin and shown without it, and the size rule may drop it",
-							origin, item.Topic, item.Role, item.Source, item.Payload)
-					}
+				if rule.wrong++; rule.wrong <= 10 {
+					t.Errorf("%s: a copy from origin %s with topic %s, role %q, source %s and payload %.60s is withheld with its origin and shown without it, and the size rule may drop it",
+						rule.name, origin.subject, item.Topic, item.Role, item.Source, item.Payload)
 				}
 			}
-			if !decided || wrong > 10 {
-				t.Errorf("an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", decided, wrong)
-			}
-		})
+		}
+	}
+	for _, rule := range rules {
+		if !rule.decided || rule.wrong > 10 {
+			t.Errorf("%s: an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", rule.name, rule.decided, rule.wrong)
+		}
 	}
 }
 
