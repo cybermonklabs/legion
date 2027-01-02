@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"os"
@@ -141,7 +143,7 @@ func (s *besideStand) run(t *testing.T, session, podToken string) *besideRun {
 		cipherclient.BrokerURLVar:        "http://" + s.brokers[0].Addr,
 		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: besideFile(t, podToken),
-		cipherclient.KeyDirVar:           t.TempDir(),
+		cipherclient.KeyDirVar:           besideKeyDir(t),
 	}}
 	cmd := exec.Command(s.program)
 	cmd.Dir = t.TempDir()
@@ -287,4 +289,17 @@ func besideIdentity(t *testing.T, r *besideRun) cipherclient.Source {
 		t.Fatal(err)
 	}
 	return source
+}
+
+func besideKeyDir(t *testing.T) string {
+	t.Helper()
+	raw, err := x509.MarshalPKCS8PrivateKey(proofKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, cipherclient.RoleKeyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
