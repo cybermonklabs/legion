@@ -36,11 +36,14 @@ type Grid = {
     readonly ending?: number;
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
-    readonly engineHTML?: string | readonly string[];
+    readonly engineHTML?: GridHTML;
+    readonly editorEngineHTML?: GridHTML;
     readonly asHeld?: true | readonly boolean[];
     readonly fixedPoint?: true;
   }[];
 };
+
+type GridHTML = string | readonly string[];
 
 type GridRow = {
   readonly name: string;
@@ -80,9 +83,17 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
     const engine =
       (typeof value.engineHTML === "string" ? value.engineHTML : value.engineHTML?.[index]) ??
       value.html;
+    const editorEngine =
+      (typeof value.editorEngineHTML === "string"
+        ? value.editorEngineHTML
+        : value.editorEngineHTML?.[index]) ?? engine;
     const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
+    const editorEngineHtml = { ...html, attrs: { ...html.attrs, value: editorEngine } };
     const read = withValue(ending.read ?? ending.after, engineHtml);
-    const editorRead = withValue(ending.editorRead ?? ending.read ?? ending.after, engineHtml);
+    const editorRead = withValue(
+      ending.editorRead ?? ending.read ?? ending.after,
+      editorEngineHtml
+    );
     const held =
       typeof value.asHeld === "object" ? value.asHeld[index] === true : value.asHeld === true;
     return {
@@ -94,10 +105,10 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
       editor: value.editor?.[index] ?? markdown,
       editorRead: withParagraph(container.tree, (content) => [
         ...content,
-        engineHtml,
+        editorEngineHtml,
         ...editorRead,
       ]),
-      fixedPoint: value.fixedPoint === true && !held,
+      fixedPoint: value.fixedPoint === true,
       asHeld: held,
     };
   });
@@ -183,8 +194,7 @@ export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
             }
             const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
             if (!row.asHeld) readings.push([row.markdown, row.read]);
-            if (!row.asHeld && row.editor !== row.markdown)
-              readings.push([written, row.editorRead]);
+            if (row.asHeld || row.editor !== row.markdown) readings.push([written, row.editorRead]);
             for (const [markdown, want] of readings) {
               const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
               const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
