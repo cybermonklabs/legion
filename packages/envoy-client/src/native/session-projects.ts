@@ -1,18 +1,15 @@
-import type {
-  CanonicalScope,
-  RoleScopeKind,
-  SessionListLacks,
-} from "@legion/contracts/envoy-native";
+import type { CanonicalScope, SessionListLacks } from "@legion/contracts/envoy-native";
 import {
   decodeProjectRecord,
   encodeProjectRecord,
   fitted,
+  holds,
   type OpenWord,
   openWords,
   type ProjectLoss,
   type ProjectLosses,
   type ProjectRecord,
-} from "./project-record";
+} from "../project-record";
 import {
   type NewsEntry,
   type NewsQueue,
@@ -23,8 +20,6 @@ import {
 import type { HeardList, SessionUnder } from "./session-rights";
 
 const LOSS_KEPT_MS = 72 * 60 * 60_000;
-
-const HOLD_UNNAMED: readonly RoleScopeKind[] = ["all", "person", "public"];
 
 export interface SessionProjects {
   readonly record: ProjectLosses;
@@ -74,11 +69,6 @@ export function newProjects(
     signed: new Set(openWords(record).map(({ id }) => id)),
   };
 }
-
-export const namesProjects = ({ scope }: CanonicalScope): boolean => !HOLD_UNNAMED.includes(scope);
-
-export const holds = (rights: CanonicalScope, project: string): boolean =>
-  !namesProjects(rights) || rights.projects.includes(project);
 
 /** @internal What is over for 72 hours leaves the record. */
 export function recent(record: ProjectLosses, now: number): ProjectLosses {

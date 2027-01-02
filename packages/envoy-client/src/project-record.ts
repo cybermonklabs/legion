@@ -1,4 +1,7 @@
+import type { CanonicalScope, RoleScopeKind } from "@legion/contracts/envoy-native";
+
 const MAX_BYTES = 64 * 1_024;
+const HOLD_UNNAMED: readonly RoleScopeKind[] = ["all", "person", "public"];
 
 export type ProjectRecord = string;
 
@@ -101,4 +104,41 @@ export function fitted(record: ProjectLosses): ProjectLosses {
       fits(JSON.stringify(one))
     ) ?? { losses: nameless([...open, ...words]) }
   );
+}
+
+export const namesProjects = ({ scope }: CanonicalScope): boolean => !HOLD_UNNAMED.includes(scope);
+
+export const holds = (rights: CanonicalScope, project: string): boolean =>
+  !namesProjects(rights) || rights.projects.includes(project);
+
+export const isOpenLossOf =
+  (project: string) =>
+  (loss: ProjectLoss): boolean =>
+    loss.project === project && loss.until === undefined;
+
+const savedProjects = (saved: ProjectRecord | undefined) => {
+  const record = saved === undefined ? "lost" : decodeProjectRecord(saved);
+  return record === "lost" ? undefined : record;
+};
+
+/** @internal Whether the session of this record had the project by its name, also where it has lost it. */
+export function hadByName(saved: ProjectRecord | undefined, project: string): boolean {
+  const record = savedProjects(saved);
+  if (record === undefined) return false;
+  return record.projects?.includes(project) === true || record.losses.some(isOpenLossOf(project));
+}
+
+/** @internal Whether a session has lost this project since its record was saved, or since an earlier session had it by name. */
+export function hasLost(
+  saved: ProjectRecord | undefined,
+  rights: CanonicalScope | undefined,
+  project: string,
+  wasNamed: boolean
+): boolean {
+  if (rights !== undefined && namesProjects(rights))
+    return !holds(rights, project) && (wasNamed || hadByName(saved, project));
+  const record = savedProjects(saved);
+  if (record === undefined) return false;
+  const isOpen = record.losses.some(isOpenLossOf(project));
+  return isOpen || (wasNamed && record.projects?.includes(project) === false);
 }
