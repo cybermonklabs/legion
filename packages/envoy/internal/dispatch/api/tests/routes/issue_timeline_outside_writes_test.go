@@ -409,7 +409,8 @@ func TestIssueTimelineOutsideWritesCountAnEditThatMovesAnAskOnce(t *testing.T) {
 // adds a write to a session that already wrote on the issue, and gives a row to no other.
 func TestIssueTimelineOutsideWritesGiveACarriedApprovalToTheSessionThatApproved(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	handler, _, _, served := testserver.SettlingCarryServer(t, 20*time.Millisecond)
+	testserver.TimelineBudget(served, outsideWritesBudget)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A session's approval is carried", apitest.RestoreSpec)
 	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n").Artifact.ID
 	apitest.WantStatus(t, "approve the plan as a session", apitest.SessionRequest(t, handler, http.MethodPost,
