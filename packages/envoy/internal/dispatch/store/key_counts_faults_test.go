@@ -437,8 +437,22 @@ func TestNobodySavesARowWithoutKeysDuringTheRepair(t *testing.T) {
 // Each round plants a fault in every row of a table, and repairs what the count shows until it shows nothing more.
 func TestThePrintedRepairPutsEachTableRight(t *testing.T) {
 	t.Parallel()
+	repairEachTable(t, false)
+}
+
+// TestThePrintedRepairPutsEachTableRightBesideItsCheck: a check refuses a row without keys, which the repair needs on its way.
+func TestThePrintedRepairPutsEachTableRightBesideItsCheck(t *testing.T) {
+	t.Parallel()
+	repairEachTable(t, true)
+}
+
+func repairEachTable(t *testing.T, checked bool) {
+	t.Helper()
 	database := openTestStore(t)
 	conn := seedFaultRows(t, database)
+	if checked {
+		addEveryKeyCheck(t, conn)
+	}
 	repaired := func(name, fault string) {
 		t.Helper()
 		count := faultCount(t, conn, name)
@@ -454,6 +468,9 @@ func TestThePrintedRepairPutsEachTableRight(t *testing.T) {
 				return
 			}
 			count = faultCount(t, conn, name)
+		}
+		if stands := keyCheckOf(t, conn, name).Stands; stands != checked {
+			t.Errorf("%s %s: after the printed repair the table has its check: %t, want %t as before", name, fault, stands, checked)
 		}
 		if count.Wrong() {
 			t.Errorf("%s %s: after the printed repair the count says %s, want nothing wrong: %v, as %s", name, fault, count.Found(), count.Some, lastRow(t, conn, name, count.Some))

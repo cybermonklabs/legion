@@ -22,7 +22,8 @@ var keyRepairStamps = map[string][]string{
 // the stamp is on again. The block calls itself the key fill, which the guards of the comment marks ask for. It stands in one
 // line, because a log holds each line by itself.
 //
-// The release that installs the checks of RowSecurityKeyCheck has to change this: they refuse a row without keys.
+// The check of the table's keys refuses the first update, so the block takes it off and has it stand again at its end. It is
+// not validated then.
 func KeyRepair(name string, rows []string) string {
 	table, known := RowSecurityClasses[name]
 	if !known || len(rows) == 0 {
@@ -66,9 +67,16 @@ func KeyRepair(name string, rows []string) string {
 		off += "alter table " + relation + " disable trigger " + stamp + "; "
 		on += "alter table " + relation + " enable trigger " + stamp + "; "
 	}
-	return "do $$ declare places tid[]; begin " +
-		"perform set_config('lock_timeout', '2s', true), set_config('" + keyFillTable + "', " + QuoteLiteral(name) + ", true); " + off +
+	rule, err := RowSecurityClasses.keyCheckRule(name)
+	if err != nil {
+		return ""
+	}
+	check := KeyCheck{Table: name, rule: rule}
+	return "do $$ declare places tid[]; checked boolean := exists (select from pg_constraint where conrelid = " + QuoteLiteral(relation) + "::regclass and conname = " + QuoteLiteral(name+keyCheckSuffix) + "); begin " +
+		"perform set_config('lock_timeout', '2s', true), set_config('" + keyFillTable + "', " + QuoteLiteral(name) + ", true); " +
+		"if checked then alter table " + relation + " drop constraint " + check.name() + "; end if; " + off +
 		"with emptied as (update " + relation + " set " + strings.Join(empty, ", ") + " where " + which + " returning ctid) select array_agg(ctid) into places from emptied; " +
 		"set constraints all immediate; " + on +
-		"update " + relation + " set " + key + " = " + key + " where ctid = any(places); end $$;"
+		"update " + relation + " set " + key + " = " + key + " where ctid = any(places); " +
+		"if checked then " + check.addSQL() + "; end if; end $$;"
 }

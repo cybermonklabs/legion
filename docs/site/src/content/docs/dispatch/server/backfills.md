@@ -194,6 +194,7 @@ To put such rows right:
    It is one `do` block for all tables but those of an issue, where it is an `update`.
    Run it whole and never its parts one by one: it switches the trigger that keeps the stored keys off and on again, and its lock keeps every other save waiting until it has ended.
    A part of its own would switch the trigger off for everybody.
+   Where the table already has [its check](#having-postgresql-refuse-a-row-without-keys), the statement takes it off and puts it back at its end, not validated, so start `add-checks` again afterwards.
 
 3. Count again, because the count shows no more than five rows of each table, and a copy can only be right once its source is.
 
@@ -260,6 +261,65 @@ The count cannot find:
   No request reads these tables.
 
 - A wrong project in the row that the room of a removed document leaves (`doc_room_state`), because the document that says the right one is gone.
+
+#### Having PostgreSQL refuse a row without keys
+
+`envoy-dispatch key-fill add-checks` gives each table with keys a check, by which PostgreSQL refuses a row that lacks its project or owner, or its second projects.
+No server and no migration starts it.
+Run it by hand in each database: on the primary, as the tables' owner, and with the program of the build that every server runs.
+Start it once the fill has ended.
+It refuses an earlier start and names the steps that are left: until then a row whose source has no keys yet is saved without its own, and a check would make that save fail.
+First it counts each table that has no validated check, as `key-fill count` does and with the same `--duty`, and changes nothing unless no key is wrong there.
+On the first start that is the whole count, so you need none before it.
+To find wrong rows without a load on the primary, run `key-fill count` on a read replica first.
+Then it takes these tables one after the other, by name:
+
+1. It looks for rows without complete keys.
+   If it finds one, it ends there and adds no check, because the check could refuse the saves of whoever wrote that row.
+
+2. It adds the check, which holds each new row from then on.
+   Every read and write of the table waits for that, half a second at most.
+   Where another transaction holds the table, the program lets them go on and tries again after five seconds, for up to 15 minutes.
+
+3. It validates the check for the stored rows, in a transaction of its own.
+   Reads and writes go on meanwhile, and only a vacuum, an index build or a migration of the table waits.
+
+It passes over a table that the database no longer has.
+It leaves out a table that has a column for a key while no rule of this release says what belongs there, names it at its end, and ends with 1.
+`key-fill count` names these tables too, and ends with 1 while there are any.
+What is validated stays, whatever ends the program.
+Start it again with the same words: it counts and checks only the tables that are left, and begins with the one where it ended.
+
+`envoy-dispatch key-fill checks` shows for each table whether its check stands and whether it is validated, and names the table with which the next start begins and the tables without a rule.
+It only reads, and ends with 4 while the next start has something to do, with 1 where only tables without a rule are left, and with 0 once every table has its check.
+Look there after each release too: a new table with keys, or one whose rule the release changed, needs another start.
+
+| Exit code of `add-checks` | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Every table has its check, and it is validated. | Nothing. |
+| 1 | The count found a wrong key, rows of the table that is named lack their keys, or only tables without a rule are left. Any other failure ends with 1 too. The text says which it was, and gives the number of rows. | Repair the rows, or wait for the release that brings the rule, and start it again. |
+| 4 | Something is in the way that can pass by itself: a server of another build, a migration, a step of the fill or a transaction that holds the table. | Wait until it has gone, and start it again. |
+
+To see who holds a table, here `comments`, run `select pid, application_name, xact_start, query from pg_stat_activity where pid in (select pid from pg_locks where relation = 'public.comments'::regclass and granted);`.
+
+Before you repair rows without keys, find out who wrote them and why the keys are missing, or there will be more.
+Then run the statement that the program prints, as the tables' owner.
+It updates just these rows, and the trigger of each reads the keys from the row's source again.
+The condition at its end also finds the rows in a `select`.
+If a row still lacks its keys, or its check refuses the update, its source is missing or has no keys itself: repair that one first.
+A row whose keys are wrong, and not missing, needs the statement that `key-fill count` prints for it ([Counting the wrong keys](#counting-the-wrong-keys)).
+
+A save that a check refuses fails, and the server's log line has the check's name in `pg_constraint`.
+To take the check of one table off, so that such saves go through again, run this as the tables' owner, and repeat it where it ends on the lock timeout:
+
+```sql
+begin;
+set local lock_timeout = '500ms';
+alter table comments drop constraint comments_row_security_key_check;
+commit;
+```
+
+The next start of `add-checks` puts it back.
 
 ### Backfilling the node and tuple store
 

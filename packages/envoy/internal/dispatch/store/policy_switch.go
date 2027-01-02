@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,25 @@ type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
 var rowSecurityConditions = []rowSecurityCondition{requestRolesUnusable, keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
 
-func keyChecksMissing(context.Context, Queryer) ([]string, error) {
-	return []string{"the database has no validated checks of the stored keys"}, nil
+func keyChecksMissing(ctx context.Context, q Queryer) ([]string, error) {
+	checks, err := KeyChecks(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := KeyTablesWithoutRule(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, check := range checks {
+		if check.Open() {
+			missing = append(missing, check.Table)
+		}
+	}
+	slices.Sort(missing)
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	return []string{"the database has no validated checks of the stored keys of " + strings.Join(missing, ", ")}, nil
 }
 
 // oneBuildRuns is asked for after every other condition, because those judge by the lists of this build.

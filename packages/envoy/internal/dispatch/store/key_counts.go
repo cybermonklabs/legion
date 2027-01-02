@@ -54,10 +54,11 @@ func (count KeyCount) Found() string {
 
 // KeyCountTables lists the tables whose rows store keys that KeyCounter can judge. A partition's rows are its partitioned table's.
 func KeyCountTables() []string {
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool {
-		table := RowSecurityClasses[name]
-		return !table.installed() || table.TargetOnly
-	})
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool { return !RowSecurityClasses[name].keysJudged() })
+}
+
+func (t RowSecurityTable) keysJudged() bool {
+	return t.installed() && !t.TargetOnly
 }
 
 // KeyTablesNotCounted names the tables of the database that have a column for a key and that KeyCountTables lacks. It leaves
@@ -330,13 +331,18 @@ func RequireKeyTablesGone(ctx context.Context, q Queryer, names []string) error 
 // Count counts the wrong keys of table over conn. Each page is a statement of its own, so no snapshot is held for long.
 func (counter KeyCounter) Count(ctx context.Context, conn *pgx.Conn, table string) (KeyCount, error) {
 	count, err := counter.count(ctx, conn, table)
+	return count, keyTableGone(ctx, conn, table, err)
+}
+
+// keyTableGone answers ErrKeyTableGone in place of err where err comes from the lack of table.
+func keyTableGone(ctx context.Context, q Queryer, table string, err error) error {
 	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		var gone bool
-		if asked := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is null`, table).Scan(&gone); asked == nil && gone {
-			return count, ErrKeyTableGone
+		if asked := q.QueryRow(ctx, `select to_regclass('public.' || $1) is null`, table).Scan(&gone); asked == nil && gone {
+			return ErrKeyTableGone
 		}
 	}
-	return count, err
+	return err
 }
 
 func (counter KeyCounter) count(ctx context.Context, conn *pgx.Conn, table string) (KeyCount, error) {
