@@ -499,9 +499,9 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
-	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+	{code: apicode.CheckInOtherSession, check: "the reminder's and the report's hold of the caller to the session the check-in names (recordCheckInReminder, recordCheckInReport)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
-		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders", "POST /api/v2/issues/{key}/check-in/reports"},
 		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)

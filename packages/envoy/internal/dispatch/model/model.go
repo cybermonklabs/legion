@@ -42,11 +42,16 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, Mi
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
-// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
-// adds none says so with an empty list rather than none, so a reader tells it from a build of an
-// earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload),
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload), and the
+// `check_in_report` of a check-in report's `comment.created`, `comment.edited`, `comment.resolved`
+// and `comment.deleted` (Comment.CheckInReport). A build that adds none says so with an empty
+// list rather than none, so a reader tells it from a build of an earlier release.
+var RecordEventFields = []string{
+	"handoff.recorded:waits_for",
+	"result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran",
+	"comment.created:check_in_report", "comment.edited:check_in_report", "comment.resolved:check_in_report", "comment.deleted:check_in_report",
+}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
