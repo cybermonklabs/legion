@@ -126,7 +126,7 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 	return fixture
 }
 
-func fullMeaningArmStatement(scope searchkit.MeaningProjectScopeForTest, kinds searchkit.SearchKindsForTest) string {
+func fullMeaningArmStatement(scope searchkit.MeaningProjectScopeForTest, kinds searchkit.SearchKinds) string {
 	arms := searchkit.SearchKindsCandidateKindsForTest(kinds)
 	return searchkit.SearchQOpenerForTest(12, true) + searchkit.SearchMeaningArmsForTest(searchkit.SearchMeaningSeenParamForTest, scope, searchkit.SearchSinceForTest, arms) +
 		searchkit.SearchMeaningRankedPageForTest(testserver.SearchKeywordLegsSQL, searchkit.SearchFusedSQLForTest, searchkit.SearchKindsExclusionForTest(kinds), searchkit.SearchPresentTextsForTest, "", searchkit.SearchMeaningSeenParamForTest, arms)
@@ -153,7 +153,7 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 	t.Helper()
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) (live, main []any) {
-		terms := searchkit.RelatedTermsForTest{Terms: []searchkit.RelatedTermForTest{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
+		terms := searchkit.RelatedTerms{Terms: []searchkit.RelatedTermForTest{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
 		search := slices.Concat(
 			[]any{terms.TSQuery, project, searchkit.SuggestionSearchDepthForTest, word, searchkit.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, searchkit.SearchFusionKForTest},
 			[]any{embed.Literal(apitest.QueryVector()), searchkit.SearchMeaningFloorForTest, f.embedder.Identity()})
@@ -185,7 +185,7 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: word, Project: project, Limit: searchkit.SearchDefaultLimitForTest, Since: since, Viewer: apitest.EveryProjectViewer})
+				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: word, Project: project, Limit: searchkit.SearchDefaultLimit, Since: since, Viewer: apitest.EveryProjectViewer})
 				arguments := searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), parameters, apitest.QueryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
@@ -331,7 +331,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForTest)
+			settings := searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForAPI)
 			wantAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer.Uncapped, wantAnswer.Rows) {

@@ -11,7 +11,7 @@ import (
 	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/googleapis/gax-go/v2"
-	"github.com/sjawhar/envoy/internal/intake/backlog"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -48,6 +48,15 @@ func pubSubLogger(ctx context.Context) *slog.Logger {
 	return slog.Default()
 }
 
+func logPubSub(ctx context.Context, logger *slog.Logger, message string, attrs ...slog.Attr) {
+	if !logger.Enabled(ctx, slog.LevelInfo) {
+		return
+	}
+	record := slog.NewRecord(time.Now(), slog.LevelInfo, message, 0)
+	record.AddAttrs(attrs...)
+	eventline.Hand(logger.Handler(), record)
+}
+
 // OpenPubSub opens a Pub/Sub resource using the provided client options.
 func OpenPubSub(ctx context.Context, project, resource string, opts ...option.ClientOption) (Queue, error) {
 	publisher, err := pubsub.NewTopicAdminClient(ctx, opts...)
@@ -75,19 +84,17 @@ func (q *pubSubQueue) Close() error {
 	return errors.Join(q.publisher.Close(), q.subscriber.Close(), q.puller.Close())
 }
 
-// PutWork publishes a work delivery and counts the attempt when it uses Pub/Sub.
-func PutWork(ctx context.Context, q Queue, m delivery.Message, lane delivery.Lane, counts backlog.Report) error {
-	if publisher, ok := q.(*pubSubQueue); ok {
-		return publisher.put(ctx, m, lane, counts)
-	}
-	return q.Put(ctx, m)
+// UnconfirmedPubSubPublish reports that a Pub/Sub attempt returned without proof of storage.
+type UnconfirmedPubSubPublish struct {
+	cause      error
+	Diagnostic error
+	GRPCStatus string
 }
+
+func (e *UnconfirmedPubSubPublish) Error() string { return e.cause.Error() }
+func (e *UnconfirmedPubSubPublish) Unwrap() error { return e.cause }
 
 func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
-	return q.put(ctx, m, "", nil)
-}
-
-func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery.Lane, counts backlog.Report) (err error) {
 	if len(m.Data) > maxPubSubData || len(m.Attributes) > maxPubSubAttributes {
 		return ErrTooLarge
 	}
@@ -112,33 +119,29 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
-	if counts != nil {
-		started := time.Now()
-		counts.Record(backlog.StoreStarted, lane, started)
-		defer func() {
-			if DefinitelyNotStored(err) {
-				counts.Record(backlog.NotStored, lane, started)
-			}
-		}()
-	}
-	// Keep retries in the caller so each attempt gets its own start and result.
 	resp, err := q.publisher.Publish(ctx, req, gax.WithRetry(nil))
 	if err != nil {
-		switch status.Code(err) {
+		outcome, hasStatus := status.FromError(err)
+		switch outcome.Code() {
 		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
 			return fmt.Errorf("%w: publish Pub/Sub message: %w", errNotStored, err)
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		failure := &UnconfirmedPubSubPublish{cause: ctx.Err(), Diagnostic: err}
+		if failure.cause == nil {
+			failure.cause = fmt.Errorf("publish Pub/Sub message: %w", err)
 		}
-		return fmt.Errorf("publish Pub/Sub message: %w", err)
+		if hasStatus {
+			failure.GRPCStatus = outcome.Code().String()
+		}
+		return failure
 	}
 	ids := resp.GetMessageIds()
 	if len(ids) != 1 || ids[0] == "" {
-		return errors.New("Pub/Sub publish response did not confirm the message")
+		err := errors.New("Pub/Sub publish response did not confirm the message")
+		return &UnconfirmedPubSubPublish{cause: err, Diagnostic: err}
 	}
-	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub published", "topic", q.topic,
-		"message_id", ids[0], "delivery_id", delivery.LogID(m.Attributes[delivery.AttrID]))
+	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub published", slog.String("topic", q.topic),
+		slog.String("message_id", ids[0]), slog.String("delivery_id", delivery.LogID(m.Attributes[delivery.AttrID])))
 	return nil
 }
 
@@ -183,8 +186,8 @@ func (q *pubSubQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	for _, msg := range messages {
 		message := msg.GetMessage()
 		messageID := message.GetMessageId()
-		logger.InfoContext(ctx, "intake Pub/Sub pulled", "subscription", q.sub,
-			"message_id", messageID, "delivery_id", delivery.LogID(message.GetAttributes()[delivery.AttrID]))
+		logPubSub(ctx, logger, "intake Pub/Sub pulled", slog.String("subscription", q.sub),
+			slog.String("message_id", messageID), slog.String("delivery_id", delivery.LogID(message.GetAttributes()[delivery.AttrID])))
 		if msg.GetAckId() == "" {
 			return nil, errors.New("Pub/Sub pull returned a message without an acknowledgement ID")
 		}
@@ -246,8 +249,9 @@ func (t *pubSubTaken) Confirm(ctx context.Context) error {
 		AckIds:       []string{t.ackID},
 	})
 	code := status.Code(err)
-	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub acknowledgment", "subscription", t.queue.sub,
-		"message_id", t.messageID, "delivery_id", delivery.LogID(t.message.Attributes[delivery.AttrID]), "status", code.String())
+	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub acknowledgment", slog.String("subscription", t.queue.sub),
+		slog.String("message_id", t.messageID), slog.String("delivery_id", delivery.LogID(t.message.Attributes[delivery.AttrID])),
+		slog.String("status", code.String()))
 	// An exactly-once subscription rejects an expired or superseded ID.
 	if code == codes.InvalidArgument {
 		return fmt.Errorf("%w: %w", ErrLeaseLost, err)

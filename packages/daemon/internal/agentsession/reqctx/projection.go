@@ -16,6 +16,7 @@ type projection struct {
 	split    int
 	prefix   agentloop.RequestPrefix
 	last     agentloop.Message
+	target   Target
 }
 
 // Build projects the newly committed events in an append-only window. The message slices
@@ -27,23 +28,26 @@ func (w *Window) Build(current event.WindowHead, target Target) (modelcall.Reque
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
 	}
+	rejected := w.rejectionFor(target)
+	replayTarget := rejected.target(target, head.Digest, w.OpenedAt)
 	if w.projections == nil {
 		w.projections = make(map[Target]*projection)
 	}
 	p := w.projections[target]
-	if p == nil {
-		p = &projection{}
+	if p == nil || p.target != replayTarget {
+		p = &projection{target: replayTarget}
 		if w.Checkpoint != nil {
-			p.fold.out = append(p.fold.out, w.Checkpoint.WindowItems...)
+			p.fold.checkpoint(w.Checkpoint.WindowItems)
 		}
 		w.projections[target] = p
 	}
-	msgs, split, ok := p.build(*w, target)
+	msgs, split, ok := p.build(*w, replayTarget)
 	if !ok {
 		delete(w.projections, target)
 		return Build(current, *w, target)
 	}
 	req := request(head, msgs, split)
+	req.RefusedHistory = rejected.plain.Seq != 0
 	req.Prefix = &p.prefix
 	return req, nil
 }
@@ -101,7 +105,7 @@ func (p *projection) foldReply(w Window, end int, requestSeq int64, target Targe
 	var held []int
 	for i := p.through; i <= end; i++ {
 		ev := w.Events[i]
-		if ev.Kind == event.KindInput && requestSeq > 0 && ev.Seq > requestSeq {
+		if (ev.Kind == event.KindInput || ev.Kind == event.KindWorkspaceSet) && requestSeq > 0 && ev.Seq > requestSeq {
 			held = append(held, i)
 			continue
 		}
