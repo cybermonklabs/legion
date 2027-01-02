@@ -76,7 +76,7 @@ func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", cipheroauth.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", cipheroauth.ProjectScopeNone, cipheroauth.ScopeRead
 	broker.Says(ofACME, writer)
-	writer.ProjectScope, writer.Projects = ciphertoken.ProjectScopePerson, nil
+	writer.ProjectScope, writer.Projects = cipheroauth.ProjectScopePerson, nil
 	broker.Says(ofEveryProject, writer)
 	broker.Says(readOnly, reader)
 	serve := func(options ...apptest.Option) http.Handler {

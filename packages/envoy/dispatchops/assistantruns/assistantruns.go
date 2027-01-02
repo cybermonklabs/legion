@@ -47,7 +47,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 		OwnerRules: []ownerrule.Rule{ownerrule.ChecksRunLimits, ownerrule.RecordsRunGrant},
 		KeptAnswer: routing.KeptAssistantStart,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing,
+			valueMalformed, runMissing,
 			{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody},
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
@@ -85,7 +85,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, routing.JSON
 			WriteNote: "Writes nothing for a run or for a read-only or delegated credential. The stream of a question that has no ending stores one in going_events, unless another writer did: " +
 				"the error of its deadline once it is a second past its ends_at, and the error of its withdrawal once a comment or a message that its answer was made from is deleted or the caller no longer sees what it was made from."},
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing,
+			valueMalformed, runMissing,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull},
 		},
 	},
@@ -113,7 +113,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Scope:      routing.ScopeSession,
 		KeptAnswer: routing.KeptAssistantEnd,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing,
+			valueMalformed, runMissing,
 		},
 	},
 })
@@ -135,7 +135,7 @@ var ReviewPlan = routing.Declare(Operations, routing.Operation[ReviewPlanInput, 
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsRunGrant},
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing, planChanged, signInRequired,
+			valueMalformed, runMissing, planChanged, signInRequired,
 			{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
@@ -165,7 +165,7 @@ var Reverse = routing.Declare(Operations, routing.Operation[ReverseInput, Revers
 		Scope:    routing.ScopeDeployment,
 		Resumes:  true,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing, planChanged, signInRequired, documentServiceDown,
+			valueMalformed, runMissing, planChanged, signInRequired, documentServiceDown,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingReversalMetAnotherWrite, Code: apicode.WriteConflict},
@@ -177,7 +177,6 @@ var Reverse = routing.Declare(Operations, routing.Operation[ReverseInput, Revers
 var (
 	ownID = &routing.IDRoute{Reason: "a whole id alone, which the handler reads only for the caller whose it is"}
 
-	undeclaredKey       = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
 	valueMalformed      = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	runMissing          = apicode.Refusal{Condition: apicode.GoingRunMissing, Code: apicode.GoingRunNotFound}
 	planChanged         = apicode.Refusal{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged}

@@ -52,7 +52,6 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 					Caller: routing.Caller{Kind: routing.CallerPersonalCredential}, Scope: routing.ScopeDeployment},
 			},
 			Refusals: []apicode.Refusal{
-				{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
 				{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 				{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			},
