@@ -149,7 +149,7 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const head = useQuery({
     queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, sort: "-seq" }),
+    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;

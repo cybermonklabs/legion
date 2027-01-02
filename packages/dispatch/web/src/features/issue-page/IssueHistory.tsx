@@ -133,7 +133,7 @@ export function IssueHistory({
       api.getIssueEvents(
         issueKey,
         pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, sort: "-seq" }
+          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
           : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE },
         signal
       ),

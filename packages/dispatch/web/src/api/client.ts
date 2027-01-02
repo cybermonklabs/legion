@@ -1244,15 +1244,6 @@ async function everySubscriber(
   };
 }
 
-export interface IssueEventsQuery {
-  readonly after?: number;
-  readonly before?: number;
-  readonly exclude_types?: string;
-  readonly ids?: string;
-  readonly limit?: number;
-  readonly sort?: Query<"/api/v2/issues/{key}/events", "get">["sort"];
-}
-
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1890,14 +1881,12 @@ export class DispatchApiClient {
 
   async getIssueEvents(
     key: string,
-    query: IssueEventsQuery = {},
+    query: Query<"/api/v1/issues/{key}/events", "get"> = {},
     signal?: AbortSignal
   ): Promise<DispatchEvent[]> {
-    const page = await this.json<{ items: DispatchEvent[] }>(
-      routeUrl("/api/v2/issues/{key}/events", { key }, query),
-      { signal }
-    );
-    return page.items;
+    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query), {
+      signal,
+    });
   }
 
   getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
