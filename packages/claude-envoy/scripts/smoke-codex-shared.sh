@@ -102,14 +102,27 @@ stop_updater() {
   return 1
 }
 
+delete_ended_runs() {
+  local folder current status
+  for folder in "$1".*; do
+    [[ "${folder#"$1"}" =~ ^\.([0-9]+)\.([0-9]+)\.[^.]+$ && -d "$folder" && ! -L "$folder" && -O "$folder" ]] || continue
+    status=0
+    current="$(process_start "${BASH_REMATCH[1]}" "The smoke" "an earlier smoke's")" || status=$?
+    [[ "$status" != 2 && "$current" != "${BASH_REMATCH[2]}" ]] || continue
+    rm -rf -- "$folder" || unknown "Could not delete the Codex login of an earlier smoke at $folder"
+  done
+}
+
 cleanup() {
   local status=$?
+  trap : INT TERM
   mux kill-server 2>/dev/null || true
   codex app-server daemon stop >/dev/null 2>&1 || true
+  rm -rf -- "$private" || (( status != 0 )) || status=1
   if stop_updater; then
-    rm -rf -- "$private" "$work"
+    rm -rf -- "$work"
   else
-    printf 'FAIL cleanup kept temporary Codex home at %s, with its login and config in %s\n' "$CODEX_HOME" "$private" >&2
+    printf 'FAIL cleanup kept temporary Codex home at %s\n' "$CODEX_HOME" >&2
     (( status != 0 )) || status=1
   fi
   exit "$status"
@@ -245,11 +258,16 @@ done
 [[ "$(uname -s)" == Linux && -r /proc/self/stat && -r /proc/self/cmdline && -r /proc/self/environ ]] ||
   unknown "Linux with readable /proc process files is required to read the shared app server and for updater cleanup"
 
-private="$(mktemp -d -p /dev/shm)" || unknown "Could not make a folder in /dev/shm for the Codex login and config"
+{ namespace="$(readlink /proc/self/ns/pid)" && started="$(process_start "$$" "The smoke" "its own")"; } ||
+  unknown "Could not read the smoke's own process"
+runs="/dev/shm/codex-smoke.${namespace//[^0-9]/}"
+delete_ended_runs "$runs"
+private="$(mktemp -d "$runs.$$.$started.XXXXXX")" ||
+  unknown "Could not make a folder in /dev/shm for the Codex login and config"
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"
-mkdir -p "$CODEX_HOME" "$work"/{first,second,overview}
-ln -s -- "$private/auth.json" "$private/config.toml" "$CODEX_HOME"
+mkdir -p "$CODEX_HOME" "$work"/{first,second,overview} "$private"/{secrets,shell_snapshots}
+ln -s -- "$private"/{auth.json,config.toml,.credentials.json,secrets,shell_snapshots} "$CODEX_HOME"
 socket="envoy-smoke-${work##*.}"
 trap cleanup EXIT
 trap 'exit 2' INT TERM
@@ -263,7 +281,7 @@ if [[ -n "${CODEX_SMOKE_CONFIG+x}" ]]; then
   [[ -f "$CODEX_SMOKE_CONFIG" && -r "$CODEX_SMOKE_CONFIG" ]] ||
     unknown "CODEX_SMOKE_CONFIG must name a readable file"
   cp -- "$CODEX_SMOKE_CONFIG" "$private/config.toml" 2>/dev/null ||
-    unknown "Could not copy CODEX_SMOKE_CONFIG into the temporary Codex home"
+    unknown "Could not copy CODEX_SMOKE_CONFIG into its folder in /dev/shm"
   codex features list >/dev/null 2>&1 ||
     unknown "Could not load CODEX_SMOKE_CONFIG as a Codex config.toml"
 fi
@@ -287,7 +305,7 @@ else
 fi
 
 if [[ -z "${CODEX_SMOKE_CONFIG+x}" ]] && ! codex login status >/dev/null 2>&1; then
-  codex login || unknown "Could not sign in to Codex"
+  CODEX_HOME="$private" codex login || unknown "Could not sign in to Codex"
 fi
 
 roster >/dev/null || unknown "Could not read the Dispatch roster"
