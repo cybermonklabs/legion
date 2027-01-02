@@ -32,6 +32,7 @@ const (
 
 	envoyLoginMaximumPercent = 200
 	envoyLoginLevelMinutes   = 5
+	envoyLoginCutMinutes     = 10
 
 	envoyLoginServices          = "BROKER_NATS_SERVICES"
 	envoyLoginServerNames       = "BROKER_NATS_SERVER_NAMES"
@@ -183,7 +184,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		moreTokens:           []hubServiceToken{{"signInService.audience", envoyLoginSignInToken, envoyLoginSignInDir, args.SignInService.Audience}},
 		volumes:              []string{envoyLoginSeeds},
 		routesTargetGroupArn: args.RoutesTargetGroupArn,
-		parts:                args.parts, policies: args.policies, alarms: envoyLoginAlarms,
+		parts:                args.parts, policies: args.policies, alarms: args.alarms,
 		clusterArn: args.ClusterArn, securityGroupId: args.SecurityGroupId, subnetIds: args.SubnetIds,
 		alarmTopicArn: args.AlarmTopicArn, boundary: args.PermissionsBoundaryArn,
 		region: args.Region, iamPath: args.IamPath, namePrefix: args.NamePrefix, baseTags: args.BaseTags, logRetentionDays: args.LogRetentionDays,
@@ -303,8 +304,8 @@ func (args EnvoyLoginArgs) policies(ctx *pulumi.Context, region pulumi.StringOut
 	}
 }
 
-func envoyLoginAlarms(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm {
-	return []hubServiceAlarm{{"-login-level", &cloudwatch.MetricAlarmArgs{
+func (args EnvoyLoginArgs) alarms(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm {
+	alarms := []hubServiceAlarm{{"-login-level", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(physical + "-login-level"),
 		AlarmDescription: pulumi.Sprintf("No task of the hub's login has answered sign-ins at the hub for %d minutes, so nothing new can sign in there by token. "+
 			"The metric is the login level of the program, -1 while it answers at none. Read the newest lines of %s.", envoyLoginLevelMinutes, logGroup),
@@ -313,6 +314,18 @@ func envoyLoginAlarms(physical string, logGroup pulumi.StringOutput) []hubServic
 		EvaluationPeriods: pulumi.Int(envoyLoginLevelMinutes), DatapointsToAlarm: pulumi.Int(envoyLoginLevelMinutes),
 		Threshold: pulumi.Float64(0), ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),
 	}}}
+	if !args.cuts() {
+		return alarms
+	}
+	return append(alarms, hubServiceAlarm{"-cut-overdue", &cloudwatch.MetricAlarmArgs{
+		Name: pulumi.String(physical + "-cut-overdue"),
+		AlarmDescription: pulumi.Sprintf("The hub's login could not tell that the connections of an ended right are gone, so an ended session or service may still receive messages. "+
+			"The metric is the rise of broker_nats_cut_overdue_total in the last %d minutes. Look in %s for the line that names the servers.", envoyLoginCutMinutes, logGroup),
+		Namespace: pulumi.String("EnvoyLogin"), MetricName: pulumi.String("CutsOverdue"), Dimensions: pulumi.StringMap{"Service": pulumi.String(physical)},
+		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60),
+		EvaluationPeriods: pulumi.Int(envoyLoginCutMinutes), DatapointsToAlarm: pulumi.Int(1),
+		Threshold: pulumi.Float64(0), ComparisonOperator: pulumi.String("GreaterThanThreshold"), TreatMissingData: pulumi.String("notBreaching"),
+	}})
 }
 
 func envoyLoginDatabaseUser(address string) (string, error) {

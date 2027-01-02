@@ -3,6 +3,7 @@ package aws_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
@@ -398,6 +400,46 @@ func TestTheLoginRingsWhereNoTaskAnswersTheHub(t *testing.T) {
 		require.Equal(t, map[string]any{"Service": line["Service"]}, alarm["dimensions"])
 	}
 	require.Empty(t, published("# nothing yet\n"), "a task that has not measured its level counts as missing")
+}
+
+func TestTheLoginRingsWhereAnEndedConnectionStays(t *testing.T) {
+	_, children := loginContainers(t, loginArgs())
+	require.NotContains(t, children, "login-cut-overdue", "a login that cuts nothing")
+
+	containers, children := loginContainers(t, loginArgsWith(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats"}))
+	alarm := inputsOf(t, children, "login-cut-overdue")
+	require.Equal(t, "GreaterThanThreshold", alarm["comparisonOperator"])
+	require.InDelta(t, 0, alarm["threshold"], 0)
+	require.InDelta(t, 1, alarm["datapointsToAlarm"], 0, "one minute with a rise is enough")
+	require.Equal(t, "notBreaching", alarm["treatMissingData"], "the alarm of the level tells when no task answers")
+	require.Equal(t, inputsOf(t, children, "login-login-level")["alarmActions"], alarm["alarmActions"])
+
+	const level = "broker_nats_callout_login_level 2\n"
+	silent, stays := "broker_nats_cut_overdue_total{reason=\"server_silent\"} ", "broker_nats_cut_overdue_total{reason=\"connection_stays\"} "
+	rounds := []string{level + silent + "0\n" + stays + "0\n", level + silent + "1\n" + stays + "2\n", "# nothing\n", level + silent + "1\n" + stays + "2\n", level + silent + "2\n" + stays + "2\n"}
+	var asked atomic.Int32
+	program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, rounds[asked.Add(1)-1])
+	}))
+	defer program.Close()
+	dir, script := t.TempDir(), containers["login-level"]
+	sleep := fmt.Sprintf("#!/bin/sh\necho >> %[1]s/rounds\n[ $(wc -l < %[1]s/rounds) -lt %[2]d ] || kill -TERM \"$PPID\"\n", dir, len(rounds))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte(sleep), 0o700))
+	cmd := exec.CommandContext(t.Context(), script.EntryPoint[0], script.EntryPoint[1:]...)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LOGIN_METRICS_URL=" + program.URL, "LOGIN_SERVICE=" + script.env(t)["LOGIN_SERVICE"]}
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	var rises []float64
+	for text := range strings.Lines(string(out)) {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &line), text)
+		rises = append(rises, line[alarm["metricName"].(string)].(float64))
+		measured := line["_aws"].(map[string]any)["CloudWatchMetrics"].([]any)[0].(map[string]any)
+		require.Equal(t, alarm["namespace"], measured["Namespace"])
+		require.Contains(t, measured["Metrics"], map[string]any{"Name": alarm["metricName"]})
+		require.Equal(t, map[string]any{"Service": line["Service"]}, alarm["dimensions"])
+	}
+	require.Equal(t, []float64{0, 3, 0, 1}, rises, "each rise counts once, also over a round without an answer")
 }
 
 func TestTheLoginNamesThePortOfItsRoutesAndOpensNone(t *testing.T) {
