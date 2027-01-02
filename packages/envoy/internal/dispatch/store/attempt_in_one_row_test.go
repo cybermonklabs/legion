@@ -240,6 +240,23 @@ func TestAttemptInOneRow(t *testing.T) {
 		requireBothSidesAgree(t, pool, "after the end", comment)
 	})
 
+	t.Run("a statement of the build before that writes both rows keeps what it wrote", func(t *testing.T) {
+		tx, _ := w.begin(t)
+		comment := attemptWithoutKey(t, tx, session)
+		olderQueues(t, tx, "comment", comment, session, "both")
+		oneRowCommit(t, tx)
+		oneRowExec(t, pool, "move both rows and the first try", `
+			with attempt as (update comment_deliveries set claimed_at = null where `+oneRowAttempt+`)
+			update delivery_intents set created_at = created_at - interval '1 day', first_tried_at = now() where `+oneRowQueued, comment, session)
+		requireQueue(t, pool, "after the move", comment, queueRow{Kind: "comment", Key: "both", State: "pending", Tried: true})
+		requireBothSidesAgree(t, pool, "after the move", comment)
+		oneRowExec(t, pool, "end both rows", `
+			with attempt as (update comment_deliveries set state = 'failed', error = 'nobody', claimed_at = null where `+oneRowAttempt+`)
+			update delivery_intents set state = 'failed', last_error = 'nobody', settled_at = now() where `+oneRowQueued, comment, session)
+		requireSendings(t, pool, "after the end", comment, sendingOfAttempt{State: "failed", Key: "both", Outcome: "failed", Ended: true, Tried: true})
+		requireBothSidesAgree(t, pool, "after the end", comment)
+	})
+
 	t.Run("an old attempt without a key gets no row", func(t *testing.T) {
 		comment := attemptWithoutKey(t, pool, session)
 		oneRowExec(t, pool, "give the claim back", `update comment_deliveries set claimed_at = null where `+oneRowAttempt, comment, session)
