@@ -128,7 +128,7 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, `codex`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
 
@@ -145,6 +145,8 @@ Times are in Unix seconds.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
+  Codex's conversation is its rollout file on the disk of the pod, below `<slot>/codex/sessions`, for the session of the claim.
+  A call of Codex in code mode is `exec` with a script as its input, and the commands of `tools.exec_command` in it give its `command`.
   The conversations of other programs cannot be read.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
@@ -171,7 +173,7 @@ Times are in Unix seconds.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's or Codex's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.

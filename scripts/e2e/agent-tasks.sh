@@ -7,8 +7,8 @@
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
 # next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
 # scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
-# read.
+# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code,
+# Oh My Pi and Codex can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #

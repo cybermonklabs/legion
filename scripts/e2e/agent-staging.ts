@@ -1415,6 +1415,19 @@ function commandIn(words: unknown): string | undefined {
   const wrapped = words.length === 3 && /(^|\/)(ba|z)?sh$/.test(shell) && /^-l?c$/.test(flag);
   return wrapped ? script : words.join(" ");
 }
+function scriptCommandsIn(script: unknown): string | undefined {
+  if (typeof script !== "string") return;
+  const found = [
+    ...script.matchAll(/tools\.exec_command\(\s*\{[^\n]*?\bcmd"?\s*:\s*("(?:[^"\\\n]|\\.)*")/g),
+  ].flatMap(([, words]) => {
+    try {
+      return [JSON.parse(words) as string];
+    } catch {
+      return [];
+    }
+  });
+  return found.length > 0 ? found.join("\n") : undefined;
+}
 function rolloutIn(text: string): Line[] {
   const tools = new Map<string, string>();
   return text.split("\n").flatMap((line, row): Line[] => {
@@ -1446,7 +1459,7 @@ function rolloutIn(text: string): Line[] {
       } catch {
         given = { arguments: item.arguments };
       }
-    const command = commandIn(given.cmd ?? given.command);
+    const command = commandIn(given.cmd ?? given.command) ?? scriptCommandsIn(given.input);
     const said = command === undefined ? given : { ...given, command };
     return [{ at, id, kind: "call", name, text: JSON.stringify(said) }];
   });
@@ -3027,6 +3040,17 @@ async function selfTest() {
     { at: 9.5, id: "row-9", kind: "answer", name: "", text: "done" },
     { at: 9.5, id: "row-10", kind: "answer", name: "", text: "API Error: 429 quota" },
   ]);
+  const script = [
+    '// @exec: {"yield_time_ms":600000}',
+    'let r = await tools.exec_command({"cmd":"dispatch task start \\"X\\"","yield_time_ms":30000});',
+    'text(await tools.exec_command({cmd:"git push"}));',
+  ].join("\n");
+  const exec = { type: "custom_tool_call", name: "exec", call_id: "e1", input: script };
+  same(
+    "the commands in a script of Codex",
+    JSON.parse(rolloutIn(JSON.stringify({ type: "response_item", payload: exec }))[0].text).command,
+    'dispatch task start "X"\ngit push'
+  );
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
