@@ -9,7 +9,8 @@ import "time"
 // totals and the density are the same on every page of one scope and window. ObservedAt is the
 // cut every figure of the answer is read through: a reader of the issue's roles, a role's
 // sessions, the issue's marks or a session's detail passes it back as cut, so that what the row
-// opens agrees with the row. Coverage holds the claim of each source the answer read. Every other
+// opens agrees with the row. Coverage holds the claim of each source the answer read; the views give
+// the sessions this reader may show, so no claim says that every session is there. Every other
 // reader leaves it nil, and the answer leaves it out.
 type TimelinePage struct {
 	ObservedAt     time.Time        `json:"observed_at"`
@@ -24,7 +25,8 @@ type TimelinePage struct {
 // TimelineTotals is the sum over every issue of the scope inside the window: how many issues it
 // holds, how many sessions worked on them, the time those sessions spent, how many of them the
 // store measured only in part, and the instant through which the store holds their activity. A
-// session tied to two issues of the scope counts once. Every figure that only the store gives is
+// session tied to two issues of the scope counts once. The counts are of the sessions the views
+// give this reader to show. Every figure that only the store gives is
 // null beside an Unknown that says why.
 type TimelineTotals struct {
 	Issues                     int              `json:"issues"`

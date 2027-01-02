@@ -24,18 +24,20 @@ const MaxViewPairs = 6000
 // message facts. Every read takes the scope, whose Visible projects the statement binds against
 // the issue keys each row of a view carries, so a read answers only the rows of sessions the
 // viewer may see. A read by session names the pairs it reads, at most MaxViewPairs, which the
-// caller took from the ties or proved through a stage visit; a read by host names the hosts, and
-// an empty list reads every host with a public tie. A read the store refuses for its memory limit
-// answers an error that activity.Store.IsReadLimit reports, and the caller splits its pairs and
+// caller took from the ties or proved through a stage visit; a read by host reference names them,
+// and an empty list reads every one with a public tie. The views give the sessions this reader
+// may show, so no answer built from them claims that every session is there. A read the store
+// refuses for its memory limit answers an error that activity.Store.IsReadLimit reports, and the
+// caller splits its pairs and
 // reads each half after a recheck of the viewer's access. TranscriptEntries is the only read that
 // answers content, and the only one whose view the store's owners may refuse: where it is
 // refused, the detail answers every other part and says why beside the transcript. The
 // implementation is the telemetry reader of the store's public activity views; the stand-ins
 // answer the same cases from the same SQL.
 type Views interface {
-	Loads(ctx context.Context, scope activity.Scope, hosts []string) ([]LoadRow, error)
-	LoadStarts(ctx context.Context, scope activity.Scope, hosts []string) ([]LoadStartRow, error)
-	HostInvalidations(ctx context.Context, scope activity.Scope, hosts []string) ([]HostInvalidationRow, error)
+	Loads(ctx context.Context, scope activity.Scope, hostRefs []string) ([]LoadRow, error)
+	LoadStarts(ctx context.Context, scope activity.Scope, hostRefs []string) ([]LoadStartRow, error)
+	HostInvalidations(ctx context.Context, scope activity.Scope, hostRefs []string) ([]HostInvalidationRow, error)
 	Sessions(ctx context.Context, scope activity.Scope, sessions []SessionKey, children bool) ([]SessionRow, error)
 	SessionBatches(ctx context.Context, scope activity.Scope, sessions []SessionKey) ([]SessionBatchRow, error)
 	SessionResets(ctx context.Context, scope activity.Scope, sessions []SessionKey) ([]SessionResetRow, error)
@@ -50,7 +52,7 @@ type Views interface {
 	IntervalCuts(ctx context.Context) ([]IntervalCutRow, error)
 	IntervalEpochs(ctx context.Context) ([]IntervalEpochRow, error)
 	TranscriptEntries(ctx context.Context, scope activity.Scope, sessions []SessionKey, window activity.Window, after TranscriptCursor, limit int) ([]TranscriptEntry, error)
-	SessionHours(ctx context.Context, scope activity.Scope, window activity.Window, page activity.SessionPage, host string) ([]SessionHour, error)
+	SessionHours(ctx context.Context, scope activity.Scope, window activity.Window, page activity.SessionPage, hostRef string) ([]SessionHour, error)
 	StageVisits(ctx context.Context, scope activity.Scope, window activity.Window) ([]StageVisit, error)
 }
 
@@ -60,11 +62,11 @@ type RowViews = Views
 // SessionViews is the Views that the session detail takes.
 type SessionViews = Views
 
-// LoadRow is one load of one host's batch into the store: when it was loaded, its place in the
+// LoadRow is one load of one host reference's batch into the store: when it was loaded, its place in the
 // store's commit order, how many parts it wrote and how many sessions it reset. A row of another
 // view is committed at a cut when its batch has a load before the cut.
 type LoadRow struct {
-	Host          string    `json:"host"`
+	HostRef       string    `json:"host_ref"`
 	Batch         int32     `json:"batch"`
 	LoadedAt      time.Time `json:"loaded_at"`
 	LoadBlock     int64     `json:"load_block"`
@@ -72,24 +74,24 @@ type LoadRow struct {
 	ResetSessions uint32    `json:"reset_sessions"`
 }
 
-// LoadStartRow is the start of one host's batch load, which holds the batch's rows until the load
+// LoadStartRow is the start of one host reference's batch load, which holds the batch's rows until the load
 // ends.
 type LoadStartRow struct {
-	Host      string    `json:"host"`
+	HostRef   string    `json:"host_ref"`
 	Batch     int32     `json:"batch"`
 	StartedAt time.Time `json:"started_at"`
 }
 
-// HostInvalidationRow is one invalidation of one host's records, without the session it names.
+// HostInvalidationRow is one invalidation of one host reference's records, without the session it names.
 type HostInvalidationRow struct {
-	Host       string    `json:"host"`
+	HostRef    string    `json:"host_ref"`
 	At         time.Time `json:"at"`
 	InvalBlock int64     `json:"inval_block"`
 }
 
 // SessionBatchRow is one batch that wrote a session: a committed one names the session.
 type SessionBatchRow struct {
-	Host      string `json:"host"`
+	HostRef   string `json:"host_ref"`
 	SessionID string `json:"session_id"`
 	Batch     int32  `json:"batch"`
 }
@@ -97,7 +99,7 @@ type SessionBatchRow struct {
 // SessionResetRow is one reset of one file of a session by one batch: a reset with no scope is the
 // file's floor, and a later reset of another scope than usage replaces or changes the session.
 type SessionResetRow struct {
-	Host        string  `json:"host"`
+	HostRef     string  `json:"host_ref"`
 	SessionID   string  `json:"session_id"`
 	Batch       int32   `json:"batch"`
 	RawFileHash uint64  `json:"raw_file_hash"`
@@ -107,7 +109,7 @@ type SessionResetRow struct {
 // SessionInvalidationRow is one invalidation of a session's records: when, by which source, and
 // its place in the store's commit order.
 type SessionInvalidationRow struct {
-	Host       string    `json:"host"`
+	HostRef    string    `json:"host_ref"`
 	SessionID  string    `json:"session_id"`
 	At         time.Time `json:"at"`
 	Source     string    `json:"source"`
@@ -119,7 +121,7 @@ type SessionInvalidationRow struct {
 // checked against the link's own issue key.
 type IssueLinkRow struct {
 	IssueKey      string        `json:"issue_key"`
-	Host          string        `json:"host"`
+	HostRef       string        `json:"host_ref"`
 	SessionID     string        `json:"session_id"`
 	ParentSession string        `json:"parent_session"`
 	Depth         uint8         `json:"depth"`
@@ -146,7 +148,7 @@ type ClaimPeriod struct {
 // from the text: the kind of a tool result, the digest of a read's path list, the background job
 // it launched, and whether it is a relaunch notice. Ts is null for a message with no time.
 type MessageFactRow struct {
-	Host          string     `json:"host"`
+	HostRef       string     `json:"host_ref"`
 	SessionID     string     `json:"session_id"`
 	Seq           int64      `json:"seq"`
 	Ts            *time.Time `json:"ts"`
@@ -166,7 +168,7 @@ type MessageFactRow struct {
 // time, the batch and file that wrote it, and the offered names. OffersParsed is false when the
 // store could not read the capture's list, which is not the same as an empty list.
 type SkillOfferRow struct {
-	Host         string     `json:"host"`
+	HostRef      string     `json:"host_ref"`
 	SessionID    string     `json:"session_id"`
 	EntryID      string     `json:"entry_id"`
 	BlockIndex   int32      `json:"block_index"`
@@ -193,10 +195,13 @@ type IntervalEpochRow struct {
 	At    time.Time `json:"at"`
 }
 
-// SessionKey is one session of the transcript store: the store keys a session by its host and its
-// ID together, and every read of a store view names the pairs it reads.
+// SessionKey is one session of the transcript store: the views key a session by a host reference
+// and its ID together, and every read of a store view names the pairs it reads. A host reference
+// is an opaque, stable string that names no machine; an answer carries it only to address the
+// session again, and a page never shows it. The session route is addressed by both, since an ID
+// alone can name sessions of two host references.
 type SessionKey struct {
-	Host      string `json:"host"`
+	HostRef   string `json:"host_ref"`
 	SessionID string `json:"session_id"`
 }
 
@@ -206,7 +211,7 @@ type SessionKey struct {
 // row for each batch that rewrote it until the store merges them, so a reader takes the row of
 // the newest batch. A nil StartedAt is a state the readers test, not an error.
 type SessionRow struct {
-	Host          string     `json:"host"`
+	HostRef       string     `json:"host_ref"`
 	SessionID     string     `json:"session_id"`
 	Batch         int32      `json:"batch"`
 	Title         *string    `json:"title"`
@@ -224,7 +229,7 @@ type SessionRow struct {
 // facts and the tool-call starts by the minute they fall in, as the prototype's activity points
 // do, so that a bucket of the Timeline, which is at least one minute, counts each session once.
 type SessionMinute struct {
-	Host              string    `json:"host"`
+	HostRef           string    `json:"host_ref"`
 	SessionID         string    `json:"session_id"`
 	Minute            time.Time `json:"minute"`
 	AssistantMessages uint32    `json:"assistant_messages"`
@@ -237,7 +242,7 @@ type SessionMinute struct {
 // SessionCompaction is one compaction of one session: the message row the store holds for it,
 // with the identity the prototype gives it, its place in the session and when it happened.
 type SessionCompaction struct {
-	Host        string    `json:"host"`
+	HostRef     string    `json:"host_ref"`
 	SessionID   string    `json:"session_id"`
 	ID          string    `json:"id"`
 	Seq         int64     `json:"seq"`
@@ -253,7 +258,7 @@ type SessionCompaction struct {
 // view, which takes any issue keys, not only an experiment's.
 type SessionHour struct {
 	IssueKey    string      `json:"issue_key"`
-	Host        string      `json:"host"`
+	HostRef     string      `json:"host_ref"`
 	SessionID   string      `json:"session_id"`
 	HourUTC     time.Time   `json:"hour_utc"`
 	TieVersion  uint64      `json:"tie_version"`
@@ -281,7 +286,7 @@ type ToolTime struct {
 
 // StageVisit is one visit of an issue of the scope to a stage of its work that touches the
 // window: the issue, the visit's identity, the stage, when it ran, what it ended in, and the
-// session IDs the visit names, which the store gives without their host. A row of the Timeline
+// session IDs the visit names, which the store gives without their host reference. A row of the Timeline
 // draws it as a mark beside Dispatch's own events, and the session detail reaches a session that
 // a visit names and no link ties.
 type StageVisit struct {
@@ -302,7 +307,7 @@ type StageVisit struct {
 // carries no argument, no intent and no result text: those are content, which only the
 // transcript view answers.
 type ToolCallRow struct {
-	Host           string       `json:"host"`
+	HostRef        string       `json:"host_ref"`
 	SessionID      string       `json:"session_id"`
 	CallID         string       `json:"call_id"`
 	Tool           *string      `json:"tool"`
@@ -350,7 +355,7 @@ type SkillLoad struct {
 // newest version of each outcome. The detail's time by activity counts an interval whose clock is
 // whole, whose counted flag is set and whose end is after its start.
 type StateSetRow struct {
-	Host       string          `json:"host"`
+	HostRef    string          `json:"host_ref"`
 	SessionID  string          `json:"session_id"`
 	Outcome    string          `json:"outcome"`
 	Version    uint64          `json:"version"`
@@ -396,7 +401,7 @@ type WaitTarget struct {
 // kind and its text, cut to the length the page reads. It is the only row of any view that holds
 // content.
 type TranscriptEntry struct {
-	Host        string    `json:"host"`
+	HostRef     string    `json:"host_ref"`
 	SessionID   string    `json:"session_id"`
 	EntryID     string    `json:"entry_id"`
 	Source      string    `json:"source"`

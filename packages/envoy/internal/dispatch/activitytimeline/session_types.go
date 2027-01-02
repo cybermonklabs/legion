@@ -1,5 +1,5 @@
 // Package activitytimeline reads the Timeline of GET /api/v2/activity?by=issue&view=timeline and
-// the activity of one session of GET /api/v2/sessions/{host}/{id}/activity.
+// the activity of one session of GET /api/v2/sessions/{host_ref}/{id}/activity.
 //
 // The rows reader answers one activity.Page of activity.IssueRow with the TimelineRow of each
 // issue of the viewer's scope. The session reader answers the SessionDetail of one session that
@@ -48,7 +48,7 @@ const (
 // session that the viewer reaches neither way is refused, never answered in part. ObservedAt is
 // the cut the answer is read through, the request's cut or else its clock.
 type SessionDetail struct {
-	Host               string              `json:"host"`
+	HostRef            string              `json:"host_ref"`
 	SessionID          string              `json:"session_id"`
 	Reach              string              `json:"reach" enum:"link,visit"`
 	ObservedAt         time.Time           `json:"observed_at"`
@@ -92,7 +92,7 @@ type SessionParts = activity.TimelineParts
 // identity alone: its role, title and times are null, and its compactions are null beside an
 // Unknown with ReasonSessionNotInScope.
 type SessionAgent struct {
-	Host               string            `json:"host"`
+	HostRef            string            `json:"host_ref"`
 	SessionID          string            `json:"session_id"`
 	Role               *string           `json:"role"`
 	Title              *string           `json:"title"`
@@ -115,7 +115,7 @@ type SessionEvent struct {
 // argument and no result text.
 type SessionToolCall struct {
 	CallID     string      `json:"call_id"`
-	Host       string      `json:"host"`
+	HostRef    string      `json:"host_ref"`
 	SessionID  string      `json:"session_id"`
 	Tool       *string     `json:"tool"`
 	Class      string      `json:"class"`
@@ -158,6 +158,6 @@ type SessionSkillRead struct {
 	Method    string    `json:"method"`
 	Partial   bool      `json:"partial"`
 	At        time.Time `json:"at"`
-	Host      string    `json:"host"`
+	HostRef   string    `json:"host_ref"`
 	SessionID string    `json:"session_id"`
 }
