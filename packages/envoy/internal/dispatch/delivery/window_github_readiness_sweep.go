@@ -716,7 +716,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	if err != nil {
 		return false, err
 	}
-	scope.wakesRepair = true
+	scope.wakesRepair, scope.wake = true, &windowReadinessWake{}
 	var pushedBase string
 	var seenMove *time.Time
 	if err := r.pool.QueryRow(ctx, `
@@ -1078,6 +1078,40 @@ type windowReadinessRepo struct {
 	repairs         map[int]windowReadinessRepair
 	mergedReviews   map[int]*mergewindow.GitHubReadiness
 	wakesRepair     bool
+	wake            *windowReadinessWake
+}
+
+// windowReadinessWake is the repair wake of one census listing. Each subject the listing stores
+// that owes the repair a read wakes the repair in the transaction that stores it, unless a subject
+// stored before it in the listing already woke the repair, in a transaction that committed, for a
+// retry no later than its own. So a listing cut short loses no wake, and subjects that owe their
+// retries in the order the listing stores them wake the repair once.
+type windowReadinessWake struct {
+	mu    sync.Mutex
+	woken bool
+	at    time.Time
+}
+
+// owes reports whether a subject whose retry is at at must wake the repair.
+func (w *windowReadinessWake) owes(at time.Time) bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.woken || at.Before(w.at)
+}
+
+// woke records a committed wake for a retry at at.
+func (w *windowReadinessWake) woke(at time.Time) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.woken || at.Before(w.at) {
+		w.woken, w.at = true, at
+	}
 }
 
 type windowReadinessTaskSubject struct {
@@ -1669,10 +1703,15 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
 	}
-	if repo.wakesRepair && fence != nil && fence.Retry {
+	if repo.wakesRepair && fence != nil && fence.Retry && repo.wake.owes(fence.RetryAt) {
 		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		repo.wake.woke(fence.RetryAt)
+		return covered, nil
 	}
 	return covered, tx.Commit(ctx)
 }
