@@ -26,9 +26,10 @@ type PieceForm struct {
 
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
 // each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last construct
-// is not closed in the piece, and Links that the piece held a link definition. In a text that
-// is nested too deep to read, only front matter is Open. Elements, Nodes and Cells are what the size
-// limits count.
+// is not closed in the piece, and Links that the piece held a link definition. In a text that is nested
+// too deep to read, only front matter is Open. Elements, Nodes and Cells are what the size limits count.
+// Broken lists each typed block whose content breaks the rule of its type, also where the piece is
+// refused for it.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
 // so that a caller can count the tasks of a document that the schema refuses. Each link that names a
@@ -40,18 +41,21 @@ type PieceReading struct {
 	Open, Links            bool
 	Elements, Nodes, Cells int
 	Source                 []SourceBlock
+	Broken                 []BrokenBlock
 	Refused                error
 }
 
 // PieceWriting is what WritePiece writes. Starts holds the byte of Markdown where each block starts.
 // Where Markdown reads back otherwise, or cannot be read back, Same is false and Refused says why
-// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text.
+// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text. Elements,
+// Nodes and Cells are what the size limits count in Markdown, where it was read back.
 type PieceWriting struct {
-	Markdown string
-	Starts   []int
-	Offsets  []BlockOffset
-	Same     bool
-	Refused  error
+	Markdown               string
+	Starts                 []int
+	Offsets                []BlockOffset
+	Elements, Nodes, Cells int
+	Same                   bool
+	Refused                error
 }
 
 // ReadPiece reads a piece of Markdown. A block has an id only where the Markdown carries one. It makes
@@ -146,12 +150,13 @@ func (form PieceForm) read(markdown string) PieceReading {
 	}
 	doc, err := parseMarkdown(reader, given, fromStart, form.leading(), form.atDocumentStart(), form.Parent, budget,
 		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-			at := storedOffsets(markdown, given, 0, offsets)
-			read.Starts = pieceStarts(doc, root, source, rest)
-			for index, start := range read.Starts {
-				read.Starts[index] = at(start)
+			text := sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, given, rest, offsets)}
+			read.Source, read.Broken = sourceBlocks(doc, text), text.brokenBlocks()
+			for _, block := range read.Source {
+				if !strings.Contains(block.Path, ".") {
+					read.Starts = append(read.Starts, block.From)
+				}
 			}
-			read.Source = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, given, rest, offsets))
 			read.Open = form.reachesPast(root, rest == 0 && form.opensFrontmatter(source))
 			read.Links = form.Stored && strings.Contains(given, "]:") && definesLink(root)
 		})
@@ -179,27 +184,13 @@ func (form PieceForm) storedSource(markdown string) []SourceBlock {
 	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
 	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, form.leading(), form.atDocumentStart(), form.Parent, readBackBudget(),
-		func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
-			blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
+		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+			blocks = sourceBlocks(doc, sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, normalized, rest, offsets)})
 		})
 	if err != nil {
 		return nil
 	}
 	return blocks
-}
-
-func pieceStarts(doc *Node, root ast.Node, source []byte, rest int) []int {
-	starts := sourceStarts(doc, root, rest)
-	index := 0
-	if rest > 0 {
-		index = 1
-	}
-	for block := root.FirstChild(); block != nil && index < len(starts); index, block = index+1, block.NextSibling() {
-		if start := pieceStart(block, source); start >= 0 {
-			starts[index] = rest + start
-		}
-	}
-	return starts
 }
 
 func pieceStart(block ast.Node, source []byte) int {
@@ -242,9 +233,6 @@ func (form PieceForm) reachesPast(root ast.Node, frontmatter bool) bool {
 }
 
 func (form PieceForm) readRefused(markdown string, read *PieceReading) {
-	if form.Whole && !form.Stored {
-		return
-	}
 	normalized := LineFeeds(markdown)
 	unmarked, mark := normalized, 0
 	if form.leading() == dropLeadingMark {
@@ -263,17 +251,18 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 		return
 	}
 	read.Open = form.reachesPast(root, unclosed)
-	if !form.Stored {
-		return
+	if form.Stored {
+		read.Links = definesLink(root)
 	}
-	read.Links = definesLink(root)
 	addresses := 0
 	for node := root; node != nil && addresses <= MaxDocumentBytes; node = nextInTree(root, node) {
 		addresses += copiedAddress(node)
 	}
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
+	var blocks []*Node
+	var starts []int
 	if front != nil {
-		read.Blocks, read.Starts = append(read.Blocks, front), append(read.Starts, mark)
+		blocks, starts = append(blocks, front), append(starts, mark)
 	}
 	kept := readableText{source: source[rest:], labels: footnoteLabels(root), listsOnly: addresses > MaxDocumentBytes}
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
@@ -282,9 +271,13 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 			if start >= 0 {
 				start = at(start)
 			}
-			read.Blocks, read.Starts = append(read.Blocks, readable.node), append(read.Starts, start)
+			blocks, starts = append(blocks, readable.node), append(starts, start)
 		}
 	}
+	if form.Stored {
+		read.Blocks, read.Starts = blocks, starts
+	}
+	read.Broken = sourceText{markdown: markdown, root: root, source: source[rest:], rest: rest, stored: at}.brokenBlocks()
 }
 
 func definesLink(root ast.Node) bool {
@@ -422,29 +415,56 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		writing.Offsets[index].From -= from
 		writing.Offsets[index].To -= from
 	}
-	writing.Refused = form.misreadOf(doc, markdown)
-	writing.Same = writing.Refused == nil
+	counts, err := form.readBack(doc, markdown)
+	writing.Elements, writing.Nodes, writing.Cells = counts.elements, counts.nodes, counts.cells
+	writing.Same, writing.Refused = err == nil, err
 	return writing
 }
 
-func (form PieceForm) misreadOf(doc *Node, markdown string) error {
+func (form PieceForm) readBack(doc *Node, markdown string) (textCounts, error) {
 	var kept *WrittenReadBack
+	var counts textCounts
 	if !form.Whole {
 		form.Stored = true
 		back := ReadPiece(markdown, form)
+		counts = textCounts{elements: back.Elements, nodes: back.Nodes, cells: back.Cells}
 		kept = &WrittenReadBack{Markdown: markdown, Tree: documentOf(back.Blocks), refused: back.Refused, schema: ServedSchema()}
 	}
 	reading, refused, err := storedMisread(doc, markdown, kept)
 	switch {
 	case err != nil:
-		return err
+		return textCounts{}, err
 	case refused != nil:
-		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+		return textCounts{}, fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+	}
+	if form.Whole {
+		counts = reading.read.reading.counts
 	}
 	if found := reading.misread(); found.reason != "" {
-		return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
+		return counts, fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
 	}
-	return nil
+	return counts, nil
+}
+
+// UnderPaths is a copy of blocks in which each block without an id has its path for one, with a slash
+// before it, such as /2.0.1. The numbers are those of SourceBlock.Path.
+func UnderPaths(blocks []*Node) []*Node { return underPaths(blocks, "/") }
+
+func underPaths(blocks []*Node, above string) []*Node {
+	named := make([]*Node, len(blocks))
+	for index, block := range blocks {
+		named[index] = block
+		if isInlineNodeType(block.Type) {
+			continue
+		}
+		path := above + strconv.Itoa(index)
+		named[index] = shallowCopy(block)
+		if block.ID() == "" {
+			named[index].SetID(path)
+		}
+		named[index].Children = underPaths(block.Children, path+".")
+	}
+	return named
 }
 
 func standInParagraph() *Node {

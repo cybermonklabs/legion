@@ -5,7 +5,6 @@ import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
-import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkLinkedImages } from "./editor/schema/linked-image.js";
@@ -24,6 +23,7 @@ import {
 import { remarkTaskCheckOutsideItem } from "./task-check-outside-item.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWholeCharacters } from "./whole-characters.js";
 
 type RawHtmlPolicy = RawHtml;
 
@@ -163,10 +163,10 @@ interface RemarkStep {
 const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
+  { plugin: remarkWholeCharacters },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
-  { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },

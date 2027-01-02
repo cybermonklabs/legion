@@ -58,6 +58,7 @@ go_library(
         "attribute_json.go",
         "attrs.go",
         "authored.go",
+        "authored_blocks.go",
         "autolink_transform.go",
         "block_attributes.go",
         "block_ids.go",
@@ -68,6 +69,8 @@ go_library(
         "block_views_generated.go",
         "block_work_testhooks.go",
         "blocks.go",
+        "blocks_json.go",
+        "broken_blocks.go",
         "carry_block_ids.go",
         "carry_fallback.go",
         "changed_reading.go",
@@ -107,6 +110,7 @@ go_library(
         "image_links.go",
         "layout.go",
         "layout_footnotes.go",
+        "layout_of.go",
         "layout_splice.go",
         "layout_splicer.go",
         "line_cursor.go",
@@ -183,6 +187,7 @@ go_library(
         "served_schema.go",
         "settle_derived.go",
         "source_lines.go",
+        "source_places.go",
         "splice.go",
         "table.go",
         "table_rows.go",
@@ -900,6 +905,8 @@ exports_files(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext/editorcode:__pkg__",
+        "//packages/envoy/internal/dispatch/editorengine:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
@@ -926,10 +933,12 @@ exports_files(
     [
         "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
+        "testdata/splices.json",
     ],
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/editorengine:__subpackages__",
     ],
 )
 

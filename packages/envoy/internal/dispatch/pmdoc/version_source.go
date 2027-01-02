@@ -1,9 +1,7 @@
 package pmdoc
 
 import (
-	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/yuin/goldmark/ast"
 
@@ -11,11 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
+// SourceBlock is a block of a Markdown text. From and To are its bytes there: those that the writer
+// gives the same block in BlockOffset, or -1 for a block that no byte stands for.
 type SourceBlock struct {
-	Path    string
-	Type    string
-	SavedID string
-	Typed   *TypedSource
+	Path     string
+	Type     string
+	SavedID  string
+	From, To int
+	Typed    *TypedSource
 }
 
 type TypedSource struct {
@@ -26,8 +27,8 @@ type TypedSource struct {
 func VersionSource(markdown string) ([]SourceBlock, error) {
 	normalized := lineending.ToLF(markdown)
 	var blocks []SourceBlock
-	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
-		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
+	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+		blocks = sourceBlocks(doc, sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, normalized, rest, offsets)})
 	})
 	if err != nil {
 		return nil, err
@@ -36,36 +37,6 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 }
 
 var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
-
-type typedSpan struct {
-	name     string
-	attrs    BlockValues
-	from, to int
-}
-
-func typedSpans(root ast.Node) []typedSpan {
-	var spans []typedSpan
-	var walk func(parent ast.Node, enclosing int)
-	walk = func(parent ast.Node, enclosing int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			directive, typed := child.(*typedDirective)
-			if !typed {
-				if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
-					walk(child, -1)
-				}
-				continue
-			}
-			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.end}
-			if !directive.Closed && enclosing >= 0 {
-				span.to = enclosing
-			}
-			spans = append(spans, span)
-			walk(directive, span.to)
-		}
-	}
-	walk(root, -1)
-	return spans
-}
 
 func storedOffsets(markdown, normalized string, rest int, offsets markdownOffsets) func(int) int {
 	var joined []int
@@ -91,41 +62,11 @@ func joinedLineEndings(markdown string, joins int) []int {
 	return joined
 }
 
-func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBlock {
-	var blocks []SourceBlock
-	next := 0
-	var walk func(parent *Node, prefix []byte)
-	walk = func(parent *Node, prefix []byte) {
-		for index, child := range parent.Children {
-			if isInlineNodeType(child.Type) {
-				continue
-			}
-			path := strconv.AppendInt(prefix, int64(index), 10)
-			block := SourceBlock{Path: string(path), Type: child.Type, SavedID: child.ID()}
-			if IsTypedBlock(child.Type) {
-				if next == len(spans) || spans[next].name != child.Type {
-					panic(fmt.Sprintf("the listing of a version reached typed block %s, a %s, past what the goldmark tree holds", block.Path, child.Type))
-				}
-				span := spans[next]
-				next++
-				block.Typed = &TypedSource{From: stored(span.from), To: stored(span.to), Attributes: heldAttributes(span, child)}
-			}
-			blocks = append(blocks, block)
-			walk(child, append(path, '.'))
-		}
-	}
-	walk(doc, nil)
-	if next != len(spans) {
-		panic(fmt.Sprintf("the listing of a version holds %d typed blocks where the goldmark tree holds %d", next, len(spans)))
-	}
-	return blocks
-}
-
-func heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
-	typ, _ := typedBlock(span.name)
+func heldAttributes(directive *typedDirective, node *Node) []blockwire.BlockAttributeValue {
+	typ, _ := typedBlock(directive.Name)
 	var held []blockwire.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
-		if value, ok := span.attrs[attribute.Name].(string); ok {
+		if value, ok := directive.Attrs[attribute.Name].(string); ok {
 			listed := blockwire.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
 			if attribute.Kind == BlockAttributeMinutes {
 				listed.Minutes = minutesDigits(node.Attrs.Block[attribute.Name])

@@ -4,12 +4,12 @@ package doctexttest
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Codec answers with the functions that a test sets. Each that it leaves nil is the server's Go code.
@@ -81,7 +81,10 @@ func Respelled() Codec {
 			readings, err := doctext.Go().Read(ctx, pieces)
 			for index := range readings {
 				if written := readings[index].Written; written != nil {
-					respell(written, readings[index].Blocks)
+					piece := pieces[index]
+					err = errors.Join(err, respell(ctx, written, doctext.Run{
+						Blocks: readings[index].Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes,
+					}))
 				}
 			}
 			return readings, err
@@ -89,7 +92,7 @@ func Respelled() Codec {
 		WriteFunc: func(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
 			writings, err := doctext.Go().Write(ctx, runs)
 			for index := range writings {
-				respell(&writings[index], runs[index].Blocks)
+				err = errors.Join(err, respell(ctx, &writings[index], runs[index]))
 			}
 			return writings, err
 		},
@@ -98,10 +101,10 @@ func Respelled() Codec {
 
 var bareBracket = regexp.MustCompile(`(?:^|[\s(])(\[[\w -]+\])(?:[\s.,;)]|$)`)
 
-func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
+func respell(ctx context.Context, writing *doctext.Writing, run doctext.Run) error {
 	var at []int
 	for index, start := range writing.Starts {
-		if blocks[index].Type != "paragraph" {
+		if run.Blocks[index].Type != "paragraph" {
 			continue
 		}
 		end := len(writing.Markdown)
@@ -117,7 +120,7 @@ func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
 		}
 	}
 	if len(at) == 0 {
-		return
+		return nil
 	}
 	var out strings.Builder
 	from := 0
@@ -138,4 +141,12 @@ func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
 	for index, offset := range writing.Offsets {
 		writing.Offsets[index].From, writing.Offsets[index].To = moved(offset.From), moved(offset.To)
 	}
+	back, err := doctext.Go().Read(ctx, []doctext.Piece{{
+		Markdown: writing.Markdown, Source: doctext.Stored, Place: run.Place, Parent: run.Parent, Footnotes: run.Footnotes,
+	}})
+	if err != nil {
+		return err
+	}
+	writing.Counts = back[0].Counts
+	return nil
 }

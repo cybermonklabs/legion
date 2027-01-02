@@ -1,0 +1,64 @@
+import "./engine-polyfills.js";
+import type { BlockSchema } from "./block-schema.js";
+import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
+import { createServerText } from "./server-text.js";
+import { serverTextOps } from "./server-text-ops.js";
+
+type Op = (request: never, began: number) => unknown;
+
+type Ops = Readonly<Record<string, Op>>;
+
+async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
+  const host = await EngineHost.create(blockSchema);
+  const call = (request: EngineRequest, began: number) => host.call(request, began);
+  return { read: call, write: call, upload: call, "edit blocks": call, "upload blocks": call };
+}
+
+async function serverOps(blockSchema: BlockSchema): Promise<Ops> {
+  return serverTextOps(await createServerText(blockSchema));
+}
+
+const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps, serverOps];
+
+let ops: ReadonlyMap<string, Op> | undefined;
+let failure: unknown;
+
+function problem(error: unknown): string {
+  const { message, stack } = error instanceof Error ? error : new Error(String(error));
+  return JSON.stringify({ error: { message, stack } });
+}
+
+Object.assign(globalThis, {
+  dispatchEngine: {
+    install(schemaJSON: string): void {
+      ops = undefined;
+      failure = undefined;
+      const blockSchema = JSON.parse(schemaJSON) as BlockSchema;
+      Promise.all(MODULES.map((open) => open(blockSchema))).then(
+        (opened) => {
+          ops = new Map(opened.flatMap((own) => Object.entries(own)));
+        },
+        (error: unknown) => {
+          failure = error;
+        }
+      );
+    },
+    ready(): boolean {
+      if (failure !== undefined) throw failure;
+      return ops !== undefined;
+    },
+    call(requestJSON: string): string {
+      try {
+        if (ops === undefined) throw new Error("no block schema is installed");
+        const began = clock();
+        const request = JSON.parse(requestJSON) as never;
+        const { op } = request as { readonly op: string };
+        const run = ops.get(op);
+        if (run === undefined) throw new Error(`the engine has no op ${op}`);
+        return JSON.stringify(run(request, began));
+      } catch (error) {
+        return problem(error);
+      }
+    },
+  },
+});

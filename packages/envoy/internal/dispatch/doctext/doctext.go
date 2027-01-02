@@ -90,11 +90,16 @@ type Piece struct {
 // Blocks starts, or -1 for a block that no byte stands for. Open says that a code block, a typed block
 // or front matter at the end of the piece is not closed in it, so that the caller hands over more. It
 // is never set for a whole document. In a text that is nested too deep to read, only front matter sets
-// it. Links says that the piece held a link definition. Source lists each block of the piece, nested ones too, and where
-// each typed block stands, with its attributes as written.
+// it. Links says that the piece held a link definition. Source lists each block of the piece, nested
+// ones too, with its place, and a typed block's attributes as written. Broken lists each typed block
+// whose content breaks the rule of its type, such as a question with text after its options. A copy can
+// read such a block as paragraphs and refuse nothing, so look here before you look for the block in
+// Blocks: each path that takes a Sent text refuses it, and no Stored text is refused for it.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
-// has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
+// has no id: its Markdown holds the id, so the caller gives the ids and calls Write. Its Offsets hold
+// the blocks without an id too, each under its path in Blocks with a slash before it, such as /2.0.1
+// (pmdoc.SourceBlock.Path). The caller puts the ids there that it gives these blocks.
 //
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
 // refused blocks. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
@@ -108,6 +113,16 @@ type Reading struct {
 	Refused error
 	Counts  Counts
 	Source  []pmdoc.SourceBlock
+	Broken  []BrokenBlock
+}
+
+// BrokenBlock is a typed block of a wrong shape. Line is the line of Piece.Markdown that it opens on,
+// from 1. Rule is what its type may hold, and Broke what stands there instead, in the words of the
+// refusal.
+type BrokenBlock struct {
+	Type, ID    string
+	Line        int
+	Rule, Broke string
 }
 
 // Counts is what the limits on a document's size count. A difference of two can be negative. Counts
@@ -134,6 +149,9 @@ type Run struct {
 // table. Markdown ends with a line feed. One empty paragraph that does not stand for a whole document
 // has an empty Markdown, with an offset all the same.
 //
+// Counts are what the size limits count in Markdown, where it was read back: always where Same is true.
+// A run that stands in a document adds them to the document's.
+//
 // Same says that Markdown reads back as the same blocks. Where it does not, Refused is
 // pmdoc.ErrMisreadRendering or pmdoc.ErrRenderingRefused, and the text stands beside it. A Writing
 // with any other refusal holds no text.
@@ -141,6 +159,7 @@ type Writing struct {
 	Markdown string
 	Starts   []int
 	Offsets  []pmdoc.BlockOffset
+	Counts   Counts
 	Same     bool
 	Refused  error
 }
