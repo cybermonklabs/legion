@@ -354,13 +354,15 @@ func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxK
 		if len(rows) == 0 {
 			return true, now
 		}
-		for _, row := range rows {
+		for len(rows) > 0 {
 			if ctx.Err() != nil {
 				return false, now
 			}
-			if err := r.runRow(ctx, row); err != nil {
+			together := record.LeadingEndsOfOneStop(r.project, rows)
+			if err := r.runTogether(ctx, rows[:together]); err != nil {
 				return false, now
 			}
+			rows = rows[together:]
 		}
 	}
 }

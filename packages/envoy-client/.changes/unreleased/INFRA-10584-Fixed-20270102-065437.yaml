@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A rendered Dispatch notice, such as node.changed, keeps the actor of its event in
+  `dispatchNoticeActor`, so a host can tell a person's notice from an agent's without making the
+  notice a person's input.
+time: 2027-01-02T06:54:37Z
+custom:
+  Issue: INFRA-10584

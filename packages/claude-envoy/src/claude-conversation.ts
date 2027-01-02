@@ -59,7 +59,7 @@ export async function conversationHolds(
 
 interface ConversationLink {
   readonly parent: unknown
-  readonly kind: "model" | "beside" | "other"
+  readonly kind: "model" | "beside" | "user" | "other"
   readonly isAnswer: boolean
 }
 
@@ -67,6 +67,7 @@ export interface ClaudeConversation {
   add(line: Readonly<Record<string, unknown>>): void
   holds(row: string): boolean
   wasAnswered(row: string): boolean
+  isUnread(row: string): boolean
 }
 
 function isModelAnswer(line: Readonly<Record<string, unknown>>): boolean {
@@ -77,6 +78,12 @@ function isModelAnswer(line: Readonly<Record<string, unknown>>): boolean {
     "model" in message &&
     message.model === SYNTHETIC_MODEL
   return type === "assistant" && isApiErrorMessage !== true && !isSynthetic
+}
+
+function kindOf(type: unknown, isBeside: boolean): ConversationLink["kind"] {
+  if (type === "assistant") return "model"
+  if (isBeside) return "beside"
+  return type === "user" ? "user" : "other"
 }
 
 export function claudeConversation(sessionId: string): ClaudeConversation {
@@ -114,7 +121,7 @@ export function claudeConversation(sessionId: string): ClaudeConversation {
         written?.isNote !== false && (type === "attachment" || written?.plugin === MOD_PLUGIN_NAME)
       links.set(uuid, {
         parent: line["parentUuid"] ?? line["logicalParentUuid"],
-        kind: type === "assistant" ? "model" : isBeside ? "beside" : "other",
+        kind: kindOf(type, isBeside),
         isAnswer: isModelAnswer(line),
       })
       if (claudeTimelineRow(line, sessionId) !== undefined) newest = uuid
@@ -128,6 +135,15 @@ export function claudeConversation(sessionId: string): ClaudeConversation {
     wasAnswered(row) {
       answered ??= aboveAnswers()
       return answered.has(row) || answered.has(answerAbove(row))
+    },
+    isUnread(row) {
+      current ??= fromNewest()
+      for (const at of current) {
+        if (at === row) return true
+        const kind = links.get(at)?.kind
+        if (kind === "model" || kind === "user") return false
+      }
+      return false
     },
   }
 }
