@@ -171,6 +171,19 @@ func TestAShownRankNamesNoHiddenNeighbour(t *testing.T) {
 	}
 }
 
+func TestAShownNeedsNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	shown := Observation{Fields: []string{"needs"}, Before: []byte(`{"needs":["DSP-7","VAULT-1"]}`), After: []byte(`{"needs":["DSP-7","DSP-8","VAULT-1"]}`)}
+	if err := shown.FilterRelationships(t.Context(), func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"DSP-7": true, "DSP-8": true}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if string(shown.Before) != `{"needs":["DSP-7"]}` || string(shown.After) != `{"needs":["DSP-7","DSP-8"]}` {
+		t.Fatalf("a change of needs beside a hidden issue shows %s, then %s", shown.Before, shown.After)
+	}
+}
+
 func TestWithholdAdvancesEmptiesEachPriorityOfAShownChange(t *testing.T) {
 	t.Parallel()
 	const withheld = `{"advances":{"ids":[],"revision":0},"title":"Old"}`

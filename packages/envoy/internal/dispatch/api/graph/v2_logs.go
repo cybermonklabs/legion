@@ -61,6 +61,8 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	} else {
+		edgeQuery.Kinds = edgeKindsToRead(edgeQuery.Kinds)
 	}
 	positions, err := core.IntegerPositions(query.After, query.Before, sourceSeqPosition.Field, s.HighestEventID(r.Context()))
 	if err != nil {
@@ -68,7 +70,6 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
-	edgeQuery.Kinds = edgeKindsToRead(edgeQuery.Kinds)
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
