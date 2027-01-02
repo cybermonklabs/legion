@@ -111,14 +111,17 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
       const cardMark = stand().turns.length;
       const cardBody = `The canary alert moved ${randomUUID()}`;
-      await mentionOf(`session:${s2.sid}`, cardBody);
+      const cardPost = await mentionOf(`session:${s2.sid}`, cardBody);
+      const marks: Record<string, number> = { posted: Date.now() };
       await until("S2's card of the issue post", () =>
         turnsOf("S2", cardMark).some((turn) =>
           JSON.stringify(turn.request.body["messages"] ?? null).includes(cardBody)
         )
       );
+      marks["cardSeen"] = Date.now();
 
       await s2.end();
+      marks["ended"] = Date.now();
       const listening = running(sessionStack, "the session stack");
       await until("S2 to leave the listener", async () => {
         const answer = await listenerGet(listening, `/v1/registry/${encodeURIComponent(s2.sid)}`);
@@ -145,6 +148,27 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         timesIn(list, turnBody),
         `the direct post S2 took, in its session-start list:\n${list}`
       ).toBe(1);
+      if (timesIn(list, cardBody) !== 1) {
+        marks["listSeen"] = Date.now();
+        const fs = await import("node:fs");
+        const nodePath = await import("node:path");
+        const zlib = await import("node:zlib");
+        const files: unknown[] = [];
+        const walk = (directory: string): void => {
+          for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+            const full = nodePath.join(directory, entry.name);
+            if (entry.isDirectory()) { if (entry.name !== "node_modules") walk(full); continue; }
+            if (!entry.isFile()) continue;
+            const stat = fs.statSync(full);
+            files.push({ path: nodePath.relative(s2.root, full), at: stat.mtimeMs, size: stat.size, text: stat.size < 8_000_000 ? fs.readFileSync(full, "utf8") : null });
+          }
+        };
+        walk(s2.root);
+        const attempts = await attemptsOf(cardPost.id).catch(String);
+        const packed = zlib.gzipSync(JSON.stringify({ marks, card: cardPost.id, cardBody, attempts, list, files })).toString("base64");
+        for (let at = 0; at < packed.length; at += 4000) console.log("KEPT " + String(at / 4000) + " " + packed.slice(at, at + 4000));
+        console.log("KEPT-END " + String(packed.length));
+      }
       expect(
         timesIn(list, cardBody),
         `the issue post S2 showed as a card, in its session-start list:\n${list}`
