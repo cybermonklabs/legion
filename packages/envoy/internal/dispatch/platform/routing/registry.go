@@ -172,7 +172,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			of = proxy.(proxied).of
 		}
 		followFields(schema, built, version)
-		inFieldOrder(schema.Required, built)
+		inFieldOrder(nil, built)
 		schema.AdditionalProperties = nil
 		switch {
 		case requests[of]:

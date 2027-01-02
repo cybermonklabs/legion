@@ -39,6 +39,7 @@ func (s *Server) readSchema(ctx context.Context) (*schema.Answer, error) {
 	reader := s.ReadDisplayTrees(ctx, request.Headers.Get(texttrees.Header) == "1")
 	body.LensKinds = graphkit.ReadLensKinds(catalogue, reader)
 	reader.Resolve()
+	body.Nodes, body.Marks = body.Marks, body.Nodes
 	return &schema.Answer{Body: body}, nil
 }
 
