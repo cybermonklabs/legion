@@ -300,7 +300,7 @@ function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
   let next = wanted?.next().value;
   for (const text of records<Text>(join(directory, "corpus.jsonl"))) {
     const pair: Pair = { head: head(text), base: base?.(text) };
-    if (baseAgain && next?.id === text.id) {
+    if (baseAgain && next?.id === text.id && next.md === text.md) {
       pair.base = baseAgain(text);
       next = wanted?.next().value;
     }
@@ -329,14 +329,14 @@ if (import.meta.main) {
     for (const { head } of pairs) {
       if (judge(head).length > 0) console.log(JSON.stringify({ id: head.id, md: head.md }));
     }
-    process.exit(0);
+  } else {
+    const report = openSync(join(directory, "report.jsonl"), "w");
+    const { lines: summary, failed } = summarize(pairs, {
+      failOnFound: values["fail-on-main"],
+      found: (verdict, pair) => writeSync(report, `${JSON.stringify({ ...verdict, ...pair })}\n`),
+    });
+    closeSync(report);
+    console.log(summary.join("\n"));
+    process.exitCode = failed ? 1 : 0;
   }
-  const report = openSync(join(directory, "report.jsonl"), "w");
-  const { lines: summary, failed } = summarize(pairs, {
-    failOnFound: values["fail-on-main"],
-    found: (verdict, pair) => writeSync(report, `${JSON.stringify({ ...verdict, ...pair })}\n`),
-  });
-  closeSync(report);
-  console.log(summary.join("\n"));
-  process.exit(failed ? 1 : 0);
 }

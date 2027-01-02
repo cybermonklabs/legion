@@ -359,18 +359,20 @@ describe("the command line", () => {
   const wrong = { pm: other };
 
   function run(
-    texts: Record<string, { head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
     ...args: string[]
   ) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
-    const write = (path: string, ids: string[], line: (id: string) => object) =>
+    const write = (path: string, keys: string[], line: (key: string) => object) =>
       writeFileSync(
         join(at, path),
-        ids.map((id) => `${JSON.stringify({ id, ...line(id) })}\n`).join("")
+        keys
+          .map((key) => `${JSON.stringify({ id: texts[key].id ?? key, ...line(key) })}\n`)
+          .join("")
       );
     const sideFiles = (path: string, ids: string[], reading: (id: string) => object) => {
       mkdirSync(join(at, path));
-      write(`${path}/corpus.jsonl`, ids, () => ({ md: "a\n" }));
+      write(`${path}/corpus.jsonl`, ids, (key) => ({ md: `${key}\n` }));
       write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
       write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
       write(`${path}/back.jsonl`, ids, () => ({ render: right }));
@@ -382,7 +384,7 @@ describe("the command line", () => {
     };
     try {
       const ids = Object.keys(texts);
-      write("corpus.jsonl", ids, () => ({ md: "a\n" }));
+      write("corpus.jsonl", ids, (key) => ({ md: `${key}\n` }));
       sideFiles("head", ids, (id) => texts[id].head);
       sideFiles("base", ids, () => right);
       const again = ids.filter((id) => texts[id].base);
@@ -399,7 +401,7 @@ describe("the command line", () => {
 
   test("names the texts with a fault at the head, for the base's editor to read", () => {
     const { exitCode, out } = run({ a: { head: right }, b: { head: wrong } }, "--faults");
-    expect(out).toBe('{"id":"b","md":"a\\n"}\n');
+    expect(out).toBe('{"id":"b","md":"b\\n"}\n');
     expect(exitCode).toBe(0);
   });
 
@@ -411,6 +413,16 @@ describe("the command line", () => {
     expect(both.out).toContain("HELD reading: 1 text");
     expect(both.out).toContain("NEW reading: 1 text");
     expect(both.exitCode).toBe(1);
+  });
+
+  test("reads the base's second reading for the text that it is of, where two texts share an id", () => {
+    const { exitCode, out } = run({
+      a: { id: "same", head: right },
+      b: { id: "same", head: wrong, base: wrong },
+    });
+    expect(out).toContain("judged 2 texts");
+    expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(0);
   });
 
   test("with a base fails on a fault that the base's editor did not read", () => {
