@@ -44,16 +44,14 @@ class RunnerBoundTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNone(MODULE['bound_test'](label))
 
-    def test_hosted_parts_deal_the_sorted_labels_at_most_14_to_a_part(self):
+    def test_hosted_parts_deal_the_labels_in_shard_order_at_most_14_to_a_part(self):
         self.assertEqual(14, MODULE['HOSTED_LABELS_PER_WORKER'])
         for count in (0, 1, 14, 15, 28, 29, 112, 113):
             labels = DAEMON[:count] if count <= len(DAEMON) else DAEMON + [f'{TEST}_shard_{n}' for n in range(113, count + 1)]
             with self.subTest(count=count):
                 parts = MODULE['hosted_parts'](list(reversed(labels)))
                 self.assertEqual(math.ceil(count / 14), len(parts))
-                self.assertEqual(sorted(labels), sorted(label for part in parts for label in part))
-                for index, part in enumerate(parts):
-                    self.assertEqual(sorted(labels)[index::len(parts)], part)
+                self.assertEqual(labels, [label for part in parts for label in part])
                 if parts:
                     sizes = [len(part) for part in parts]
                     self.assertLessEqual(max(sizes), 14)
