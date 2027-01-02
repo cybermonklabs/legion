@@ -24,39 +24,44 @@ import (
 
 const firstApprovalCheckClaim = "The implementation passes on its reported revision."
 
-func TestFirstDesignApprovalStartsEachHeldMergerOnce(t *testing.T) {
-	for _, arm := range firstApprovalArms(false) {
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
-			arm.prove(t)
-		})
-	}
+func TestTheProducerMergerWaitsForFirstApprovalAndStartsOnce(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "producer-report", origin: "producer"}.prove(t)
 }
 
-func TestFirstDesignApprovalStartsEachHeldMergerOnceAfterARestart(t *testing.T) {
-	for _, arm := range firstApprovalArms(true) {
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
-			arm.prove(t)
-		})
-	}
+func TestTheOpeningPullMergerWaitsForFirstApprovalAndStartsOnce(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "opening-pull", origin: "opening"}.prove(t)
+}
+
+func TestTheSelectedPullMergerWaitsForFirstApprovalAndStartsOnce(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "selected-pull", origin: "selected"}.prove(t)
+}
+
+func TestTheProducerMergerStartsOnceWhenApprovalArrivesWhileItIsStopped(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "producer-restart", origin: "producer", restart: true}.prove(t)
+}
+
+func TestTheOpeningPullMergerStartsOnceWhenApprovalArrivesWhileItIsStopped(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "opening-restart", origin: "opening", restart: true}.prove(t)
+}
+
+func TestTheSelectedPullMergerStartsOnceWhenApprovalArrivesWhileItIsStopped(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "selected-restart", origin: "selected", restart: true}.prove(t)
+}
+
+func TestACopyWithoutCurrentCheckEvidenceWaitsThroughFirstApproval(t *testing.T) {
+	t.Parallel()
+	firstApprovalArm{name: "copy-without-manual-result", origin: "selected", manual: true}.prove(t)
 }
 
 type firstApprovalArm struct {
 	name, origin    string
 	restart, manual bool
-}
-
-func firstApprovalArms(restart bool) []firstApprovalArm {
-	arms := []firstApprovalArm{
-		{name: "producer-report", origin: "producer", restart: restart},
-		{name: "opening-pull", origin: "opening", restart: restart},
-		{name: "selected-pull", origin: "selected", restart: restart},
-	}
-	if !restart {
-		arms = append(arms, firstApprovalArm{name: "copy-without-manual-result", origin: "selected", manual: true})
-	}
-	return arms
 }
 
 type firstApprovalScenario struct {

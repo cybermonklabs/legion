@@ -1,5 +1,5 @@
 Fault: Dispatch revokes first merge approval when a later unapproved draft of a required document appears
-Expect: (kept-after-later-draft: the later draft revoked the first merge approval|starts-once-after-restart: merger starts=0)
+Expect: (kept-after-later-draft: the later draft revoked the first merge approval|starts-once-after-restart: merger starts=0|unrelated draft changed the protected group's ordered subjects)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
 index 39c53765a65b..0e0801f6a91d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go

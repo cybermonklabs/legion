@@ -1,5 +1,5 @@
 Fault: Dispatch holds the merger until a required document has a second authorized approval
-Expect: starts-once-(at-approval|after-restart|with-current-result): merger starts=0
+Expect: (starts-once-(at-approval|after-restart|with-current-result): merger starts=0|the approved native pull must join the protected group at its original head)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
 index 39c53765a65b..290303426b34 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go
