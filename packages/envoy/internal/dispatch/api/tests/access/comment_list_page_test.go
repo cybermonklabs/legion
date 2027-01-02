@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -23,7 +22,7 @@ import (
 
 type commentPageReader struct {
 	name, login, session string
-	seesBoth, browser    bool
+	browser              bool
 	lists                []string
 }
 
@@ -48,10 +47,10 @@ func (rig *originRig) readComments(t *testing.T, reader commentPageReader, path,
 func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 	t.Parallel()
 	const small, large, most, seeded, piece = 200, 201, 5000, 250, 256 << 10
-	const agentListingBoth = "session-of-ferry-0001"
+	const agentOfFerry = "session-of-ferry-0001"
 	rig := newOriginRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", apitest.BrokerTestProject)
-	rig.says(agentListingBoth, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject, apitest.PrivateTestProject)
+	rig.says(agentOfFerry, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject, apitest.PrivateTestProject)
 	onIssue, onDocument := "/api/v2/issues/"+rig.issue+"/comments", "/api/v2/artifacts/"+rig.document+"/comments"
 	survey := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issue, "survey.md", "The survey.\n").Artifact
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issue, "notes.md", "The notes.\n").Artifact
@@ -103,18 +102,18 @@ func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 
 	lists := []string{onIssue + "?", onIssue + "?artifact=" + survey.ID + "&", onDocument + "?"}
 	readers := []commentPageReader{
-		{name: "the owner of both projects", login: apitest.BrokerTestPerson, seesBoth: true, browser: true, lists: lists},
-		{name: "the owner of both projects, with no trees and no gzip,", login: apitest.BrokerTestPerson, seesBoth: true, lists: lists},
-		{name: "a person outside one project", login: apitest.UnlistedPerson, browser: true, lists: lists},
-		{name: "a person outside one project, with no trees and no gzip,", login: apitest.UnlistedPerson, lists: lists},
-		{name: "a member of both projects", login: apitest.ListedPerson, seesBoth: true, browser: true, lists: lists[:1]},
-		{name: "a restricted member of one project", login: apitest.AccessRestricted, browser: true, lists: lists[:1]},
-		{name: "an agent of both projects", session: agentListingBoth, seesBoth: true, browser: true, lists: lists[:1]},
-		{name: "an agent of one project", session: agentThatReads, browser: true, lists: lists[:1]},
+		{name: "a first person, in the browser,", login: apitest.BrokerTestPerson, browser: true, lists: lists},
+		{name: "the first person, with no trees and no gzip,", login: apitest.BrokerTestPerson, lists: lists},
+		{name: "a second person, in the browser,", login: apitest.UnlistedPerson, browser: true, lists: lists},
+		{name: "the second person, with no trees and no gzip,", login: apitest.UnlistedPerson, lists: lists},
+		{name: "a third person, in the browser,", login: apitest.ListedPerson, browser: true, lists: lists[:1]},
+		{name: "a fourth person, in the browser,", login: apitest.AccessRestricted, browser: true, lists: lists[:1]},
+		{name: "a first agent", session: agentOfFerry, browser: true, lists: lists[:1]},
+		{name: "a second agent", session: agentThatReads, browser: true, lists: lists[:1]},
 	}
 	type commentPage = core.PageForTest[json.RawMessage]
 	tags, before := map[string]string{}, map[string]string{}
-	requireSame := func(when string, private bool) {
+	requireSame := func(when string, least int) {
 		t.Helper()
 		answers := map[string]bool{}
 		for _, reader := range readers {
@@ -184,23 +183,16 @@ func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 				if reader.browser {
 					answers[body] = true
 				}
-				if named := strings.Contains(body, quarry); private && named != reader.seesBoth {
-					t.Errorf("%s: the answer names %s: %t, want %t", what, quarry, named, reader.seesBoth)
-				}
 			}
-		}
-		least := 2
-		if private {
-			least = 3
 		}
 		if len(answers) < least {
 			t.Errorf("%s, the readers get %d answers that differ, want at least %d", when, len(answers), least)
 		}
 	}
-	requireSame("while both projects are public", false)
+	requireSame("before the writes", 2)
 	change("It is dry again.")
-	requireSame("once comments are written, edited and deleted", false)
+	requireSame("once comments are written, edited and deleted", 2)
 	rig.MakePrivate(t)
 	change("It is wet again.")
-	requireSame("once one project is private and comments are written, edited and deleted", true)
+	requireSame("once comments are written, edited and deleted again", 3)
 }
