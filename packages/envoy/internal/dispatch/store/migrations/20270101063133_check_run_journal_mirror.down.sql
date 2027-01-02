@@ -1,8 +1,9 @@
 -- 20270101063133_check_run_journal_mirror.down.sql: the way back from the migration of the same
 -- version. Run it once no process serves a build that writes check_run_verdicts for the merge window.
--- The merge_window_* pair holds every value, so the copies go.
+-- The merge_window_* pair holds every value, so the copies go. It waits for no lock: where a process
+-- still uses one of the tables, it fails and changes nothing, and you run it again.
 lock table public.merge_window_verdicts, public.merge_window_post_attempts,
-  public.check_run_verdicts, public.check_run_post_attempts in share row exclusive mode;
+  public.check_run_verdicts, public.check_run_post_attempts in access exclusive mode nowait;
 
 drop trigger merge_window_verdicts_journal_lock on public.merge_window_verdicts;
 drop trigger merge_window_verdicts_mirror on public.merge_window_verdicts;

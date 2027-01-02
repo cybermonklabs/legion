@@ -218,6 +218,9 @@ func TestAReservationTakesTheBudgetsLockBeforeTheJournals(t *testing.T) {
 	if _, err := holder.Exec(t.Context(), `delete from check_run_verdicts where false`); err != nil {
 		t.Fatal(err)
 	}
+	if err := storetest.LetSitIdle(t.Context(), holder); err != nil {
+		t.Fatal(err)
+	}
 	reserved := make(chan error, 1)
 	go func() {
 		_, _, err := mergewindow.ReserveCheckWrite(testwait.Context(t), database.Pool, "installation:1")

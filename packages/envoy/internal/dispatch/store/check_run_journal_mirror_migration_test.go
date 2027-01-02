@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 )
 
 const checkRunJournalMirrorVersion = 20270101063133
@@ -212,8 +213,10 @@ func TestTheFirstJournalWriteOfATransactionWaitsForAnyOther(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = waiter.Rollback(context.Background()) }()
-				if _, err := holder.Exec(ctx, holds); err != nil {
-					t.Fatal(err)
+				for _, statement := range []string{holds, `set local idle_in_transaction_session_timeout = 0`} {
+					if _, err := holder.Exec(ctx, statement); err != nil {
+						t.Fatal(err)
+					}
 				}
 				answered := started(func() error { _, err := waiter.Exec(ctx, waits); return err })
 				requireBlockedBy(t, store, holder, waiter, answered)
@@ -226,6 +229,65 @@ func TestTheFirstJournalWriteOfATransactionWaitsForAnyOther(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A process that stops can have two connections at the journal's lock, the merge window's and the
+// merge bot's. The lock is one for every installation, so the writes of all of them wait for both.
+func TestAStoppedProcessHoldsUpAnotherInstallationForUnderThreeSeconds(t *testing.T) {
+	t.Parallel()
+	store := oldJournal(t)
+	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	begin := func(t *testing.T) pgx.Tx {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	for build, write := range map[string]string{
+		"the release before": `insert into merge_window_post_attempts (installation, attempted_at) values ('installation:stopped', now())`,
+		"this release":       `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:stopped', now(), 'merge-window')`,
+	} {
+		t.Run(build, func(t *testing.T) {
+			window, bot, other := begin(t), begin(t), begin(t)
+			if _, err := window.Exec(ctx, write); err != nil {
+				t.Fatal(err)
+			}
+			answered := started(func() error { _, err := bot.Exec(ctx, write); return err })
+			err, early := awaitBlockedBy(t, store, BackendPID(window), BackendPID(bot), answered)
+			for _, statement := range []string{
+				`set local lock_timeout = '3s'`,
+				`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:2', now(), 'merge-window')`,
+			} {
+				if _, err := other.Exec(ctx, statement); err != nil {
+					t.Fatalf("another installation's write behind the stopped process: %v", err)
+				}
+			}
+			if err := other.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !early {
+				err = <-answered
+			}
+			if err != nil {
+				t.Fatalf("the stopped process's second write: %v", err)
+			}
+			for name, tx := range map[string]pgx.Tx{"window": window, "bot": bot} {
+				if _, err := tx.Exec(ctx, `select 1`); !ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+					t.Errorf("the stopped %s's next statement answers %v, want its session ended with %s", name, err, pgerrcode.IdleInTransactionSessionTimeout)
+				}
+			}
+		})
+	}
+	if rows := journalText(t, store, `select string_agg(installation, ', ') from check_run_post_attempts where id > 5`); rows != "installation:2, installation:2" {
+		t.Errorf("the journal holds the attempts of %s, want the two of installation:2 alone", rows)
+	}
+	requireJournalsEqual(t, store, "two stopped processes")
 }
 
 func TestTheCheckRunJournalDownMigrationKeepsBothBuildsRows(t *testing.T) {

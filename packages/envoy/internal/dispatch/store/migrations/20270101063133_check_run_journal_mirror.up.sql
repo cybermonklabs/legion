@@ -7,7 +7,10 @@
 --
 --   - Order of writes: the first write of a transaction to one of the four tables takes one advisory
 --     lock (check-run-journal), before it locks a row. So two transactions never wait for each other
---     here, whichever pair each of them writes first.
+--     here, whichever pair each of them writes first. The lock is one for every installation, so
+--     PostgreSQL ends a transaction that took it and then sends nothing for a second. A process that
+--     stops can have two connections at the lock, the merge window's and the merge bot's, and each
+--     gets its second in turn.
 --   - Numbers: GitHub holds an attempt's id in its run's external_id, so each row keeps its id. Both
 --     tables take new ids from one sequence, which starts above the last id of either.
 --   - Budget: a build before this release adds the attempts of both tables for an installation. The
@@ -89,6 +92,7 @@ $$;
 
 create function public.check_run_journal_lock() returns trigger language plpgsql as $$
 begin
+  perform pg_catalog.set_config('idle_in_transaction_session_timeout', '1s', true);
   perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
   return null;
 end
