@@ -1,15 +1,15 @@
 {
-  "label": "twobuild-realhub-1481-standalone",
+  "label": "twobuild-realhub-1481-cold-elections",
   "brief": {
-    "artifact": "create-timing-observers.json",
-    "sha256": "de0dad0543c393de0a9338501015501fc8035f3464b3979365b3d34c91647c01"
+    "artifact": "cold-election-observer.json",
+    "sha256": "c0f2d14aa733961723d5328a1b228488c0516ec4ed59ec101bd33f4205d0a853"
   },
   "record": [
-    "Run the exact row 1481 request and election trace as a single first-uncached Buildbarn action.",
-    "Retain the complete realhub logs and worker timing."
+    "Record NATS elections in both cold topology applies of the full standalone target.",
+    "Retain the first uncached action, complete reports and worker clock."
   ],
-  "head": "45cbd4b227c48ddb02a3835e29e1ebeee2a32545",
-  "second_ref": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
+  "head": "92d5a5cf0d0fb1e0c1b3fe39e3f56ab1296e3fd1",
+  "second_ref": "45cbd4b227c48ddb02a3835e29e1ebeee2a32545",
   "client": {
     "cpus": 4,
     "memory_gib": 16,
@@ -17,10 +17,10 @@
   },
   "inputs": [
     {
-      "artifact": "twobuild-realhub-1481-standalone-py",
-      "file": "twobuild-realhub-1481-standalone-py",
+      "artifact": "twobuild-realhub-1481-cold-elections-py",
+      "file": "twobuild-realhub-1481-cold-elections-py",
       "as": "measure.py",
-      "sha256": "e188b916fb53bcdc3ca30bded4240333cf2c7de5a7b8bcf0c2b86dd6c8ec07ac"
+      "sha256": "40e666e43bf05c2c384b6a47b306987b0db349f03d60766b577d984412256e78"
     },
     {
       "artifact": "full-margin-15272-packed-driver@2",
