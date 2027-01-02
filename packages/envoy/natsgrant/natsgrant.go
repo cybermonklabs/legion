@@ -805,7 +805,6 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
 	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
-	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
