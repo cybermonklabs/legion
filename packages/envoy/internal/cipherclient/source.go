@@ -75,15 +75,15 @@ func NewMetadataIdentity(audience string, getenv func(string) string) *MetadataI
 	return &MetadataIdentity{Audience: audience, getenv: getenv}
 }
 
-func (m *MetadataIdentity) setting(name string) string {
-	if m.getenv == nil {
-		return ""
+func (m *MetadataIdentity) environment() func(string) string {
+	if m.getenv != nil {
+		return m.getenv
 	}
-	return m.getenv(name)
+	return func(string) string { return "" }
 }
 
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
-	token, err := googleidentity.TokenWithEnv(ctx, m.Audience, m.setting)
+	token, err := googleidentity.TokenWithEnv(ctx, m.Audience, m.environment())
 	if err != nil {
 		return "", "", err
 	}
@@ -99,7 +99,7 @@ func (m *MetadataIdentity) Describe() string {
 		}
 	}
 	described := "this machine's Google identity token for " + audience
-	if m.setting(googleidentity.MetadataHostVar) != "" {
+	if m.environment()(googleidentity.MetadataHostVar) != "" {
 		described += " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 	}
 	return described
