@@ -73,6 +73,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/marks/threads.go, dismissOwnReply":                                 "it asks for replied_at, which only a row with a part has",
 	"internal/dispatch/marks/threads.go, lockThreads":                                     theInboxLeavesItOut,
 	"internal/dispatch/store/retired_indexes.go, retiredIndexes":                          noRead,
+	"internal/dispatch/store/retired_indexes.go, userThreadsInProject":                    noRead,
 	"internal/dispatch/store/row_security_classes.go, RowSecurityClasses":                 noRead,
 	"internal/dispatch/store/row_security_content.go, contentRelations":                   noRead,
 	"internal/dispatch/store/row_security_content.go, init":                               noRead,
