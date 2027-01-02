@@ -453,7 +453,7 @@ func (r *localRuntime) launchWith(ctx context.Context, spec runtime.SpawnSpec, a
 		}
 		launcherGeneration = spec.Generation
 		loc := runtime.Locator{Claim: spec.Claim, Tmux: &runtime.TmuxLocator{Generation: launcherGeneration}}
-		argv = []string{r.legion, "worker-shim", "launcher", "--connect", r.stream, "--token-file", boot.Path,
+		argv = []string{r.legion, "launcher", "--connect", r.stream, "--token-file", boot.Path,
 			"--role", string(spec.Role), "--sandbox", "fixture", "--pod-uid", loc.LauncherID(),
 			"--private-dir", launcherDir, "--reap-orphans", "--stop-grace", "2s"}
 	case !standIn:

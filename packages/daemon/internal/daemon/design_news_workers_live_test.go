@@ -205,7 +205,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	}
 	var admissions, sentReceipts sync.Map
 	var lostDispatch atomic.Pointer[report.TaskLaunchNoticeReceipt]
-	proxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) { req.SetURL(origin) }, ModifyResponse: func(resp *http.Response) error {
+	proxy := httputil.NewSingleHostReverseProxy(origin)
+	proxy.ModifyResponse = func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusOK || !strings.HasSuffix(resp.Request.URL.Path, "/notices") {
 			return nil
 		}
@@ -232,9 +233,10 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			}
 		}
 		return nil
-	}}
+	}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
+	r.dispatch.acceptProofsAt(server.URL)
 	r.cfg.DispatchURL = server.URL
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Task approval notice proof"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
@@ -419,29 +421,29 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	channelDirs := make(map[string]string)
 	receive := func(what, session, content string, frames <-chan relayDelivery) listenerwire.Envelope {
 		t.Helper()
-		frame := testwait.Receive(t, what+" on the listener relay", frames, testwait.Span(time.Minute))
+		frame := receiveWorkerNews(t, what+" on the listener relay", frames)
 		if frame.reply == "" {
 			t.Fatalf("%s did not have a relay receipt address", what)
 		}
-		testwait.Eventually(t, "Claude Envoy's receipt for "+what, func() bool {
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "Claude Envoy's receipt for "+what, func() bool {
 			_, received := receipts.Load(frame.reply)
 			return received
-		}, testwait.Span(time.Minute))
-		testwait.Eventually(t, "the worker's Claude inbox to receive "+what, func() bool {
+		})
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "the worker's Claude inbox to receive "+what, func() bool {
 			body, err := os.ReadFile(newsChannelReceipt(channelDirs[session], frame.EventID))
 			return err == nil && strings.Contains(string(body), content)
-		}, testwait.Span(time.Minute))
+		})
 		return frame.Envelope
 	}
 	waitForRegistration := func(role claim.Role, session string) {
 		t.Helper()
-		testwait.Eventually(t, "real Claude Envoy registration for the "+string(role)+"'s live session", func() bool {
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "real Claude Envoy registration for the "+string(role)+"'s live session", func() bool {
 			status, body, err := dispatchExchange(pollClient, listener.base, http.MethodGet, "/v1/interests/"+url.PathEscape(session), nil,
 				func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+listenerToken) })
 			var interest listenerwire.Interest
 			return err == nil && status == http.StatusOK && json.Unmarshal(body, &interest) == nil &&
 				interest.SessionID == session && !interest.Stopped
-		}, testwait.Span(time.Minute))
+		})
 	}
 	worker := func(role claim.Role, named *atomic.Pointer[string]) (store.SavedTaskLaunch, func(), func()) {
 		t.Helper()
@@ -542,14 +544,15 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	}
 	check := func(noPrompt func(), launch store.SavedTaskLaunch, version, total, readyBefore int, after string) report.TaskLaunchNoticeReceipt {
 		t.Helper()
-		receipt := testwait.Until(t, "Dispatch's replayed sent approval receipt for "+launch.Session, func() (report.TaskLaunchNoticeReceipt, bool) {
+		var receipt report.TaskLaunchNoticeReceipt
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch's replayed sent approval receipt for "+launch.Session, func() bool {
 			got, ok := sentReceipts.Load(launch.Session)
 			if !ok {
-				return report.TaskLaunchNoticeReceipt{}, false
+				return false
 			}
-			receipt := got.(report.TaskLaunchNoticeReceipt)
-			return receipt, receipt.EnvelopeID != after
-		}, testwait.Span(time.Minute))
+			receipt = got.(report.TaskLaunchNoticeReceipt)
+			return receipt.EnvelopeID != after
+		})
 		if receipt.MessageID == "" || receipt.NoticeKey == "" || receipt.EnvelopeID == "" ||
 			receipt.Issue != launch.Issue || receipt.Task != launch.Task || receipt.Run != launch.Attempt ||
 			receipt.Launch != launch.Launch || receipt.Session != launch.Session ||
@@ -579,7 +582,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			t.Fatalf("stored approval delivery = %s, %s, %s, intent %s, delivery %s, envelope %s, acknowledged %t, replied %t; want the exact sent receipt %+v and no acknowledgement or reply",
 				storedKey, target, session, intentState, state, envelopeID, acknowledged, replied, receipt)
 		}
-		heard := receive("the worker's approval", launch.Session, design(version), inbox(launch.Session).news)
+		readDesign := fmt.Sprintf("dispatch doc-read --issue %s --artifact %s --version %d", issue.Key, issue.Primary, version)
+		heard := receive("the worker's approval", launch.Session, readDesign, inbox(launch.Session).news)
 		if heard.EventID != receipt.EnvelopeID {
 			t.Fatalf("worker %s received approval %s, want the original %s", launch.Session, heard.EventID, receipt.EnvelopeID)
 		}
@@ -588,9 +592,10 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			t.Fatalf("session %s has %d approval envelopes, want %d ending in %s", launch.Session, len(notices), total, receipt.EnvelopeID)
 		}
 		envelope := notices[len(notices)-1]
-		if (!strings.Contains(envelope.Payload, design(version)) && !strings.Contains(envelope.PayloadSummary, design(version))) ||
+		text := envelope.Payload + "\n" + envelope.PayloadSummary
+		if !strings.Contains(text, readDesign) || !strings.Contains(text, `Sections: "Design" changed`) ||
 			envelope.ExpectsReply == listenerwire.ExpectsReplyOptional || envelope.ExpectsReply == listenerwire.ExpectsReplyRequired {
-			t.Fatalf("stored approval %s did not give version %d without requesting a reply", envelope.EventID, version)
+			t.Fatalf("stored approval %s did not give version %d and the changed Design section without requesting a reply", envelope.EventID, version)
 		}
 		if ready := readMessages(launch, "legion-task-waiting/"); len(ready) != readyBefore {
 			t.Fatalf("ready-task notices after approval = %d, before approval = %d", len(ready), readyBefore)
@@ -606,7 +611,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Fatalf("planner received %d ready-task notices before approval, want one", plannerReady)
 	}
 	approve(2)
-	first := testwait.Receive(t, "the first successful planner approval publication", listenerPublished, testwait.Span(time.Minute))
+	first := receiveWorkerNews(t, "the first successful planner approval publication", listenerPublished)
 	if first.EventID == "" || first.Duplicate || first.State != listenerwire.SendConnected || first.Recipient != planner.Session {
 		t.Fatalf("first listener POST = %+v, want a new connected delivery to the planner", first)
 	}
@@ -614,7 +619,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	if key == nil {
 		t.Fatal("the original POST did not name a planner approval notice")
 	}
-	bound := testwait.Context(t, testwait.Span(time.Minute))
+	bound, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	holdRetry, err := db.Begin(bound)
 	if err != nil {
 		t.Fatal(err)
@@ -628,7 +634,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Fatalf("pin the original approval's pending delivery intent while the listener reply is hidden: state %q, %v", pendingState, err)
 	}
 	close(dropListenerReply)
-	if err := testwait.Receive(t, "the listener proxy to discard the held successful reply", listenerAnswerLost, testwait.Span(time.Minute)); err != nil {
+	if err := receiveWorkerNews(t, "the listener proxy to discard the held successful reply", listenerAnswerLost); err != nil {
 		t.Fatalf("the original send timed out before the fixture pinned its retry: %v", err)
 	}
 	facts := report.Facts{Summary: "The plan follows the new design", Body: string(r.smallBody(issue.Key, "plan", "The plan follows the new design")), Commit: head}
@@ -653,9 +659,9 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Fatalf("release the approval retry after the binding was retired: %v", err)
 	}
 	if !byCommand {
-		testwait.Eventually(t, "Dispatch to retry the old listener's unsupported receipt lookup", func() bool {
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch to retry the old listener's unsupported receipt lookup", func() bool {
 			return oldListenerLookups.Load() >= 2
-		}, testwait.Span(time.Minute))
+		})
 		var intentState, deliveryState, envelopeID string
 		err := db.QueryRow(bound, `select i.state, d.state, coalesce(d.envelope_id, '')
 			from delivery_intents i join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
@@ -723,6 +729,20 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	if err := db.QueryRow(t.Context(), `select count(*) from delivery_intents i join messages m on m.id = i.post_id
 		where m.issue_key = $1 and i.target = $2 and i.dedupe_id like 'design-news:%'`, planner.Issue, "session:"+planner.Session).Scan(&plannerIntents); err != nil || plannerIntents != 1 {
 		t.Fatalf("retired planner has %d recorded approval intents, want only the first one: %v", plannerIntents, err)
+	}
+}
+
+func receiveWorkerNews[T any](t *testing.T, what string, values <-chan T) T {
+	t.Helper()
+	wait, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	select {
+	case value := <-values:
+		return value
+	case <-wait.Done():
+		t.Fatalf("timed out waiting for %s: %v", what, wait.Err())
+		var zero T
+		return zero
 	}
 }
 
