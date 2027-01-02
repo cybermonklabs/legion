@@ -1,0 +1,125 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+HEAD = 'f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016'
+BASE = '0abe9deb01e1f82d73beea3edaf17ac0d1b21833'
+REALHUB = '//packages/envoy/internal/topology/realhub:realhub_test'
+LABELS = (REALHUB, '//packages/envoy/internal/testnats:testnats_test_shard_1',
+          '//packages/envoy/cmd/listener:listener_serverchange_test')
+DRIVER_PINS = {
+    'packed-reader.py': '70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+}
+
+
+def verify_checkout():
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=25).strip()
+    commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'], text=True, timeout=25)
+    parents = [line[7:] for line in commit.split('\n\n', 1)[0].splitlines() if line.startswith('parent ')]
+    if sha != HEAD or parents != [BASE]:
+        raise ValueError('unexpected candidate checkout or parent')
+
+
+def validated_placements(attempts):
+    labels = [attempt.get('label') for attempt in attempts]
+    if len(labels) != len(LABELS) or set(labels) != set(LABELS):
+        raise ValueError('expected one complete attempt per requested target')
+    if any(a['attempt'] != 1 or a['strategy'] != 'remote' or a['cached_locally'] or a['cached_remotely']
+           or a['status'] != 'PASSED' or a['start_ms'] <= 0 or a['duration_ms'] <= 0 for a in attempts):
+        raise ValueError('a target failed or lacks its first complete uncached remote attempt')
+    [real] = [a for a in attempts if a['label'] == REALHUB]
+    start, end = real['start_ms'], real['start_ms'] + real['duration_ms']
+    overlaps = {}
+    for other in attempts:
+        opening = other['start_ms']
+        overlap = min(end, opening + other['duration_ms']) - max(start, opening)
+        if other is not real and overlap > 0:
+            overlaps[other['label']] = overlap
+    if not overlaps:
+        raise ValueError('the realhub action overlapped no remote sibling')
+    return overlaps
+
+
+def capture_test(output_base, dest):
+    path = REALHUB.removeprefix('//').replace(':', '/')
+    logs = sorted((output_base / 'execroot/_main/bazel-out').glob(f'*/testlogs/{path}/test.log'))
+    if len(logs) != 1:
+        raise ValueError(f'expected one native realhub log, got {len(logs)}')
+    source = logs[0].parent
+    relative = ('test.log', 'test.xml', 'test.outputs/casecap/go-cases.jsonl')
+    for name in relative:
+        original, output = source / name, dest / path / name
+        if original.is_file():
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, output)
+    if not (dest / path / relative[-1]).is_file():
+        raise ValueError('no native case clock downloaded')
+
+
+def run(args):
+    verify_checkout()
+    for name, digest in DRIVER_PINS.items():
+        if hashlib.sha256((args.inputs / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f'input {name} differs from the previously registered driver')
+    eligibility = runpy.run_path(str(args.inputs / 'packed-reader.py'))
+    helper = runpy.run_path(str(args.inputs / 'packed-helpers.py'))
+    flagsfile = Path(os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags')
+    flags = eligibility['remote_config'](flagsfile)
+    bazel = shutil.which('bazel')
+    if not bazel:
+        raise ValueError('pinned Bazel is unavailable')
+    args.out.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory(prefix='realhub-1481-private-', dir='/work/tmp') as directory:
+        private = Path(directory)
+        output_base, bep = private / 'output', private / 'test.bep.json'
+        snapshots = private / 'snapshots'
+        available = subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        if available.returncode:
+            subprocess.run(['git', 'fetch', '--no-tags', '--no-write-fetch-head', '--filter=blob:none', 'origin', BASE],
+                           check=True, timeout=180)
+        subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', BASE, str(snapshots)],
+                       check=True, timeout=900)
+        command = helper['startup_args'](bazel, output_base) + helper['test_args'](
+            sha=HEAD, base=BASE, snapshots=snapshots, repo_cache=private / 'repo-cache', invocation=str(uuid4()),
+            bep=bep, exec_log=private / 'exec.pb', remote=flags, names=LABELS, dry_run=False)
+        command.insert(command.index('--'), r'--remote_download_regex=.*testlogs/.*/(test[.]log|test[.]xml|test[.]outputs/casecap/go-[^/]*[.]jsonl)$')
+        with (private / 'bazel.log').open('wb') as log:
+            completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=5400)
+        receipt = helper['read_bep'](bep, HEAD, LABELS, False)
+        salt = os.urandom(32)
+        sanitized = []
+        for attempt in receipt['tests']:
+            worker = attempt.get('hostname')
+            sanitized.append({**{k: v for k, v in attempt.items() if k != 'hostname'},
+                              'worker': hashlib.sha256(salt + worker.encode()).hexdigest() if worker else 'UNKNOWN'})
+        report = {'base': BASE, 'revision': HEAD, 'commits_recorded': receipt['commit_sha'], 'labels': LABELS,
+                  'attempts': sanitized, 'route': 'Buildbarn rocq/legion-ci', 'problems': receipt['problems'],
+                  'bazel_exit': completed.returncode, 'elapsed_ms': receipt['elapsed']}
+        try:
+            report['overlap_ms'] = validated_placements(sanitized)
+        except ValueError as error:
+            report['problems'].append(str(error))
+        try:
+            capture_test(output_base, args.out)
+        except ValueError as error:
+            report['problems'].append(str(error))
+        (args.out / 'receipt.json').write_text(json.dumps(report, indent=2) + '\n')
+        if report['problems'] or completed.returncode:
+            raise SystemExit('remote arm did not qualify; see receipt.json')
+        print(json.dumps({'commit': HEAD, 'overlap_ms': report['overlap_ms']}), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    parser.add_argument('--out', type=Path, default=Path('/work/tmp/art/realhub-1481-remote-pack'))
+    run(parser.parse_args())
