@@ -137,6 +137,7 @@ import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 import { verificationCheck } from "./issue-page-v";
 import { pressChord } from "./keyboard";
 import { settledScrollTop } from "./mermaid-helpers";
+import { asksForDecisions } from "./node-list-reads";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
@@ -2332,6 +2333,13 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
   });
 });
 
+function asksForCounts(read: URL, issue: string): boolean {
+  return (
+    ["coverage", "results"].some((name) => read.pathname === `/api/v1/issues/${issue}/${name}`) ||
+    asksForDecisions(read, issue)
+  );
+}
+
 // SLOW(>=2s): the whole issue, and two loads of the page, each with three reads held.
 // If this test fails because it is brittle, delete it.
 test("a press on Decisions before the counts arrive opens Decisions, and no control moves when they do", async ({
@@ -2339,10 +2347,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
-    const countRead = (url: URL): boolean => countPaths.has(url.pathname);
+    const countRead = (url: URL): boolean => asksForCounts(url, seeded.key);
     const holdCounts = async (): Promise<() => void> => {
       const held = Promise.withResolvers<void>();
       await page.route(countRead, async (route) => {
@@ -2480,15 +2485,12 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
     for (const preset of ["spec", "conversation"] as const) {
       for (const arrived of [false, true]) {
         const where = `on ${PRESET_NAMES[preset]} ${arrived ? "after the counts arrive" : "before the counts arrive"}`;
         const held = arrived
           ? undefined
-          : await holdReads(page, (read) => countPaths.has(read.pathname));
+          : await holdReads(page, (read) => asksForCounts(read, seeded.key));
         await gotoIssue(page, presetPath(seeded.key, preset));
         const rows = threeThings(page).locator("[data-brief-row]");
         await expect(rows, `the two rows are not drawn ${where}`).toHaveCount(2);
