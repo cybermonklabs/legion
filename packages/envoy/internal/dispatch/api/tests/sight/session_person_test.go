@@ -405,17 +405,17 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
-	const first, second, third = "ses-first", "ses-second", "ses-third"
-	groups := map[string]bool{}
+	const first, second, third, marker = "ses-first", "ses-second", "ses-third", "ses-marker"
+	groups := map[string]bool{events.SessionGroup(marker): true}
 	for _, session := range []string{first, second, third} {
 		p.brokerSays(session+"-token", p.caller, apitest.BrokerTestPerson, session, false)
 		groups[events.SessionGroup(session)] = true
 	}
-	if len(groups) != 3 {
-		t.Fatalf("control: the three sessions are of %d groups", len(groups))
+	if len(groups) != 4 {
+		t.Fatalf("control: the three sessions and the marker are of %d groups", len(groups))
 	}
+	records := &p.rig.Served.SessionRecords
 	remembered := func() []string {
-		records := &p.rig.Served.SessionRecords
 		core.SessionRecordsMuForTest(records).Lock()
 		defer core.SessionRecordsMuForTest(records).Unlock()
 		return slices.Sorted(maps.Keys(core.SessionRecordsItemsForTest(records)))
@@ -426,22 +426,26 @@ func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 			p.proves(t, session, p.caller, session+"-token")
 		}
 	}
-	testwait.Eventually(t, "this process remembers the three sessions", func() bool {
-		prove(first, second, third)
-		return slices.Equal(remembered(), []string{first, second, third})
-	})
 	notify := func(group string) {
 		t.Helper()
 		if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, events.SessionAccessChannel, group); err != nil {
 			t.Fatalf("send a notice of the group %q: %v", group, err)
 		}
 	}
-	notify(events.SessionGroup(third))
-	testwait.Eventually(t, "this process has heard the notices of the three proofs, which came before this one", func() bool { return !slices.Contains(remembered(), third) })
-	prove(first, second, third)
-	if all := remembered(); !slices.Equal(all, []string{first, second, third}) {
-		t.Fatalf("once it had heard every notice, this process remembers %q, want the three sessions", all)
+	hearAll := func() {
+		t.Helper()
+		core.SessionRecordsMuForTest(records).Lock()
+		core.SessionRecordsRememberForTest(records, marker)
+		core.SessionRecordsMuForTest(records).Unlock()
+		notify(events.SessionGroup(marker))
+		testwait.Eventually(t, "this process has heard the marker's notice, and so each one before it", func() bool { return !slices.Contains(remembered(), marker) })
 	}
+	hearAll()
+	testwait.Eventually(t, "this process remembers the three sessions once it has heard each notice", func() bool {
+		prove(first, second, third)
+		hearAll()
+		return slices.Equal(remembered(), []string{first, second, third})
+	})
 
 	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, third, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("another process ties the third session to bob: %v", err)
