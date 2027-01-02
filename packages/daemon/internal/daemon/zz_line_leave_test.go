@@ -474,7 +474,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	}
 	time.Sleep(2 * time.Second)
 	if paused {
-		pauseLine(t, r, name)
+		pausesTheProject(t, r, name)
 	}
 	if two != nil {
 		r.claims = two.claims
@@ -571,7 +571,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 
 const linePlannerCommit = "ba5e000000000000000000000000000000000000"
 
-func pauseLine(t *testing.T, r *ownerStepsRig, name string) {
+func pausesTheProject(t *testing.T, r *ownerStepsRig, name string) {
 	t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "the move to the next release"}, true)
 	if status != http.StatusOK {
