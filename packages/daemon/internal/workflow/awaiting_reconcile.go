@@ -121,14 +121,6 @@ func (e *Engine) answerOpenGates(ctx context.Context, tx pgx.Tx, issues []record
 			!root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 			continue
 		}
-		ended, err := e.endQuestionWait(ctx, tx, root)
-		if err != nil {
-			return answered, err
-		}
-		if ended {
-			answered = true
-			continue
-		}
 		gates, err := e.store.GatesOf(ctx, tx, root.Key)
 		if err != nil {
 			return answered, err
