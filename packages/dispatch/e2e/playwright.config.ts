@@ -278,7 +278,7 @@ const aloneProjects = [
   {
     name: "webkit-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts$/,
+    testMatch: /zz-timing-press\.e2e\.ts$/,
     use: { ...devices["Desktop Safari"] },
     workers: 1,
     retries: 0,
