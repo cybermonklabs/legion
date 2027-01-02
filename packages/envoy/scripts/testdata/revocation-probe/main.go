@@ -97,6 +97,7 @@ type options struct {
 
 	tokens                         int
 	dispatchBinary, listenerBinary string
+	lossBinary                     string
 	dispatchURL                    string
 }
 
@@ -125,6 +126,7 @@ func run(args []string) int {
 	fs.IntVar(&o.tokens, "tokens", 0, "loss: how many tokens the load has, tenfold's when 0 (REVOCATION_CHECK_TOKENS)")
 	fs.StringVar(&o.dispatchBinary, "dispatch-binary", "", "loss: the Dispatch server built from this checkout")
 	fs.StringVar(&o.listenerBinary, "listener-binary", "", "loss: the listener built from this checkout")
+	fs.StringVar(&o.lossBinary, "loss-binary", "", "loss: the program built from this checkout that takes access away")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
