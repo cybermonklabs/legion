@@ -95,11 +95,11 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 	return Clients{}
 }
 
-// Dump writes a dump of database to a file of t's and returns its path.
+// Dump writes an uncompressed dump of database to a file of t's and returns its path.
 func (c Clients) Dump(t testing.TB, database *store.Store) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
-	runClient(t, c.dump, database.Pool.Config().ConnString(), "--format=custom", "--file="+path)
+	runClient(t, c.dump, database.Pool.Config().ConnString(), "--format=custom", "--compress=0", "--file="+path)
 	return path
 }
 
