@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	internalciphertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
@@ -164,6 +165,19 @@ func TestAPersonsProjectsChangeWhatANewTokenNamesAndWhatACurrentReadKeeps(t *tes
 	}
 	if got := read(t, at, url.Values{"token": {broker.MintToken(named)}}); !slices.Equal(got.Projects, []string{"ACME", "GAMMA"}) {
 		t.Errorf("a token issued after the change names %v, want ACME and GAMMA", got.Projects)
+	}
+}
+
+func TestACurrentReadOfATokenOfNoProjectIsASessionsCredentialToTheListener(t *testing.T) {
+	t.Parallel()
+	broker, at := serve(t)
+	token := broker.MintToken(cipherfake.Token{Session: "pane-1", Person: "ada@example.com", ProjectScope: cipheroauth.ProjectScopeNamed, Thumbprint: "thumbprint"})
+	current := read(t, at, url.Values{"token": {token}, "envoy_projects": {"current"}})
+	if current.Projects == nil || len(current.Projects) != 0 || current.IssuedProjects == nil || len(current.IssuedProjects) != 0 || current.ProjectsCheckedAt == 0 {
+		t.Errorf("a read of the current projects of a token of no project is answered %+v, want an empty list of each and a check time, as the broker answers", current)
+	}
+	if _, err := ciphertoken.SessionCaller(current); err != nil {
+		t.Errorf("the listener takes that answer as no session's credential: %v", err)
 	}
 }
 

@@ -67,6 +67,7 @@ type half interface {
 	// trades is the server that exchanges subject tokens. A subject token of the daemon's names its
 	// session, legion-daemon:EXAMPLE, and one of the worker's names other-project-worker.
 	trades() server
+	listens() server
 	daemonToken(t *testing.T) string
 	workerToken(t *testing.T) string
 	revoke(t *testing.T, accessToken string)
@@ -1080,6 +1081,11 @@ var conformance = []struct {
 	}},
 	{"introspect: a worker's token", "200 " + fmt.Sprintf(introspected, "[OTHER]", "", ""), func(t *testing.T, b half) reply {
 		return b.trades().introspect(t, url.Values{"token": {b.trades().accessToken(t, workerTrade(t, b))}})
+	}},
+	{"introspect: a daemon's token, as the listener reads its current projects", "200 {active:true authority:{approve_only:false binding_generation:number on_behalf_of:string projects:[EXAMPLE] read_only:false scope:named} " +
+		"client_id:dispatch-token-exchange exp:number issued_projects:[string] jkt:string person:string project_scope:named projects:[EXAMPLE] scope:legion-status session:string valid_for:number}", func(t *testing.T, b half) reply {
+		token := b.trades().accessToken(t, ciphertest.PodExchangeForm(b.daemonToken(t), ""))
+		return b.listens().introspect(t, url.Values{"token": {token}, "envoy_projects": {"current"}})
 	}},
 	{"introspect: a revoked token", "200 {active:false}", func(t *testing.T, b half) reply {
 		token := b.trades().accessToken(t, workerTrade(t, b))

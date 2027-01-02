@@ -47,6 +47,7 @@ go_test(
         "//packages/envoy/ciphercontrol",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/policy",
