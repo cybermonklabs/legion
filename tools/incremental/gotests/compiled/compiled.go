@@ -10,12 +10,12 @@ package compiled
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"net/url"
 	"os"
@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // magic begins a file of this form. Where Go changes the form it changes this, and then nothing is read.
@@ -117,6 +118,8 @@ func (n *name) isText(p *Program) bool {
 // Program is what the compiler made of a program.
 type Program struct {
 	objects []*object
+	// firsts are the numbers at which the files begin, in their order (at).
+	firsts []int
 	// byPackage are the files of the compiler, without those of the assembler.
 	byPackage map[string]*object
 	names     []name
@@ -128,6 +131,8 @@ type Program struct {
 	strangers []string
 	// others are, for a copy that the program can have, the other ones that it can have as well.
 	others map[int][]int32
+	// mapped are the files that the kernel maps into memory, until Release.
+	mapped [][]byte
 }
 
 // Function is one function that the compiler made. A declaration can have many: those without a name in it, and one for each kind of type that a
@@ -187,12 +192,18 @@ func left(dir string, own func(pkg string) bool) (*Program, error) {
 	return read(lists[0], own)
 }
 
-func read(list string, own func(pkg string) bool) (*Program, error) {
+func read(list string, own func(pkg string) bool) (p *Program, err error) {
 	text, err := os.ReadFile(list)
 	if err != nil {
 		return nil, err
 	}
-	p := &Program{byPackage: map[string]*object{}}
+	p = &Program{byPackage: map[string]*object{}}
+	defer func() {
+		if err != nil {
+			p.Release()
+			p = nil
+		}
+	}()
 	ours := 0
 	for line := range strings.Lines(string(text)) {
 		rest, is := strings.CutPrefix(strings.TrimSpace(line), "packagefile ")
@@ -203,7 +214,7 @@ func read(list string, own func(pkg string) bool) (*Program, error) {
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(filepath.Dir(list), file)
 		}
-		data, err := os.ReadFile(file)
+		data, err := p.mapping(file)
 		if err != nil {
 			return nil, err
 		}
@@ -218,6 +229,41 @@ func read(list string, own func(pkg string) bool) (*Program, error) {
 		return nil, fmt.Errorf("%s names no package of this project", list)
 	}
 	return p, p.link()
+}
+
+// mapping gives the bytes of a file. The kernel maps them into memory, so that nothing is copied and only what is read is brought in: most of the bytes
+// of such a file nobody looks at. What a test changes in them stays in this process.
+func (p *Program) mapping(file string) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if size := info.Size(); size > 0 && int64(int(size)) == size {
+		if data, err := syscall.Mmap(int(f.Fd()), 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE); err == nil {
+			p.mapped = append(p.mapped, data)
+			return data, nil
+		}
+	}
+	return io.ReadAll(f)
+}
+
+// errReleased says that the files were given back.
+var errReleased = errors.New("the compiler's files of the program were given back already")
+
+// Release gives back the memory that the files take. Nothing that the program says can be read after it, and Say says so.
+func (p *Program) Release() {
+	if p == nil {
+		return
+	}
+	for _, data := range p.mapped {
+		_ = syscall.Munmap(data)
+	}
+	p.mapped, p.objects, p.firsts, p.byPackage = nil, nil, nil, nil
 }
 
 // archive takes the files with code out of a package's archive.
@@ -367,6 +413,32 @@ func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
 	}
 }
 
+// cursor gives the lines of a symbol one after the other, as lines does.
+type cursor struct{ places, tables []byte }
+
+func (o *object) cursor(i int) cursor {
+	return cursor{o.part(blockRelocAt, blockRelocs, i, relocSize), o.part(blockAuxAt, blockAuxs, i, auxSize)}
+}
+
+// line gives the next one, or false where there is none.
+func (c *cursor) line() (what []byte, r ref, ok bool) {
+	for len(c.places) > 0 {
+		one := c.places[:relocSize]
+		c.places = c.places[relocSize:]
+		if one[4] > 0 {
+			return one[:15], refAt(one[15:]), true
+		}
+	}
+	for len(c.tables) > 0 {
+		one := c.tables[:auxSize]
+		c.tables = c.tables[auxSize:]
+		if one[0] == auxTables {
+			return one[:1], refAt(one[1:]), true
+		}
+	}
+	return nil, ref{}, false
+}
+
 // node is the number among all of a symbol as a file names it, or -1 for what stands in no file.
 func (o *object) node(r ref) int {
 	switch r.pkg {
@@ -407,15 +479,27 @@ func (o *object) entry(i int) *name {
 }
 
 // calls is what a file calls a symbol that it names.
-func (o *object) calls(r ref) string {
+func (o *object) calls(r ref) string { return string(o.call(nil, r)) }
+
+// call appends that to b.
+func (o *object) call(b []byte, r ref) []byte {
+	if name := o.nameOf(r); name != nil {
+		return append(b, name...)
+	}
+	b = strconv.AppendUint(append(b, "number "...), uint64(r.i), 10)
+	return strconv.AppendUint(append(b, " of "...), uint64(r.pkg), 10)
+}
+
+// nameOf gives the name of a symbol that a file names, or nil where the file names it by a number that no file has.
+func (o *object) nameOf(r ref) []byte {
 	if r.pkg == none {
-		return o.name(o.starts[3] + int(r.i))
+		return o.called(o.starts[3] + int(r.i))
 	}
 	if n := o.node(r); n >= 0 {
 		q, i := o.program.at(n)
-		return q.name(i)
+		return q.called(i)
 	}
-	return fmt.Sprintf("number %d of %d", r.i, r.pkg)
+	return nil
 }
 
 // fixed says that the version of a package from outside fixes what a symbol is: all that such a package has for itself. What each package makes for itself
@@ -424,11 +508,27 @@ func (o *object) fixed(i int) bool {
 	return !o.own && !o.oneOfMany(i) && (i < o.starts[1] || i >= o.starts[3])
 }
 
-// at finds the file of a symbol. A file that holds none, such as that of a package of constants, begins at the same number as the next one.
+// at finds the file of a symbol: the last one that begins at its number or before. A file that holds none, such as that of a package of constants, begins
+// at the same number as the next one.
 func (p *Program) at(node int) (*object, int) {
-	behind, _ := slices.BinarySearchFunc(p.objects, node+1, func(o *object, node int) int { return cmp.Compare(o.first, node) })
-	o := p.objects[behind-1]
+	from, to := 0, len(p.firsts)
+	for from < to {
+		if half := int(uint(from+to) >> 1); p.firsts[half] <= node {
+			from = half + 1
+		} else {
+			to = half
+		}
+	}
+	o := p.objects[from-1]
 	return o, node - o.first
+}
+
+// index notes where each file begins.
+func (p *Program) index() {
+	p.firsts = p.firsts[:0]
+	for _, o := range p.objects {
+		p.firsts = append(p.firsts, o.first)
+	}
 }
 
 // link numbers all symbols and names, and finds the functions.
@@ -444,6 +544,7 @@ func (p *Program) link() (err error) {
 	for _, o := range p.objects {
 		o.first, o.program = next, p
 		next += o.defined()
+		o.used = make([]int32, 0, o.starts[5]-o.starts[3])
 		for _, pkg := range o.packages {
 			o.others = append(o.others, p.byPackage[pkg])
 		}
@@ -493,6 +594,7 @@ func (p *Program) link() (err error) {
 			n.node = n.copies[0]
 		}
 	}
+	p.index()
 	p.of = make([]int32, next)
 	for _, o := range p.objects {
 		for i := range o.defined() {
@@ -561,7 +663,7 @@ type Said struct {
 // to a function without a name, as in pkg.glob..func3·f. Another function before it changes that number.
 func unnumbered(name []byte) []byte {
 	if bytes.Contains(name, []byte(".func")) {
-		name = numbered.ReplaceAll(name, []byte("${1}"))
+		name = unnumberedFunctions(name)
 	}
 	at := len(name)
 	for at > 0 && name[at-1] >= '0' && name[at-1] <= '9' {
@@ -585,6 +687,33 @@ var unnamedValue = []byte("..stmp_")
 
 // numbered is a function without a name outside of all functions.
 var numbered = regexp.MustCompile(`(\.(?:glob\.|init)\.func)\d+`)
+
+// unnumberedFunctions does what numbered.ReplaceAll(name, []byte("${1}")) does: it cuts off the number of each such function in a name.
+func unnumberedFunctions(name []byte) []byte {
+	var out []byte
+	kept := 0
+	for at := 0; at < len(name); at++ {
+		end := at
+		for _, word := range [...]string{".glob..func", ".init.func"} {
+			if bytes.HasPrefix(name[at:], []byte(word)) {
+				end = at + len(word)
+			}
+		}
+		digits := end
+		for digits < len(name) && name[digits] >= '0' && name[digits] <= '9' {
+			digits++
+		}
+		if end == at || digits == end {
+			continue
+		}
+		out = append(out, name[kept:end]...)
+		kept, at = digits, digits-1
+	}
+	if out == nil {
+		return name
+	}
+	return append(out, name[kept:]...)
+}
 
 // Numbered says whether the compiler named a function after no declaration.
 func Numbered(name string) bool { return strings.Contains(name, ".func") && numbered.MatchString(name) }
@@ -616,7 +745,10 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			err = fmt.Errorf("the compiler's files have another form than this plug-in knows: %v", r)
 		}
 	}()
-	said = &Said{Code: map[string]string{}, Starts: map[string]string{}, Strangers: p.strangers}
+	if p.objects == nil {
+		return nil, errReleased
+	}
+	said = &Said{Code: make(map[string]string, len(p.functions)), Starts: map[string]string{}, Strangers: p.strangers}
 	homes, count := make([][]string, len(p.functions)), map[string]int{}
 	for i := range p.functions {
 		f := &p.functions[i]
@@ -662,13 +794,16 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 		}
 	}
 	for _, o := range p.objects {
+		if !o.own {
+			continue
+		}
 		for i := range o.defined() {
-			if o.own && !o.isText(i) && bytes.Contains(o.called(i), marks) {
+			if !o.isText(i) && bytes.Contains(o.called(i), marks) {
 				w.known[o.first+i] = ran
 			}
 		}
 	}
-	parts := map[string][]sum{}
+	parts := make(map[string][]sum, len(p.functions))
 	for i, ids := range homes {
 		node := p.functions[i].node
 		if len(ids) == 0 {
@@ -677,8 +812,10 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 		if p.proof.against[node] == nil && p.elsewhere(node) {
 			continue
 		}
-		text := p.unproven(node)
-		if p.proof.against[node] == nil {
+		var text sum
+		if p.proof.against[node] != nil {
+			text = p.unproven(node)
+		} else {
 			err := readable(func() error {
 				o, at := p.at(node)
 				for _, r := range o.lines(at) {
@@ -693,6 +830,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			})
 			if err != nil {
 				w.drop()
+				text = p.unproven(node)
 				said.Unproven = append(said.Unproven, fmt.Sprintf("%s: %v", p.title(node), err))
 			}
 		}
@@ -877,8 +1015,7 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 		switch {
 		case to < 0:
 			// The linker makes it, or the C compiler, or it has a number that the version of Go fixes.
-			b = append(append(append(b, what...), 'o'), o.calls(r)...)
-			b = append(b, 0)
+			b = append(o.call(append(append(b, what...), 'o'), r), 0)
 		case w.known[to] == ran:
 			// Without which byte it is.
 			b = append(append(b, what[:min(len(what), 7)]...), 'r')

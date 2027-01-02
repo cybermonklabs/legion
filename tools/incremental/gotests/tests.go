@@ -33,8 +33,9 @@ type binary struct {
 	// content is the digest of the file (contentOf).
 	content string
 	doubt   string
-	// comes says what the compiler made of the project's own code.
+	// comes says what the compiler made of the project's own code, from made where the go command left its files.
 	comes groups.Comes
+	made  *compiled.Program
 }
 
 // errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
@@ -58,6 +59,10 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 		stop()
 	}
 	compiling.Wait()
+	if b != nil {
+		// Nothing reads the compiler's files after the decision.
+		defer b.made.Release()
+	}
 	if err = cmp.Or(err, failed); err != nil {
 		if said := (unbuilt{}); errors.As(err, &said) {
 			p.show("program "+of.Name, said.Error())
@@ -134,6 +139,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 			return nil, err
 		}
 		if b.comes = comes(filepath.Join(at, "compiled.json"), version+" "+b.content, made); b.comes != nil {
+			b.made = made
 			break
 		}
 		// The program is up to date, and nobody knows any more what the compiler made of it. So it is linked again.

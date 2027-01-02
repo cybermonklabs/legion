@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"iter"
 	"slices"
 	"strings"
 )
@@ -290,10 +289,9 @@ func (v *proof) alike(x, y, deep int) bool {
 	if a, b := unnumbered(o.called(i)), unnumbered(q.called(j)); !bytes.Equal(a, b) && !(bytes.HasSuffix(a, unnamedValue) && bytes.HasSuffix(b, unnamedValue)) {
 		return false
 	}
-	next, stop := iter.Pull2(q.lines(j))
-	defer stop()
+	next := q.cursor(j)
 	for what, r := range o.lines(i) {
-		other, s, ok := next()
+		other, s, ok := next.line()
 		if !ok || !bytes.Equal(what, other) {
 			return false
 		}
@@ -309,7 +307,7 @@ func (v *proof) alike(x, y, deep int) bool {
 			return false
 		}
 	}
-	_, _, more := next()
+	_, _, more := next.line()
 	return !more
 }
 
@@ -705,7 +703,7 @@ func threadLocal(name string) bool {
 
 // begins gives the address from which the linker counts the distance to a symbol.
 func (v *proof) begins(o *object, r ref) uint64 {
-	text, name := false, o.calls(r)
+	text := false
 	if n := o.node(r); n >= 0 {
 		q, j := v.p.at(n)
 		text = q.isText(j)
@@ -716,7 +714,7 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case strings.HasPrefix(name, "type:"):
+	case bytes.HasPrefix(o.nameOf(r), []byte("type:")):
 		return v.l.types
 	}
 	return v.l.rodata

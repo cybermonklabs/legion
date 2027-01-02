@@ -337,7 +337,10 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return tables, made.Say, "", nil
+	return tables, func(home compiled.Home) (*compiled.Said, error) {
+		defer made.Release()
+		return made.Say(home)
+	}, "", nil
 }
 
 var ended = regexp.MustCompile(`(?m)^\x16?--- (PASS|FAIL|SKIP): (\S+)`)

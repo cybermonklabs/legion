@@ -147,12 +147,14 @@ func (l *linked) under(name string, version uint16, text bool) (stand, []stand) 
 
 // bytes gives what stands at an address, and nil where that is 0 all along.
 func (l *linked) bytes(at, size uint64) (data []byte, ok bool) {
-	behind, _ := slices.BinarySearchFunc(l.sections, at, func(s section, at uint64) int {
-		if s.at <= at {
-			return -1
+	behind, to := 0, len(l.sections)
+	for behind < to {
+		if half := int(uint(behind+to) >> 1); l.sections[half].at <= at {
+			behind = half + 1
+		} else {
+			to = half
 		}
-		return 1
-	})
+	}
 	if behind == 0 {
 		return nil, false
 	}
