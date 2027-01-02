@@ -168,7 +168,10 @@ try {
     step("the fault met the start", kind === "never" || JSON.stringify(said.met) !== "[]", said.met ?? null);
   }
   const reports = () => rows("workflow_run_reports", issue);
-  if (kind === "wait") await within(1800, "Dispatch has a declared wait", async () => (await rows("workflow_task_waits", issue)).length > 0);
+  if (kind === "wait") await within(1800, "Dispatch has a declared wait", async () => {
+    const runs = await plannedRuns(issue);
+    return (await rows("workflow_task_waits", issue)).some(({ attempt }) => runs.includes(attempt));
+  });
   await within(planned > 1 ? 3600 : 1500, `Dispatch has ${wanted} report(s) of the planned tasks`, async () => {
     const sent = requests(issue).filter(({ method, path, status }) => method === "PUT" && /\/runs\/[^/]+\/reports/.test(path) && status < 300);
     const paths = [...new Set(sent.map(({ path }) => path))];
@@ -202,12 +205,13 @@ try {
   const counted = Array.isArray(all.reports) ? all.reports.filter(({ run_id }) => runs.includes(run_id)) : [];
   step("report counted once", counted.length >= wanted && new Set(counted.map(({ run_id }) => run_id)).size === counted.length, Array.isArray(all.reports) ? all.reports.map(({ id, run_id, launch, state, commit_id }) => ({ id, run_id, launch, state, commit_id })) : all.reports);
   if (kind === "wait") {
-    const waits = Array.isArray(all.waits) ? all.waits : [];
+    const waits = Array.isArray(all.waits) ? all.waits.filter(({ attempt }) => runs.includes(attempt)) : [];
     const answers = of("PUT", /\/workflow\/waits\//);
     step("wait accepted", waits.length === 1 && answers.some(({ status }) => status === 200), { answers, waits });
     const ended = waits[0]?.ended_at;
+    const ownSent = sent.filter(({ path }) => ofPlan(path));
     step("wait ended by its time", ended && waits[0].end_reason === "deadline", { ended, reason: waits[0]?.end_reason });
-    step("report after the wait", ended && sent.every(({ time }) => Date.parse(time) > Date.parse(ended)), { ended, sent: sent.map(({ time }) => time) });
+    step("report after the wait", ended && ownSent.every(({ time }) => Date.parse(time) > Date.parse(ended)), { ended, sent: ownSent.map(({ time }) => time) });
   }
   code = red.length === 0 ? 0 : 1;
   console.log(red.length === 0 ? `PASS keys-${kind} in ${Math.round((Date.now() - began) / 1000)} s` : `FAIL keys-${kind}: ${red.join(", ")}`);
