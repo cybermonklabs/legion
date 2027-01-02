@@ -330,9 +330,10 @@ func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string) *vspC
 	}
 	t.Cleanup(func() { _ = logFile.Close() })
 	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, binary: binary, root: root, log: logFile})
 	c := &vspCopy{t: t, name: name, tr: tr, dispatch: board.base}
-	c.r = newOwnerStepsRig(t, newLiveProofOn(t, natsURL), board, 1, config.Project{})
+	c.r = newOwnerStepsRig(t, proof, board, 1, config.Project{})
 	c.setRuntime(c.r.rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

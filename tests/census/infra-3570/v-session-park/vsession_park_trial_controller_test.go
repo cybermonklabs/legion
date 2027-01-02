@@ -125,6 +125,38 @@ func (b vspBoard) status(key, status string) {
 	}
 }
 
+type vspProjectRow struct {
+	Key            string `json:"key"`
+	ProvenSessions bool   `json:"proven_sessions"`
+}
+
+func vspBoardProjects(b vspBoard, keys ...string) map[string]any {
+	settings := map[string]any{}
+	for _, path := range []string{"/api/v2/projects?limit=200", "/api/v1/projects"} {
+		answer := b.person(http.MethodGet, path, nil)
+		var listed struct {
+			Items []vspProjectRow `json:"items"`
+		}
+		if json.Unmarshal(answer.Body, &listed) != nil || len(listed.Items) == 0 {
+			_ = json.Unmarshal(answer.Body, &listed.Items)
+		}
+		for _, row := range listed.Items {
+			if slices.Contains(keys, row.Key) {
+				settings[row.Key] = row.ProvenSessions
+			}
+		}
+		if len(settings) == len(keys) {
+			return settings
+		}
+	}
+	for _, key := range keys {
+		if _, ok := settings[key]; !ok {
+			settings[key] = "not listed"
+		}
+	}
+	return settings
+}
+
 // TestVSessionParkTrialController runs the controller parts of check v-session-park against the
 // scratch Dispatch that PARK_TRIAL_DISPATCH_BINARY names, in a fresh project with no daemon of its
 // own: the Dispatch writes are real, and this package's engine takes the events Dispatch logged.
@@ -143,26 +175,34 @@ func TestVSessionParkTrialController(t *testing.T) {
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, root: root, log: logFile})
 	b := vspBoard{t: t, base: scratch.base}
 	dispatchRevision := vspDispatchRevision(binary)
-	project := "CT" + randomSuffix(t)[:6]
-	if answer := b.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Controller parts"}); answer.Status != http.StatusCreated {
-		t.Fatalf("create %s = %d %s", project, answer.Status, answer.Body)
+	project, open := "CT"+randomSuffix(t)[:6], "CO"+randomSuffix(t)[:6]
+	for key, name := range map[string]string{project: "Protected controller parts", open: "Open controller parts"} {
+		if answer := b.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}); answer.Status != http.StatusCreated {
+			t.Fatalf("create %s = %d %s", key, answer.Status, answer.Body)
+		}
 	}
-	daemonSession := dispatch.DaemonSessionPrefix + project
+	scratch.stop()
+	scratch.env = append(scratch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
+	scratch.start()
+	b.base = scratch.base
+	protectedSettings := vspBoardProjects(b, project, open)
 	controllerA := "ses_controller_a_" + randomSuffix(t)[:6]
 	controllerB := "ses_controller_b_" + randomSuffix(t)[:6]
 	publishPrefix := cmp.Or(os.Getenv("PARK_TRIAL_CONTROLLER_PREFIX"), "/api/internal/projects/")
-	publish := func(session *string, revision int64) vspAnswer {
-		return b.proven(daemonSession, project, true, http.MethodPut, publishPrefix+project+"/controller", map[string]any{
+	publish := func(key string, session *string, revision int64) vspAnswer {
+		daemonSession := dispatch.DaemonSessionPrefix + key
+		return b.proven(daemonSession, key, true, http.MethodPut, publishPrefix+key+"/controller", map[string]any{
 			"session": session, "status_session": session, "revision": revision, "actor": map[string]any{"kind": "session", "id": daemonSession}})
 	}
-	readController := func() vspAnswer { return b.person(http.MethodGet, "/api/v2/projects/"+project+"/controller", nil) }
+	readController := func(key string) vspAnswer { return b.person(http.MethodGet, "/api/v2/projects/"+key+"/controller", nil) }
 
-	published := publish(&controllerA, 1)
+	published := publish(project, &controllerA, 1)
+	publishedOpen := publish(open, &controllerA, 1)
 
 	rootKey := b.created(project, "Verifying root", "")
 	child := b.created(project, "Verifying child", rootKey)
 	labelled := b.created(project, "Label probe held by the controller", "")
-	former := b.created(project, "Label probe of the former controller", "")
+	former := b.created(open, "Label probe of the former controller", "")
 	b.status(rootKey, "in_progress")
 	b.status(child, "testing")
 	b.status(labelled, "todo")
@@ -179,7 +219,19 @@ func TestVSessionParkTrialController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rootBefore := b.issue(rootKey)
+	ordinary := "ses_ordinary_" + randomSuffix(t)[:6]
+	refused := b.proven(ordinary, project, false, http.MethodPatch, "/api/v1/issues/"+rootKey, map[string]any{"status": "backlog", "expected_sequence": rootBefore.LastSeq})
 	rootShown, childShown := b.issue(rootKey), b.issue(child)
+	if wants("protected-park-refused") {
+		verdict := vspVerdictOK
+		if refused.Status != http.StatusForbidden || rootShown.Status != rootBefore.Status || rootShown.LastSeq != rootBefore.LastSeq || protectedSettings[project] != true {
+			verdict = vspVerdictError
+		}
+		ev.part("protected-park-refused", verdict, fmt.Sprintf("in %s, which DISPATCH_PARENT_STATUS_RULE_PROJECTS names (proven_sessions %v), the ordinary proven session %s's PATCH /api/v1/issues/%s {status: backlog, expected_sequence: %d} = %d %s; %s stays %s at sequence %d",
+			project, protectedSettings[project], ordinary, rootKey, rootBefore.LastSeq, refused.Status, refused.Body, rootKey, rootShown.Status, rootShown.LastSeq),
+			map[string]any{"projects": protectedSettings, "answer": refused, "before": rootBefore, "after": rootShown})
+	}
 	parent := rootKey
 	putOutboxIssue(t, pool, records, record.Issue{Key: rootKey, Project: project, Tree: rootKey, Title: "Verifying root",
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, HandedOver: true,
@@ -203,11 +255,11 @@ func TestVSessionParkTrialController(t *testing.T) {
 	park := b.proven(controllerA, project, false, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "backlog", "expected_sequence": childShown.LastSeq})
 	parkEvent, parkRaw := b.event(child, childShown.LastSeq+1)
 	parkRole := parkEvent.fields()["status_role"]
-	changed := publish(&controllerB, 2)
+	changed := publish(project, &controllerB, 2)
 	if _, err := pool.Exec(ctx, `update controllers set session = $2, generation = generation + 1 where project = $1`, token, controllerB); err != nil {
 		t.Fatalf("change the daemon's controller of %s to %s: %v", project, controllerB, err)
 	}
-	afterChange := readController()
+	afterChange := readController(project)
 	var applied intake.Result
 	var applyErr error
 	deliveredAt := vspNow()
@@ -243,22 +295,23 @@ func TestVSessionParkTrialController(t *testing.T) {
 		}
 	}
 
-	formerA := b.proven(controllerA, project, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"labels": []string{}})
-	cleared := b.person(http.MethodPut, "/api/v2/projects/"+project+"/controller", map[string]any{"session": nil})
-	afterClear := readController()
-	formerB := b.proven(controllerB, project, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"labels": []string{}})
+	changedOpen := publish(open, &controllerB, 2)
+	formerA := b.proven(controllerA, open, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"labels": []string{}})
+	cleared := b.person(http.MethodPut, "/api/v2/projects/"+open+"/controller", map[string]any{"session": nil})
+	afterClear := readController(open)
+	formerB := b.proven(controllerB, open, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"labels": []string{}})
 	formerShown := b.issue(former)
-	formerPark := b.proven(controllerB, project, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"status": "backlog", "expected_sequence": formerShown.LastSeq})
+	formerPark := b.proven(controllerB, open, false, http.MethodPatch, "/api/v1/issues/"+former, map[string]any{"status": "backlog", "expected_sequence": formerShown.LastSeq})
 	formerEvent, _ := b.event(former, formerShown.LastSeq+1)
 	formerRole, roleCarried := formerEvent.fields()["status_role"]
 	if wants("former-controller-write") {
-		evidence := map[string]any{"project": project, "label_removal_as_a_after_change": formerA, "person_clear": cleared, "controller_after_clear": afterClear,
+		evidence := map[string]any{"project": open, "publish_a": publishedOpen, "publish_b": changedOpen, "label_removal_as_a_after_change": formerA, "person_clear": cleared, "controller_after_clear": afterClear,
 			"label_removal_as_b_after_clear": formerB, "park_as_b_after_clear": formerPark, "park_event": formerEvent, "labels_after": formerShown.Labels}
 		kept := slices.Contains(formerShown.Labels, "legion")
 		line := fmt.Sprintf("after the change to %s, the former controller %s's label removal on %s = %d; after a person cleared the controller (%d), the former controller %s's label removal = %d, labels %v, and its park = %d stored with status_role %v (present %t)",
 			controllerB, controllerA, former, formerA.Status, cleared.Status, controllerB, formerB.Status, formerShown.Labels, formerPark.Status, formerRole, roleCarried)
 		switch {
-		case cleared.Status != http.StatusOK || formerPark.Status != http.StatusOK:
+		case publishedOpen.Status != http.StatusOK || changedOpen.Status != http.StatusOK || cleared.Status != http.StatusOK || formerPark.Status != http.StatusOK:
 			ev.part("former-controller-write", vspVerdictError, "premise failed: "+line, evidence)
 		case formerA.Status == http.StatusForbidden && formerB.Status == http.StatusForbidden && kept && !roleCarried:
 			ev.part("former-controller-write", vspVerdictOK, line, evidence)

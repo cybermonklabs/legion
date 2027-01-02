@@ -13,7 +13,7 @@ env:
   NATIVE_COMMIT: d181c4b3117b6a40fc850313f63a70bca60cdbc4
   DISPATCH_COMMIT: aae479c36e378de8f49f2828a982e0969b8785bb
   MAIN_PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
-  CONTROLLER_PARTS: controller-event-withheld,former-controller-write
+  CONTROLLER_PARTS: protected-park-refused,controller-event-withheld,former-controller-write
   SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
   BOTH_TESTS: '^TestVSessionParkTrial(Controller)?$'
   TRIAL: tests/census/infra-3570/v-session-park/trial.sh
