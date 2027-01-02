@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's Filter panel shows a row's chosen value again when the rest of its list arrives after
+  the row opens and the panel is already at its full height. Before, the chosen value stayed active
+  but out of sight until the reader scrolled. This happened in a low window (measured at 1440 by
+  330 pixels), when the labels arrive after the panel is already full.
+time: 2027-01-02T13:22:12Z
+custom:
+    Issue: INFRA-6758

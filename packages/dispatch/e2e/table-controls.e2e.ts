@@ -5080,6 +5080,13 @@ function labelSight(option: Locator): Promise<{ readonly below: boolean; readonl
   });
 }
 
+async function fortyLabelsDrawn(page: Page, panel: Locator): Promise<void> {
+  await expect(
+    page.getByRole("listbox", { name: "Labels options" }).getByRole("option")
+  ).toHaveCount(40);
+  await settledScrollTop(panel);
+}
+
 // SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
 test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
   page,
@@ -5087,6 +5094,7 @@ test("a Filter row whose list is longer than the panel opens with its chosen val
   await page.setViewportSize({ height: 900, width: 1440 });
   await seedFortyLabels();
   const panel = await openBoardLabels(page, "label=area-38");
+  await fortyLabelsDrawn(page, panel);
   const chosen = labelOption(page, "area-38");
   await expect(chosen).toHaveAttribute("aria-selected", "true");
   await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
@@ -5105,6 +5113,7 @@ test("a Filter row's chosen value near the list's end is in sight again after th
   await page.setViewportSize({ height: 510, width: 1440 });
   await seedFortyLabels();
   const panel = await openBoardLabels(page, "label=area-40");
+  await fortyLabelsDrawn(page, panel);
   const chosen = labelOption(page, "area-40");
   await expect(chosen).toHaveAttribute("aria-selected", "true");
   const opened = await labelSight(chosen);
@@ -5119,6 +5128,35 @@ test("a Filter row's chosen value near the list's end is in sight again after th
     .toBe(0);
   await page.setViewportSize({ height: 510, width: 1440 });
   await expect.poll(async () => (await labelSight(chosen)).words).toBe("in sight");
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 330 window with the labels' read held until the row lists its chosen value alone.
+test("a Filter row in a panel already at its full height shows its chosen value near the list's end, active, once the rest of the list arrives", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 330, width: 1440 });
+  await seedFortyLabels();
+  const held: Route[] = [];
+  await page.route("**/api/v2/projects/CORE/labels", (route) => {
+    held.push(route);
+  });
+  const panel = await openBoardLabels(page, "label=area-38");
+  const chosen = labelOption(page, "area-38");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => held.length, "UNKNOWN: the labels were never asked for").toBe(1);
+  expect(
+    await panel.evaluate((box) => box.scrollHeight > box.clientHeight),
+    "UNKNOWN: the panel is below its full height while the labels are out"
+  ).toBe(true);
+  for (const route of held.splice(0)) await route.continue();
+  await fortyLabelsDrawn(page, panel);
+  const seen = await labelSight(chosen);
+  expect(seen.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(seen.words).toBe("in sight");
+  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
+    "aria-activedescendant",
+    (await chosen.getAttribute("id")) ?? "the chosen option's id"
+  );
 });
 
 async function openBoardLabelsByKey(

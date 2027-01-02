@@ -322,6 +322,30 @@ test.each([
   }
 );
 
+test("the choices show the active one again when the list itself changes size with the box that scrolls them the same, and once the reader types a later change leaves the list alone", async () => {
+  const user = userEvent.setup();
+  const resizes = installResizeObserver();
+  const own = Element.prototype.scrollIntoView;
+  const shown: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    shown.push(this.textContent ?? "");
+  };
+  try {
+    render(<Grouping onClose={() => undefined} />);
+    const list = screen.getByRole("listbox", { name: "Group by options" });
+    shown.length = 0;
+    resizes.resize(list);
+    const placed = [...shown];
+    await user.keyboard("{ArrowUp}");
+    shown.length = 0;
+    resizes.resize(list);
+    expect({ placed, placedAgain: shown }).toEqual({ placed: ["updated"], placedAgain: [] });
+  } finally {
+    Element.prototype.scrollIntoView = own;
+    resizes.restore();
+  }
+});
+
 function Grouping({ onClose }: { readonly onClose: () => void }): ReactNode {
   return (
     <div aria-label="Filter" role="dialog" style={{ maxHeight: 120, overflowY: "auto" }}>
