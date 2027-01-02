@@ -271,7 +271,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
   plan_unreadable: "Could not load the plan.",
-  child_plans_unreadable: "Could not load the child plans.",
   verification_unreadable: "Could not load the verification document.",
 } as const);
 

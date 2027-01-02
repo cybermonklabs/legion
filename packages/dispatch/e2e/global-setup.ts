@@ -39,6 +39,7 @@ type PlaywrightEngine = (typeof playwrightEngines)[number];
 
 const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
   iphone: "chromium",
+  "iphone-load": "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
 };

@@ -9,11 +9,13 @@ import { type ReactNode, type RefObject, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
 import { Pill } from "./Pill";
+import { TabCount } from "./TabCount";
 
 export interface TabDefinition<Id extends string> {
   id: Id;
   label: string;
   count?: number;
+  counted?: boolean;
 }
 
 export const OFF_THE_ROW = "invisible absolute! top-0 left-0";
@@ -97,7 +99,9 @@ export function TabWords({
   return (
     <>
       {tab.label}
-      {tab.count !== undefined ? (
+      {tab.counted === true ? (
+        <TabCount count={tab.count} />
+      ) : tab.count !== undefined ? (
         <>
           {" "}
           <Pill>{tab.count}</Pill>
