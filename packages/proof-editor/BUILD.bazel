@@ -342,6 +342,12 @@ with_tools_test(
 )
 
 filegroup(
+    name = "reads_ci_selector",
+    srcs = ["//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor"],
+    visibility = ["//:__pkg__"],
+)
+
+filegroup(
     name = "reads_pmdoc_gen",
     srcs = [
         "tests/block-schema-fixture.ts",
