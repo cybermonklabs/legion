@@ -134,7 +134,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -222,6 +222,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
+
+- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  It also keeps what each note of the launcher's own said, such as that the workspace is new or which jobs died, until that note is taken back.
+  Such a note then comes again with the next prompt, and so does the end of a job that no message told of yet (`unsaidAfter`).
+  It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
+  A program that does not answer within a minute is ended, because nobody can tell what its conversation holds.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
+
+- A launcher can end before it found a message in the conversation.
+  So at a start the runner looks for each message without a proof before the program sends the conversation again, and those lines have the ID and the writer too (`findWriters` in `writers.go`).
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -406,6 +422,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Only the migrations, the epoch take and the claim index build write without that gate.
   A write on any other connection that skips the gate still commits, with no error, after a newer boot has taken the epoch, so a change that opens such a connection gives its reason in its pull request (`internal/platform/pg/gatewalk` holds the list).
 
+- A claim write that is older than the claim's row changes nothing and fails with `store.ErrStaleWriter`.
+  `store`'s `upsertClaim`, which every write of a whole claim goes through, refuses a launch generation lower than the row's, and a tree that is neither the row's nor the one that the claim's issue is in.
+  The leader epoch holds two daemons apart, and this rule holds two writers of one daemon apart, such as a machine that missed the answer to its own admission.
+  The machine that made such a write reads its claim again from the row, also where the write would have taken over a recovered process.
+  It compares no tree epoch: no decision reads `claims.tree_epoch`, and `claims.tree_left` marks a claim whose tree was opened again since the claim joined it.
+  A write of a lower generation that runs no process is the exception in `Store.PutClaim`, `Store.AdmitClaim` and the replay of a pause's stop: they answer it as done and leave the newer launch's state as it is.
+
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
@@ -529,6 +552,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The executor chooses no step: a refusal, a stale answer and a failed start are facts for the next decision.
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
+  A session keeps the role that it started with, so a task of another role, or of a model that the session did not run, starts in a new session in the role of the task.
+  A recovery notice speaks of the process of the session that is left, so it is dropped with that session.
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
   The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
@@ -655,6 +680,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
+  A merger whose task the plan dropped starts no more, so the daemon retires its launch in Dispatch once its process has ended and its launcher has no report left to send (`endMergersOfDroppedTasks` in `internal/daemon/task_launch_delivery.go`).
   Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
@@ -819,6 +845,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
   Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
+  It also sends nothing to an agent whose claim is in a tree that its issue has left, because the move ends that agent.
   Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
   The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
   The message names the task's attempt and launch, so a second one brings no task a second time.

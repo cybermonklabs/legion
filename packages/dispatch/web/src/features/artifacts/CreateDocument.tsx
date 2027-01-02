@@ -1,12 +1,10 @@
 import type { Artifact } from "@legion/contracts";
-import { Button } from "@legion/design/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { doubtedNote } from "../writes/keyed-write";
@@ -40,7 +38,7 @@ type TitleHolder = Pick<Artifact, "kind" | "name">;
 
 type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
 
-function loadedTitleCheck(
+export function loadedTitleCheck(
   documents: readonly Pick<Artifact, "kind" | "name" | "slug">[]
 ): TitleCheck {
   return async (title) =>
@@ -62,11 +60,7 @@ interface DocumentFormProps {
   readonly unanswered: string | undefined;
 }
 
-export function DocumentForm({
-  children,
-  unanswered,
-  ...form
-}: DocumentFormProps & { readonly children?: ReactNode }): ReactNode {
+export function DocumentForm({ unanswered, ...form }: DocumentFormProps): ReactNode {
   return (
     <TitleForm
       {...form}
@@ -74,23 +68,19 @@ export function DocumentForm({
       formLabel={NEW_DOCUMENT_LABEL}
       submitLabel="Create"
       unanswered={unanswered === undefined ? undefined : `Document ${unanswered}`}
-    >
-      {children}
-    </TitleForm>
+    />
   );
 }
 
-function useDocumentCreate({
+export function useNewDocument({
   check,
   owner,
   refusal,
-  refusalShownBy,
 }: {
   readonly check: TitleCheck;
   readonly owner: DocumentOwner;
-  readonly refusal: string | null;
-  readonly refusalShownBy: string | undefined;
-}): { readonly form: DocumentFormProps; readonly start: () => void } {
+  readonly refusal?: BarActionRefusal;
+}): { readonly action: BarActionProps; readonly form: DocumentFormProps } {
   const [creating, setCreating] = useState(false);
   const titleCheck = useMutation(
     useStableMutationOptions({ mutationFn: check, networkMode: "always" })
@@ -112,7 +102,7 @@ function useDocumentCreate({
     },
   });
   const submit = (name: string) => {
-    if (name === "" || refusal !== null) {
+    if (name === "" || refusal !== undefined) {
       return;
     }
     titleCheck.mutate(name, {
@@ -139,6 +129,20 @@ function useDocumentCreate({
   };
 
   return {
+    action: {
+      icon: PLUS_GLYPH,
+      label: NEW_DOCUMENT_LABEL,
+      onPress: () => {
+        if (creating) {
+          close();
+          return;
+        }
+        setCreating(true);
+        create.forgetUnanswered();
+      },
+      pending: create.isPending,
+      refusal,
+    },
     form: {
       checking: titleCheck.isPending,
       onCancel: close,
@@ -147,67 +151,9 @@ function useDocumentCreate({
       open: creating,
       pending: create.isPending,
       problem,
-      refusal,
-      refusalShownBy,
+      refusal: refusal?.words ?? null,
+      refusalShownBy: refusal?.id,
       unanswered: create.unanswered?.variables,
     },
-    start: () => {
-      setCreating(true);
-      create.forgetUnanswered();
-    },
   };
-}
-
-export function useNewDocument({
-  documents,
-  owner,
-  refusal,
-}: {
-  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
-  readonly owner: DocumentOwner;
-  readonly refusal: BarActionRefusal | undefined;
-}): { action: BarActionProps; form: DocumentFormProps } {
-  const { form, start } = useDocumentCreate({
-    check: loadedTitleCheck(documents),
-    owner,
-    refusal: refusal?.words ?? null,
-    refusalShownBy: refusal?.id,
-  });
-  return {
-    action: {
-      icon: PLUS_GLYPH,
-      label: NEW_DOCUMENT_LABEL,
-      onPress: form.open ? form.onCancel : start,
-      refusal,
-    },
-    form,
-  };
-}
-
-export function CreateDocument({
-  check,
-  owner,
-}: {
-  readonly check: TitleCheck;
-  readonly owner: DocumentOwner;
-}): ReactNode {
-  const { form, start } = useDocumentCreate({
-    check,
-    owner,
-    refusal: null,
-    refusalShownBy: undefined,
-  });
-  return (
-    <DocumentForm {...form}>
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          start();
-        }}
-        wrap
-      >
-        {NEW_DOCUMENT_LABEL}
-      </Button>
-    </DocumentForm>
-  );
 }
