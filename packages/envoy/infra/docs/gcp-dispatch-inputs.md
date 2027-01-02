@@ -250,6 +250,9 @@ setting's value as `role_delivery` on `/healthz`.
 Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
 without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
 Each change between `listener` and `service` replaces the app's pods once.
+Set `sessionDelivery: envoy` (below) before `roleDelivery: service`, and move roles to the role service last.
+Go back in the other order: the roles, then `roleDelivery`, and `sessionDelivery` last.
+Until the roles are back, a Dispatch at `listener` sends what is for such a role to the wrong agent, or it waits ([What it needs](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#what-it-needs)).
 
 `sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
 routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
