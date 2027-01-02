@@ -159,9 +159,9 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 			case !found && want:
 				t.Errorf("%s: %s was served nothing of the %s node %s, which is %s to read", wrote.kind, reader.name,
 					wrote.visibility, wrote.id, reader.name)
-			case found && (got.Kind != wrote.kind || got.Visibility != wrote.visibility):
+			case found && (got.Kind != graphstore.StoredLinkKind(wrote.kind) || got.Visibility != wrote.visibility):
 				t.Errorf("%s: %s read the node %s as kind %q at %q, want kind %q at %q", wrote.kind, reader.name, wrote.id,
-					got.Kind, got.Visibility, wrote.kind, wrote.visibility)
+					got.Kind, got.Visibility, graphstore.StoredLinkKind(wrote.kind), wrote.visibility)
 			}
 		}
 	}

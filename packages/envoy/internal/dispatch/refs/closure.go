@@ -118,6 +118,7 @@ const declaredTargets = `declared_targets (type, name, seq, targets) as material
 				select 1 from graph_tuples later
 				where later.from_kind = held.from_kind and later.from_id = held.from_id and later.kind = held.kind
 				  and later.to_kind = held.to_kind and later.to_id = held.to_id and later.seq > held.seq
+				offset 0
 			  )
 		)`
 
