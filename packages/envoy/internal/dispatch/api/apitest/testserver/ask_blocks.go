@@ -16,13 +16,13 @@ func DocumentTexts(t *testing.T, handler http.Handler, document string) (string,
 	read := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
 		Version  *int   `json:"version"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice"))
 	if read.Version == nil {
 		return read.Markdown, ""
 	}
 	version := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, *read.Version), nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", document, *read.Version), nil, "alice"))
 	return read.Markdown, version.Markdown
 }
 
