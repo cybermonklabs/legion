@@ -461,8 +461,8 @@ bytes. The staging ends `workflows_refused` in the same step, with no 30-minute 
 where GitHub refuses the push also with the `_WORKFLOWS` profile, or where the broker's policy
 denies the `_WORKFLOWS` grant: it denies the request, as for a requester the policy does not list,
 or answers `PROFILE_REFUSED` or `SERVED_ONLY_AS_PROFILES`. This holds for the second send, and for
-a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer ends no
-staging, as the broker also gives it for a name it could not reread from its store. The end stores
+a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer is no denial,
+as the broker also gives it for a name it could not reread from its store. The end stores
 GitHub's refusal, or the denied grant, as its reason and tells no issue, and its members wait out
 the infrastructure cooldown of "Holds and cooldowns". The end applies only while the staging is not
 built or its last push is still unsent: where another pod built the staging or recorded its send

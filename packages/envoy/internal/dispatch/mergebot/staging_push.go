@@ -202,7 +202,7 @@ func (b *Bot) settleStagingPush(ctx context.Context, s Staging, push StagingPush
 	if unconfirmedPush(s, answer) {
 		return false, errUnconfirmedStagingPush
 	}
-	return b.recordPushSent(ctx, s, push)
+	return stagingCAS(b.recordPushSent(ctx, s, push))
 }
 
 var errUnconfirmedStagingPush = errors.New("staging worker did not confirm the intended SHA push")
@@ -210,11 +210,11 @@ var errUnconfirmedStagingPush = errors.New("staging worker did not confirm the i
 var errUnrecordedStagingSend = errors.New("the staging push reached its ref, but the bot could not record it as sent")
 
 func (b *Bot) recordPushSent(ctx context.Context, s Staging, push StagingPush) (bool, error) {
-	moved, err := stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+	recorded, err := b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
-		return moved, fmt.Errorf("%w: %w", errUnrecordedStagingSend, err)
+		return false, fmt.Errorf("%w: %w", errUnrecordedStagingSend, err)
 	}
-	return moved, nil
+	return recorded, nil
 }
 
 func unconfirmedPush(s Staging, answer conflicts.StageAnswer) bool {
@@ -238,11 +238,12 @@ func (b *Bot) sentPastBudget(ctx context.Context, s Staging, push StagingPush, l
 			append([]any{"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last, "ref_head", head, "ref_read_error", readErr}, attrs...)...)
 		return false, false, nil
 	}
-	moved, err = b.recordPushSent(ctx, s, push)
-	if err == nil {
+	recorded, err := b.recordPushSent(ctx, s, push)
+	if recorded {
 		b.log().WarnContext(ctx, "dispatch: merge bot: the staging push's ref holds the staged commit though no send was confirmed; the push is recorded as sent",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last)
 	}
+	moved, err = stagingCAS(recorded, err)
 	return true, moved, err
 }
 

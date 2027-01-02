@@ -65,9 +65,10 @@ func Unanswered(err error) bool {
 	return cipherclient.Unanswered(err)
 }
 
-// Denied reports a Grant the broker's policy refused: it denied the request, or does not serve or
-// know the profile, and asking again will not help. Every other failure, a refused session, a
-// request held for an approver and an outage included, can end otherwise at a later ask.
+// Denied reports a Grant the broker's policy refused: it denied the request, or does not serve the
+// profile to the caller, and asking again will not help. Every other failure, a refused session, a
+// request held for an approver, an outage and UNKNOWN_SECRET included, can end otherwise at a later
+// ask.
 func Denied(err error) bool {
 	return cipherclient.Denied(err)
 }
