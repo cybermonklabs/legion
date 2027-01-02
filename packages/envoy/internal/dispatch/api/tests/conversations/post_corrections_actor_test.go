@@ -25,7 +25,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	strangerMessage := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "bob's message body"}, "bob")
 
 	editedComment := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
-		map[string]any{"body": "alice's second comment body"}, token.Token)
+		map[string]any{"body": "alice's second comment body", "words_revision": nil}, token.Token)
 	if editedComment.Code != http.StatusOK {
 		t.Fatalf("alice's token edits her own comment: status=%d body=%s, want 200",
 			editedComment.Code, editedComment.Body.String())
@@ -50,7 +50,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		path   string
 		body   map[string]any
 	}{
-		{"edit bob's comment", http.MethodPatch, "/api/v2/comments/" + strangerComment.ID, map[string]any{"body": "her edit of his comment"}},
+		{"edit bob's comment", http.MethodPatch, "/api/v2/comments/" + strangerComment.ID, map[string]any{"body": "her edit of his comment", "words_revision": nil}},
 		{"delete bob's comment", http.MethodDelete, "/api/v2/comments/" + strangerComment.ID, map[string]any{}},
 		{"edit bob's message", http.MethodPatch, "/api/v2/messages/" + strangerMessage.ID, map[string]any{"body": "her edit of his message"}},
 		{"delete bob's message", http.MethodDelete, "/api/v2/messages/" + strangerMessage.ID, map[string]any{}},
@@ -63,7 +63,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	}
 
 	named := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
-		"body": "her agent's edit, as itself", "actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
+		"body": "her agent's edit, as itself", "words_revision": nil, "actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
 	}, token.Token)
 	if named.Code != http.StatusForbidden || !strings.Contains(named.Body.String(), `"code":"NOT_AUTHOR"`) {
 		t.Fatalf("alice's token edits her comment as a session it names: status=%d body=%s, want 403 NOT_AUTHOR",

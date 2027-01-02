@@ -81,7 +81,7 @@ func TestV2RereadEchoesTheCurrentKeySpelling(t *testing.T) {
 	}
 	id := apitest.DecodeBody[model.Comment](t, created).ID
 	target := "/api/v2/comments/" + id
-	input := map[string]any{"body": "After the edit."}
+	input := map[string]any{"body": "After the edit.", "words_revision": nil}
 	first := apitest.KeyedRequest(t, handler, http.MethodPatch, target, input, "alice", `"edit-1"`)
 	if first.Code != http.StatusOK || apitest.Replayed(first) {
 		t.Fatalf("edit comment: status=%d body=%s", first.Code, first.Body.String())

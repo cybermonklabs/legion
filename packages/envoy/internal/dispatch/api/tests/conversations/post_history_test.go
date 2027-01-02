@@ -71,7 +71,7 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}, "")
 	for _, body := range []string{"second body", "third body"} {
 		edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
-			"body": body, "actor": apitest.SessionActor(),
+			"body": body, "words_revision": nil, "actor": apitest.SessionActor(),
 		})
 		if edited.Code != http.StatusOK {
 			t.Fatalf("edit to %q: status=%d body=%s", body, edited.Code, edited.Body.String())
@@ -160,7 +160,7 @@ func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 		"body": "the author's first body", "actor": apitest.SessionActor(),
 	}, "")
 	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
-		"body": "the author's second body", "actor": apitest.SessionActor(),
+		"body": "the author's second body", "words_revision": nil, "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
 		t.Fatalf("the author edits: status=%d body=%s", edited.Code, edited.Body.String())
@@ -187,7 +187,7 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Deleted history", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first body"}, "alice")
 	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
-		map[string]any{"body": "the second body"}, "alice")
+		map[string]any{"body": "the second body", "words_revision": nil}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
