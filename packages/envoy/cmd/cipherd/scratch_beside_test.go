@@ -47,7 +47,8 @@ func deployedListener(t *testing.T) string {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "listener-82")
-	build := exec.Command("go", "build", "-buildvcs=false", "-C", dir, "-o", out, "./cmd/listener")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", out, "./cmd/listener")
+	build.Dir = dir
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
 	if said, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the listener of 82.0.0: %v\n%s", err, said)
