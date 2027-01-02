@@ -126,17 +126,23 @@ func HandoverStopAt(events []json.RawMessage, through int64) (int64, error) {
 			labelStop = 0
 		}
 	}
+	park, err := LabelledParkAt(events, through)
+	return max(labelStop, park), err
+}
+
+// LabelledParkAt identifies a move from outside the parked statuses that stopped the labelled root.
+func LabelledParkAt(events []json.RawMessage, through int64) (int64, error) {
 	park, stored, err := NewestParkUpTo(events, "", through)
 	if err != nil || park == nil || park.ManagingParentPark {
-		return labelStop, err
+		return 0, err
 	}
 	for event, err := range walkIssueEvents([]json.RawMessage{stored}) {
 		if err != nil {
 			return 0, err
 		}
 		if dispatch.CarriesLegionLabel(event.Labels) {
-			return max(labelStop, park.Seq), nil
+			return park.Seq, nil
 		}
 	}
-	return labelStop, nil
+	return 0, nil
 }
