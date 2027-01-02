@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_result_supersessions_insert on check_result_supersessions;
+drop trigger verification_owe_check_result_supersessions_update on check_result_supersessions;
+drop trigger verification_owe_check_result_supersessions_delete on check_result_supersessions;

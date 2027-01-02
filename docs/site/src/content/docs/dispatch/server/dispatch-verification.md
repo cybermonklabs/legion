@@ -82,6 +82,13 @@ Each deciding pull request is decided twice: where the two reads differ, the wri
 A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
 An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
+A check result, its retraction or its supersession marks the issue whose check it records.
+A new version, check block, review or retirement of an issue's Verification document marks that issue.
+A change of an issue's repository, parent or project marks the issue and each issue below it that takes its repository from it.
+A change of a project's default repository, gated steps or visibility marks each issue of the project that owns an open pull request.
+An issue's check-state serials and check-scope marks mark the issue only while it holds a set of check states, because a decision reads them only through its sets.
+A task attempt, failure round, merge inclusion or blocker link marks the issue of its task workflow, and so does each report, launch or slot column that a decision reads.
+A change of an issue's role holders, steps or plan also marks each issue whose check holds a CI result that the issue recorded.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check

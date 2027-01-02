@@ -1,0 +1,3 @@
+drop trigger verification_owe_document_blocks_insert on document_blocks;
+drop trigger verification_owe_document_blocks_update on document_blocks;
+drop trigger verification_owe_document_blocks_delete on document_blocks;

@@ -1,0 +1,3 @@
+drop trigger verification_owe_issue_role_session_holders_insert on issue_role_session_holders;
+drop trigger verification_owe_issue_role_session_holders_update on issue_role_session_holders;
+drop trigger verification_owe_issue_role_session_holders_delete on issue_role_session_holders;

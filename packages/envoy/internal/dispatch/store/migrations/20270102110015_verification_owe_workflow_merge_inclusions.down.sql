@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_merge_inclusions_insert on workflow_merge_inclusions;
+drop trigger verification_owe_workflow_merge_inclusions_update on workflow_merge_inclusions;
+drop trigger verification_owe_workflow_merge_inclusions_delete on workflow_merge_inclusions;

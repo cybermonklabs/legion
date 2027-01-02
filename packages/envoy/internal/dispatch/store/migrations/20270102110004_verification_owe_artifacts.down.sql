@@ -1,0 +1,3 @@
+drop trigger verification_owe_artifacts_insert on artifacts;
+drop trigger verification_owe_artifacts_update on artifacts;
+drop trigger verification_owe_artifacts_delete on artifacts;

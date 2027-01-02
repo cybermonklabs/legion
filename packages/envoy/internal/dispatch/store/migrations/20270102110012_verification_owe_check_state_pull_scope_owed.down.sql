@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_state_pull_scope_owed_insert on check_state_pull_scope_owed;
+drop trigger verification_owe_check_state_pull_scope_owed_update on check_state_pull_scope_owed;
+drop trigger verification_owe_check_state_pull_scope_owed_delete on check_state_pull_scope_owed;

@@ -1,0 +1,1 @@
+drop trigger verification_owe_workflow_run_launches_read on workflow_run_launches;

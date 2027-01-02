@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_result_retractions_insert on check_result_retractions;
+drop trigger verification_owe_check_result_retractions_update on check_result_retractions;
+drop trigger verification_owe_check_result_retractions_delete on check_result_retractions;

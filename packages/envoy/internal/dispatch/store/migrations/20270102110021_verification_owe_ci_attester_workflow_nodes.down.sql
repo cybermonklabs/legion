@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_nodes_ci_attester_insert on workflow_nodes;
+drop trigger verification_owe_workflow_nodes_ci_attester_update on workflow_nodes;
+drop trigger verification_owe_workflow_nodes_ci_attester_delete on workflow_nodes;

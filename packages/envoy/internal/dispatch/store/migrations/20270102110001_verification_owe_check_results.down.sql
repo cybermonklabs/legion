@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_results_insert on check_results;
+drop trigger verification_owe_check_results_update on check_results;
+drop trigger verification_owe_check_results_delete on check_results;

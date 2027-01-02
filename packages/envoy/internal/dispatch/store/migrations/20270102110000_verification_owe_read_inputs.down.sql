@@ -1,0 +1,13 @@
+drop function verification_owe_on_ci_attester_nodes();
+drop function verification_owe_on_issue_role_session_holders();
+drop function verification_owe_ci_attested(text[]);
+drop function verification_owe_on_workflow_merge_inclusions();
+drop function verification_owe_on_issue_row();
+drop function verification_owe_on_check_state_marks();
+drop function verification_owe_on_projects();
+drop function verification_owe_on_issues();
+drop function verification_owe_on_verification_document();
+drop function verification_owe_on_artifacts();
+drop function verification_owe_on_check_result_supersessions();
+drop function verification_owe_on_check_result_retractions();
+drop function verification_owe_on_check_results();

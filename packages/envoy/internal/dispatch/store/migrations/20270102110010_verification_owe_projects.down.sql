@@ -1,0 +1,1 @@
+drop trigger verification_owe_projects_update on projects;

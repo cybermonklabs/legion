@@ -1,0 +1,1 @@
+drop trigger verification_owe_workflow_task_slots_read on workflow_task_slots;

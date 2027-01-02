@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_task_failure_rounds_insert on workflow_task_failure_rounds;
+drop trigger verification_owe_workflow_task_failure_rounds_update on workflow_task_failure_rounds;
+drop trigger verification_owe_workflow_task_failure_rounds_delete on workflow_task_failure_rounds;

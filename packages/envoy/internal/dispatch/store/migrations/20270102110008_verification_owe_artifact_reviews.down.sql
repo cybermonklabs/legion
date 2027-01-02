@@ -1,0 +1,3 @@
+drop trigger verification_owe_artifact_reviews_insert on artifact_reviews;
+drop trigger verification_owe_artifact_reviews_update on artifact_reviews;
+drop trigger verification_owe_artifact_reviews_delete on artifact_reviews;

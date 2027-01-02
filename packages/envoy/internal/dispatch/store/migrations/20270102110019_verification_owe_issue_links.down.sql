@@ -1,0 +1,3 @@
+drop trigger verification_owe_issue_links_insert on issue_links;
+drop trigger verification_owe_issue_links_update on issue_links;
+drop trigger verification_owe_issue_links_delete on issue_links;

@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_task_attempts_insert on workflow_task_attempts;
+drop trigger verification_owe_workflow_task_attempts_update on workflow_task_attempts;
+drop trigger verification_owe_workflow_task_attempts_delete on workflow_task_attempts;

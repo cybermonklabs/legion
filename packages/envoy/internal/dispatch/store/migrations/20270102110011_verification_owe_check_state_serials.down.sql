@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_state_serials_insert on check_state_serials;
+drop trigger verification_owe_check_state_serials_update on check_state_serials;
+drop trigger verification_owe_check_state_serials_delete on check_state_serials;
