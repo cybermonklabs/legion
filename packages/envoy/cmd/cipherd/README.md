@@ -155,6 +155,7 @@ With these names the broker cuts the connections of an ended right on both sets,
 Without them it asks today's servers alone, and each end stays open until no login from before it can be left.
 Nothing of the second set holds up the start, `GET /healthz` or a rollout.
 Those servers let in sessions on the mail path `native` alone. `BROKER_NATS_PATHS_LET_IN` says which paths today's servers let in: `legacy,native`, the default, or `legacy`.
+Without a second set, the process answers each server of `BROKER_NATS_URLS` by the layout that it names, so that setting can name the servers with `accountLayout: native` once they are the only ones.
 `packages/envoy/infra/docs/nats-hub.md`, "Two sets of servers", gives the order of a rollout and the way back.
 
 **Introspection and strict readers**

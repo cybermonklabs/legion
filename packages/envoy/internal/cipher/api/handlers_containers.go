@@ -213,6 +213,7 @@ func (s *server) storeContainer(w http.ResponseWriter, r *http.Request, writer s
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
 		create := writer.PrepareCreate(id, kind.Tags(operator, tier, ""))
+		// arch: sends id=broker-secretstores-write in="Secrets broker" to="Other outside services" via="Google Secret Manager gRPC" crosses="Person credential containers, metadata and new versions" direction="two-way" when="BROKER_PERSON_CONTAINERS"
 		if _, err := create.Begin(ctx); err != nil {
 			writeStoreFailure(w, "create "+name, err, create.Unsettled())
 			return false, false

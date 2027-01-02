@@ -72,40 +72,30 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 	return hold.written, release
 }
 
-// liveCloseRefusal is one refusal the stand-in gives the next close request of an issue, as
-// Dispatch's verified close refuses a close its own basis blocks.
 type liveCloseRefusal struct {
 	status  int
 	code    string
 	message string
 }
 
-// refuseNextCloseRequest arms the stand-in to refuse the next close request of the issue once.
 func (b *liveDispatch) refuseNextCloseRequest(key string, status int, code, message string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closeRefusals[key] = append(b.closeRefusals[key], liveCloseRefusal{status: status, code: code, message: message})
 }
 
-// closeRequestsOf is every close request the stand-in took of the issue, in the order it took them.
 func (b *liveDispatch) closeRequestsOf(key string) []dispatch.CloseRequest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.closeAsks[key])
 }
 
-// askedClose says whether the daemon has asked Dispatch's verified close for the issue. That ask
-// is what the daemon's own close reaches Dispatch as: the daemon writes no done of its own.
 func (b *liveDispatch) askedClose(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.closeAsks[key]) > 0
 }
 
-// takeCloseRequest answers POST /api/v2/issues/{key}/close, Dispatch's verified close. It refuses
-// a request whose expected revision is not the issue's current one, as the real route does, and
-// otherwise commits done itself and publishes the issue.closed event under the daemon's own
-// session, since the daemon takes the close from that event and writes no status of its own.
 func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.ResponseWriter) {
 	var ask dispatch.CloseRequest
 	if err := json.NewDecoder(req.Body).Decode(&ask); err != nil {
@@ -148,8 +138,6 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 		}
 		return payload
 	})
-	// A close request is not a status write: Dispatch commits done itself, so it is kept apart
-	// from the writes the daemon PATCHes, which statusWritesOf reads.
 	answer := dispatch.CloseRecord{Issue: key, RequestID: ask.RequestID, ExpectedRevision: ask.ExpectedRevision,
 		Outcome: outcome, Revision: b.lastSeq(key)}
 	b.closeRecords[key] = answer
@@ -159,8 +147,6 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 	}
 }
 
-// showCloseState answers GET /api/v2/issues/{key}/close, which the daemon reads when it finds the
-// issue already closed in Dispatch and asks whether its own request closed it.
 func (b *liveDispatch) showCloseState(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	issue, held := b.issues[key]
@@ -186,8 +172,6 @@ func (b *liveDispatch) showCloseState(key string, req *http.Request, w http.Resp
 	}
 }
 
-// takeRunReport answers PUT /api/v2/issues/{key}/runs/{run}/report, the submit of a worker's
-// handoff report, with an accepted receipt, and keeps it for the read of the same run.
 func (b *liveDispatch) takeRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
 	var submitted report.Submission
 	if err := json.NewDecoder(req.Body).Decode(&submitted); err != nil {
@@ -208,8 +192,6 @@ func (b *liveDispatch) takeRunReport(key, run string, req *http.Request, w http.
 	}
 }
 
-// showRunReport answers GET /api/v2/issues/{key}/runs/{run}/report with the receipt the run's
-// submit left, or Dispatch's refusal when no report was submitted for it.
 func (b *liveDispatch) showRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	receipt, submitted := b.runReports[key+"/"+run]
@@ -260,17 +242,22 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	if first, answered := b.statusAnswers[idempotencyKey]; answered && idempotencyKey != "" {
 		b.mu.Unlock()
 		if first.request != request {
-			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key was used for another request")
-			return
+			first = refusedStatusWrite(request, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key was used for another request")
+		} else {
+			w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
 		}
-		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
-		b.answerStatusWrite(key, idempotencyKey, first.answer, req, w)
+		b.answerStatusWrite(key, idempotencyKey, first, req, w)
 		return
+	}
+	if b.statusAnswers == nil {
+		b.statusAnswers = map[string]liveStatusAnswer{}
 	}
 	retain := b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
+		refused := refusedStatusWrite(request, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
+		b.statusAnswers[idempotencyKey] = refused
 		b.mu.Unlock()
-		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
+		b.answerStatusWrite(key, idempotencyKey, refused, req, w)
 		return
 	}
 	changed := issue.status != write.Status
@@ -289,13 +276,10 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		answer = b.issueBody(key)
 	}
 	if write.CheckAdmission {
-		// Dispatch confirms the admission it checked with the status it wrote (dispatch.CheckIssueAdmission).
 		answer["admission_checked"] = true
 	}
-	if b.statusAnswers == nil {
-		b.statusAnswers = map[string]liveStatusAnswer{}
-	}
-	b.statusAnswers[idempotencyKey] = liveStatusAnswer{request: request, answer: answer}
+	first := liveStatusAnswer{request: request, status: http.StatusOK, answer: answer}
+	b.statusAnswers[idempotencyKey] = first
 	holdKey := key + "/" + write.Status
 	hold := b.replyHolds[holdKey]
 	delete(b.replyHolds, holdKey)
@@ -308,23 +292,29 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 			return
 		}
 	}
-	b.answerStatusWrite(key, idempotencyKey, answer, req, w)
+	b.answerStatusWrite(key, idempotencyKey, first, req, w)
 }
 
 type liveStatusAnswer struct {
 	request string
+	status  int
 	answer  map[string]any
 }
 
-func (b *liveDispatch) answerStatusWrite(key, idempotencyKey string, answer map[string]any, req *http.Request, w http.ResponseWriter) {
+func refusedStatusWrite(request string, status int, code, message string) liveStatusAnswer {
+	return liveStatusAnswer{request: request, status: status, answer: map[string]any{"code": code, "error": message}}
+}
+
+func (b *liveDispatch) answerStatusWrite(key, idempotencyKey string, first liveStatusAnswer, req *http.Request, w http.ResponseWriter) {
 	if idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
-	if answer == nil {
+	w.WriteHeader(first.status)
+	if first.answer == nil {
 		_, _ = io.WriteString(w, `{}`)
 		return
 	}
-	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(first.answer); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch status answer of %s: %v", key, err)
 	}
 }

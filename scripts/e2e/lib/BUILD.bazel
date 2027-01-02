@@ -291,7 +291,10 @@ bun_test(
     size = "small",
     srcs = ["agent-run.test.ts"],
     bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
-    data = ["agent-run.sh"],
+    data = [
+        "agent-run.sh",
+        "agent-target.sh",
+    ],
     directory = "",
     script = None,
     tools = ["jq"],
@@ -433,6 +436,20 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+bun_test(
+    name = "bun_test_github_standin",
+    size = "small",
+    srcs = ["github-standin.test.ts"],
+    bun_args = [
+        "--timeout=30000",
+        "scripts/e2e/lib/github-standin.test.ts",
+    ],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
 )
 
 bun_test(
@@ -780,6 +797,7 @@ with_tools_test(
     name = "gofmt",
     size = "small",
     args = ["scripts/e2e/lib"],
+    command_case = True,
     test = ":gofmt_command",
     tools = [
         "gofmt",

@@ -65,6 +65,7 @@ type placementRig struct {
 	gen        uint64
 	session    *session
 	clickHouse string
+	program    string
 }
 
 func placementAccountOf(kind config.NATSServiceKind) string {
@@ -99,13 +100,15 @@ func newPlacementRig(t *testing.T, kinds ...config.NATSServiceKind) *placementRi
 		entries[i] = placementEntry(kind)
 		tokens[string(kind)+"-token"] = platformToken{account: placementAccountOf(kind), issued: now, expiry: now.Add(time.Hour)}
 	}
+	program := signedFor(t, measuredID, longestProgramAccount)
+	tokens[program] = platformToken{account: longestProgramAccount, issued: now, expiry: now.Add(time.Hour)}
 	services, err := config.ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
 	require.NoError(t, err)
 	issuer, issuerPublic := newIssuer(t)
 	clickHouse, _ := clickHouseJWT(t, issuer, now, now.Add(24*time.Hour))
-	r := &placementRig{services: services, hold: &holdStub{}, signer: newHoldSigner(t), session: newSession(t, "ses_a", 15*time.Minute), clickHouse: clickHouse}
+	r := &placementRig{services: services, hold: &holdStub{}, signer: newHoldSigner(t), session: newSession(t, "ses_a", 15*time.Minute), clickHouse: clickHouse, program: program}
 	r.deps = Deps{Introspect: introspector(r.session), ServiceToken: serviceTokens(tokens), ClickHouseIssuer: issuerPublic,
-		Hold: NewHoldView(r.hold.read, r.signer.HoldKeys, nil, nil)}
+		Hold: NewHoldView(r.hold.read, r.signer.HoldKeys, nil, nil), programs: examplePrograms()}
 	return r
 }
 
@@ -142,6 +145,9 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 		req = r.session.request(t, "nonce")
 	case natsgrant.KindClickHouse:
 		req = Request{UserNkey: "UUSER", ServerID: "NSERVER", User: natscred.ClickHouseUser, Password: r.clickHouse, Host: "10.0.0.7"}
+	case natslayout.KindProgram:
+		req = serviceRequest(r.program)
+		req.User = natscred.ProgramUser
 	default:
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User

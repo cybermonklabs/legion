@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a person stops an issue, the daemon ends all agents of that issue side by side.
+  Before, it ended one agent after the other, and the last agent worked on until all others had ended.
+  An end that fails is tried again alone, and a later start still waits for the last end.
+time: 2027-01-02T06:57:00Z
+custom:
+  Issue: INFRA-8609

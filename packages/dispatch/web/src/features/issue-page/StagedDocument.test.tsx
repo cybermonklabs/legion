@@ -2,6 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -45,9 +46,12 @@ interface Drawn {
   readonly runtime?: DocumentRuntimeValue;
 }
 
-function renderStaged(fake: FakeDocumentRuntime) {
+const READER = { event_head: "0", kind: "user", login: "alice" } as const;
+
+function renderStaged(fake: FakeDocumentRuntime, reader: typeof READER | "not read yet" = READER) {
   const client = createQueryClient();
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const readerArrives = () => client.setQueryData(["whoami"], READER);
+  if (reader !== "not read yet") readerArrives();
   const seen: { admissions?: DocumentAdmissions } = {};
   const handed: (EditorHandle | undefined)[] = [];
   const draw = ({ drawn = true, isClosed = false, runtime = fake.runtime }: Drawn) => (
@@ -78,6 +82,7 @@ function renderStaged(fake: FakeDocumentRuntime) {
   return {
     admission: () => seen.admissions?.get(artifact.id),
     handed,
+    readerArrives,
     redraw: (next: Drawn) => view.rerender(draw(next)),
     view,
   };
@@ -341,6 +346,26 @@ test("the box carries the writable mark exactly while its document's article say
     staged.redraw({ isClosed: true });
     await waitFor(() => expect(article()).toBe("true"));
     expect(marked(), "the box of a closed issue's document carries the mark").toBe(false);
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+test("the box of a document that comes after the first drawing carries the writable mark", async () => {
+  answerRequests(
+    http.get("/auth/whoami", () => new Promise<never>(() => {})),
+    ...documentSurfaceHandlers()
+  );
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake, "not read yet");
+  const article = () => staged.view.container.querySelector(".dispatch-doc");
+  const marked = () => editorBox(staged.view).hasAttribute(WRITABLE_DOCUMENT_ATTRIBUTE);
+  try {
+    expect(article(), "the document is drawn before its reader is known").toBeNull();
+    expect(marked(), "the box of no document carries the mark").toBe(false);
+    act(() => void staged.readerArrives());
+    await waitFor(() => expect(article()?.getAttribute("data-read-only")).toBe("false"));
+    expect(marked(), "the box of the document that came carries no mark").toBe(true);
   } finally {
     staged.view.unmount();
   }

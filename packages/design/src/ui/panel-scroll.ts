@@ -44,6 +44,11 @@ export function nearestClip(from: Element, stop: Element | null = null): HTMLEle
   return null;
 }
 
+export function showRow(row: Element): void {
+  const panel = nearestClip(row);
+  if (panel !== null) scrollPanelToShow(panel, row);
+}
+
 export function scrollPanelToShow(panel: HTMLElement, control: Element): void {
   let { bottom, top } = control.getBoundingClientRect();
   for (let box = nearestClip(control, panel); box !== null; box = nearestClip(box, panel)) {

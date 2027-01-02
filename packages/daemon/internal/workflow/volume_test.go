@@ -131,7 +131,7 @@ func TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce(t *testing.T) {
 	}
 	for _, want := range []string{"LEGION-208", volumePod, "51539607552", "2147483648", "3221225472",
 		"nothing left older than the minimum age", "pid 42 (/proc/42/fd)", "caches/uv", "older than an hour", "older than a day",
-		"each size is the apparent size of the files at or under its path"} {
+		"A file with multiple links can count"} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Errorf("the sentence the architect reads does not name %q: %s", want, notice.Reason)
 		}
@@ -485,14 +485,14 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 	}
 }
 
-func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
+func TestANoticeExplainsHardLinkCountsOnce(t *testing.T) {
 	t.Parallel()
-	const clause = "; each size is the apparent size of the files at or under its path, with a file linked under more than one name counted under each name, so the sizes can sum past the bytes the volume uses"
+	const clause = ". A file with multiple links can count in more than one size or under more than one name"
 	sweep := fullSweep()
 	sweep.PodUID = volumePod
 	reason := volumeNoticeReason("LEGION-208", sweep)
 	if said := strings.Count(reason, clause); said != 1 {
-		t.Errorf("the sentence of a report of %d sizes says %d times that they are apparent sizes, want once: %s", len(sweep.Sizes), said, reason)
+		t.Errorf("the sentence of a report of %d sizes explains its hard-link counts %d times, want once: %s", len(sweep.Sizes), said, reason)
 	}
 	lastSize := `"workspaces/LEGION-208" holds 21474836480 bytes (2147483648 older than an hour, 0 older than a day)`
 	if !strings.Contains(reason, lastSize+clause+"; measured at ") {
@@ -506,8 +506,46 @@ func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
 	}
 
 	sweep.Sizes, sweep.SizesOmitted = nil, 0
-	if reason := volumeNoticeReason("LEGION-208", sweep); strings.Contains(reason, "apparent") {
-		t.Errorf("the sentence of a report that carries no size speaks of apparent sizes: %s", reason)
+	if reason := volumeNoticeReason("LEGION-208", sweep); strings.Contains(reason, "A file with multiple links") {
+		t.Errorf("the sentence of a report that carries no size explains its sizes: %s", reason)
+	}
+}
+
+func TestAVolumeNoticeMarksTheSizeThatReachedTheHardLinkLimit(t *testing.T) {
+	t.Parallel()
+	sweep := fullSweep()
+	sweep.PodUID = volumePod
+	sweep.Sizes[0].HardLinkLimitReached = true
+	sweep.Sizes[0].Refusals = 1
+	sweep.Sizes[0].Refused = "caches/uv/unread"
+
+	reason := volumeNoticeReason("LEGION-208", sweep)
+	for _, want := range []string{`"caches/uv" has 12884901888 bytes counted`,
+		"additional links counted separately after reaching the hard-link limit",
+		`the first at "caches/uv/unread"`, `"workspaces/LEGION-208" holds 21474836480 bytes`} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the notice does not say %q: %s", want, reason)
+		}
+	}
+	if strings.Contains(reason, `"caches/uv" holds at least`) || strings.Count(reason, "hard-link limit") != 1 {
+		t.Errorf("the notice should mark only the size that reached the hard-link limit, without a lower bound: %s", reason)
+	}
+
+	row, err := record.NewOutboxRow("LEGION-208", record.Notice{
+		Kind: record.VolumeNearFullNotice, Role: claim.RoleArchitect, Reason: reason, Volume: &sweep,
+	}, sweep.SizesAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(row.Payload), `"hardLinkLimitReached"`) {
+		t.Error("queued notice JSON includes a size field that older daemons cannot decode")
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notice, ok := payload.(record.Notice); !ok || notice.Reason != reason {
+		t.Errorf("the queued notice lost its cap explanation: %+v", payload)
 	}
 }
 
