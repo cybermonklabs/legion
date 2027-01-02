@@ -830,6 +830,85 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 }
 
+func TestADecisionsReadingsComeInTheOrderTheyWereMadeEachWithItsTime(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	const (
+		madeFirst  = ":::reading{#g2}\nThe agent reads it as REST for every service.\n:::\n"
+		madeSecond = ":::reading{#g1}\nThe agent reads it as REST until a client streams.\n:::\n"
+	)
+	decision := func(readings string) string {
+		return "::::decision{#d1}\nWe ship REST first.\n\n" + readings + "::::\n"
+	}
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", decision(madeFirst), nil)
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", decision(madeFirst+"\n"+madeSecond), nil)
+	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
+	d1, first, second := choices.Address("d1"), choices.Address("g2"), choices.Address("g1")
+	madeAt := func(address string) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := database.Pool.QueryRow(context.Background(), `select made_at from graph_nodes where kind = $1 and id = $2`,
+			refs.BlockNodeKind, address).Scan(&at); err != nil {
+			t.Fatalf("read when the reading %s was made: %v", address, err)
+		}
+		return at
+	}
+	firstAt, secondAt := madeAt(first), madeAt(second)
+	if !firstAt.Before(secondAt) || second >= first {
+		t.Fatalf("the reading %s was made at %s and %s at %s: the test needs the reading made second made later and holding the smaller id",
+			first, firstAt, second, secondAt)
+	}
+	stamp := func(address string, at *time.Time) string {
+		if at == nil {
+			return address + " at no time"
+		}
+		return address + " at " + at.UTC().Format(time.RFC3339Nano)
+	}
+	want := []string{stamp(first, &firstAt), stamp(second, &secondAt)}
+	for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		var answer struct {
+			Entries []struct {
+				Node struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				} `json:"node"`
+				Readings []struct {
+					Node struct {
+						ID string `json:"id"`
+					} `json:"node"`
+					CreatedAt *time.Time `json:"created_at"`
+				} `json:"readings"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode GET %s: %v; body=%s", target, err, response.Body.String())
+		}
+		held, found := []string{}, false
+		for _, entry := range answer.Entries {
+			if entry.Node.Kind != refs.BlockNodeKind || entry.Node.ID != d1 {
+				continue
+			}
+			found = true
+			for _, reading := range entry.Readings {
+				held = append(held, stamp(reading.Node.ID, reading.CreatedAt))
+			}
+		}
+		if !found {
+			t.Fatalf("GET %s answers no entry for the decision %s: %s", target, d1, response.Body.String())
+		}
+		if !slices.Equal(held, want) {
+			t.Errorf("GET %s answers the readings of %s as %v, want %v: each at the time its node was made, in the order they were made",
+				target, d1, held, want)
+		}
+	}
+}
+
 func withAskReading(t *testing.T, markdown, blockID, readingID, words string) string {
 	t.Helper()
 	at := strings.Index(markdown, "ask{#"+blockID+" ")
