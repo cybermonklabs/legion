@@ -1418,16 +1418,19 @@ take nothing, and each sender sends again. Use it once every session is on the p
    since that stream does not go over. Then it holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
    mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
-   turns the name, starts the listener and ends the connections to the old servers for a minute.
+   turns the name, starts the listener and ends the connections to the old servers for a minute. It waits for
+   no reader of a store that goes over. Each goes on at the first message that it has not acknowledged, so a
+   program can get a message again that it acknowledged after that one.
 5. Restart the new servers one by one. Until then they do not know the ids of the messages from before the
    switch, so a message that is sent again is stored twice.
 
 **When it does not go through:** before the first new store opens, each failure takes the switch back by
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
-the command says to start it again. `back` goes back by hand, until a new store has taken a message. Where
-one takes its first while the old stores open again, `back` ends all the same. It keeps that store, names
-the message and fails. Send the message to the old servers, unless its sender has done so, then
-run `copy --again <store>`.
+the command says to start it again. `back` goes back by hand, until a new store has taken a message. From
+then on the way back would lose that message, so `back` ends the switch instead: the log is on the new
+servers, and the command says so and fails with code 1. Where a new store takes its first message while the
+old stores open again, `back` ends all the same. It keeps that store, names the message and fails. Send the
+message to the old servers, unless its sender has done so, then run `copy --again <store>`.
 
 **When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
 switch waits after the hold. The old servers then store it after the last look, and no program reads it
@@ -1439,7 +1442,8 @@ way while the stores take nothing. For all others there is nothing to do.
 **When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
 `back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the
 command starts the same one again at once. Code 3 is the command's own word for that, and 2 is a crash. With
-code 1 nothing stands in the middle: the command refused or went back, or `back` has kept a store.
+code 1 every store takes messages on one side: the command refused, went back, or ended the switch where it
+was to go back, or `back` has kept a store.
 A `switch` that died on its own way back ends that first, and then needs a new copy. What it needs to know
 stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with

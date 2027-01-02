@@ -140,7 +140,7 @@ func (s settings) opened() (settings, error) {
 
 func (s settings) mirrored(api, deliver string) settings {
 	next := s.withMetadata(func(metadata map[string]any) { metadata[heldEntry] = fillingMirror })
-	for _, key := range []string{"subjects", "duplicate_window", "subject_delete_marker_ttl", "first_seq", takesBatches, "allow_atomic"} {
+	for _, key := range []string{"subjects", "duplicate_window", "subject_delete_marker_ttl", "first_seq", takesBatches, "allow_atomic", noDelete, noPurge} {
 		delete(next, key)
 	}
 	next["max_msgs"], next["max_bytes"], next["num_replicas"] = -1, -1, 1

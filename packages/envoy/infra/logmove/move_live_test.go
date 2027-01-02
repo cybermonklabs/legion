@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
@@ -154,6 +154,26 @@ func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
 	require.Equal(t, "the answer", string(is.answer))
 }
 
+// The list of the messages past a number ends at a thousand, and says so.
+func TestALongListOfMessagesSaysThatItGoesOn(t *testing.T) {
+	_, url := testnats.Start(t)
+	at := Conn{testnats.Connect(t, url)}
+	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
+	for range fewMessages + 1 {
+		require.NoError(t, at.Publish("stored.one", nil))
+	}
+	require.NoError(t, at.Flush())
+	for after, goesOn := range map[uint64]bool{0: true, 1: false} {
+		past, more, err := messagesPast(t.Context(), at, "STORED", after)
+		require.NoError(t, err)
+		require.Len(t, past, fewMessages)
+		require.Equal(t, goesOn, more)
+		var all named
+		all.add("STORED", past, more)
+		require.Equal(t, goesOn, strings.HasSuffix(all.String(), "STORED: numbers after these too, which are not named here"))
+	}
+}
+
 // A batch ends where its room is used up. The server says so, but not where the last message fills the room exactly.
 func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
 	_, url := testnats.Start(t)
@@ -249,49 +269,6 @@ func TestAMirrorWithManyDeletedMessagesIsMadeAnew(t *testing.T) {
 	s.requireOnTheNewServers()
 }
 
-type behind struct {
-	Asker
-	list  string
-	held  atomic.Bool
-	lists atomic.Int64
-	again func()
-}
-
-var toRead = regexp.MustCompile(`"num_pending":\d+`)
-
-func (b *behind) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
-	if strings.HasPrefix(subject, apiPrefix+"STREAM.UPDATE.") {
-		b.held.Store(true)
-	}
-	answer, err := b.Asker.Ask(ctx, subject, body)
-	if err != nil || subject != b.list {
-		return answer, err
-	}
-	if b.held.Load() && b.lists.Add(1) == 2 {
-		b.again()
-	}
-	return toRead.ReplaceAll(answer, []byte(`"num_pending":0`)), nil
-}
-
-// A reader that starts at the newest message has read nothing yet, and its server, whose copy of the store is
-// behind, says that it has read everything. The switch waits for it all the same, and it gets each message. It
-// starts to read only when the switch asks about it a second time.
-func TestAReaderThatOnlySeemsToHaveReadEverythingIsWaitedFor(t *testing.T) {
-	s := startHubs(t).scene(t)
-	s.reader("LOG", "late", "new", "")
-	s.fill(100)
-	require.NoError(t, s.move(&life{}).Copy(t.Context(), ""))
-	reading, stop := context.WithCancel(t.Context())
-	stopOthers := s.stopReading
-	s.stopReading = func() { stop(); stopOthers() }
-	m := s.move(&life{})
-	m.Old = &behind{Asker: m.Old, list: apiPrefix + "CONSUMER.LIST." + s.name("LOG"), again: func() {
-		s.readers.Go(func() { s.follow(reading, s.name("LOG"), "late") })
-	}}
-	require.NoError(t, m.Switch(t.Context()))
-	s.requireOnTheNewServers()
-}
-
 // A log moves while programs write to it and read from it. Each message is there once under its own number,
 // each reader gets each one, and each store has the limits that it had.
 func TestALogMovesWhileProgramsWriteAndRead(t *testing.T) {
@@ -316,7 +293,9 @@ func TestALogMovesWhileProgramsWriteAndRead(t *testing.T) {
 	require.NoError(t, m.Compare(t.Context()))
 	require.ErrorContains(t, m.Copy(t.Context(), ""), "the old store is held")
 	s.requireOnTheNewServers()
-	require.ErrorContains(t, m.Back(t.Context()), "has taken messages")
+	err = m.Back(t.Context())
+	require.ErrorContains(t, err, "the log is on the new servers")
+	require.Equal(t, 1, exitCode("back", err))
 }
 
 type tardy struct {
@@ -344,6 +323,31 @@ func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
 	m.Old = &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
 	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back")
 	s.requireOnTheOldServers()
+}
+
+type stuck struct {
+	World
+	do func()
+}
+
+func (w stuck) Listener(ctx context.Context, on bool) error {
+	if on {
+		return w.World.Listener(ctx, on)
+	}
+	w.do()
+	return errors.New("the listener does not stop")
+}
+
+type started struct {
+	World
+	do func()
+}
+
+func (w started) Listener(ctx context.Context, on bool) error {
+	if on {
+		w.do()
+	}
+	return w.World.Listener(ctx, on)
 }
 
 type trigger struct {
@@ -399,6 +403,64 @@ func TestAStoreThatOpensLate(t *testing.T) {
 				}
 			}
 			require.True(t, s.listener.Load(), "the webhook listener runs")
+			s.stopPrograms()
+		},
+		"switch that fails after a message": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			m.World = stuck{m.World, sync.OnceFunc(func() {
+				openLog()
+				_, err := s.newAt.Request("log."+s.tag+".late", []byte("on the new servers"), askWait)
+				require.NoError(t, err)
+			})}
+			require.NoError(t, m.Switch(t.Context()))
+			require.NotNil(t, s.newest(s.newAt, "LOG", "log."+s.tag+".late"), "the message that the new log acknowledged")
+			s.requireOnTheNewServers()
+		},
+		"back beside an old store that is open": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			for _, p := range logOf(t, s, m) {
+				require.NoError(t, unhold(t.Context(), m.Old, p.old))
+			}
+			openLog()
+			err := m.Back(t.Context())
+			require.ErrorContains(t, err, "the old stores are open again")
+			require.ErrorContains(t, err, "stays as it is: "+s.name("LOG"))
+			require.Equal(t, 1, exitCode("back", err))
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			for _, p := range pairs {
+				require.False(t, p.oldHeld(), p.Stream)
+				require.Equal(t, p.Stream == s.name("LOG"), p.new != nil, p.Stream)
+			}
+			require.ErrorContains(t, m.Back(t.Context()), "both servers have it")
+			s.stopPrograms()
+		},
+		"back after a write that took long": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			openLog()
+			log := logOf(t, s, m)[0]
+			require.NoError(t, hold(t.Context(), log.To, log.new, log.tookOver))
+			subject := "log." + s.tag + ".late"
+			var writing sync.WaitGroup
+			defer writing.Wait()
+			m.SlowWrite = 3 * time.Second
+			m.World = started{m.World, sync.OnceFunc(func() {
+				writing.Go(func() {
+					assert.NoError(t, pause(t.Context(), m.SlowRequest+m.SlowWrite/2))
+					pairs, err := s.move(&life{}).look(t.Context())
+					if !assert.NoError(t, err) {
+						return
+					}
+					for _, p := range pairs {
+						if p.Stream == log.Stream && assert.NotNil(t, p.new, "the new log, before a write can no longer be on its way") {
+							assert.NoError(t, unhold(t.Context(), log.To, p.new))
+							_, err := s.newAt.Request(subject, []byte("on the new servers"), askWait)
+							assert.NoError(t, err)
+						}
+					}
+				})
+			})}
+			err := m.Back(t.Context())
+			late := s.newest(s.newAt, "LOG", subject)
+			require.NotNil(t, late, "the message that the new log acknowledged")
+			require.ErrorContains(t, err, fmt.Sprintf("number %d of %s", late.Seq, subject))
 			s.stopPrograms()
 		},
 	} {
@@ -510,8 +572,10 @@ func diesAtEach(t *testing.T, first int, again string) {
 					s.requireOnTheOldServers()
 					return
 				}
-				require.True(t, s.toNew.Load(), "the way back failed before the programs were on the new servers: %v", err)
-				require.ErrorContains(t, err, "has taken messages")
+				require.ErrorContains(t, err, "the log is on the new servers")
+				require.Equal(t, 1, exitCode("back", err))
+				s.requireOnTheNewServers()
+				return
 			}
 			require.NoError(t, m.Switch(t.Context()))
 			s.requireOnTheNewServers()

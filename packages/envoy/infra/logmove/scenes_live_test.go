@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (s *scene) crossed(m *Move) {
@@ -51,7 +54,8 @@ func (s *scene) newest(at Conn, store, subject string) *storedMessage {
 }
 
 // A new store took a message, and a way back held that store and died. The old store took as many, or more once it was
-// open, so its last number says nothing. No command deletes the message, and each of them says what to do.
+// open, so its last number says nothing. No command deletes the message, and after each of them every store takes
+// messages on one side.
 func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 	h := startHubs(t)
 	for name, row := range map[string]struct {
@@ -60,7 +64,7 @@ func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 		want    string
 		toNew   bool
 	}{
-		"back":                                 {func(ctx context.Context, m *Move) error { return m.Back(ctx) }, false, "go on with switch", false},
+		"back":                                 {func(ctx context.Context, m *Move) error { return m.Back(ctx) }, false, "the log is on the new servers", true},
 		"switch":                               {func(ctx context.Context, m *Move) error { return m.Switch(ctx) }, false, "", true},
 		"back while the old stores are open":   {func(ctx context.Context, m *Move) error { return m.Back(ctx) }, true, "the old stores are open again", false},
 		"switch while the old stores are open": {func(ctx context.Context, m *Move) error { return m.Switch(ctx) }, true, "the old stores are open again", false},
@@ -96,6 +100,11 @@ func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 				require.Equal(t, 1, exitCode(strings.Fields(name)[0], err))
 			}
 			require.Equal(t, row.toNew, s.toNew.Load(), "whether the log's name leads to the new servers")
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			for _, p := range pairs {
+				require.True(t, !p.oldHeld() || p.at() == open, "%s takes messages nowhere", p.Stream)
+			}
 			require.NotNil(t, s.newest(s.newAt, "LOG", subject), "the message that the new log acknowledged")
 			if row.oldOpen {
 				require.ErrorContains(t, m.Back(t.Context()), " of "+subject)
@@ -143,6 +152,112 @@ func TestAQuietReaderThatStartsByTimeGoesOver(t *testing.T) {
 	s.requireOnTheNewServers()
 }
 
+// The program of a reader that starts at the newest message stops before the switch, with one message that it did not
+// acknowledge below another that it did. The switch does not wait for it, and it goes on at the first open message.
+func TestTheSwitchWaitsForNoReader(t *testing.T) {
+	s := startHubs(t).scene(t)
+	log := s.name("LOG")
+	s.put("log."+s.tag+".before", "older than the reader")
+	s.reader("LOG", "stopped", "new", "")
+	s.fill(100)
+	const next = apiPrefix + "CONSUMER.MSG.NEXT."
+	messages, err := s.oldAt.Fetch(t.Context(), next+log+".stopped", []byte(`{"batch":3,"expires":4000000000}`), 3)
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	for _, i := range []int{0, 2} {
+		require.NoError(t, messages[i].AckSync())
+		s.mu.Lock()
+		s.read["stopped"][string(messages[i].Data)]++
+		s.mu.Unlock()
+	}
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	began := time.Now()
+	require.NoError(t, m.Switch(t.Context()))
+	require.Less(t, time.Since(began), m.Limit)
+	there, err := readers(t.Context(), s.newAt, log)
+	require.NoError(t, err)
+	for _, r := range there {
+		if r.Name == "stopped" {
+			require.Equal(t, "by_start_sequence", r.Config.text("deliver_policy"), "Dispatch takes one of the policy all, when it has been given nothing, for one at the end")
+		}
+	}
+	again, err := s.newAt.Fetch(t.Context(), next+log+".stopped", []byte(`{"batch":1,"expires":4000000000}`), 1)
+	require.NoError(t, err)
+	require.Len(t, again, 1)
+	require.Equal(t, string(messages[1].Data), string(again[0].Data))
+	reading, stop := context.WithCancel(t.Context())
+	stopOthers := s.stopReading
+	s.stopReading = func() { stop(); stopOthers() }
+	s.readers.Go(func() { s.follow(reading, log, "stopped") })
+	s.requireOnTheNewServers()
+}
+
+// A reader that confirms nothing has been given each value of a store, and nobody knows what its program took in. It
+// gets the last value of each key again.
+func TestAReaderThatConfirmsNothingGetsEachValueAgain(t *testing.T) {
+	s := startHubs(t).scene(t)
+	state := s.name("KV_state")
+	for key := range 3 {
+		s.put(fmt.Sprintf("$KV.%s.quiet-%d", s.name("state"), key), "value")
+	}
+	require.NoError(t, call(t.Context(), s.oldAt, "CONSUMER.CREATE."+state+".values", settings{"stream_name": state, "config": settings{
+		"durable_name": "values", "deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant",
+	}}, nil))
+	given, err := s.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
+	require.NoError(t, err)
+	require.Len(t, given, 4)
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	require.NoError(t, m.Switch(t.Context()))
+	again, err := s.newAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
+	require.NoError(t, err)
+	require.Len(t, again, 4)
+	for i := range given {
+		require.Equal(t, given[i].Subject, again[i].Subject)
+	}
+}
+
+// The old log lets nobody delete or purge its messages, as fan-out asks of it. Some of them have run out, and the
+// mirror still has them. So it has neither lock until it becomes the store, and the new log has both.
+func TestTheLocksComeWithTheSwitch(t *testing.T) {
+	s := startHubs(t).scene(t)
+	log := s.name("LOG")
+	change := func(what settings) {
+		t.Helper()
+		store, err := readStream(t.Context(), s.oldAt, log)
+		require.NoError(t, err)
+		maps.Copy(store.Config, what)
+		require.NoError(t, updateStream(t.Context(), s.oldAt, store.Config))
+	}
+	locks := func(at Conn) [2]bool {
+		t.Helper()
+		store, err := readStream(t.Context(), at, log)
+		require.NoError(t, err)
+		noDeletes, _ := store.Config[noDelete].(bool)
+		noPurges, _ := store.Config[noPurge].(bool)
+		return [2]bool{noDeletes, noPurges}
+	}
+	change(settings{noDelete: true, noPurge: true})
+	s.put("log."+s.tag+".short", "runs out")
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	assert.Equal(t, [2]bool{false, false}, locks(s.newAt), "the mirror's locks")
+	day := int64(24 * time.Hour)
+	change(settings{"max_age": int64(time.Second), "duplicate_window": int64(time.Second)})
+	testwait.Until(t, "the old log's messages to run out", func() (uint64, bool) {
+		store, err := readStream(t.Context(), s.oldAt, log)
+		require.NoError(t, err)
+		return store.State.Messages, store.State.Messages == 0
+	})
+	change(settings{"max_age": 3 * day, "duplicate_window": 3 * day})
+	s.put("log."+s.tag+".stays", "stays")
+	require.NoError(t, m.Switch(t.Context()))
+	require.Nil(t, s.newest(s.newAt, "LOG", "log."+s.tag+".short"), "a message that the old log has no more")
+	require.NotNil(t, s.newest(s.newAt, "LOG", "log."+s.tag+".stays"))
+	require.Equal(t, [2]bool{true, true}, locks(s.newAt), "the new log's locks")
+}
+
 // The stream of CI events does not go over. So the switch holds no store before the reader of that stream has read
 // and acknowledged everything, and goes back where that takes too long.
 func TestTheEventsAreReadToTheirEndFirst(t *testing.T) {
@@ -187,7 +302,7 @@ func TestTheEventsAreReadToTheirEndFirst(t *testing.T) {
 				s.requireOnTheNewServers()
 				return
 			}
-			m.Limit = time.Second
+			m.Limit = 3 * time.Second
 			err := m.Switch(t.Context())
 			require.ErrorContains(t, err, "the switch went back")
 			require.ErrorContains(t, err, "stands at number 0 of 3, with 3 messages to read and 0 to acknowledge")
@@ -202,6 +317,10 @@ func TestTheEventsAreReadToTheirEndFirst(t *testing.T) {
 func TestAMessageThatTheOldServersStoreLateIsNamed(t *testing.T) {
 	s := startHubs(t).copied(t)
 	message, value := "log."+s.tag+".late", "$KV."+s.name("state")+".late"
+	events, event := s.name("EVENTS"), "events."+s.tag
+	require.NoError(t, createStream(t.Context(), s.oldAt, settings{"name": events, "subjects": []string{event}, "storage": "file", "num_replicas": 3}))
+	t.Cleanup(func() { _ = deleteStream(context.WithoutCancel(t.Context()), s.oldAt, events) })
+	require.NoError(t, call(t.Context(), s.oldAt, "CONSUMER.CREATE."+events+".reader", settings{"stream_name": events, "config": settings{"durable_name": "reader", "deliver_policy": "all", "ack_policy": "explicit"}}, nil))
 	l := &life{}
 	l.done = func(what string) {
 		if what != "name toNew=true" {
@@ -211,8 +330,10 @@ func TestAMessageThatTheOldServersStoreLateIsNamed(t *testing.T) {
 		for store, subject := range map[string]string{"LOG": message, "KV_state": value} {
 			s.storeLate(store, subject)
 		}
+		s.put(event, "an event from a pod that was ending")
 	}
 	m := s.move(l)
+	m.ReadOut = Reading{Stream: events, Reader: "reader"}
 	for range 2 {
 		var mu sync.Mutex
 		named, say := "", m.Say
@@ -220,13 +341,14 @@ func TestAMessageThatTheOldServersStoreLateIsNamed(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			if line := fmt.Sprintf(format, args...); strings.Contains(line, "after the last look") {
-				named = line
+				named += line + "\n"
 			}
 			say(format, args...)
 		}
 		require.NoError(t, m.Switch(t.Context()))
 		require.Contains(t, named, fmt.Sprintf("number %d of %s", s.newest(s.oldAt, "LOG", message).Seq, message))
 		require.Contains(t, named, fmt.Sprintf("number %d of %s", s.newest(s.oldAt, "KV_state", value).Seq, value))
+		require.Contains(t, named, "the reader reader of "+events+" stands at number 0 of 1, with 1 messages to read")
 		require.NotContains(t, named, ".one")
 		require.NotContains(t, named, ".key-")
 		l.done = nil

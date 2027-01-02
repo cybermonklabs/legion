@@ -44,6 +44,17 @@ func TestACommandThatCannotRunNamesWhatIsWrong(t *testing.T) {
 	}
 }
 
+// The new servers have some of the stores open and others not ready, which no switch leaves. The old ones take nothing,
+// so this is no end.
+func TestASwitchInNoStateOfItsOwnHasNotEnded(t *testing.T) {
+	t.Parallel()
+	old, err := settings{"name": "STORE", "max_msgs": -1, "max_bytes": -1, "discard": "new", "num_replicas": 3, "retention": "limits"}.held()
+	require.NoError(t, err)
+	err = (&Move{}).finish(t.Context(), []*pair{{old: &streamInfo{Config: old}, new: &streamInfo{Config: settings{"mirror": settings{}}}}})
+	require.ErrorContains(t, err, "no state of a switch")
+	require.Equal(t, 3, exitCode("switch", err))
+}
+
 func TestTheStoresThatGoOver(t *testing.T) {
 	t.Parallel()
 	all, err := options{}.chosen()

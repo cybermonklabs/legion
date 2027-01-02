@@ -73,8 +73,6 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		before[name], err = readStream(t.Context(), h.oldAt, name)
 		require.NoError(t, err)
 		require.Positive(t, before[name].State.Messages, name)
-		stand[name], err = readers(t.Context(), h.oldAt, name)
-		require.NoError(t, err)
 	}
 
 	token := filepath.Join(t.TempDir(), "token")
@@ -91,7 +89,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		}
 		o, err := parse(word, args)
 		require.NoError(t, err)
-		o.leaveFor = time.Second
+		o.leaveFor, o.slowWrite, o.slowRequest = time.Second, time.Second, time.Second
 		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
 	}
 	ends := testnats.Connect(t, h.old.URL())
@@ -101,6 +99,10 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	}
 	require.NoError(t, run("copy"))
 	require.NoError(t, run("compare"))
+	for _, name := range streams {
+		stand[name], err = readers(t.Context(), h.oldAt, name)
+		require.NoError(t, err)
+	}
 	events := declared[topology.CIEventsStream]
 	raw, err := json.Marshal(events)
 	require.NoError(t, err)
