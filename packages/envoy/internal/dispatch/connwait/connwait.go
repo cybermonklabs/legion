@@ -1,10 +1,10 @@
 // Package connwait bounds how long a request waits for a pooled database connection. A request waits
 // a short time for its first connection, longer for each later one, and without a bound once it has
-// committed, once its answer has begun, and where it is background work. Once one wait of a request is
-// refused, each later one is refused at once, so a request that goes on after a failed read of its own
-// still commits nothing. That holds after the refusal is written too, since a wait there would hold it
-// back: what must still be done then runs beside the request. Apart is for a wait that the request can go
-// without.
+// committed, once an answer other than the refusal of a wait has begun, and where it is background work.
+// Once one wait of a request is refused, each later one is refused at once, so a request that goes on
+// after a failed read of its own still commits nothing. That holds after the refusal is written too,
+// since a wait there would hold it back: what must still be done then runs beside the request. Apart is
+// for a wait that the request can go without.
 //
 // The state that a wait reads stands on the request's accesslog.Timing. A wait reads it when its time
 // is up rather than when it begins, so a connection that another read of the request got meanwhile

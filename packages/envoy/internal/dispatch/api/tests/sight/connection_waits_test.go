@@ -162,3 +162,25 @@ func TestARenewedLoginIsStoredHoweverLongItWaitsForAConnection(t *testing.T) {
 		t.Errorf("the person's next request, which renews with the token that was stored: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 }
+
+func TestALoginThatTheIssuerRefusedIsEndedHoweverLongItWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	process := newRevocationProcess(t, boundedStore(t, bounds))
+	cookie := process.signIn(t, "google-subject-a")
+	lapseConfirmation(t, process)
+	renewal := heldRenewal{apitest.EndedIssuer{}, make(chan struct{}, 1), make(chan struct{})}
+	process.membership.SignIn = renewal
+	answers := answering(func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) })
+	testwait.Receive(t, "the issuer to have refused the login", renewal.answered)
+	release := storetest.HoldConnections(t, process.served.Pool, 0)
+	close(renewal.proceed)
+	time.Sleep(3 * bounds.Later)
+	release()
+	if answer := testwait.Receive(t, "the answer of the request whose login ended", answers); answer.response.Code != http.StatusUnauthorized {
+		t.Errorf("the request whose login the issuer refused: status=%d body=%s, want 401", answer.response.Code, answer.response.Body.String())
+	}
+	if membership, _, err := process.people.Membership(t.Context(), revokedPerson); err != nil || membership.RefreshToken != "" {
+		t.Errorf("the login keeps a refresh token (%t) after the issuer refused it (%v), want none", membership.RefreshToken != "", err)
+	}
+}

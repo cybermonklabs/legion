@@ -117,10 +117,11 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	connwait.NoteOutsideCall(ctx)
 	session, err := m.SignIn.Refresh(asking, membership.RefreshToken)
-	if err == nil {
+	refused := errors.Is(err, oidc.ErrGrantRefused)
+	if err == nil || refused {
 		connwait.Unbound(ctx)
 	}
-	if errors.Is(err, oidc.ErrGrantRefused) {
+	if refused {
 		if err := m.end(ctx, email, membership, oidc.ErrGrantRefused.Error()); !errors.Is(err, ErrSignInReplaced) {
 			return 0, err
 		}

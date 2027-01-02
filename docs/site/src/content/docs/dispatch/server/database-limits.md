@@ -73,12 +73,12 @@ It takes a connection for each read or transaction, and can wait several times.
 - After that, each wait lasts at most `DISPATCH_CONNECTION_WAIT_LATER`, 2 seconds by default.
   Dispatch then answers `503 DATABASE_BUSY`, and has stored nothing that the request writes.
 
-- Once one wait has passed its limit, Dispatch ends each later wait of the request at once.
+- Once one wait has passed its limit, Dispatch ends each later wait of the request at once, also after it has sent the refusal.
   A create goes on without its check for near copies, and its answer says so.
 
 - A request that has committed waits without a limit, so it answers its own result.
   An undo that has reversed a part of its changes counts as one that has committed.
-  The store of a renewed login or GitHub link, the record of a stop that a session has performed, and a request whose answer has begun, such as an open socket, wait without a limit too.
+  The store of a renewed login or GitHub link, the record of a stop that a session has performed, and a request whose answer has begun without a refusal, such as an open socket, wait without a limit too.
 
 Both answers carry a `Retry-After` of 1 to 3 seconds, drawn for each answer, so that the refused requests do not all come back together.
 A request that is one of several waiting for one shared read, such as the read of a person's session, is refused by its own limit and leaves the read to the others.
