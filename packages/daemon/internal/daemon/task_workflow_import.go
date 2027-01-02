@@ -338,7 +338,7 @@ func stagedTaskImportInput(ctx context.Context, pool store.TxPool, issue string,
 	if err != nil {
 		return input, err
 	}
-	return convertTaskWorkflow(issue, stage, team, source, bindings)
+	return convertTaskWorkflowReadingSteps(issue, stage, team, source, bindings, nil, nil)
 }
 
 const uncountedRunGapLine = "legion task import opened no run of a step the release before left running; the import gives the step no attempt"
