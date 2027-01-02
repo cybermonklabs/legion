@@ -113,7 +113,7 @@ func writeReplayColumns(ctx context.Context, path string) error {
 		return rows.Err()
 	})
 	if err != nil {
-		return fmt.Errorf("read the relations and columns of the rollback test template: %w", err)
+		return err
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -317,7 +317,14 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 		catalogErr = fmt.Errorf("UNKNOWN: the replay read no relation or column of a test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
 		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool { return baseline.catalog[column{relation: c.relation}] })
-		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[c] })
+		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool {
+			for e := range baseline.catalog {
+				if e.name != "" && e.schema == c.schema && e.name == c.name {
+					return true
+				}
+			}
+			return false
+		})
 	}
 	var names []string
 	for _, c := range slices.Concat(added, ifTableNew) {
@@ -616,7 +623,7 @@ func readReplayDatabases(path string, databases map[string]bool) error {
 	}
 	names, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay database names in %s end in a line with no newline", path)
+		return fmt.Errorf("the rollback replay database names in %s end inside a name", path)
 	}
 	for _, name := range strings.Split(names, "\n") {
 		if !replayDatabaseName.MatchString(name) {
@@ -637,12 +644,12 @@ func readReplayColumns(path string, catalog map[column]bool) error {
 	}
 	lines, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay's template relations and columns in %s end in a line with no newline", path)
+		return fmt.Errorf("the rollback replay's template relations and columns in %s end inside a name", path)
 	}
 	for _, line := range strings.Split(lines, "\n") {
 		entry, ok := replayCatalogEntry(line)
 		if !ok {
-			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each a nonempty name quoted as a Go string and split by one space", path, line)
+			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each quoted as a Go string and split by one space", path, line)
 		}
 		catalog[entry] = true
 	}
