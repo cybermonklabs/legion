@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"testing"
@@ -179,6 +180,65 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 	}
 }
 
+func TestAStopTheWorkerMissedBeforeADeliveredCloseHoldsTheRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		missed    []rootStep
+		closed    rootStep
+		stoppedBy string
+	}{
+		{"a park", []rootStep{parkRoot}, otherClose, xpRoot},
+		{"a park before a verified close", []rootStep{parkRoot}, provenClose, xpRoot},
+		{"the label removed and set again", []rootStep{unlabelled, relabelled}, otherClose, xpRoot},
+		{"a stop from above", []rootStep{stopFromAbove}, otherClose, liveParent},
+		{"a park and a person's todo", []rootStep{parkRoot, todoRoot}, otherClose, ""},
+		{"a park, a person's todo and a park", []rootStep{parkRoot, todoRoot, parkRoot}, otherClose, xpRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.deliver(h.store(editRoot))
+			h.storeAll(tc.missed)
+			h.deliver(h.store(tc.closed))
+			h.admit()
+			if got := readIssue(t, h.pool, xpRoot); got.StoppedBy != tc.stoppedBy || got.Status != record.DoneStatus {
+				t.Fatalf("after its close the root is %q, held by %q; want it done and held by %q", got.Status, got.StoppedBy, tc.stoppedBy)
+			}
+			h.store(sessionTodo)
+			h.list(false)
+			h.admit()
+			want := "stopped"
+			if tc.stoppedBy == "" {
+				want = "runs"
+			}
+			if got := h.end(); got.Ends != want {
+				t.Fatalf("a session's todo after the close leaves the root at %+v, want the end %q", got, want)
+			}
+			h.deliver(h.store(todoRoot))
+			h.admit()
+			if got := h.end(); got.Ends != "runs" || got.StoppedBy != "" {
+				t.Errorf("a person's todo leaves the root at %+v, want it running", got)
+			}
+		})
+	}
+}
+
+func TestADeliveredClosePastAGapInTheLogEndsTheRoot(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.deliver(h.store(editRoot))
+	lost := h.store(editRoot)
+	h.store(editRoot)
+	h.board.mu.Lock()
+	delete(h.board.events, gcEventKey{issue: xpRoot, id: lost.Event})
+	h.board.mu.Unlock()
+	h.deliver(h.store(otherClose))
+	if got := h.issue(); got.Phase != phase.Done || got.Status != record.DoneStatus || len(h.failing) != 0 {
+		t.Errorf("the closed root is at phase %s, status %s, with failing events %q", got.Phase, got.Status, h.failing)
+	}
+}
+
 func TestListingsReadTheLogOfAQueueOnceForEachNewerRevision(t *testing.T) {
 	t.Parallel()
 	h := waitsForItsFirstStart(t, renameOfAFreeRoot)
@@ -310,10 +370,7 @@ func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T)
 					} else {
 						h.deliver(label)
 					}
-					want, tree := "runs", xpRoot
-					if cancelFrom == "a restart" && labelFrom != "a listing" {
-						want, tree = "stopped", liveParent
-					}
+					want := "runs"
 					if stoppedAgain {
 						late, want = append(late, h.storeStop(xpStopped, xpBySeq)), "stopped"
 					}
@@ -321,8 +378,8 @@ func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T)
 					h.deliver(late...)
 					h.list(false)
 					h.admit()
-					if got := h.end(); got.Ends != want || got.Tree != tree || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
-						t.Errorf("the issue ends at\n%+v\nwant it in the tree of %s, %s", got, tree, want)
+					if got := h.end(); got.Ends != want || got.Tree != xpRoot || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
+						t.Errorf("the issue ends at\n%+v\nwant it in the tree of %s, %s", got, xpRoot, want)
 					}
 				})
 			}
@@ -519,5 +576,37 @@ func TestAnAutomaticCloseWaitsForTheArchitectOfAReopenedRootWithAParentToo(t *te
 				t.Errorf("the close waits %t, is sent back %t, after %d reads of the workflow, error %v; want it to wait %t, never sent back, and no read for a child", held, again, reads, err, tc.held)
 			}
 		})
+	}
+}
+
+func TestListingsReadTheStopNoticeOfAClosedRootOnceWhereNoTodoCanStartIt(t *testing.T) {
+	t.Parallel()
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, true
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, true),
+		listedProofMove(4, listedProofPerson, "in_progress", true),
+		listedProofNotice(5, 9),
+		listedProofMove(6, listedProofPerson, "in_progress", true, "title"),
+		listedProofMove(7, listedProofPerson, "todo", true),
+	}, child, lingeringProofRoot())
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Status: record.DoneStatus, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}}
+	notice := &countedIssueEventBoard{Client: r.w.dispatch, event: intake.IssueHint{Issue: writeChild, Event: 1005}}
+	r.w.dispatch = notice
+	for range 3 {
+		r.listingShows(6, "in_progress", true)
+	}
+	if got := r.child(); notice.reads != 1 || got.Phase != phase.Done || got.StoppedBy != "" {
+		t.Fatalf("three listings read the notice of the closed root %d times and leave it at phase %s, stopped by %q; want it read once, phase done and no stop",
+			notice.reads, got.Phase, got.StoppedBy)
+	}
+	r.listingShows(7, "todo", true)
+	seedFixtureRank(t, r.w.pool, "CAPTURE", nil, []string{writeChild}, []string{writeChild})
+	r.listingShows(7, "todo", true)
+	if got := r.child(); got.StoppedBy != "" || got.Generation != child.Generation+1 || !slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("a person's later todo leaves the root stopped by %q at generation %d with its slot %t; want it started once more",
+			got.StoppedBy, got.Generation, slotHeld(t, r.w.pool, writeChild))
 	}
 }
