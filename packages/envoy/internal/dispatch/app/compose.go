@@ -108,7 +108,7 @@ func (c Composition) serverDeps() core.Deps {
 	}
 	deps.Reads = func(name string) routing.Read { return reads[name] }
 	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) {
-		return docbuild.Join(api.OpenAPIFile{Version: 2, Path: api.OpenAPIV2DocumentPath, Bytes: rendered}, deps.Routes, c.sets)
+		return docbuild.Join(api.OpenAPIFile{Name: api.OpenAPIV2Document, Version: 2, Bytes: rendered}, deps.Routes, c.sets)
 	}
 	return deps
 }

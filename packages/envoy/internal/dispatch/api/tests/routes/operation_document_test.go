@@ -100,24 +100,24 @@ func TestAMovedEntryOfV1KeepsItsBytes(t *testing.T) {
 	moved := map[string][]humaserve.StampedOperation{}
 	for _, route := range api.OpenAPIRoutesForTest(core.ApiV1) {
 		if route.Columns {
-			moved[api.OpenAPIDocumentPath] = append(moved[api.OpenAPIDocumentPath], movedFrom(route))
+			moved[api.OpenAPIV1Document] = append(moved[api.OpenAPIV1Document], movedFrom(route))
 		}
 	}
 	for _, route := range api.OpenAPIHookRoutesForTest() {
 		if route.Version == core.ApiV1 {
-			moved[api.OpenAPITestHooksDocumentPath] = append(moved[api.OpenAPITestHooksDocumentPath], movedFromHook(route))
+			moved[api.OpenAPITestHooksDocument] = append(moved[api.OpenAPITestHooksDocument], movedFromHook(route))
 		}
 	}
 	if len(moved) != 2 {
 		t.Fatalf("the table holds %d test hooks and %d rows of both versions",
-			len(moved[api.OpenAPITestHooksDocumentPath]), len(moved[api.OpenAPIDocumentPath]))
+			len(moved[api.OpenAPITestHooksDocument]), len(moved[api.OpenAPIV1Document]))
 	}
 	files, err := api.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		operations := moved[file.Path]
+		operations := moved[file.Name]
 		if len(operations) == 0 {
 			continue
 		}

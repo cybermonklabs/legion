@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi-v2.json";
+import document from "../generated/dispatch-api-v2/openapi.json";
 import {
   IDEMPOTENCY_KEY_HEADER,
   putOrDeleteReadsKey,

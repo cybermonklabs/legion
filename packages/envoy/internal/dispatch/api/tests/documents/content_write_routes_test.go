@@ -48,7 +48,7 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 }
 
 // Every route the table declares WritesContent takes delete_count, the count of deletes its
-// caller made the content at, in each body it takes, as the committed documents a generated
+// caller made the content at, in each body it takes, as the built documents a generated
 // client is written from describe it: the component schema of a JSON body and the form of a
 // multipart one. No other route's body names it, so a route that stores no caller's content in a
 // document, an agent's upload among them, offers no count it would never read. A content write
@@ -58,11 +58,11 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Parallel()
 	documents := map[string]contentWriteDocument{}
 	documentOf := func(route core.ApiRouteForTest) contentWriteDocument {
-		path := testserver.OpenAPIPathOf(route)
+		path := testserver.OpenAPIDocumentOf(route)
 		document, read := documents[path]
 		if !read {
-			if err := json.Unmarshal(testserver.CommittedOpenAPIAt(t, path), &document); err != nil {
-				t.Fatalf("read the committed %s: %v", path, err)
+			if err := json.Unmarshal(testserver.BuiltOpenAPIAt(t, path), &document); err != nil {
+				t.Fatalf("read the built %s document: %v", path, err)
 			}
 			documents[path] = document
 		}
@@ -86,7 +86,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		declared++
 		if !held || len(operation.RequestBody.Content) == 0 {
-			t.Errorf("%s writes content and its committed operation takes no request body", name)
+			t.Errorf("%s writes content and its built operation takes no request body", name)
 			continue
 		}
 		for media, body := range operation.RequestBody.Content {
@@ -110,5 +110,5 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	if declared == 0 || bodies == 0 {
 		t.Fatalf("UNKNOWN: %d routes declared WritesContent and %d bodies of the others were read, so the field was not held to both", declared, bodies)
 	}
-	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
+	t.Logf("%d routes declared WritesContent, each read in the built documents, and %d request bodies of the other routes", declared, bodies)
 }

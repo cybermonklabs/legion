@@ -19,12 +19,20 @@ run_guard() {
 for path in \
   packages/contracts/schemas/dispatch-openapi/paths/restored.json \
   packages/contracts/schemas/dispatch-openapi-v2/components/restored.json \
+  packages/contracts/schemas/dispatch-openapi-internal/paths/restored.json \
+  packages/contracts/schemas/dispatch-openapi-test-hooks/paths/restored.json \
   packages/contracts/schemas/dispatch-openapi.json \
   packages/contracts/schemas/dispatch-openapi-v2.json \
+  packages/contracts/schemas/dispatch-openapi-internal.json \
+  packages/contracts/schemas/dispatch-openapi-test-hooks.json \
   packages/contracts/generated/dispatch-api-v1/openapi.json \
   packages/contracts/generated/dispatch-api-v2/openapi.json \
+  packages/contracts/generated/dispatch-api-internal/openapi.json \
+  packages/contracts/generated/dispatch-api-test-hooks/openapi.json \
   packages/contracts/src/dispatch-api.generated.ts \
-  packages/contracts/src/dispatch-api-v2.generated.ts; do
+  packages/contracts/src/dispatch-api-v2.generated.ts \
+  packages/contracts/src/dispatch-api-internal.generated.ts \
+  packages/contracts/src/dispatch-api-test-hooks.generated.ts; do
   mkdir -p "$work/$(dirname "$path")"
   printf '{}\n' > "$work/$path"
   git -C "$work" add -f -- "$path"

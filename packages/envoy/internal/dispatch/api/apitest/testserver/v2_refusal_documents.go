@@ -46,7 +46,7 @@ func holdV2Answers(w http.ResponseWriter, r *http.Request, route core.ApiRouteFo
 }
 
 func holdV2RefusalBody(route core.ApiRouteForTest, status int, header http.Header, body []byte) {
-	refusal := HeldV2Refusal{route.Method, route.Pattern, OpenAPIPathOf(route), status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
+	refusal := HeldV2Refusal{route.Method, route.Pattern, OpenAPIDocumentOf(route), status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
 	HeldV2Refusals.Lock()
 	defer HeldV2Refusals.Unlock()
 	HeldV2Refusals.Bodies[refusal]++

@@ -58,7 +58,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	}
 	hook, undocumented := hooked[index], decoded
 	hook.Pattern, undocumented.Pattern = "/api/v2/_test/refusal-guard-probe", "/api/v2/refusal-guard-probe-undocumented"
-	hooks, err := testserver.TourContractOf("https://dispatch.test/refusal-guard-hook-probe.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
+	hooks, err := testserver.TourContractOf("https://dispatch.test/refusal-guard-hook-probe.json", testserver.BuiltOpenAPIAt(t, api.OpenAPITestHooksDocument))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 		core.WriteErrorForTest(w, r, apicode.InternalError, "the probe's own fault")
 	}
 	load := func(document string) (*testserver.TourContract, error) {
-		if document == api.OpenAPITestHooksDocumentPath {
+		if document == api.OpenAPITestHooksDocument {
 			return hooks, nil
 		}
 		return contract, nil
@@ -120,10 +120,10 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 	t.Parallel()
 	documents := map[string]map[string]any{}
-	for _, path := range []string{api.OpenAPIV2DocumentPath, api.OpenAPIInternalDocumentPath, api.OpenAPITestHooksDocumentPath} {
+	for _, path := range []string{api.OpenAPIV2Document, api.OpenAPIInternalDocument, api.OpenAPITestHooksDocument} {
 		var document map[string]any
-		if err := json.Unmarshal(testserver.CommittedOpenAPIAt(t, path), &document); err != nil {
-			t.Fatalf("read the committed %s: %v", path, err)
+		if err := json.Unmarshal(testserver.BuiltOpenAPIAt(t, path), &document); err != nil {
+			t.Fatalf("read the built %s document: %v", path, err)
 		}
 		documents[path] = document
 	}
@@ -148,9 +148,9 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		if codes := policy != nil; codes == route.TestHook.Marked() {
 			t.Errorf("%s %s, a %s row: the check of the codes reads it=%t; want every row but a test hook, which declares none", route.Method, route.Pattern, kind, codes)
 		}
-		document := testserver.OpenAPIPathOf(route)
+		document := testserver.OpenAPIDocumentOf(route)
 		operation := apitest.OpenAPIAt(documents[document], "paths", route.Pattern, strings.ToLower(route.Method))
-		if (document == api.OpenAPITestHooksDocumentPath) != route.TestHook.Marked() || operation["responses"] == nil {
+		if (document == api.OpenAPITestHooksDocument) != route.TestHook.Marked() || operation["responses"] == nil {
 			t.Errorf("%s %s, a %s row: %s, the document that the check of the bodies holds it to, has no operation of it", route.Method, route.Pattern, kind, document)
 		}
 		if _, listed := operation["x-refusal-codes"]; listed == route.TestHook.Marked() {

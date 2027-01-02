@@ -23,9 +23,9 @@ func documentedHooks(t *testing.T) []hookOperation {
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}
-	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPITestHooksDocumentPath })
+	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Name == api.OpenAPITestHooksDocument })
 	if at < 0 {
-		t.Fatalf("RenderOpenAPI answers no %s", api.OpenAPITestHooksDocumentPath)
+		t.Fatalf("RenderOpenAPI answers no %s", api.OpenAPITestHooksDocument)
 	}
 	var document struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`

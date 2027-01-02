@@ -68,13 +68,16 @@ interface FoundRoute {
 
 type RouteMatch = (method: string, segments: readonly string[]) => FoundRoute | undefined;
 
-const DOCUMENTS = { v1: "dispatch-openapi.json", v2: "dispatch-openapi-v2.json" } as const;
+const DOCUMENTS = {
+  v1: "dispatch-api-v1/openapi.json",
+  v2: "dispatch-api-v2/openapi.json",
+} as const;
 type Version = keyof typeof DOCUMENTS;
 
 const declared: Partial<Record<Version, RouteMatch>> = {};
 
 function declaredRoutes(version: Version): RouteMatch {
-  const document = new URL(`../../../contracts/schemas/${DOCUMENTS[version]}`, import.meta.url);
+  const document = new URL(`../../../contracts/generated/${DOCUMENTS[version]}`, import.meta.url);
   const { paths, components }: OpenApi = JSON.parse(readFileSync(document, "utf8"));
   const resolved = (schema: Schema = {}): Schema =>
     schema.$ref === undefined

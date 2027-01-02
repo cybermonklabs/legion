@@ -22,7 +22,7 @@ Some words mean the same wherever they stand, so callers know them already: `tot
 
 ## Where your feature goes
 
-Look first at what is there, since a list may already answer your question: `packages/contracts/schemas/dispatch-openapi-v2/paths/` has one file for each address, with its description and its filters; the fields of the answers stand in `components/schemas/` beside that folder.
+Look first at what is there, since a list may already answer your question: `packages/contracts/generated/dispatch-api-v2/openapi.json`, which `bun run gen:api` in `packages/contracts` builds, holds each address under `paths`, with its description and its filters, and the fields of the answers under `components.schemas`.
 A list that answers one more question is less to learn for callers, and less to build and test for you.
 An act is different: with an address of its own it keeps its own callers, refusals and answer, and the address next to it stays simple.
 

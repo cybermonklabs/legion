@@ -12,20 +12,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func TestOpenAPICommand(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 
-	for _, want := range renderDispatchOpenAPI(t) {
-		t.Run(fmt.Sprintf("v%d", want.Version), func(t *testing.T) {
-			version := fmt.Sprint(want.Version)
+	for _, want := range publicDispatchOpenAPI(t) {
+		t.Run(want.Name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "openapi.json")
 			run := func(status int, args ...string) (string, string) {
 				t.Helper()
-				return runOpenAPICommand(t, binary, dir, status, append([]string{"--version", version}, args...)...)
+				return runOpenAPICommand(t, binary, dir, status, append([]string{"--document", want.Name}, args...)...)
 			}
 			_, stderr := run(1, "--out", path, "--check")
 			if !strings.Contains(stderr, path) {
@@ -46,9 +46,9 @@ func TestOpenAPICommand(t *testing.T) {
 
 			run(0, "--out", path)
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want.Bytes) {
-				t.Fatalf("file output differs from the in-memory v%s document: %d vs %d bytes (read error: %v)", version, len(got), len(want.Bytes), err)
+				t.Fatalf("file output differs from the in-memory %s document: %d vs %d bytes (read error: %v)", want.Name, len(got), len(want.Bytes), err)
 			}
-			checkOpenAPICommandOutput(t, binary, want.Version, path)
+			checkOpenAPICommandOutput(t, binary, want, path)
 		})
 	}
 
@@ -62,7 +62,10 @@ func TestOpenAPICommand(t *testing.T) {
 		{"no output", []string{"--version", "2"}, "--out"},
 		{"no version", []string{"--out", "-"}, "--version"},
 		{"invalid version", []string{"--version", "3", "--out", "-"}, "--version"},
+		{"unknown document", []string{"--document", "v3", "--out", "-"}, "--document"},
+		{"version and document", []string{"--version", "1", "--document", api.OpenAPIV1Document, "--out", "-"}, "--document"},
 		{"check stdout", []string{"--version", "1", "--out", "-", "--check"}, "--check"},
+		{"against and document", []string{"--against", "base.json", "--document", api.OpenAPIV2Document}, "--against"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stdout, stderr := runOpenAPICommand(t, binary, t.TempDir(), 2, row.args...)
@@ -72,36 +75,48 @@ func TestOpenAPICommand(t *testing.T) {
 		})
 	}
 
+	t.Run("test hooks in the public build", func(t *testing.T) {
+		stdout, stderr := runOpenAPICommand(t, binary, t.TempDir(), 1, "--document", api.OpenAPITestHooksDocument, "--out", "-")
+		if stdout != "" || !strings.Contains(stderr, "renders no "+api.OpenAPITestHooksDocument+" document") {
+			t.Fatalf("expected the public build to refuse the test hooks' document with no output; got %d stdout bytes and %q", len(stdout), stderr)
+		}
+	})
+
 	if os.Getenv("TEST_SRCDIR") != "" {
-		for _, version := range []int{1, 2} {
-			path := filepath.Join("..", "..", "..", "..", "packages", "contracts", "generated", fmt.Sprintf("dispatch-api-v%d", version), "openapi.json")
-			checkOpenAPICommandOutput(t, binary, version, path)
+		for _, want := range publicDispatchOpenAPI(t) {
+			path := filepath.Join("..", "..", "..", "..", "packages", "contracts", "generated", "dispatch-api-"+want.Name, "openapi.json")
+			checkOpenAPICommandOutput(t, binary, want, path)
 		}
 	}
 }
 
-func checkOpenAPICommandOutput(t *testing.T, binary string, version int, path string) {
+func checkOpenAPICommandOutput(t *testing.T, binary string, want api.OpenAPIFile, path string) {
 	t.Helper()
 	path, err := filepath.Abs(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile(path)
+	built, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(want) == 0 {
+	if len(built) == 0 {
 		t.Fatalf("%s is empty", path)
 	}
-	dir := t.TempDir()
-	flag := fmt.Sprint(version)
-	got, _ := runOpenAPICommand(t, binary, dir, 0, "--version", flag, "--out", "-")
-	if got != string(want) {
-		t.Fatalf("stdout differs from %s: %d vs %d bytes", path, len(got), len(want))
+	selectors := [][]string{{"--document", want.Name}}
+	if want.Name == fmt.Sprintf("v%d", want.Version) {
+		selectors = append(selectors, []string{"--version", fmt.Sprint(want.Version)})
 	}
-	stdout, stderr := runOpenAPICommand(t, binary, dir, 0, "--version", flag, "--out", path, "--check")
-	if stdout != "" || stderr != "" {
-		t.Fatalf("--check reported a difference for %s: %d stdout bytes, stderr: %q", path, len(stdout), stderr)
+	dir := t.TempDir()
+	for _, selector := range selectors {
+		got, _ := runOpenAPICommand(t, binary, dir, 0, append(selector, "--out", "-")...)
+		if got != string(built) {
+			t.Fatalf("openapi %v: stdout differs from %s: %d vs %d bytes", selector, path, len(got), len(built))
+		}
+		stdout, stderr := runOpenAPICommand(t, binary, dir, 0, append(selector, "--out", path, "--check")...)
+		if stdout != "" || stderr != "" {
+			t.Fatalf("openapi %v --check reported a difference for %s: %d stdout bytes, stderr: %q", selector, path, len(stdout), stderr)
+		}
 	}
 }
 
@@ -118,7 +133,7 @@ func runOpenAPICommand(t *testing.T, binary, dir string, status int, args ...str
 	return out.String(), problems.String()
 }
 
-var renderedDispatchOpenAPI = sync.OnceValues(api.RenderOpenAPI)
+var renderedDispatchOpenAPI = sync.OnceValues(app.RenderOpenAPI)
 
 func renderDispatchOpenAPI(t testing.TB) []api.OpenAPIFile {
 	t.Helper()
@@ -126,8 +141,34 @@ func renderDispatchOpenAPI(t testing.TB) []api.OpenAPIFile {
 	if err != nil {
 		t.Fatalf("render Dispatch OpenAPI: %v", err)
 	}
-	if len(files) != 2 || files[0].Version != 1 || files[1].Version != 2 {
-		t.Fatal("expected the version 1 and version 2 OpenAPI documents")
-	}
 	return files
+}
+
+func publicDispatchOpenAPI(t testing.TB) []api.OpenAPIFile {
+	t.Helper()
+	var public []api.OpenAPIFile
+	for _, file := range renderDispatchOpenAPI(t) {
+		if file.Name != api.OpenAPITestHooksDocument {
+			public = append(public, file)
+		}
+	}
+	names := make([]string, len(public))
+	for index, file := range public {
+		names[index] = file.Name
+	}
+	if want := []string{api.OpenAPIV1Document, api.OpenAPIV2Document, api.OpenAPIInternalDocument}; strings.Join(names, " ") != strings.Join(want, " ") {
+		t.Fatalf("the public build renders the documents %v, want %v", names, want)
+	}
+	return public
+}
+
+func renderedOpenAPI(t testing.TB, name string) []byte {
+	t.Helper()
+	for _, file := range renderDispatchOpenAPI(t) {
+		if file.Name == name {
+			return file.Bytes
+		}
+	}
+	t.Fatalf("this build renders no %s document", name)
+	return nil
 }

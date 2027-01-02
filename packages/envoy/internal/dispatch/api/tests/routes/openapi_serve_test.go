@@ -55,7 +55,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	}
 	static := map[string][]byte{}
 	for _, file := range rendered {
-		static[file.Path] = file.Bytes
+		static[file.Name] = file.Bytes
 	}
 	encodings := []string{"", "gzip"}
 	var answers [2][2]*httptest.ResponseRecorder
@@ -129,7 +129,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 			}
 		}
 	}
-	if !bytes.Equal(answers[0][0].Body.Bytes(), static[api.OpenAPIV2DocumentPath]) {
+	if !bytes.Equal(answers[0][0].Body.Bytes(), static[api.OpenAPIV2Document]) {
 		t.Error("declaration false changed the static document's bytes")
 	}
 	for _, document := range documents {
@@ -143,8 +143,8 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		if !bytes.Equal(file.Bytes, static[file.Path]) {
-			t.Errorf("serving a declaration changed the static %s", file.Path)
+		if !bytes.Equal(file.Bytes, static[file.Name]) {
+			t.Errorf("serving a declaration changed the static %s", file.Name)
 		}
 	}
 }

@@ -23,26 +23,32 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
 
 const MODULES = [
   {
-    version: "1",
+    name: "v1",
     document: "generated/dispatch-api-v1/openapi.json",
     output: "src/dispatch-api.generated.ts",
     split: true,
+    tags: [],
   },
   {
-    version: "2",
+    name: "v2",
     document: "generated/dispatch-api-v2/openapi.json",
     output: "src/dispatch-api-v2.generated.ts",
     split: false,
+    tags: [],
   },
   {
-    document: "schemas/dispatch-openapi-internal.json",
+    name: "internal",
+    document: "generated/dispatch-api-internal/openapi.json",
     output: "src/dispatch-api-internal.generated.ts",
     split: false,
+    tags: [],
   },
   {
-    document: "schemas/dispatch-openapi-test-hooks.json",
+    name: "test-hooks",
+    document: "generated/dispatch-api-test-hooks/openapi.json",
     output: "src/dispatch-api-test-hooks.generated.ts",
     split: false,
+    tags: ["-tags", "testhooks"],
   },
 ] as const;
 
@@ -85,11 +91,11 @@ ${owned}`;
 
 export async function buildApi(contractsDir: string, outputDir: string, prebuilt: boolean) {
   if (!prebuilt) {
-    for (const { version, document } of MODULES) {
+    for (const { name, document, tags } of MODULES) {
       const output = resolve(outputDir, document);
       mkdirSync(dirname(output), { recursive: true });
       const go = Bun.spawnSync(
-        ["go", "run", "./cmd/dispatch", "openapi", "--version", version, "--out", output],
+        ["go", "run", ...tags, "./cmd/dispatch", "openapi", "--document", name, "--out", output],
         {
           cwd: resolve(contractsDir, "../envoy"),
           stdout: "inherit",
@@ -97,7 +103,7 @@ export async function buildApi(contractsDir: string, outputDir: string, prebuilt
         }
       );
       if (go.exitCode !== 0) {
-        throw new Error(`Dispatch OpenAPI v${version} emitter failed (exit ${go.exitCode})`);
+        throw new Error(`Dispatch OpenAPI ${name} emitter failed (exit ${go.exitCode})`);
       }
     }
   }
@@ -109,7 +115,7 @@ export async function buildApi(contractsDir: string, outputDir: string, prebuilt
       try {
         document = (await Bun.file(input).json()) as OpenAPI3;
       } catch (cause) {
-        throw new Error(`Cannot read Dispatch OpenAPI v${module.version} document: ${input}`, {
+        throw new Error(`Cannot read Dispatch OpenAPI ${module.name} document: ${input}`, {
           cause,
         });
       }

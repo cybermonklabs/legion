@@ -233,9 +233,9 @@ filegroup(
     name = "api_documents",
     srcs = [
         ":dispatch_openapi_document",
-        ":dispatch_openapi_v2_document",
         ":dispatch_openapi_internal_document",
         ":dispatch_openapi_test_hooks_document",
+        ":dispatch_openapi_v2_document",
     ],
     visibility = ["//visibility:public"],
 )
@@ -298,13 +298,13 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
-        "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
         "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
         "fixtures/short-thumbprint.json",
+        ":dispatch_openapi_v2_document",
         ":files_fixtures_dispatch_api_all",
     ],
     visibility = ["//packages/dispatch:__pkg__"],

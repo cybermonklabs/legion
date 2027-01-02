@@ -251,11 +251,12 @@ RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-releas
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
-API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
-                          r'scripts/(gen-api|openapi-files)\.ts)')
+API_DOCUMENT = re.compile(r'packages/contracts/scripts/gen-api\.ts')
 API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
 API_LABELS = f'({"|".join(API_TARGETS)})'
-API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
+API_ROUTES = (*(f':(glob){tree}/**/route_*.go' for tree in (API, DISPATCH_MODULE + '/api')),
+              ':(glob,exclude)**/*_test.go')
+ROUTE_FIELD = re.compile(r'\b(?:Method|Pattern|Versions): *[^,}\n]+')
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
     ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
@@ -284,8 +285,7 @@ PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
-PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
-    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = API_DOCUMENT_READERS
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -667,11 +667,11 @@ def documents_rule(commit):
 
 
 def routes_removed(base, head):
-    rows = git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, head, '--', API_ROUTES).split('\0')[:-1:2]
+    rows = git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, head, '--', *API_ROUTES).split('\0')[:-1:2]
     files = [row.split()[2:] for row in rows]
     edited = [(old, new) for old, new, status in files if status == 'M']
     texts = blob_texts({blob for pair in edited for blob in pair})
-    operations = {blob: json.loads(text).keys() for blob, text in texts.items()}
+    operations = {blob: set(ROUTE_FIELD.findall(text)) for blob, text in texts.items()}
     return any(status == 'D' for *_, status in files) or any(
         not operations[old] <= operations[new] for old, new in edited)
 

@@ -67,16 +67,16 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	stated := map[string]bool{}
 	for _, file := range joined {
 		for path, methods := range readDocument(t, file.Bytes).Paths {
-			if hook := strings.Contains(path, "/_test"); hook != (file.Path == api.OpenAPITestHooksDocumentPath) {
-				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Path, path, hook)
+			if hook := strings.Contains(path, "/_test"); hook != (file.Name == api.OpenAPITestHooksDocument) {
+				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Name, path, hook)
 			}
 			for method := range methods {
 				key := strings.ToUpper(method) + " " + path
 				if stated[key] {
-					t.Errorf("%s states %s, which another document states too", file.Path, key)
+					t.Errorf("%s states %s, which another document states too", file.Name, key)
 				}
 				if !composed[key] {
-					t.Errorf("%s states %s, which no module composes", file.Path, key)
+					t.Errorf("%s states %s, which no module composes", file.Name, key)
 				}
 				stated[key] = true
 			}
@@ -199,8 +199,8 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, file := range files {
-		if file.Version != rows[index].Version || file.Path != rows[index].Path || !bytes.Equal(file.Bytes, rows[index].Bytes) {
-			t.Errorf("%s is not the bytes package api renders", file.Path)
+		if file.Version != rows[index].Version || file.Name != rows[index].Name || !bytes.Equal(file.Bytes, rows[index].Bytes) {
+			t.Errorf("%s is not the bytes package api renders", file.Name)
 		}
 	}
 }

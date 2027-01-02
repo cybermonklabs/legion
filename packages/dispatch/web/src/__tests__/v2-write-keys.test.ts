@@ -19,7 +19,10 @@ import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write"
 import { settle } from "./fake-clock";
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
-const V2_PATHS = join(import.meta.dir, "../../../../contracts/schemas/dispatch-openapi-v2/paths");
+const V2_DOCUMENT = join(
+  import.meta.dir,
+  "../../../../contracts/generated/dispatch-api-v2/openapi.json"
+);
 
 const UNREAD = "?";
 const CLIENT_HELPERS = new Set(["patch", "post", "put", "remove", "writeRequest"]);
@@ -29,10 +32,13 @@ interface Operation {
   readonly parameters?: readonly { readonly in: string; readonly name: string }[];
 }
 
-const OPERATIONS = readdirSync(V2_PATHS).map((file) => ({
-  operations: JSON.parse(readFileSync(join(V2_PATHS, file), "utf8")) as Record<string, Operation>,
-  segments: decodeURIComponent(file.slice(0, -".json".length)).split("/"),
-}));
+const OPERATIONS = Object.entries(
+  (
+    JSON.parse(readFileSync(V2_DOCUMENT, "utf8")) as {
+      readonly paths: Record<string, Record<string, Operation>>;
+    }
+  ).paths
+).map(([path, operations]) => ({ operations, segments: path.split("/") }));
 
 function declaresKey(method: string, path: string): boolean {
   const sent = path.split("/");

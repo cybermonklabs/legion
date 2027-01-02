@@ -1075,7 +1075,7 @@ func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 	}
 	var document map[string]any
 	for _, file := range files {
-		if file.Path == api.OpenAPITestHooksDocumentPath {
+		if file.Name == api.OpenAPITestHooksDocument {
 			if err := json.Unmarshal(file.Bytes, &document); err != nil {
 				t.Fatal(err)
 			}
