@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rowsThatDifferSQL lists in what the first row of the queue for an attempt differs from the attempt. It reads the columns send_* and
-// connected_only of an attempt where they stand, so it also runs on the schema of the release before.
 const rowsThatDifferSQL = `
 select found.difference, i.state = 'pending' as waits, count(*) as rows, min(i.post_id::text) as one_post
 from public.delivery_intents i
@@ -228,7 +226,7 @@ func TestAttemptSendsCopy(t *testing.T) {
 		later = attemptWithoutKey(t, tx, role)
 		notice(later, "env-1", "comment", "crew", false)
 		forwarded = attemptWithoutKey(t, tx, role)
-		change(`update comment_deliveries set send_ended_envelopes = '{"env-1": {"session_id": "one"}}' where comment_id = $1`, forwarded)
+		change(`update comment_deliveries set send_ended_envelopes = '{"env-1": {"session_id": "one"}, "env-3": {"session_id": "two"}}' where comment_id = $1`, forwarded)
 		notice(forwarded, "env-1", "comment", "crew", true)
 		elsewhere = attemptWithoutKey(t, tx, role)
 		notice(elsewhere, "env-1", "comment", "deck", true)
@@ -270,7 +268,8 @@ func TestAttemptSendsCopy(t *testing.T) {
 		{"two notices of two kinds and a second copy, on each attempt", twice,
 			`{"env-1": {"forward_unconfirmed": true}, "env-2": {"forward_unconfirmed": false}} {"env-1": {"forward_unconfirmed": true}, "env-2": {"forward_unconfirmed": false}}`},
 		{"a notice beside one that a trigger carried", later, `{"env-1": {"forward_unconfirmed": false}, "env-2": {"forward_unconfirmed": true}}`},
-		{"a notice of a forwarded copy", forwarded, `{"env-1": {"session_id": "one", "forward_unconfirmed": true}}`},
+		{"a notice of a forwarded copy beside a copy with no notice", forwarded,
+			`{"env-1": {"session_id": "one", "forward_unconfirmed": true}, "env-3": {"session_id": "two"}}`},
 		{"a notice of another role", elsewhere, ``},
 	} {
 		var held string

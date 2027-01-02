@@ -141,7 +141,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)
 				or exists (select 1 from public.key_fills where table_name = $3 and done_at is null)`,
 			args: []any{PassMovedPostWritersCopy, build.ReleaseBuild, store.MovedPostWritersStep}},
-		// The triggers keep what the pass wrote, so the receipt of any build says that the attempts hold it.
 		{name: PassAttemptSendsCopy, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1)`,
 			args:  []any{PassAttemptSendsCopy}},
