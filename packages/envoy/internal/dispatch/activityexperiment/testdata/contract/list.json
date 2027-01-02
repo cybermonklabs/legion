@@ -5,7 +5,6 @@
    {
     "key": "experiment:alpha-01",
     "title": "alpha-01",
-    "state": "",
     "parent": null,
     "experiment": {
      "id": "alpha-01",
@@ -16,7 +15,6 @@
    {
     "key": "experiment:beta-01",
     "title": "beta-01",
-    "state": "",
     "parent": null,
     "experiment": {
      "id": "beta-01",

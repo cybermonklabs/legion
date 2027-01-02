@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "change_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "form": {
+      "enum": [
+        "two_selections",
+        "before_after"
+      ],
+      "type": "string"
+    },
+    "measures": {
+      "items": {
+        "$ref": "#/components/schemas/Measure"
+      },
+      "type": "array"
+    },
+    "method": {
+      "$ref": "#/components/schemas/ComparisonMethod"
+    },
+    "selections": {
+      "items": {
+        "$ref": "#/components/schemas/Selection"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "form",
+    "change_at",
+    "method",
+    "selections",
+    "measures"
+  ],
+  "type": "object"
+}

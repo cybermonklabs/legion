@@ -28,7 +28,7 @@ func (s telemetryStore) ExperimentHours(ctx context.Context, scope activity.Scop
 	if err != nil {
 		return activity.ExperimentHours{}, err
 	}
-	out := activity.ExperimentHours{Rows: make([]activity.ExperimentHour, len(read.Rows))}
+	out := activity.ExperimentHours{HidesSessions: read.HidesSessions, Rows: make([]activity.ExperimentHour, len(read.Rows))}
 	if read.DataFromMs != nil {
 		out.DataFrom = new(milli(*read.DataFromMs))
 	}

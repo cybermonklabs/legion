@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "experiment": {
+      "$ref": "#/components/schemas/ExperimentPage"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/IssueRow"

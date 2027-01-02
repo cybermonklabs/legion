@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "periods": {
+      "type": "integer"
+    },
+    "rule": {
+      "type": "string"
+    },
+    "smallest_open_hours": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "periods",
+    "smallest_open_hours",
+    "rule"
+  ],
+  "type": "object"
+}

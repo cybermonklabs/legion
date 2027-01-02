@@ -15,9 +15,10 @@ const activityExperimentHoursGrantVersion = 20270102090021
 const activityExperimentHoursStandIn = `CREATE OR REPLACE VIEW events.activity_experiment_hours_public (host String, session_id String,
     worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)),
     actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)),
-    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64))
+    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64), hides_sessions Bool)
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, published_at, data_from_ms, data_to_ms
+SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, published_at, data_from_ms, data_to_ms,
+    tie = '' AND NOT has({projects:Array(String)}, 'LINUX') AS hides_sessions
 FROM values('tie String, host String, session_id String, worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)), actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)), published_at DateTime64(6, \'UTC\'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64)',
     ('', '', '', '', '', 0, [], [], [], '1970-01-01 00:00:00', 1798761600000, 1798855000000),
     ('experiment:alpha-01', 'linux-experiments', 'e1', '', 'prover', 1798848000000,
@@ -37,8 +38,10 @@ WHERE (tie = '' OR tie = concat('experiment:', {experiment:String}) OR has({issu
 // TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch reads a stand-in of the
 // store's events.activity_experiment_hours_public, with its name, parameters and declared columns,
 // on a store that carries every migration of the schema folder. legion_dispatch reads one
-// experiment's hour rows and the times the span rows cover, each run, tool call and model call
-// decoded whole, and no row of another experiment or of an hour at or after until. With the grant
+// experiment's hour rows, the times the span rows cover and whether the store left a session out
+// (the stand-in leaves one out unless the viewer's projects hold LINUX, so the read must pass the
+// scope's visible projects), each run, tool call and model call decoded whole, and no row of
+// another experiment or of an hour at or after until. With the grant
 // of the view revoked, the same read is refused (the control that the grant is what lets it read),
 // and once the grant migration's statements run again it reads the same rows. legion_read is
 // refused it. An issue key of another project, or a word that is no experiment ID, is refused
@@ -61,7 +64,7 @@ func TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch(t *te
 			experiment, issues, since, until)
 	}
 	from, to := int64(1798761600000), int64(1798855000000)
-	want := telemetry.ActivityExperimentHours{DataFromMs: &from, DataToMs: &to, Rows: []telemetry.ActivityExperimentHour{
+	want := telemetry.ActivityExperimentHours{DataFromMs: &from, DataToMs: &to, HidesSessions: true, Rows: []telemetry.ActivityExperimentHour{
 		{Host: "linux-experiments", SessionID: "e1", AgentName: "prover", HourMs: 1798848000000,
 			Runs: []telemetry.ActivityRun{{State: "model", StartMs: 1798848000000, EndMs: 1798849200000},
 				{State: "parked", StartMs: 1798849200000, EndMs: 1798851600000}},
@@ -73,6 +76,12 @@ func TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch(t *te
 	got, err := read(telemetrytest.DispatchReader, "alpha-01", []string{"EXP-1"})
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("legion_dispatch reads %+v (%v), want %+v", got, err, want)
+	}
+
+	wide := telemetry.Scope{Project: "EXP", Visible: []string{"EXP", "LINUX"}}
+	if got, err := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader}).ActivityExperimentHours(
+		t.Context(), wide, "alpha-01", []string{"EXP-1"}, since, until); err != nil || got.HidesSessions {
+		t.Errorf("with LINUX among the viewer's projects the read says it hides sessions (%v), want false", err)
 	}
 
 	revoke := "REVOKE ON CLUSTER events SELECT ON events.activity_experiment_hours_public FROM " + telemetry.RoleDispatchReader

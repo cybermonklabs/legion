@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "class": {
+      "type": "string"
+    },
+    "ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "starts": {
+      "type": "integer"
+    },
+    "work_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "class",
+    "ms",
+    "starts",
+    "work_ms"
+  ],
+  "type": "object"
+}

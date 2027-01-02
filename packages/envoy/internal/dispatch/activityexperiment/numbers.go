@@ -17,6 +17,7 @@ const (
 	reasonNoReadMark     = "no_read_mark"
 	reasonPrivateProject = "private_project"
 	reasonCostInvalid    = "cost_invalid"
+	reasonSessionsHidden = "sessions_hidden"
 )
 
 var (
@@ -81,6 +82,9 @@ func (s source) unknownFor(w activity.Window) *activity.Unknown {
 	switch {
 	case s.unknown != nil:
 		return s.unknown
+	case s.hours.HidesSessions:
+		return activity.NewUnknown(reasonSessionsHidden,
+			"Some sessions of the experiment belong to no public project, so no agent figure is a total.")
 	case s.hours.DataFrom == nil:
 		return activity.NewUnknown(reasonNoReadMark, "The store gives no time from which its span rows are complete.")
 	case w.From.Before(*s.hours.DataFrom):

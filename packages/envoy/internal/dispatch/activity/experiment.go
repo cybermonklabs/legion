@@ -243,11 +243,12 @@ type ExperimentStore interface {
 
 // ExperimentHours is what an ExperimentStore answers: DataFrom, from when the store's span rows are
 // complete, DataTo, through when they hold every span that arrived, each nil when the store gives
-// none, and the hour rows.
+// none, HidesSessions when the store left out a session the viewer may not see, and the hour rows.
 type ExperimentHours struct {
-	DataFrom *time.Time
-	DataTo   *time.Time
-	Rows     []ExperimentHour
+	DataFrom      *time.Time
+	DataTo        *time.Time
+	HidesSessions bool
+	Rows          []ExperimentHour
 }
 
 // ExperimentHour is one hour row of a session: its host and ID, the role of its issue worker, the

@@ -135,6 +135,7 @@ type fixtureStore struct {
 	reads []storeRead
 	drop  func(activity.ExperimentHour) bool
 	err   error
+	hides bool
 }
 
 func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, experiment string, issues []string,
@@ -143,7 +144,7 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, expe
 	if f.err != nil {
 		return activity.ExperimentHours{}, f.err
 	}
-	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo)}
+	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides}
 	for _, s := range f.fix.Sessions {
 		if s.Experiment != experiment {
 			continue
@@ -275,7 +276,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 	var fix fixture
 	loadJSON(t, "fixture.json", &fix)
 	database := seed(t, fix, "public")
-	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store"} {
+	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "hidden-sessions"} {
 		t.Run(name, func(t *testing.T) {
 			var doc struct {
 				Request string          `json:"request"`
@@ -286,7 +287,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 			if err := json.Unmarshal(doc.Answer, &want); err != nil {
 				t.Fatal(err)
 			}
-			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix}
+			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix, hides: name == "hidden-sessions"}
 			if name == "no-store" {
 				source = nil
 			}

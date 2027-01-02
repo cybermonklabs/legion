@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model_calls": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unpriced": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "usd",
+    "usd_unknown",
+    "model_calls",
+    "unpriced",
+    "calls_unknown"
+  ],
+  "type": "object"
+}

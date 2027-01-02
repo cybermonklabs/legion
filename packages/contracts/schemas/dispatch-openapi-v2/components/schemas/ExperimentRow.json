@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "integer"
+    },
+    "label": {
+      "type": "string"
+    },
+    "numbers": {
+      "$ref": "#/components/schemas/ExperimentNumbers"
+    }
+  },
+  "required": [
+    "id",
+    "label",
+    "issues"
+  ],
+  "type": "object"
+}

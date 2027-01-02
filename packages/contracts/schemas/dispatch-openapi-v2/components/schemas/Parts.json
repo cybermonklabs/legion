@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ci_wait": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "interrupted": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merge_queue_wait": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "outside_classifier": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "person_wait": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "stalled": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unknown": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "waiting": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "work": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "work",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "unknown",
+    "ci_wait",
+    "merge_queue_wait",
+    "person_wait"
+  ],
+  "type": "object"
+}

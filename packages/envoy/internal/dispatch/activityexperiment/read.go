@@ -12,8 +12,8 @@
 // each; unknown is every other state; and the CI, merge queue and person waits are null, because
 // no record the reader may read gives them. A figure of the store is null beside its reason when
 // the deployment sets no telemetry reader, the project is private, the store refuses the read or
-// gives rows it cannot hold, or the window starts before the store's span rows are complete;
-// never 0. The grader's counts are always null: Dispatch reads no grader count of an experiment.
+// gives rows it cannot hold, the store left out a session the viewer may not see (so no figure is
+// a total), or the window starts before the store's span rows are complete; never 0. The grader's counts are always null: Dispatch reads no grader count of an experiment.
 //
 // The comparison follows the framework: each selection is cut into four periods of equal length,
 // the spread of a measure is the range of its values over the periods, and a difference is real

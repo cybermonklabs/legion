@@ -11,12 +11,14 @@ import (
 
 // ActivityExperimentHours is what events.activity_experiment_hours_public gives for one experiment:
 // DataFromMs, from when the store's span rows are complete, DataToMs, through when they hold every
-// span that arrived, each in milliseconds of the Unix epoch and nil when the store gives none, and
-// the hour rows of the experiment's sessions.
+// span that arrived, each in milliseconds of the Unix epoch and nil when the store gives none,
+// HidesSessions when the store leaves out a session of the experiment or of its issues that the
+// viewer may not see, and the hour rows of the sessions it shows.
 type ActivityExperimentHours struct {
-	DataFromMs *int64
-	DataToMs   *int64
-	Rows       []ActivityExperimentHour
+	DataFromMs    *int64
+	DataToMs      *int64
+	HidesSessions bool
+	Rows          []ActivityExperimentHour
 }
 
 // ActivityExperimentHour is one hour of one span session of an experiment: the session's host and
@@ -76,8 +78,10 @@ func (t tuple) decode(into ...any) error {
 // ActivityExperimentHours reads events.activity_experiment_hours_public for experiment, an
 // experiment ID, and issues, each an issue key of the scope's project that carries the
 // experiment's label: the hour rows of the sessions the store ties to the experiment or to one of
-// the issues, whose hour starts from the hour that holds since to before until, and the times the
-// span rows cover.
+// the issues, whose hour starts from the hour that holds since to before until, the times the span
+// rows cover, and whether the store left a session out. The view shows a session of the experiment
+// only when every issue of its runs stands in a project of scope.Visible, so the read passes those
+// projects.
 func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, experiment string, issues []string, since, until time.Time) (ActivityExperimentHours, error) {
 	if !experimentID.MatchString(experiment) {
 		return ActivityExperimentHours{}, fmt.Errorf("read the event store: %q is not an experiment ID", experiment)
@@ -92,6 +96,10 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 	for i, issue := range issues {
 		keys[i] = quote(issue)
 	}
+	projects := make([]string, len(scope.Visible))
+	for i, project := range scope.Visible {
+		projects[i] = quote(project)
+	}
 	type row struct {
 		Host       string  `json:"host"`
 		SessionID  string  `json:"session_id"`
@@ -103,11 +111,13 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 		Costs      []tuple `json:"costs"`
 		DataFromMs *int64  `json:"data_from_ms"`
 		DataToMs   *int64  `json:"data_to_ms"`
+		Hides      bool    `json:"hides_sessions"`
 	}
 	view := "events.activity_experiment_hours_public"
 	rows, err := query[row](ctx, r, view,
-		"SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, data_from_ms, data_to_ms\nFROM "+view+
-			"(experiment = "+quote(experiment)+", issues = ["+strings.Join(keys, ", ")+"], since = "+quote(storeTime(since))+
+		"SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, data_from_ms, data_to_ms, hides_sessions\nFROM "+
+			view+"(experiment = "+quote(experiment)+", issues = ["+strings.Join(keys, ", ")+"], projects = ["+strings.Join(projects, ", ")+
+			"], since = "+quote(storeTime(since))+
 			", until = "+quote(storeTime(until))+")\nORDER BY session_id, host, hour_ms")
 	if err != nil {
 		return ActivityExperimentHours{}, err
@@ -120,7 +130,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 				return ActivityExperimentHours{}, fmt.Errorf("read %s: two rows with no session", view)
 			}
 			marked = true
-			out.DataFromMs, out.DataToMs = row.DataFromMs, row.DataToMs
+			out.DataFromMs, out.DataToMs, out.HidesSessions = row.DataFromMs, row.DataToMs, row.Hides
 			continue
 		}
 		hour := ActivityExperimentHour{Host: row.Host, SessionID: row.SessionID, WorkerRole: row.WorkerRole,
