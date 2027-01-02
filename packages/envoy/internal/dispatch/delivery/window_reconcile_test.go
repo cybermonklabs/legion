@@ -2205,6 +2205,10 @@ func TestWindowReconcileClearsCheckReasonsWithinTheObservation(t *testing.T) {
 				t.Fatalf("cleanup statement failed with check violation=%t, want %t", cleanupFailed, reject)
 			}
 			t.Logf("settlement cleanup completed wire operations %v in exchanges %v", operations, exchanges)
+			if exchanges[0] != exchanges[1] {
+				t.Errorf("settlement cleanup SAVEPOINT used exchange %d and cleanup used exchange %d; want one exchange", exchanges[0], exchanges[1])
+			}
+
 		})
 	}
 }
@@ -2357,16 +2361,21 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				t.Fatalf("wire observer missed %v", blind)
 			}
 			var factStatements []string
+			var begins, factLocks []int
 			var operations []string
 			var exchanges []int
 			for i, trip := range trips {
 				for _, statement := range trip.Statements {
 					sql := strings.Join(strings.Fields(statement.SQL), " ")
+					if sql == "begin" {
+						begins = append(begins, i)
+					}
 					if strings.HasPrefix(sql, "insert into pull_request_window_facts (repo, number, head_sha)") {
 						factStatements = append(factStatements, "insert")
 					}
 					if strings.Contains(sql, "from pull_request_window_facts where repo = $1 and number = $2 for update") {
 						factStatements = append(factStatements, "lock")
+						factLocks = append(factLocks, i)
 					}
 					var operation string
 					switch {
@@ -2409,6 +2418,10 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				t.Logf("verified pull-fact insert catalog empty transition notifiers=%d other insert-side triggers=%d sequence defaults=%d", emptyNotifiers, otherInsertTriggers, generatedKeys)
 			}
 			t.Logf("verified pull-fact row presence missing=%t statements=%v", test.missing, factStatements)
+			if len(begins) != 1 || len(factLocks) == 0 || begins[0] != factLocks[0] {
+				t.Errorf("pull facts BEGIN used exchanges %v and its first lock used exchanges %v; want one exchange", begins, factLocks)
+			}
+
 		})
 	}
 }

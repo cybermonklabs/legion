@@ -810,10 +810,13 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 		t.Fatalf("wire observer missed %v", blind)
 	}
 	var inserts, firstReadInserts, firstReadUpdates, firstReadLocks int
-	var locks, freshness, historyLocks []int
+	var begins, locks, freshness, historyLocks []int
 	for i, exchange := range trips {
 		for _, statement := range exchange.Statements {
 			sql := strings.TrimSpace(statement.SQL)
+			if sql == "begin" {
+				begins = append(begins, i)
+			}
 			if (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "ci_window_evidence_current(") {
 				freshness = append(freshness, i)
 			}
@@ -900,6 +903,10 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 	if len(historyLocks) != 1 || historyLocks[0] != locks[0] {
 		t.Errorf("known settlement history lock used exchanges %v, settlement lock and freshness used %v and %v; want one exchange", historyLocks, locks, freshness)
 	}
+	if len(begins) != 1 || begins[0] != locks[0] {
+		t.Errorf("known settlement BEGIN used exchanges %v and its first lock used exchanges %v; want one exchange", begins, locks)
+	}
+
 }
 
 func TestWindowReconcileChecksFreshnessAfterWaitingForAnExistingSettlement(t *testing.T) {
