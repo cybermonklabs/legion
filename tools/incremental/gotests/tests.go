@@ -73,6 +73,9 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if a.code, err = groups.Of(a.source, started, b.comes); err != nil {
 		return nil, err
 	}
+	for _, one := range a.code.Unproven {
+		fmt.Fprintf(os.Stderr, "gotests: %s: counts as changed, because the program does not have it as the compiler left it: %s\n", of.Name, one)
+	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)
@@ -126,7 +129,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 			return nil, err
 		}
-		made, err := compiled.Left(work, source.Path+".test", groups.Own(source))
+		made, err := compiled.Left(work, b.file, groups.Own(source))
 		if err != nil {
 			return nil, err
 		}

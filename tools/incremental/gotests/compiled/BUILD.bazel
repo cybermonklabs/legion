@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "compiled",
-    srcs = ["compiled.go"],
+    srcs = [
+        "compiled.go",
+        "linked.go",
+        "proof.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/compiled",
     visibility = ["//visibility:public"],
 )
@@ -11,7 +15,8 @@ go_test(
     name = "compiled_test",
     srcs = [
         "compiled_test.go",
-        "copies_test.go",
+        "listing_test.go",
+        "proof_test.go",
     ],
     embed = [":compiled"],
     tools = ["go_sdk"],  # keep

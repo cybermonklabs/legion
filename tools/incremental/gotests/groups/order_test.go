@@ -679,7 +679,7 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	cmd := exec.Command(name, "test", "-c", "-vet=off", "-work", "-overlay="+overlay, "-o", program, ".")
 	cmd.Dir = w.dir
 	cmd.Env = append(cmd.Environ(), env...)
-	comes, err := left(cmd, b)
+	comes, err := left(cmd, program, b)
 	if err != nil {
 		return nil, nil, "", err
 	}

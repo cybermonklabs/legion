@@ -177,7 +177,7 @@ func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *fl
 }
 
 // left runs a go command with -work that builds a program of b, and gives what the compiler made of it.
-func left(cmd *exec.Cmd, b *analysis.Binary) (groups.Comes, error) {
+func left(cmd *exec.Cmd, program string, b *analysis.Binary) (groups.Comes, error) {
 	work, err := os.MkdirTemp("", "left")
 	if err != nil {
 		return nil, err
@@ -187,14 +187,20 @@ func left(cmd *exec.Cmd, b *analysis.Binary) (groups.Comes, error) {
 	if text, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%w\n%s", err, text)
 	}
-	made, err := compiled.Left(work, b.Path+".test", groups.Own(b))
+	made, err := compiled.Left(work, program, groups.Own(b))
 	if err != nil {
 		return nil, err
 	}
 	if made == nil {
 		return nil, errors.New("the go command left nothing of what it linked")
 	}
-	return made.Say, nil
+	return func(home compiled.Home) (*compiled.Said, error) {
+		said, err := made.Say(home)
+		if err == nil && len(said.Unproven)+len(said.Strangers) > 0 {
+			err = fmt.Errorf("the program does not have what the compiler left: unproven %q, strangers %q", said.Unproven, said.Strangers)
+		}
+		return said, err
+	}, nil
 }
 
 // buildSaid gives what the compiler made of it as well.
@@ -214,7 +220,7 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 	cmd := exec.Command(name, append(args, ".")...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
-	comes, err := left(cmd, b)
+	comes, err := left(cmd, program, b)
 	if err != nil {
 		t.Fatal(err)
 	}

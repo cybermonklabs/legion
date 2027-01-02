@@ -33,6 +33,8 @@ type Program struct {
 	Start string
 	// Code says of each declaration what it is to a process that ran it: what the compiler made of it, or uncoded.
 	Code map[string]string
+	// Unproven names what counts as changed because the program does not have it as the compiler left it, each with the reason (compiled.Said).
+	Unproven []string
 	// Places says of each declaration where it stands, and Numbers which number the compiler gives to the functions in it that have no name.
 	// Both count only for a process that was told of them.
 	Places, Numbers map[string]string
@@ -103,6 +105,10 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 		return nil, err
 	}
 	maps.Copy(p.Code, said.Code)
+	p.Unproven = said.Unproven
+	if len(said.Strangers) > 0 && p.Unknown == "" {
+		p.Unknown = fmt.Sprintf("the built program has %d functions of this project that the compiler left in no file, such as %s", len(said.Strangers), said.Strangers[0])
+	}
 	own := Own(b)
 	// A package from outside is in the order by its name alone: what it runs is fixed by its version, which Build covers.
 	every := []string{"go-start/v3"}
