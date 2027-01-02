@@ -390,8 +390,7 @@ func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]ope
 	rows, err := q.Query(ctx, `
 		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number),
 			coalesce(owner.issue, ''), coalesce(p.visibility = 'private', false),
-			h.attribution_complete and not exists (
-				select from check_state_pull_scope_owed scope where scope.issue_key = owner.issue),
+			h.attribution_complete,
 			o.id is not null, coalesce(o.id, 0), coalesce(o.gen, 0),
 			coalesce((select max(d.revision) from verification_decisions d
 				where lower(d.repo) = lower(h.repo) and d.number = h.number and d.head_sha = h.head_sha
