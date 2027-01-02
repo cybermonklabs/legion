@@ -18,8 +18,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOpenOnly,
-		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
+		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
@@ -71,6 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+		OwnerRules:             []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
 		Handler:                (&Server{Server: s}).createIssueV2,
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
