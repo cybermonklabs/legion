@@ -7,7 +7,7 @@ import { isText } from "../../api/artifact-version";
 import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
-import { useKeymap } from "../../hooks/keymap";
+import { keyTokens, useActionKeys, useKeymap } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
@@ -79,11 +79,12 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
+  const defineWordsKey = useActionKeys("document.define-selection")[0];
   const { define, definition } = useDocumentDefine(
     root,
     definePlace === undefined ? undefined : { ...definePlace, version },
     asks,
-    "d"
+    keyTokens(defineWordsKey ?? "").join(" ")
   );
   useKeymap(keyScope, [
     ...(definable ? [defineKey(root, () => editorHandle)] : []),

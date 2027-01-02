@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../../hooks/keymap";
+import { type ActionBinding, type KeymapScope, takesText, useKeymap } from "../../hooks/keymap";
 import { placeInView } from "../../lib/readers-place";
 import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
 import { selectionMarkdown } from "./selection-markdown";
@@ -214,36 +214,25 @@ export function useSelectionBarKeys(scope: KeymapScope, { asks = true } = {}): v
   useKeymap(scope, selectionBarKeys({ asks }));
 }
 
-export function selectionBarKeys({ asks = true } = {}): KeyBinding[] {
-  const quote = quoteReplyKey("Quote selected words in a reply", quoteSelection);
+export function selectionBarKeys({ asks = true } = {}): ActionBinding[] {
+  const quote = quoteReplyKey(undefined, quoteSelection);
   return asks ? [quote, defineSelectionKey()] : [quote];
 }
 
 export function quoteReplyKey(
-  label: string,
+  label: string | undefined,
   run: () => void,
   when: () => boolean = () => quotableSelection() !== null
-): KeyBinding {
-  return {
-    effect: "moves the reader",
-    id: "quote-reply",
-    keys: "q",
-    label,
-    palette: false,
-    run,
-    when,
-  };
+): ActionBinding {
+  return { action: "global.quote-reply", effect: "moves the reader", label, run, when };
 }
 
 export function defineSelectionKey(
   when: () => boolean = () => quotableSelection()?.define !== undefined
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "global.define-selected-ask-words",
     effect: "moves nothing",
-    id: "define-selected-ask-words",
-    keys: "d",
-    label: "Define selected words of an ask",
-    palette: false,
     run: () => quotableSelection()?.define?.(),
     when,
   };

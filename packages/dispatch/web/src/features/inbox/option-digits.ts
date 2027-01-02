@@ -1,4 +1,6 @@
-export const ASK_OPTION_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
+import { OPTION_KEYS } from "../../hooks/keymap-catalogue-list";
+
+export const ASK_OPTION_KEYS = OPTION_KEYS;
 
 export type AskOptionDigit = (typeof ASK_OPTION_KEYS)[number];
 

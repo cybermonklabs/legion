@@ -38,7 +38,7 @@ import { openInLayout, pickEntry } from "../../components/list-pane/pane-selecti
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
-import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
+import { type ActionBinding, isEditableTarget } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -406,7 +406,7 @@ function threadsRowFacts(row: ThreadsRow): RowFacts {
     : facts;
 }
 
-function tabKeys(listPane: ListPaneState<ThreadsRow>): readonly KeyBinding[] {
+function tabKeys(listPane: ListPaneState<ThreadsRow>): readonly ActionBinding[] {
   const { keys } = listPane;
   const onList = () => {
     const focused = document.activeElement;
@@ -705,16 +705,15 @@ function ThreadsOfIssue({
     const field = inBox("[data-issue-threads-head] input[type='search']");
     return field?.checkVisibility?.() === false ? null : field;
   };
-  const snoozeOf = (listPane: ListPaneState<ThreadsRow>): KeyBinding => {
+  const snoozeOf = (listPane: ListPaneState<ThreadsRow>): ActionBinding => {
     const openPane = () => (reading ? listPane.refs.pane.current : null);
     const snoozable = () => {
       const row = listPane.handRow();
       return row?.kind === "ask" && row.ask.state === "open" && !isSnoozed(row.ask);
     };
     return {
+      action: "threads.snooze",
       effect: "moves the reader",
-      id: "snooze",
-      keys: "h",
       label: `Snooze the ${reading ? "open" : "focused"} question`,
       run: () => {
         if (reading) {

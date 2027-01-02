@@ -33,7 +33,13 @@ import { PeopleReads } from "../../components/people-read";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
-import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
+import {
+  type ActionBinding,
+  DIALOG_SCOPE,
+  type KeymapScope,
+  takesText,
+  useActionKeys,
+} from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import {
@@ -532,8 +538,9 @@ function InboxBody({
     // every letter of it.
     changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
   };
+  const searchKey = useActionKeys("inbox.search")[0];
   const pageSearch = (list: InboxListPane): SearchBoxProps => ({
-    hint: list.phonePage || list.tightHead ? undefined : "f",
+    hint: list.phonePage || list.tightHead ? undefined : searchKey,
     label: "Search asks",
     onChange: typeQuery,
     placeholder: "Search",
@@ -567,7 +574,7 @@ function InboxBody({
         </h2>
         <SearchBox
           className="flex-1"
-          hint="f"
+          hint={searchKey}
           inBar
           label="Search asks"
           // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes
@@ -1195,7 +1202,7 @@ function InboxBody({
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
-  const inboxKeys = (list: InboxListPane): KeyBinding[] => {
+  const inboxKeys = (list: InboxListPane): ActionBinding[] => {
     const { keys, mode } = list;
     /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
      *  holding the focus. */
@@ -1215,10 +1222,8 @@ function InboxBody({
         // the key types the letter, as every single-key binding does. The card in hand keeps its
         // own `n`, Decline to answer: on the page its keys stand in the `ask` scope above this one,
         // and in the drawer, where both stand in the dialog's scope, this one stands down for it.
+        action: "inbox.compose",
         effect: "moves the reader",
-        id: "compose",
-        keys: "n",
-        label: "Write a message to one or more agents",
         run: () => onCompose(),
         when: () =>
           list.cardScope === "ask" || askCardActions(list.cardHand())?.decline === undefined,
@@ -1229,11 +1234,9 @@ function InboxBody({
       {
         // Marking walks the list with the row in hand, as `j`/`k` do, so it is no palette row. It
         // ticks the row where the focus already is.
+        action: "inbox.select",
         effect: "moves nothing",
-        id: "select",
-        keys: "x",
         label: `Select or deselect the ${acted} row`,
-        palette: false,
         run: () => {
           const id = markableRow(list);
           if (id === undefined) return;
@@ -1247,11 +1250,9 @@ function InboxBody({
       {
         // The range from the anchor to the row in hand, as a shift-click on its checkbox takes it.
         // It walks the list with the row in hand as `x` does, so it is no palette row either.
+        action: "inbox.select-range",
         effect: "moves nothing",
-        id: "select-range",
-        keys: "Shift+X",
         label: `Select or deselect the rows from the last one marked or unmarked without Shift to the ${acted} row`,
-        palette: false,
         run: () => {
           const id = markableRow(list);
           if (id === undefined) return;
@@ -1262,28 +1263,21 @@ function InboxBody({
         when: () => markableRow(list) !== undefined,
       },
       {
+        action: "inbox.next-in-range",
         effect: "moves the reader",
-        id: "next-in-range",
-        keys: "Shift+J",
-        label: "Next row, taking the range to it",
-        palette: false,
         run: (event) => moveInRange(list, 1, event),
         when: () => markableRow(list) !== undefined,
       },
       {
+        action: "inbox.previous-in-range",
         effect: "moves the reader",
-        id: "previous-in-range",
-        keys: "Shift+K",
-        label: "Previous row, taking the range to it",
-        palette: false,
         run: (event) => moveInRange(list, -1, event),
         when: () => markableRow(list) !== undefined,
       },
       {
         // The row goes, and the selection and the column with it to the next row.
+        action: "inbox.dismiss",
         effect: "moves the reader",
-        id: "dismiss",
-        keys: "e",
         // The row goes out of the Inbox, and in Done back into it; the selection then moves to the
         // next row, as it does after a snooze. An Ask or an Approval row has no Dismiss, so the key
         // does nothing on one.
@@ -1303,28 +1297,23 @@ function InboxBody({
       {
         // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
         // takes the mark off.
+        action: "inbox.agree",
         effect: "moves nothing",
-        id: "agree",
-        keys: "a",
         label: `Agree with the ${acted} row's answer, or take the mark off`,
         run: () => doneControlInHand(list, DONE_AGREE_SELECTOR)?.click(),
         when: () => doneControlInHand(list, DONE_AGREE_SELECTOR) !== null && outsideAskCard(),
       },
       {
         // Done's Change answer on the row the keys act on (R4): the card's change form opens.
+        action: "inbox.change-answer",
         effect: "moves the reader",
-        id: "change-answer",
-        keys: "r",
         label: `Change the ${acted} row's answer`,
         run: () => doneControlInHand(list, DONE_CHANGE_SELECTOR)?.click(),
         when: () => doneControlInHand(list, DONE_CHANGE_SELECTOR) !== null && outsideAskCard(),
       },
       {
+        action: "inbox.snooze",
         effect: "moves the reader",
-        id: "snooze",
-        keys: "h",
-        // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
-        label: "Snooze the focused ask, or every selected ask",
         run: (event) => {
           if (selectedAsks.length > 0) {
             if (list.phoneReading) {
@@ -1356,10 +1345,10 @@ function InboxBody({
       },
       {
         // Plain keys otherwise belong to the open panel, not the Inbox behind it.
+        action: "inbox.snooze",
         effect: "moves the reader",
         id: "snooze-in-selection-actions",
         inEditable: true,
-        keys: "h",
         label: "Snooze every selected ask",
         palette: false,
         run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
@@ -1375,11 +1364,8 @@ function InboxBody({
         },
       },
       {
+        action: "inbox.back-from-bulk",
         effect: "moves the reader",
-        id: "back-from-bulk",
-        inEditable: true,
-        keys: "Escape",
-        label: "Back to the list from the bulk snooze picker",
         run: () => {
           // In the reading view the view's scroller, where the bar's actions came from. Else the
           // row `h` was pressed on, else the first row, passing over every row the bar's own
@@ -1400,17 +1386,14 @@ function InboxBody({
       },
       {
         // The bar goes with the selection, and the focus with it where the reader stood in it.
+        action: "inbox.clear-selection",
         effect: "moves the reader",
-        id: "clear-selection",
-        keys: "Escape",
         // Escape is one level out, and the selection is the outermost thing a row press made:
         // `back` takes the reader off the row first, and this clears what they marked. It is
         // offered exactly while the bar's Clear is, a pick in flight and a refusal the reader has
         // since unticked the rows of included - the keyboard that raised them dismisses them. Not a
         // palette row: in the palette Escape closes the palette, so the row would name a key that
         // does something else there.
-        label: "Clear the selection",
-        palette: false,
         run: clearSelection,
         // A popover of the bar's takes Escape first: one press closes it, and dropping what the
         // reader marked at the same time would be two undos for one key. So does every step

@@ -1,4 +1,4 @@
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { type ActionBinding, DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
 import { useInnermostModal } from "../../hooks/useInnermostModal";
 import { selectionBarKeys } from "./quote-reply";
 
@@ -15,7 +15,7 @@ export function useSelectionKeysInModals(): void {
     modal === null
       ? []
       : selectionBarKeys().map(
-          (binding): KeyBinding => ({
+          (binding): ActionBinding => ({
             ...binding,
             fallback: true,
             when: () => insideTheModal(modal) && binding.when?.() !== false,

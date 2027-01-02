@@ -1,4 +1,4 @@
-import type { KeyBinding, ShortcutEffect } from "../../hooks/keymap";
+import type { ActionBinding, ShortcutEffect } from "../../hooks/keymap";
 import { loadWholePage } from "../../lib/page-address";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
@@ -14,7 +14,7 @@ export function asksForDocument(state: unknown): boolean {
   );
 }
 
-type Act = Required<Pick<KeyBinding, "run" | "when">>;
+type Act = Required<Pick<ActionBinding, "run" | "when">>;
 
 export interface RowsBesidePane {
   readonly acts: {
@@ -24,7 +24,6 @@ export interface RowsBesidePane {
     readonly readPane: Act;
     readonly search: Act;
   };
-  readonly backFromText: boolean;
   readonly copyControl: string;
   readonly copyOpensRow: () => boolean;
   readonly documentAddress: () => string | undefined;
@@ -43,61 +42,51 @@ export interface RowsBesidePane {
     readonly takes: () => boolean;
   };
   readonly scroller: () => HTMLElement | null;
-  readonly searchLabel: string;
   readonly showsRow: boolean;
+  readonly table: "inbox" | "threads";
   readonly step: (delta: 1 | -1, event: KeyboardEvent, letter: boolean) => void;
 }
 
 export interface RowPaneKeys {
-  readonly arrows: KeyBinding;
-  readonly back: KeyBinding;
-  readonly copyRef: KeyBinding;
-  readonly leaveReading: KeyBinding;
-  readonly leaveSearch: KeyBinding;
-  readonly next: KeyBinding;
-  readonly open: KeyBinding;
-  readonly openRow: KeyBinding;
-  readonly previous: KeyBinding;
-  readonly readPane: KeyBinding;
-  readonly reply: KeyBinding;
-  readonly scroll: readonly KeyBinding[];
-  readonly search: KeyBinding;
+  readonly arrows: ActionBinding;
+  readonly back: ActionBinding;
+  readonly copyRef: ActionBinding;
+  readonly leaveReading: ActionBinding;
+  readonly leaveSearch: ActionBinding;
+  readonly next: ActionBinding;
+  readonly open: ActionBinding;
+  readonly openRow: ActionBinding;
+  readonly previous: ActionBinding;
+  readonly readPane: ActionBinding;
+  readonly reply: ActionBinding;
+  readonly scroll: readonly ActionBinding[];
+  readonly search: ActionBinding;
 }
 
 const SCROLLED_SHARE = 0.875;
 
 const SCROLLS: readonly {
-  readonly id: string;
-  readonly keys: string;
-  readonly label: string;
+  readonly id: "scroll-down" | "scroll-end" | "scroll-top" | "scroll-up";
   readonly overControls: boolean;
   readonly to: (scroller: HTMLElement) => number;
 }[] = [
   {
     id: "scroll-down",
-    keys: "Space",
-    label: "Scroll the reading pane down",
     overControls: false,
     to: ({ clientHeight, scrollTop }) => scrollTop + clientHeight * SCROLLED_SHARE,
   },
   {
     id: "scroll-up",
-    keys: "Shift+Space",
-    label: "Scroll the reading pane up",
     overControls: false,
     to: ({ clientHeight, scrollTop }) => scrollTop - clientHeight * SCROLLED_SHARE,
   },
   {
     id: "scroll-top",
-    keys: "g g",
-    label: "Scroll to the start of the reading pane",
     overControls: true,
     to: () => 0,
   },
   {
     id: "scroll-end",
-    keys: "Shift+G",
-    label: "Scroll to the end of the reading pane",
     overControls: true,
     to: ({ scrollHeight }) => scrollHeight,
   },
@@ -106,43 +95,33 @@ const SCROLLS: readonly {
 const PRESSED_BY_SPACE = "button, a[href], summary, input, [aria-haspopup]";
 
 export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
-  const { acts, showsRow } = page;
+  const { acts, showsRow, table } = page;
   const acted = showsRow ? "selected" : "focused";
   const inHand = (selector: string) => page.hand()?.querySelector<HTMLElement>(selector) ?? null;
   const copyOpens = () => page.copyOpensRow() && inHand(page.copyControl) === null;
   return {
     next: {
+      action: `${table}.next`,
       effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next row",
-      palette: false,
       run: (event) => page.step(1, event, true),
       when: page.hasRows,
     },
     previous: {
+      action: `${table}.previous`,
       effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous row",
-      palette: false,
       run: (event) => page.step(-1, event, true),
       when: page.hasRows,
     },
     arrows: {
+      action: `${table}.arrows`,
       effect: "moves the reader",
-      id: "arrows",
-      keys: ["ArrowDown", "ArrowUp"],
       label: `Next / previous row while ${showsRow ? "the focus is in the list" : "a row is focused"}`,
       run: (event) => page.step(event.key === "ArrowDown" ? 1 : -1, event, false),
       when: () => (showsRow ? page.focusInList() : page.focusedRow() !== null),
     },
-    scroll: SCROLLS.map(({ id, keys, label, overControls, to }) => ({
+    scroll: SCROLLS.map(({ id, overControls, to }) => ({
+      action: `${table}.${id}`,
       effect: "moves the reader",
-      id,
-      keys,
-      label,
-      palette: false,
       run: () => {
         const scroller = page.scroller();
         if (scroller === null) return;
@@ -156,20 +135,14 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
         (overControls || document.activeElement?.matches(PRESSED_BY_SPACE) !== true),
     })),
     openRow: {
+      action: `${table}.open-row`,
       effect: "moves the reader",
-      id: "open-row",
-      keys: "Enter",
-      label: "Open the focused row",
-      suppressRepeat: true,
       run: (event) => page.openRow(event),
       when: page.opensRow,
     },
     reply: {
+      action: `${table}.reply`,
       effect: "moves the reader",
-      id: "reply",
-      keys: "r",
-      label: "Put the cursor in the thread's reply box",
-      suppressRepeat: true,
       run: (event) => {
         if (page.reply.opensRow) page.openRow(event, "reply");
         else inHand(page.reply.box)?.focus();
@@ -177,13 +150,8 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       when: () => page.reply.takes() && (page.reply.opensRow || inHand(page.reply.box) !== null),
     },
     open: {
+      action: `${table}.open`,
       effect: "moves the reader",
-      id: "open",
-      keys: "o",
-      label:
-        page.ownPage === undefined
-          ? "Open its document at this item"
-          : "Open its document at this item, or its issue",
       run: () => {
         const address = page.documentAddress();
         if (address !== undefined) {
@@ -200,11 +168,10 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
           (inHand(ROW_OWNER_SELECTOR) !== null || page.ownPage() !== undefined)),
     },
     copyRef: {
+      action: `${table}.copy-ref`,
       get effect(): ShortcutEffect {
         return copyOpens() ? "moves the reader" : "moves nothing";
       },
-      id: "copy-ref",
-      keys: "y",
       label: `Copy the ${acted} row's reference`,
       run: (event) => {
         if (copyOpens()) page.openRow(event, "copy-ref");
@@ -213,42 +180,28 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       when: () => inHand(page.copyControl) !== null || page.copyOpensRow(),
     },
     back: {
+      action: `${table}.back`,
       effect: "moves the reader",
-      id: "back",
-      inEditable: page.backFromText,
-      keys: "Escape",
-      label: "Back to the row, then clear the focused row",
       ...acts.back,
     },
     leaveReading: {
+      action: `${table}.leave-reading`,
       effect: "moves the reader",
-      id: "leave-reading",
-      inEditable: page.backFromText,
-      keys: "Escape",
-      label: "Back to the list",
-      palette: false,
       ...acts.leaveReading,
     },
     readPane: {
+      action: `${table}.read-pane`,
       effect: "moves the reader",
-      id: "read-pane",
-      keys: "l",
-      label: "Move the focus into the reading pane",
       ...acts.readPane,
     },
     search: {
+      action: `${table}.search`,
       effect: "moves the reader",
-      id: "search",
-      keys: "f",
-      label: page.searchLabel,
       ...acts.search,
     },
     leaveSearch: {
+      action: `${table}.leave-search`,
       effect: "moves the reader",
-      id: "leave-search",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the list from the search box",
       ...acts.leaveSearch,
     },
   };

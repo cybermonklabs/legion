@@ -19,6 +19,7 @@ export type UserPreference =
   | "project.issue-view"
   | "search.answer-card"
   | "search.recents"
+  | "shell.keymap"
   | "shell.margin"
   | "shell.margin-width"
   | "shell.sidebar"
