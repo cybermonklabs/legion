@@ -40,7 +40,7 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	var asked atomic.Int64
 	pool := isolatedOutboxPool(t)
 	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
-		if serveFixtureRankOrder(t, rw, r, "CAPTURE", committed) {
+		if serveRankOrder(t, rw, r, dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: append([]string{}, committed...)}) {
 			asked.Add(1)
 			return
 		}
@@ -185,13 +185,6 @@ func startingLine(t *testing.T, w *workflowRuntime) []string {
 		t.Fatalf("judge the waiting line: %v", err)
 	}
 	return keys
-}
-
-func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, project string, keys []string) bool {
-	if keys == nil {
-		keys = []string{}
-	}
-	return serveRankOrder(t, w, r, dispatch.RankOrder{Project: project, Revision: 1, Keys: keys})
 }
 
 func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order dispatch.RankOrder) bool {

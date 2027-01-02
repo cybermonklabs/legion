@@ -31,13 +31,10 @@ func (l *lines) writesTo(to io.Writer) {
 		select {
 		case line := <-l.queue:
 			_, _ = to.Write(line)
-			continue
-		default:
-		}
-		select {
-		case line := <-l.queue:
-			_, _ = to.Write(line)
 		case <-l.over:
+			for len(l.queue) > 0 {
+				_, _ = to.Write(<-l.queue)
+			}
 			return
 		}
 	}

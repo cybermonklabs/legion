@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -59,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
@@ -2148,6 +2148,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
+		if process != nil {
+			keepFailedOutput(t, process)
+		}
+	})
+	t.Cleanup(func() {
 		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
@@ -2159,6 +2164,27 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
+}
+
+func keepFailedOutput(t *testing.T, process *dispatchProcess) {
+	root := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if !t.Failed() || process.Process == nil || root == "" {
+		return
+	}
+	exited := "exited"
+	select {
+	case <-process.Exited:
+	default:
+		exited = "still running: its output may be cut"
+	}
+	name := fmt.Sprintf("dispatch-output-%s-%d.log", strings.ReplaceAll(t.Name(), "/", "_"), process.Cmd.Process.Pid)
+	text := fmt.Sprintf("test %s\npid %d\nport %d\ndatabase %s\nprocess %s\n----\n%s",
+		t.Name(), process.Cmd.Process.Pid, process.port, process.database, exited, process.Output.String())
+	if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+		t.Logf("keep Dispatch's output: %v", err)
+		return
+	}
+	t.Logf("Dispatch's output kept as %s", name)
 }
 
 func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func()) *dispatchProcess {
@@ -2579,7 +2605,7 @@ func waitForSearchUpkeepToApplyTheIssueOf(t *testing.T, database *store.Store, a
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	waitForSearchUpkeepToApplyTheIssueOf(t, database, artifactID)
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if !settlementOwed(t, database, artifactID) {
 		t.Fatalf("the edit left no pending-settlement row, so the signal would find nothing owed:\n%s", p.Output.String())

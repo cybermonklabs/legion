@@ -150,7 +150,8 @@ git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
 git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
-git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
+mapfile -t trees < <(git -C "$work/baseline-git" ls-tree --name-only "$baseline" packages/envoy dispatch)
+git -C "$work/baseline-git" archive "$baseline" "${trees[@]}" | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
 go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"

@@ -77,11 +77,11 @@ Before the deployer takes the first image that does no release work at its start
 With an older Compose file nothing runs `envoy-dispatch migrate`: the new server waits for it, `/healthz` does not answer 200 within the deployer's 90 seconds, and the deployer takes the deployment back.
 
 The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
-Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1`, `legion-envoy-v79.6.0`, `legion-envoy-v91.0.0` or `legion-envoy-v102.0.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
+Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1`, `legion-envoy-v79.6.0`, `legion-envoy-v91.0.0` or `legion-envoy-v102.3.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
 1. Stop the deployer's service, and keep it from starting with the host.
 
-2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1`, `79.6.0`, `91.0.0` or `102.0.0`, and unset it in the shell, which overrides the file.
+2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1`, `79.6.0`, `91.0.0` or `102.3.0`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
    While you run one of these releases, leave `DISPATCH_NATIVE_NATS_URLS` out of `compose/.env`: `migrate` of an older release can stop at a `DISPATCH_` setting that it does not know.
 
@@ -96,7 +96,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
    Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=91.0.0` in `compose/.env`, and take step 4 again.
 
 7. If you started `legion-envoy-v91.0.0`, wait until its work is done, as step 5 of the guide's upgrade steps says.
-   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=102.0.0` in `compose/.env`, and take step 4 again.
+   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=102.3.0` in `compose/.env`, and take step 4 again.
 
 8. Once step 6 of the guide's upgrade steps is done, start the deployer's service again, and let it start with the host.
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces the earlier release and records the new image.

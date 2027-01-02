@@ -68,18 +68,20 @@ func SessionParameter() *huma.Param {
 
 // QueryParameters are the parameters the document states for the keys of query on a route with
 // these list bounds, in the order of the query's struct. Each is made from the field the decoder
-// parses the key with, so the document states what the decoder reads.
+// parses the key with, so the document states what the decoder reads, and describes the key by the
+// field's doc tag.
 func QueryParameters(query QuerySchema, bounds ListBounds) []*huma.Param {
 	fields := slices.Clone(query.Fields)
 	slices.SortFunc(fields, func(left, right QueryField) int { return slices.Compare(left.Index, right.Index) })
 	parameters := make([]*huma.Param, len(fields))
 	for index, field := range fields {
-		parameter := &huma.Param{Name: field.Key, In: "query", Required: field.Required, Schema: queryFieldSchema(field, bounds)}
+		parameter := &huma.Param{Name: field.Key, In: "query", Description: field.Doc, Required: field.Required, Schema: queryFieldSchema(field, bounds)}
 		if field.Comma {
 			parameter.Extensions = map[string]any{"x-comma-list": true}
 		}
 		if field.Kind == QueryLimit && query.Rendering != nil {
-			parameter.Description = IncludedPageText(bounds, query.Rendering.Renders) + RendersEachRowText(query.Rendering.Renders) + "."
+			page := IncludedPageText(bounds, query.Rendering.Renders) + RendersEachRowText(query.Rendering.Renders) + "."
+			parameter.Description = strings.TrimSpace(field.Doc + " " + page)
 		}
 		parameters[index] = parameter
 	}

@@ -80,6 +80,7 @@ case "$*" in
 "--version")
   if [ -n "${LEGION_TEST_VERSION_FAIL:-}" ]; then echo "fake omp: --version failed" >&2; exit 1; fi
   if [ -n "${LEGION_TEST_VERSION_SLOW:-}" ]; then waiting 'omp --version'; exec sleep 30; fi
+  if [ -n "${LEGION_TEST_VERSION_COLOUR:-}" ]; then printf '\033[32momp/18.18.6\033[0m\nthe fake omp of probe_image_test.go\n'; exit 0; fi
   printf 'omp/18.18.6\nthe fake omp of probe_image_test.go\n' ;;
 "--help")
   if [ -n "${LEGION_TEST_HELP_FAIL:-}" ]; then echo "fake omp: --help failed" >&2; exit 1; fi
@@ -447,6 +448,7 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 		{"both taken", "", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken", nil},
 		{"--session-id absent", "LEGION_TEST_NO_SESSION_ID", " omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=taken", nil},
 		{"--resume-in-cwd absent", "LEGION_TEST_NO_RESUME_IN_CWD", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent", nil},
+		{"coloured version", "LEGION_TEST_VERSION_COLOUR", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken", nil},
 		{"help unread", "LEGION_TEST_HELP_FAIL", " omp-version=omp/18.18.6 omp-session-id=unread omp-resume-in-cwd=unread", []string{
 			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + launch + " --help exited 1: fake omp: --help failed\n",
 			"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=unread, which a daemon with an Oh My Pi role refuses: " + launch + " --help exited 1: fake omp: --help failed\n",

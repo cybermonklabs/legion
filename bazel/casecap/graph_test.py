@@ -523,6 +523,21 @@ class CaseGraphTests(unittest.TestCase):
                 req = go_request(wrapped(INNER, gotags=printed), A, [A, "//a:test_inner"], "amd64")
                 self.assertEqual(req["Tags"], built)
 
+    def test_go_census_request_reads_the_files_a_slice_is_cut_from(self):
+        graph = wrapped(INNER)
+        cut = json.dumps({
+            "type": "RULE",
+            "rule": {
+                "name": "//a:test_slice_1",
+                "ruleClass": "go_test_slice",
+                "ruleInput": ["//a:a_test.go", "//a:b_test.go"],
+                "attribute": [{"name": "srcs", "stringListValue": ["//a:a_test.go", "//a:b_test.go"]}],
+            },
+        })
+        lines = [graph.rules[A].line, graph.rules["//a:test_inner"].line.replace('"//a:a_test.go"', '"//a:test_slice_1"'), cut]
+        req = go_request(RuleGraph(lines), A, [A, "//a:test_inner"], "amd64")
+        self.assertEqual(req["Files"], ["a/a_test.go", "a/b_test.go"])
+
 
 if __name__ == "__main__":
     unittest.main()

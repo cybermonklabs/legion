@@ -151,8 +151,6 @@ func Requires(w Workflow, command string) []string { return current.Requires(w, 
 
 func Excludes(w Workflow, command string) []string { return current.Excludes(w, command) }
 
-func Repeatable(w Workflow, command string) bool { return current.Repeatable(w, command) }
-
 func Stoppable(w Workflow, command string) bool { return current.Stoppable(w, command) }
 
 func Epochal(w Workflow, command string) bool { return current.Epochal(w, command) }

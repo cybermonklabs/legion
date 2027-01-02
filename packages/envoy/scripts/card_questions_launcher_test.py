@@ -313,5 +313,108 @@ class SuppliedBinaryTest(unittest.TestCase):
         self.assertIsNone(launched.served, launched.output)
 
 
+DISPATCH = f"""\
+#!{sys.executable}
+import json
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+asked = urlsplit(sys.argv[1])
+query = parse_qs(asked.query)
+project = query.get("project")
+hits = [] if query.get("keywords_only") == ["true"] else [
+    {{"kind": "issue", "id": "ACME-1", "href": "/issues/ACME-1", "title": "The live build"}}
+]
+answers = {{
+    "/api/v2/search-results": {{
+        "items": hits,
+        "total": len(hits),
+        "limit": 20,
+        "offset": 0,
+        "took_ms": 4,
+        "query": {{"text": "which build is live"}},
+        "filters": {{"project": project}} if project else {{}},
+    }},
+    "/api/v1/issues/ACME-1": {{"key": "ACME-1", "project": "ACME"}},
+    "/api/v1/projects": [{{"key": "ACME", "name": "Acme"}}],
+}}
+json.dump(answers[asked.path], sys.stdout)
+"""
+
+
+class ReadCorpusTest(unittest.TestCase):
+    def test_a_read_saves_each_search_in_the_form_the_server_loads(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        scratch = Path(directory.name)
+        dispatch = scratch / "dispatch"
+        dispatch.write_text(DISPATCH, encoding="utf-8")
+        dispatch.chmod(0o755)
+        questions = scratch / "questions.tsv"
+        questions.write_text(
+            "kind\tproject\twords\twhere\n"
+            "fact\tACME\twhich build is live\tdispatch://ACME-1\n"
+            "fact\t\twhich build is live\tdispatch://ACME-1\n",
+            encoding="utf-8",
+        )
+        done = subprocess.run(
+            [
+                "bash",
+                str(SCRIPT),
+                "read",
+                "--questions",
+                str(questions),
+                "--meaning-query",
+                "the running version",
+                "--meaning-project",
+                "ACME",
+                "--meaning-hit",
+                "/issues/ACME-1",
+                "--reads",
+                "1",
+                "--out",
+                str(scratch / "corpus"),
+            ],
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(scratch),
+                "TMPDIR": str(scratch),
+                "CARD_QUESTIONS_API": str(dispatch),
+            },
+            cwd=scratch,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        frozen = (scratch / "corpus" / "frozen-search.jsonl").read_text(encoding="utf-8")
+        saved = {
+            line["project"]: [read["answer"] for read in line["reads"]]
+            for line in map(json.loads, frozen.splitlines())
+        }
+        hit = {
+            "kind": "issue",
+            "id": "ACME-1",
+            "href": "/issues/ACME-1",
+            "title": "The live build",
+        }
+        answered = {
+            "results": [hit],
+            "total": 1,
+            "limit": 20,
+            "offset": 0,
+            "took_ms": 4,
+            "query": {"text": "which build is live"},
+        }
+        self.assertEqual(
+            saved,
+            {
+                "ACME": [{**answered, "filters": {"project": "ACME"}}],
+                "": [{**answered, "filters": {}}],
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
