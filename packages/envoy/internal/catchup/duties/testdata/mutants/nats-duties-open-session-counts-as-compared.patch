@@ -3,7 +3,7 @@
 # must fail: TestAComparisonIsDoneOnlyWhenNoSessionIsLeft/the_one_that_is_left_hears_try_again_until_it_is_repaired
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -432,7 +432,7 @@
+@@ -444,7 +444,7 @@
  	}
  	now := r.clock.Now().UnixMilli()
  	err = r.held.Note(ctx, func(d *stores.Duty) {
