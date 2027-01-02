@@ -128,7 +128,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := ledgerFrom(ctx).wroteWholeText(ctx, tx, artifactID, made.whole, seeded.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
+	return Stored{Markdown: seeded.markdown, Tree: seeded.tree, Token: made.whole.stamp.Token}, nil
 }
 
 type seedSchemaKey struct{}
@@ -324,7 +324,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if err := ledger.wroteWholeText(ctx, tx, artifactID, whole, written.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: canonical, Tree: written.tree}, nil
+	token := whole.stamp.Token
+	if unchanged {
+		token = &precondition.Document
+	}
+	return Stored{Markdown: canonical, Tree: written.tree, Token: token}, nil
 }
 
 func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {

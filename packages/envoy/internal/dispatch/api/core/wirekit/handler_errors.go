@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,19 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type editPreconditionCurrent struct {
-	Blocks   []model.EditBlockPrecondition `json:"blocks"`
-	Document string                        `json:"document"`
-	Version  *int                          `json:"version,omitempty"`
-}
-
-type EditPreconditionError struct {
-	Code            string                           `json:"code"`
-	Current         editPreconditionCurrent          `json:"current"`
-	Error           string                           `json:"error"`
-	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
-	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
-}
+type EditPreconditionError = displaymodel.EditPreconditionError
 
 func EditPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
 	body := PreconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
@@ -51,7 +40,7 @@ func PreconditionBody(currentDocument string, mismatches []model.EditPreconditio
 		}
 	}
 	return EditPreconditionError{
-		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
+		Current:    displaymodel.EditPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
 	}

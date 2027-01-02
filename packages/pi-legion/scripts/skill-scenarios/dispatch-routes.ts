@@ -215,6 +215,7 @@ export const DOCUMENT_ROUTES = [
   ["POST", "/api/v1/projects/{key}/artifacts", "none", "upload"],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/edits", "none", "edit"],
   ["POST", "/api/v2/agents/{session_id}/artifacts", "none", "upload"],
+  ["POST", "/api/v2/artifacts", "issue", "upload"],
   ["POST", "/api/v2/artifacts/{id}/edits", "document", "edit"],
   ["POST", "/api/v2/issues/{key}/artifacts", "issue", "upload"],
   ["POST", "/api/v2/projects/{key}/artifacts", "none", "upload"],

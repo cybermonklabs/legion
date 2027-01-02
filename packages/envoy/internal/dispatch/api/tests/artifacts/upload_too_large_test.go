@@ -47,6 +47,9 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				{"/api/v2/issues/" + issue.Key + "/artifacts", "REQUEST_TOO_LARGE"},
 				{"/api/v2/projects/TEST/artifacts", "REQUEST_TOO_LARGE"},
 				{"/api/v2/agents/" + apitest.AgentSession + "/artifacts", "REQUEST_TOO_LARGE"},
+				{"/api/v2/artifacts?issue=" + issue.Key, "REQUEST_TOO_LARGE"},
+				{"/api/v2/artifacts?project=TEST", "REQUEST_TOO_LARGE"},
+				{"/api/v2/artifacts?agent=" + apitest.AgentSession, "REQUEST_TOO_LARGE"},
 			} {
 				for _, upload := range setting.uploads {
 					before := issueArtifactCount(t, database, issue.Key)

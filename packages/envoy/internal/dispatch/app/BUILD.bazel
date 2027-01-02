@@ -6,6 +6,7 @@ go_library(
     name = "app",
     srcs = [
         "all_routes.go",
+        "artifacts.go",
         "bridge_testhooks.go",
         "compose.go",
         "compose_testhooks.go",
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
