@@ -173,7 +173,7 @@ Two gaps are not told:
 - Where a project was private for a time and is public again, the messages of that time do not come. If a topic names
   that project, start the command again.
 - While an old and a new copy of the program run together, messages of a topic that only the new one follows can be
-  missing. [Run one copy](#run-one-copy) says how to avoid that.
+  missing, or go to the old one. [Run one copy](#run-one-copy) says how to avoid that.
 
 ## What it can follow
 
@@ -198,7 +198,7 @@ is sent in between waits for the new copy. Or the new copy can start first: the 
 itself, within about ten seconds. In those seconds a message can go to both.
 
 **If the new version follows a topic that the old one does not, let the old copy stop first.** While both run, messages of
-that topic can be missing, and the program gets no `gap` for them.
+that topic can be missing, or go to the old version alone. The new version gets no `gap` for them.
 
 If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
 the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
