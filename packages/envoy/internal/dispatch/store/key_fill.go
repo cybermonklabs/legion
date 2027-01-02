@@ -446,12 +446,18 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 			leaving = append(leaving, name)
 		}
 	}
-	var retired []string
-	for _, step := range retiredUpkeepSteps {
-		retired = append(retired, retiredUpkeepTables(step)...)
+	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
+		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "comment_thread_follows"))
+	if err != nil {
+		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
+	}
+	leaving = append(leaving, gone...)
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
-		where done_at is null and (table_name = any($1::text[]) or table_name = any($2::text[]) and to_regclass('public.' || table_name) is null)`, leaving, retired); err != nil {
+		where done_at is null and table_name = any($1::text[])`, leaving); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`

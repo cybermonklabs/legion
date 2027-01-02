@@ -233,21 +233,23 @@ func TestTheTableOfThreadFollowsGoesWhileTheKeyFillRuns(t *testing.T) {
 	db := openMigratedTestStore(t, before)
 	seedContentProjects(t, db)
 	fill := holdKeyFillOf(t, db, RowSecurityClasses, rowSecurityKeyFills())
-	changeRow(t, db, `update key_fill_control set waits_for = E'a migration\na row of comment_thread_follows, (4,5) {}, a reason\na row of comments, (1,2) {}, a reason'`)
 	migrateAbove(t, db, before, threadFollowsDroppedVersion)
-	if got, want := readText(t, db, `select waits_for from key_fill_control`), "a migration\na row of comments, (1,2) {}, a reason"; got != want {
-		t.Errorf("once the table is gone the key fill waits for %q, want %q", got, want)
-	}
 	fill.release()
 	if err := testwait.Receive(t, "the key fill", fill.ended); err != nil {
 		t.Errorf("the key fill beside the drop ends with %v", err)
 	}
-	for _, when := range []struct{ name, statement string }{
-		{"beside the drop", ""},
-		{"behind a restore", `update key_fills set next_block = 0, stale = 0, done_at = null`},
+	for _, when := range []struct {
+		name, statement string
+		fills           bool
+	}{
+		{"beside the drop", "", false},
+		{"once an older server has named its steps", `insert into key_fills (table_name) values ('comment_thread_follows') on conflict (table_name) do nothing`, false},
+		{"behind a restore", `update key_fills set next_block = 0, stale = 0, done_at = null`, true},
 	} {
-		if when.statement != "" {
-			changeRow(t, db, when.statement)
+		if _, err := db.Pool.Exec(ctx, when.statement); err != nil {
+			t.Fatalf("%s: %v", when.name, err)
+		}
+		if when.fills {
 			fillRowSecurityKeys(t, db)
 		}
 		if left, err := keyFillsLeft(ctx, db.Pool); err != nil || len(left) != 0 {

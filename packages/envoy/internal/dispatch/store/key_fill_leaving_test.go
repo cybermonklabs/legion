@@ -29,12 +29,18 @@ func TestTheKeyFillPassesByATableThatLeavesIt(t *testing.T) {
 
 	db := openTestStore(t)
 	fillRowSecurityKeys(t, db)
-	changeRow(t, db, `update key_fills set next_block = 0, stale = 0, done_at = null`)
-	if err := db.fillKeys(t.Context(), discardLog, classes, classes.keyFills()); err != nil {
-		t.Fatalf("fill the keys behind a restore: %v", err)
-	}
-	if left, err := keyFillsLeft(t.Context(), db.Pool); err != nil || len(left) != 0 {
-		t.Errorf("behind a restore the key fill leaves %q (%v), want nothing", left, err)
+	for _, when := range []struct{ name, statement string }{
+		{"behind a restore", `update key_fills set next_block = 0, stale = 0, done_at = null`},
+		{"once an older server waits for a row of a dropped table", `update key_fill_control set waits_for = 'a row of comment_thread_follows, (4,5)'`},
+	} {
+		changeRow(t, db, when.statement)
+		if err := db.fillKeys(t.Context(), discardLog, classes, classes.keyFills()); err != nil {
+			t.Fatalf("fill the keys %s: %v", when.name, err)
+		}
+		if left, err := keyFillsLeft(t.Context(), db.Pool); err != nil || len(left) != 0 {
+			t.Errorf("%s the key fill leaves %q (%v), want nothing", when.name, left, err)
+		}
+		contentWant(t, db, `select coalesce(waits_for, 'nothing') from key_fill_control`, "nothing")
 	}
 }
 

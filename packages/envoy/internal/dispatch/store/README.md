@@ -423,8 +423,8 @@ It also refuses a table with a second step in the key fill, such as `message_del
 The key fill ends such a row again wherever a restore has opened it (`endStepsOfLeavingTables`), and no other step waits for it.
 It does the same for a name that is a view now, and for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
-The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
-It takes each line about a row of the table out of `waits_for` in `key_fill_control` too, as the last statement of `20270102035540_comment_thread_follows_last_links` does, because no walk of the key fill comes to that row any more.
+The migration that drops it leaves the table's row in `key_fills` as it is, because an older server would add a missing one again.
+Name the table in `endStepsOfLeavingTables` in that release, beside `comment_thread_follows`, so that the key fill still ends the row behind a restore and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
 Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.

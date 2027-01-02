@@ -14,10 +14,6 @@
 -- not say who gave the command. So each row gets its link, unless its session id is too long for the indexes of graph_tuples,
 -- which hold each id of up to 2600 bytes. The check at the end guards against a fault of this file alone.
 --
--- The key fill left the table in an earlier release, and no release after this one knows its row in key_fills: a restore that
--- opens every step again would find nothing that ends it. So the row goes too. A line of waits_for about a row of this table
--- goes with it: the walk over that row would take it out, and no walk comes there any more.
---
 -- All of this stands before the drop, because the drop locks comments, and nothing else may run under that lock. The trigger
 -- stands until the drop, so a row that is written between the two files gets its link too.
 set local lock_timeout = '500ms';
@@ -64,8 +60,3 @@ begin
   end loop;
 end
 $$;
-delete from public.key_fills where table_name = 'comment_thread_follows';
-update public.key_fill_control set waits_for = (
-    select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place)
-    where not starts_with(line, 'a row of comment_thread_follows, ('))
-  where strpos(waits_for, 'a row of comment_thread_follows, (') <> 0;
