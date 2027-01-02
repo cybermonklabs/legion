@@ -41,7 +41,7 @@ func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 			a := queuedWrite(t, f, issue.Key)
 			a.outcome = "satisfied"
 
-			const holdsText = `select count(*) from embeddings where kind = 'issue' and id = $1 and embedding is not null
+			const holdsText = `select count(*) from embeddings where kind = 'issue' and id = $1
 				and text_snapshot = $2 and content_hash = $3 and embedded_hash = $3 and covers is null and embedded_at = '2026-01-01'`
 			if c.staleRow {
 				exec(t, f.Pool, `update embeddings set text_snapshot = 'Another text', content_hash = $2 where kind = 'issue' and id = $1`,

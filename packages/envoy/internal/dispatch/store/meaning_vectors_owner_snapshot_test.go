@@ -14,7 +14,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			db := openProjectMoveTestStore(t)
 			ctx := testwait.Context(t)
 			if _, err := db.Pool.Exec(ctx, `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test');
-				insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`); err != nil {
 				t.Fatal(err)
 			}
@@ -42,8 +42,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				 perform pg_advisory_lock(p_gate);
 				 perform pg_advisory_unlock(p_gate);
 				 insert into public.meaning_vectors(project_key,kind,id,owner_id,author_kind,model,embedding)
-				 select old_project,'issue','LABL-1','LABL-1','user',model,embedding::halfvec(1536)
-				 from public.embeddings where kind='issue' and id='LABL-1'
+				 values (old_project,'issue','LABL-1','LABL-1','user','test',array_fill(0.01::real,array[1536])::halfvec(1536))
 				 on conflict(project_key,kind,id) do nothing;
 				end $$`); err != nil {
 				t.Fatal(err)
@@ -94,7 +93,8 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&eligible); err != nil || !eligible {
 					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
 				}
-				if _, err := db.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner('issue','LABL-1'); delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); err != nil {
+				if _, err := db.Pool.Exec(ctx, `select public.meaning_vectors_owner_copy('issue','LABL-1','LABL-1'); delete from meaning_vectors where project_key='LABL' and id='LABL-1';
+					delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); err != nil {
 					t.Fatal(err)
 				}
 			} else {

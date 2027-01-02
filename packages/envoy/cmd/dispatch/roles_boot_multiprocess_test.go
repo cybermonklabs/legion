@@ -472,7 +472,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from event_delivery where id = any($1) and published_at is not null),
 				       (select count(*) from search_items where project_key = $2 and kind = 'issue'),
-				       (select count(*) from embeddings where project_key = $2 and kind = 'issue' and embedding is not null)
+				       (select count(*) from embeddings where project_key = $2 and kind = 'issue' and embedded_hash is not null)
 			`, eventIDs, textversionstest.Project).Scan(&published, &indexed, &embedded); err != nil {
 				t.Fatalf("read worker %s's progress: %v", id, err)
 			}

@@ -751,7 +751,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
-		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
+		"embeddings":                  {"kind": "'issue'", "id": issue, "project_key": "'SEEDA'"},
 		"search_items":                {"kind": "'issue'", "id": issue},
 		"search_text_versions":        {"kind": "'issue'", "id": issue, "event_seq": "1", "project_key": "'SEEDA'"},
 		"search_text_versions_spec":   {"id": issue, "event_seq": "1"},

@@ -1408,7 +1408,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait, searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait,
+				searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest,
+				searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},

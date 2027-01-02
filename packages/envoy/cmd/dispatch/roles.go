@@ -54,7 +54,6 @@ const (
 	jobEmbeddingQueue
 	jobKeyFill
 	jobSessionTuples
-	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobMeaningVectorPrewarm
 	jobSearchItemsWorker
@@ -160,7 +159,6 @@ var jobs = [...]struct {
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
 	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
-	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},

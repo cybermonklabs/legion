@@ -91,7 +91,7 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 		t.Errorf("the fill beside the embedder's commit: %v", err)
 	}
 	var keyed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where subject_project = 'ORDER' and embedding is not null`).Scan(&keyed); err != nil || keyed != 3 {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where subject_project = 'ORDER' and embedded_hash is not null`).Scan(&keyed); err != nil || keyed != 3 {
 		t.Errorf("%d windows have both their vector and their key (%v), want 3", keyed, err)
 	}
 }

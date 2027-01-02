@@ -25,7 +25,7 @@ import (
 
 func HoldMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return HoldLock(t, database, "lock table embeddings in access exclusive mode")
+	return HoldLock(t, database, "lock table meaning_vectors in access exclusive mode")
 }
 
 func AliceSearch(ctx context.Context, path, query string) *http.Request {

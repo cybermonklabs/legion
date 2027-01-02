@@ -12,6 +12,7 @@ exports_files(
 go_library(
     name = "facts",
     srcs = [
+        "embeddings_given.go",
         "facts.go",
         "item_facts.go",
         "older_deliveries.go",
@@ -22,5 +23,6 @@ go_library(
     deps = [
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

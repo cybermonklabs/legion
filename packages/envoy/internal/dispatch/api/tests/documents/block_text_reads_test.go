@@ -260,6 +260,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 
 func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.SeededDocument) {
 	t.Helper()
+	storetest.GiveEmbeddings(t, database)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -282,7 +283,7 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 		document.ID, textsCheck, textsCheckText)
 	kept := refstest.SeededItem(3)
 	exec("the meaning window", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		values ('document_block', $1::text || '#seeded', 'A window of two items', md5($1::text), md5($1::text), $2, $3::vector, now(), $4)`,
 		document.ID, textsModel, embed.Literal(apitest.QueryVector()), []string{refstest.SeededItem(1), kept})
 	exec("the approval", `

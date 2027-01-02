@@ -188,7 +188,7 @@ func seedTextRepeats(t *testing.T, db *Store) {
 	execFixture(t, ctx, db, "seed a comment", `insert into comments (id, issue_key, author, body)
 		values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'A comment')`, textRepeatComment)
 	execFixture(t, ctx, db, "take away the windows the comment's triggers owed", `delete from embeddings where kind = 'comment_block'`)
-	execFixture(t, ctx, db, "embed the windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, ctx, db, "embed the windows", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select w.kind, w.id, 'text', w.hash, w.embedded, `+readableCopiesVector+`, 'model', now()
 		  from (values ('document_block', $1 || '#b1', 'same', 'same'), ('document_block', $1 || '#b2', 'same', 'same'),
 		               ('document_block', $1 || '#b3', 'other', 'other'), ('document_block', $1 || '#b4', 'same', 'older'),

@@ -13,7 +13,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
-			execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			execFixture(t, ctx, db, "seed source", `insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 			execFixture(t, ctx, db, "clear fixture queue", `delete from meaning_vectors_owner_repairs`)
 			if control {
@@ -61,35 +61,33 @@ func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := context.Background()
-			execFixture(t, ctx, db, "insert source without owner", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-				values('issue','LABL-2','Second',encode(sha256(convert_to('Second','UTF8')),'hex'),
-				encode(sha256(convert_to('Second','UTF8')),'hex'),('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
-			var queued int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-2'`).Scan(&queued); err != nil || queued != 1 {
-				t.Fatalf("source miss queued=%d error=%v; want one", queued, err)
+			store := storedVectors("issue", "0.01", "first", "LABL-2")
+			require := func(when string, repairs int, state string, vectors int) {
+				t.Helper()
+				if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != repairs {
+					t.Fatalf("%s: the pass repaired %d owners, %v; want %d", when, n, err, repairs)
+				}
+				held := repairCount(t, db, `select count(*) from meaning_vectors where kind = 'issue' and id = 'LABL-2'`)
+				if text := stateOfTheText(t, db, "LABL-2"); text != state || held != vectors {
+					t.Fatalf("%s: the text has %s and %d vectors, want %s and %d", when, text, held, state, vectors)
+				}
 			}
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
-				t.Fatalf("repair before owner exists: count=%d error=%v", n, err)
-			}
+			execFixture(t, ctx, db, "queue the text of an issue to come", `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+				values ('issue', 'LABL-2', 'Second', encode(sha256(convert_to('Second', 'UTF8')), 'hex'))`)
+			execFixture(t, ctx, db, "store its vector", store)
+			require("before its owner", 0, "a hash", 0)
 			if control {
 				execFixture(t, ctx, db, "disable owner insert trigger", `alter table issues disable trigger meaning_vectors_issue_insert`)
 			}
 			execFixture(t, ctx, db, "insert owner", `insert into issues(key,project_key,number,title,created_by,rank)
 				values('LABL-2','LABL',2,'Second','{"kind":"user","id":"alice"}','00000002')`)
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 && !control || n != 0 && control {
-				t.Fatalf("repair after owner arrives: control=%t count=%d error=%v", control, n, err)
-			}
-			var count int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-2'`).Scan(&count); err != nil {
-				t.Fatal(err)
-			}
-			want := 1
 			if control {
-				want = 0
+				require("control: after its owner, with the trigger disabled", 0, "a hash", 0)
+				return
 			}
-			if count != want {
-				t.Fatalf("control=%t vectors=%d want=%d", control, count, want)
-			}
+			require("after its owner", 1, queuedForANewVector, 0)
+			execFixture(t, ctx, db, "store its vector again", store)
+			require("after the next store", 0, "a hash", 1)
 		})
 	}
 }

@@ -54,7 +54,7 @@ func seedAskComparison(t *testing.T) askComparisonFixture {
 		  from issues where key in ('DEMO-1', 'DEMO-2', 'OTHER-1')`)
 	f.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'ask_part', 'ask/' || id || '#q', question, md5(question) from asks on conflict do nothing`)
-	f.exec(t, `update embeddings set embedding = array_fill(0.01::real, array[1536])::vector, model = $1, embedded_hash = content_hash, embedded_at = now()`, askComparisonTestEmbedder)
+	f.exec(t, `update embeddings set model = $1, embedded_hash = content_hash, embedded_at = now()`, askComparisonTestEmbedder)
 	f.exec(t, `update meaning_vectors_fill set paused = true`)
 	return f
 }
@@ -531,7 +531,7 @@ func TestAskComparisonRefusesADatabaseThatIsNotReady(t *testing.T) {
 			`update embeddings set model = '` + askComparisonTestEmbedder + `'`, 1, "1 answered question has no vector of the embedder " + askComparisonTestEmbedder},
 		{"a seeded text in the queue of the embedder", `insert into embedding_queue (kind, id, text_snapshot, content_hash) select kind, id, text_snapshot, content_hash from embeddings where text_snapshot like '%OTHER-1?'`,
 			`delete from embedding_queue`, 1, "1 text that no block wrote waits for a vector"},
-		{"a seeded text whose vector is of an earlier text", `update embeddings set embedded_hash = null where kind = 'ask_part' and text_snapshot like '%OTHER-1?'`,
+		{"a seeded text whose vector is of an earlier text", `update embeddings set embedded_hash = 'earlier' where kind = 'ask_part' and text_snapshot like '%OTHER-1?'`,
 			`update embeddings set embedded_hash = content_hash`, 1, "1 text that no block wrote waits for a vector"},
 		{"a fill of the meaning vectors that would run", `update meaning_vectors_fill set paused = false, done = false`, settle, 1, "the meaning vectors have work left"},
 	} {

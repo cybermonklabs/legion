@@ -399,17 +399,20 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	wide := embed.Literal(wideVector)
 	narrow := embed.Literal(apitest.AngledVector(0.9, 5))
 	if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
-		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-		values ('issue', 'near', 'near', 'same', 'same', 'test', $1::vector),
-		       ('issue', 'far', 'far', 'same', 'same', 'test', $2::vector),
-		       ('issue', 'stale', 'stale', 'new', 'old', 'test', $3::vector),
-		       ('issue', 'wide', 'wide', 'same', 'same', 'test', $4::vector),
-		       ('issue', 'narrow', 'narrow', 'same', 'same', 'test', $5::vector)`, near, far, stale, wide, narrow); err != nil {
+		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		values ('issue', 'near', 'near', 'same', 'same', 'test', now()),
+		       ('issue', 'far', 'far', 'same', 'same', 'test', now()),
+		       ('issue', 'stale', 'stale', 'new', 'old', 'test', now()),
+		       ('issue', 'wide', 'wide', 'same', 'same', 'test', now()),
+		       ('issue', 'narrow', 'narrow', 'same', 'same', 'test', now())`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select case when id in ('wide', 'narrow') then 'VLKB' else 'VLKA' end, kind, id, id, model, embedding::halfvec(1536)
-		  from public.embeddings where kind = 'issue' and id in ('near', 'far', 'stale', 'wide', 'narrow')`); err != nil {
+		values ('VLKA', 'issue', 'near', 'near', 'test', $1::vector::halfvec(1536)),
+		       ('VLKA', 'issue', 'far', 'far', 'test', $2::vector::halfvec(1536)),
+		       ('VLKA', 'issue', 'stale', 'stale', 'test', $3::vector::halfvec(1536)),
+		       ('VLKB', 'issue', 'wide', 'wide', 'test', $4::vector::halfvec(1536)),
+		       ('VLKB', 'issue', 'narrow', 'narrow', 'test', $5::vector::halfvec(1536))`, near, far, stale, wide, narrow); err != nil {
 		t.Fatal(err)
 	}
 	arm := vectorPartsProbeArm("probe")
@@ -625,12 +628,12 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	})), []string(nil))
 }
 
-// TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
-// on finds its vectors: until meaning_vectors_fill has recorded itself done, a search finds a vector
-// that meaning_vectors lacks, as it lacks one written before the table existed until the fill copies
-// it; while no read says whether the fill is done, a search leaves its meaning half out and says so;
-// once the record reads done, the search reads meaning_vectors.
-func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
+// TestASearchSearchesByMeaningOnlyOnceTheVectorFillRecordsDone holds what the record of the fill of
+// meaning_vectors lets a search do. Until the record reads done, a search answers by words alone and is
+// marked so, though one issue has its vector there. While no read says whether the fill is done, a search
+// leaves its meaning half out and says so. Once the record reads done, the search finds that issue by
+// meaning, and not the one whose vector meaning_vectors lacks.
+func TestASearchSearchesByMeaningOnlyOnceTheVectorFillRecordsDone(t *testing.T) {
 	t.Parallel()
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -656,16 +659,16 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 	var vectors, copies []string
 	if err := database.Pool.QueryRow(ctx, `select
-		  coalesce((select array_agg(id order by id) from public.embeddings where kind = 'issue' and embedding is not null), '{}'),
+		  coalesce((select array_agg(id order by id) from public.embeddings where kind = 'issue' and embedded_hash is not null), '{}'),
 		  coalesce((select array_agg(id order by id) from public.meaning_vectors where kind = 'issue'), '{}')`).Scan(&vectors, &copies); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{earlier, later}; !slices.Equal(vectors, slices.Sorted(slices.Values(want))) || !slices.Equal(copies, []string{later}) {
-		t.Fatalf("fixture: embeddings holds %v and meaning_vectors %v, want both vectors and only %s's copy", vectors, copies, later)
+		t.Fatalf("fixture: embeddings holds %v and meaning_vectors %v, want both issues embedded and the vector of %s alone", vectors, copies, later)
 	}
-	found := func() (ids []string, degraded string) {
+	searchFor := func(word string) (ids []string, degraded string) {
 		t.Helper()
-		const target = "/api/v1/search/results?q=barometer&kind=issue"
+		target := "/api/v1/search/results?q=" + word + "&kind=issue"
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, apitest.WantStatus(t, target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
@@ -673,8 +676,16 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		return ids, answer.Degraded
 	}
 
-	if got, _ := found(); !slices.Equal(got, []string{earlier, later}) {
-		t.Errorf("before the fill records done the search found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
+	found := func() ([]string, string) {
+		t.Helper()
+		return searchFor("barometer")
+	}
+
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("before the fill records done the search by meaning found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	if got, degraded := searchFor("chronometer"); !slices.Equal(got, []string{later}) || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("before the fill records done the search of a word of %s found %v marked %q, want it alone marked %s", later, got, degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 
 	apitest.SeedExec(t, database, "end the fill and take its record away",
@@ -704,22 +715,14 @@ func vectorPartsWindows(t *testing.T, db *store.Store, windows []struct {
 	stale  bool
 }) {
 	t.Helper()
-	ctx := t.Context()
 	for axis, window := range windows {
-		if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
-			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-			values ('issue', $1, $1, 'same', case when $3 then 'another' else 'same' end, 'test', $2::vector, now())`,
-			window.id, embed.Literal(apitest.AngledVector(window.cosine, 2+axis)), window.stale); err != nil {
-			t.Fatal(err)
-		}
+		apitest.SeedExec(t, db, "the window "+window.id, `insert into public.embeddings
+			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+			values ('issue', $1, $1, 'same', case when $2 then 'another' else 'same' end, 'test', now())`, window.id, window.stale)
+		apitest.SeedExec(t, db, "the vector of "+window.id, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+			values ('VLKA', 'issue', $1, $1, 'test', $2::vector::halfvec(1536))`, window.id, embed.Literal(apitest.AngledVector(window.cosine, 2+axis)))
 	}
-	if _, err := db.Pool.Exec(ctx, `update public.embeddings set project_key = 'VLKA' where kind = 'issue' and model = 'test'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select 'VLKA', kind, id, id, model, embedding::halfvec(1536) from public.embeddings where kind = 'issue' and model = 'test'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.SeedExec(t, db, "the windows' project", `update public.embeddings set project_key = 'VLKA' where kind = 'issue' and model = 'test'`)
 }
 
 func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string) {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
@@ -22,20 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
-
-// vectorByFunction holds the functions through which the queue stores a vector.
-const vectorByFunction = 20270102040000
-
-func openPreparedWindows(t *testing.T) *store.Store {
-	t.Helper()
-	database := storetest.OpenThrough(t, 20261230225300)
-	functions, err := store.MigrationText(vectorByFunction)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustExec(t, database.Pool, functions)
-	return database
-}
 
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
@@ -49,6 +36,14 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		mustExec(t, database.Pool, later)
 	}
 	return database
+}
+
+// embedRowWithColumn writes embeddings.embedding too: this older schema has the column, and its functions ask it
+// whether a text has a vector.
+func embedRowWithColumn(t *testing.T, q querier, id string) {
+	t.Helper()
+	updateRow(t, q, refs.DocumentWindowKind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
+		embed.Literal(oneVector()), configuredIdentity)
 }
 
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {
@@ -192,10 +187,10 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			}
 			writeVersion(owner, "old", paragraph, tc.beforeActivation)
 			writeVersion(unchanged, "old", "The current paragraph.", false)
-			embedRowAs(t, database.Pool, refs.DocumentWindowKind, unchanged+"#first", configuredIdentity)
+			embedRowWithColumn(t, database.Pool, unchanged+"#first")
 			mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1 || '#first'`, unchanged)
 			if tc.stored || tc.olderVector {
-				embedRowAs(t, database.Pool, refs.DocumentWindowKind, windowID, configuredIdentity)
+				embedRowWithColumn(t, database.Pool, windowID)
 				mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1`, windowID)
 			}
 			if tc.olderVector {

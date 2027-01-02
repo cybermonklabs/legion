@@ -151,9 +151,9 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the full search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.FallbackReason != nil || record.Embedder == nil {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
-			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeMeaningEveryForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest)
 	}
 	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOK, embeddingHeldPastTheRead)
 }
@@ -367,8 +367,8 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceled {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest || record.Status != core.SearchOutcomeCanceled {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
-			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceled)
+			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest, core.SearchOutcomeCanceled)
 	}
 }

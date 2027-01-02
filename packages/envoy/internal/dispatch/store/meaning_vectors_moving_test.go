@@ -129,7 +129,7 @@ func TestTheRepeatPassEmptiesTheQueueOfAPrivateProject(t *testing.T) {
 	p := partitionedProject{db: db, key: "LABL", partition: "meaning_vectors_p_labl"}
 	p.hide(t)
 	execFixture(t, ctx, db, "empty the queue", `delete from meaning_vectors_repeat_queue`)
-	execFixture(t, ctx, db, "write a repeated document vector", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, ctx, db, "write a repeated document vector", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('document_block', $1 || '#b5', 'text', 'same', 'same', `+readableCopiesVector+`, 'model', now())`, textRepeatDocument)
 	if got := repeatQueue(t, ctx, db); !slices.Equal(got, []string{"LABL document_block " + textRepeatDocument}) {
 		t.Fatalf("control: after the write the queue names %q, want the written document", got)

@@ -119,9 +119,9 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 			}
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-			if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
+			if record.Shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
-					row.target, record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeMeaningEveryForTest)
+					row.target, record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest)
 			}
 		})
 	}
@@ -133,11 +133,17 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	}
 }
 
+// The comment arm leaves out a project of more copies than this bound that has no graph. Its comments then
+// keep their own windows, which the budget counts; the arm itself would find them past any budget.
+const unreachedByTheCommentArm = 1
+
 // The second comment's near vector would otherwise place it above the first.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{
+		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheCommentArm,
+	}})
 	issue := apitest.CreateInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
@@ -151,8 +157,8 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	apitest.ProcessAllPending(t, database, embedder)
 	ctx := context.Background()
 	if written, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
-		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers)
+		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, now(), array['s' || n]
 		from generate_series(1, $3::int) n
 	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindows-1 {
 		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindows-1, err)
@@ -176,7 +182,9 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{
+		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheCommentArm,
+	}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
 	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
 	var comments []string
@@ -188,8 +196,8 @@ func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t 
 		apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, apitest.AngledVector(0.9, 2+index))
 	}
 	apitest.ProcessAllPending(t, database, embedder)
-	apitest.SeedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
-		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
+	apitest.SeedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers)
+		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, now(), array['extra' || n]
 		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
@@ -281,7 +289,9 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	apitest.SeedExec(t, fixture.Database, "make the private block's window cover it alone", `update embeddings set covers = array[$2::text]
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
-	apitest.SeedExec(t, fixture.Database, "remove the private block's window's vector", `update embeddings set embedded_hash = null, embedding = null
+	giveEmbeddings(t, fixture.Database)
+	apitest.SeedExec(t, fixture.Database, "remove the private block's window's vector", `update embeddings_with_vectors
+		set embedded_hash = null, model = null, embedded_at = null, embedding = null
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
 	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	if author.Rank <= authorWithout.Rank {
@@ -330,15 +340,16 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 	t.Parallel()
 	fixture := testserver.SeedPrivateNode(t, true)
+	giveEmbeddings(t, fixture.Database)
 	apitest.SeedExec(t, fixture.Database, "a window over the first block alone, near the query", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers, embedding)
-		select kind, $1 || '#visible', 'The first passage.', md5('visible'), md5('visible'), model, array['first'], embedding
-		from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 and embedding is not null
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers, embedding)
+		select kind, $1 || '#visible', 'The first passage.', md5('visible'), md5('visible'), model, now(), array['first'], embedding
+		from embeddings_with_vectors where kind = 'document_block' and split_part(id, '#', 1) = $1 and embedding is not null
 		limit 1`, fixture.SpecID)
 	apitest.SeedExec(t, fixture.Database, "the budget's windows over the private block", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
-		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
+		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), now(), array[$2::text]
 		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings

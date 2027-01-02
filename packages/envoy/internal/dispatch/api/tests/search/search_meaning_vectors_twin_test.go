@@ -64,9 +64,10 @@ func (w *vectorArmWorld) hiddenComment(t *testing.T, windows int) string {
 	w.embedPost(t, "comment", id, apitest.AngledVector(0.99, 5))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	if windows > 1 {
-		apitest.SeedExec(t, w.database, "give the hidden comment its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
+		giveEmbeddings(t, w.database)
+		apitest.SeedExec(t, w.database, "give the hidden comment its windows", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
 			select e.kind, e.id || '~' || g, e.text_snapshot, e.content_hash, e.embedded_hash, e.embedding, e.model, now(), e.covers, e.project_key
-			  from embeddings e cross join generate_series(2, $2::int) g
+			  from embeddings_with_vectors e cross join generate_series(2, $2::int) g
 			 where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, id, windows)
 	}
 	var copies int

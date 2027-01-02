@@ -303,8 +303,8 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 
 // A search waiting in line for a meaning slot takes one that comes free within its wait, and
 // searches by meaning: its answer is not marked, and its record lists the wait, ok, before the
-// embedding, and names the unscoped meaning shape, searchShapeMeaningEvery, the shape of a search
-// naming no project, filter or cut (meaningStatementFor). Its server waits pastTheRun, so the row
+// embedding, and names the unscoped meaning shape, searchShapeMeaningEvery with searchShapeVectors,
+// the shape of a search naming no project, filter or cut (meaningShape). Its server waits pastTheRun, so the row
 // does not race the wait to give the slot back.
 func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	t.Parallel()
@@ -335,9 +335,9 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
 	slot, embed := slices.Index(names, searchkit.SearchStepMeaningSlotForTest), slices.Index(names, searchkit.SearchStepEmbedForTest)
-	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOK || record.Shape != searchkit.SearchShapeMeaningEveryForTest {
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOK || record.Shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
-			record.Steps, record.Shape, searchkit.SearchShapeMeaningEveryForTest)
+			record.Steps, record.Shape, searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest)
 	}
 	slots.Release(core.DefaultMeaningSlots - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")

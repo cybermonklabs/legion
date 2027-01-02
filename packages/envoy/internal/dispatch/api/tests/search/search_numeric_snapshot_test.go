@@ -307,11 +307,11 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []numericSnapshotArm{
 		{name: "captured keyword", keywords: true, shape: searchkit.SearchShapeKeywordForTest},
-		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest},
+		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest},
 		{name: "embedder-error keyword in meaning transaction", embedderError: true,
 			shape: searchkit.SearchShapeKeywordDegradedForTest, degraded: contracts.SearchDegradedEmbedderUnavailable},
 		{name: "post-timeout keyword fallback", timeout: true,
-			shape: searchkit.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
+			shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest, degraded: contracts.SearchDegradedMeaningTimeout},
 		{name: "historical keyword", keywords: true, historical: true, shape: searchkit.SearchShapeKeywordForTest},
 		{name: "historical meaning", historical: true, shape: searchkit.SearchShapeMeaningAsOfForTest},
 		{name: "historical fallback", historical: true, timeout: true,

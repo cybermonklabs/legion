@@ -45,7 +45,7 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 		}, "meaning_vectors_comment_hidden", 0},
 		{"post deleted, then its window's vector cleared", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
-			`update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
+			`update embeddings set embedded_hash = null, model = null, embedded_at = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
 		}, "meaning_vectors_comment_hidden", 0},
 		{"document moved, then its windows deleted", "document_block", document, 3, []string{
 			`update artifacts set project_key = 'MVTO' where id = '` + document + `'`,
@@ -85,7 +85,7 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 					values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 				exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-				exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, project_key)
+				exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, project_key)
 					select $1, $2 || '#b' || g, 'text', 'hash', 'hash', `+vector+`, 'test', now(), embeddings_owner_project_key($1, $2 || '#b' || g)
 					  from generate_series(1, $3::int) g
 					on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model,

@@ -53,7 +53,6 @@ func WithMeaningSearches(t *testing.T, run func(*testing.T, TestServerOptions), 
 	} else {
 		database = storetest.Open(t)
 	}
-	apitest.FillMeaningVectors(t, t.Context(), database)
 	run(t, TestServerOptions{Store: database})
 	servers := QuietServersOn(database.Pool.Config().ConnConfig.Database)
 	if len(servers) == 0 {

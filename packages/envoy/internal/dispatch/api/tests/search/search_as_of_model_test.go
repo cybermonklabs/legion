@@ -23,11 +23,12 @@ func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	w.embedPost(t, "message", own, apitest.AngledVector(0.85, 2))
 	w.embedPost(t, "message", foreign, apitest.AngledVector(0.95, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
+	giveEmbeddings(t, w.database)
 	const otherModel = "azure:other.example/embed-v-4-0"
 	setModel := func(identity string) {
 		t.Helper()
 		tag, err := w.database.Pool.Exec(t.Context(), `
-			update embeddings set model = $1
+			update embeddings_with_vectors set model = $1
 			 where kind = 'message_block' and split_part(id, '#', 1) = $2 and embedding is not null`,
 			identity, "message/"+foreign)
 		if err != nil || tag.RowsAffected() == 0 {

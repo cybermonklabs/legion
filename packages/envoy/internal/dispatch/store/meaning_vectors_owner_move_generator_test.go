@@ -66,7 +66,7 @@ func TestAMoveGivesAnItemItsNewProjectInEachSearchTable(t *testing.T) {
 	changeRow(t, db, `insert into comments (id, artifact_id, author, body) values ($1, $2, $3, 'words')`, fileComment, file, carol)
 	changeRow(t, db, `insert into asks (id, artifact_id, author, question) values ($1, $2, $3, 'words?')`, fileAsk, file, carol)
 	for _, item := range items {
-		changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		changeRow(t, db, `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 			values ($1, $2, 'words', 'hash', 'hash', `+readableCopiesVector+`, 'model', now())`, item.kind, item.window)
 	}
 	search := func() {

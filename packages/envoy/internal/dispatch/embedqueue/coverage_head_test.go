@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -82,12 +81,12 @@ func openHeadCoverage(t *testing.T) *store.Store {
 
 func headWindowVector(t *testing.T, q querier, id, identity, text, pendingSince string) {
 	t.Helper()
-	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-		select 'document_block', $1, $2::text, hash, hash, $3, $4::vector, $5::timestamptz
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+		select 'document_block', $1, $2::text, hash, hash, $3, now(), $4::timestamptz
 		from (select `+contentHash("$2::text")+` as hash) h
 		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
-			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding, pending_since = excluded.pending_since`,
-		id, text, identity, embed.Literal(oneVector()), pendingSince)
+			embedded_hash = excluded.embedded_hash, model = excluded.model, embedded_at = excluded.embedded_at, pending_since = excluded.pending_since`,
+		id, text, identity, pendingSince)
 }
 
 func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
@@ -97,21 +96,21 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 	), input as (
 		select key, text, `+contentHash("text")+` as hash from source
 	)
-	insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, pending_since)
-	select 'issue', key, text, hash, hash, $2::vector, $3, now(), now() from input
+	insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+	select 'issue', key, text, hash, hash, $2, now(), now() from input
 	on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
-		embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model,
-		embedded_at = excluded.embedded_at, pending_since = excluded.pending_since`, key, embed.Literal(oneVector()), identity)
+		embedded_hash = excluded.embedded_hash, model = excluded.model,
+		embedded_at = excluded.embedded_at, pending_since = excluded.pending_since`, key, identity)
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
 
 func saveIssueVectorAt(t *testing.T, q querier, key, title, spec string) {
 	t.Helper()
-	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'issue', $1, input.text, `+contentHash("input.text")+`, `+contentHash("input.text")+`, $4::vector, $5, now()
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		select 'issue', $1, input.text, `+contentHash("input.text")+`, `+contentHash("input.text")+`, $4, now()
 		from (select issue_embedding_text($2, $3) as text) input
-		on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding,
-			model = excluded.model, embedded_at = excluded.embedded_at`, key, title, spec, embed.Literal(oneVector()), configuredIdentity)
+		on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash,
+			model = excluded.model, embedded_at = excluded.embedded_at`, key, title, spec, configuredIdentity)
 }
 
 func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
@@ -497,10 +496,10 @@ func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 			}
 			seed := func(q querier) {
 				mustExec(t, q, `insert into embeddings
-					(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
+					(kind,id,text_snapshot,content_hash,embedded_hash,model,embedded_at,pending_since)
 					select 'document_block','corpus#'||lpad(g::text,4,'0'),'text','hash','hash',
-						case when g % 2 = 0 then 'model' end,$1::vector,'2025-02-03'
-					from generate_series(1,500) g`, embed.Literal(oneVector()))
+						case when g % 2 = 0 then 'model' else 'another model' end,now(),'2025-02-03'
+					from generate_series(1,500) g`)
 				headWindowVector(t, q, "zz#target", configuredIdentity, "a raw SQL vector", "2025-01-02")
 				headWindowVector(t, q, "blank#stored", configuredIdentity, " ", "2025-01-01")
 			}
@@ -546,7 +545,7 @@ func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 			var difference int
 			err := db.Pool.QueryRow(t.Context(), `with source as (
 				select kind,id,model,pending_since from embeddings e
-				where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
+				where embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
 				and not exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
 			)
 			select count(*) from source s full join search_upkeep_window_ages a using (kind,id)
