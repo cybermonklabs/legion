@@ -585,3 +585,56 @@ func TestAReviewRowSendsTheVersionItsPersonApprovedUnderAKeyThatNamesIt(t *testi
 		t.Errorf("a review row that showed no version translated with %v, want ErrNothingShown", err)
 	}
 }
+
+func TestAWriteThatSetsAMemberOnceIsOfferedOnlyOverARecordThatHoldsNoOtherValue(t *testing.T) {
+	t.Parallel()
+	const sent, other = "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a", "1111111111111111111111111111111111111111"
+	for _, tc := range []struct {
+		name, items string
+		paged       bool
+		refused     string
+	}{
+		{"a record with no commit", `{"id":"a1","role":"acceptance","start_commit":null,"end_commit":null}`, false, ""},
+		{"a record with the commit sent", `{"id":"a1","role":"acceptance","end_commit":"` + sent + `"}`, false, ""},
+		{"a record with another start commit alone", `{"id":"a1","role":"acceptance","start_commit":"` + other + `","end_commit":null}`, false, ""},
+		{"a record with another commit", `{"id":"a1","role":"acceptance","end_commit":"` + other + `"}`, false, "it already records accepted commit"},
+		{"an id that no record has", `{"id":"a2","role":"acceptance","end_commit":null}`, false, "the target does not exist"},
+		{"a record past the pages read", `{"id":"a2","role":"acceptance","end_commit":null}`, true, "it cannot read whether"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			list := goingapi.Operation{Name: "GET /api/v2/issues/{key}/steps", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/steps", Group: "issues",
+				Of: "/api/v2/issues/{key}/steps/{id}", Noun: "step run", Label: "role"}
+			if tc.paged {
+				list.Query = []goingapi.Parameter{{Name: "limit"}, {Name: "offset"}}
+			}
+			catalogue, err := goingapi.New([]goingapi.Operation{list,
+				{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}", Group: "issues"},
+				{Name: "PUT /api/v2/issues/{key}/steps/{id}/commit-set", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/steps/{id}/commit-set", Group: "issues",
+					Once: true, Picks: map[string]any{"role": "acceptance"}, Words: map[string]string{"end_commit": "accepted commit"},
+					Body: json.RawMessage(`{"type":"object","properties":{"role":{"type":"string"},"start_commit":{"type":["string","null"]},"end_commit":{"type":["string","null"]}}}`)},
+			}, nil, nil)
+			if err != nil {
+				t.Fatalf("build the catalogue: %v", err)
+			}
+			lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
+				Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
+					switch path, _, _ := strings.Cut(target, "?"); path {
+					case "/api/v2/issues/DEMO-1":
+						return http.StatusOK, json.RawMessage(`{"key":"DEMO-1"}`), "", nil
+					case "/api/v2/issues/DEMO-1/steps":
+						return http.StatusOK, json.RawMessage(`{"items":[` + tc.items + `]}`), "", nil
+					}
+					return http.StatusNotFound, json.RawMessage(`{"code":"NOT_FOUND"}`), "", nil
+				}}
+			shown, err := Observe(context.Background(), lookups,
+				callRow(t, 0, `{"method":"PUT","path":"/api/v2/issues/DEMO-1/steps/a1/commit-set","body":{"role":"acceptance","end_commit":"`+sent+`"}}`))
+			switch {
+			case tc.refused == "" && err != nil:
+				t.Fatalf("the row is refused: %v", err)
+			case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+				t.Fatalf("the row shows %s with %v, want it refused with %q", shown.Before, err, tc.refused)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@
 package goingapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -57,9 +58,16 @@ import (
 // does, so its row reads as possibly made from just before that act (core.GoingWriteStands); Copied
 // names the body members a write takes from the record its path names; Leaves, on a write with no
 // Undo, says what an Undo of the run leaves behind of it, so its row says so before the person
-// approves it; and Unfilled names the members that the bar leaves out of every write it builds,
+// approves it; Unfilled names the members that the bar leaves out of every write it builds,
 // each with why a person's words give it none ("request_id": "it names the request an agent's
-// attempt answered").
+// attempt answered"); Picks names the body members that every write of the route sends with the
+// value given, which the person never chooses ("role": "acceptance"); New names the path value
+// that the bar fills with a new random (version 4) uuid, for a write that makes a record under an
+// id its caller chooses; Once says that the write sets each member only where its record holds
+// none, so that a value the record holds stays whatever the write sends; Now names each body
+// member that takes the moment the bar reads the request where the write sends the member it maps
+// to, and the bar asks where the person's words give the first another value ("ended_at":
+// "result"); and Together names each set of body members of which the write takes all or none.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -93,6 +101,11 @@ type Declared struct {
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
+	Picks         map[string]any
+	New           string
+	Once          bool
+	Now           map[string]string
+	Together      [][]string
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -271,15 +284,17 @@ type Parameter struct {
 }
 
 // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
-// member picks what it does. Picks are the body members the arm fixes, which the person never
-// chooses. Body is the JSON Schema of the request body, which may name a definition of the
-// catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
-// Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
-// rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
-// Records naming each read, Copied its read and Same a write by the name of its operation in the
-// catalogue, and Of a served pattern; Needs holds the arm's.
+// member picks what it does. Picks are the body members the arm, or the route's declaration, fixes,
+// which the person never chooses, each held as a JSON decoding of it holds it (a number as a
+// json.Number). Body is the JSON Schema of the request body, which may name a definition of the
+// catalogue, and Answer that of a read's answer. Keyed says the route keeps its
+// answer under an Idempotency-Key, so a request repeated under the key it was first sent with
+// replays that answer rather than writing again; a route that chooses per request whether it keys
+// counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
+// Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled, New,
+// Once, Now and Together are as the route declares them, Records naming each read, Copied its read
+// and Same a write by the name of its operation in the catalogue, and Of a served pattern; Needs
+// holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -323,6 +338,10 @@ type Operation struct {
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
+	New           string
+	Once          bool
+	Now           map[string]string
+	Together      [][]string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -344,6 +363,10 @@ func (o Operation) Waits() string {
 // person approves rather than a read the bar may run at once.
 func (o Operation) Writes() bool { return o.Method != http.MethodGet }
 
+// Makes says whether the write makes the record its path names, under the new id the bar fills in
+// as the last value of that path (New), so that no record stands at its path before it.
+func (o Operation) Makes() bool { return o.New != "" }
+
 // LeftOut is one route, or one arm of one route, the catalogue does not offer, and why.
 type LeftOut struct {
 	Name   string
@@ -362,14 +385,22 @@ type Catalogue struct {
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
 // one name, an operation whose method or pattern is empty, a member of Records that names no
 // read of the catalogue or sends it a query key it does not take or a path value the write has
-// not, a Copied whose read is no read of the catalogue that the write's own path names, and a
-// Since that sends a body member the value of a member it does not read.
+// not, a Copied whose read is no read of the catalogue that the write's own path names, a
+// Since that sends a body member the value of a member it does not read, a New that is not the
+// last value of the path of a write, and a Once on a write whose row reads its record by a kept
+// change or a Since read. It holds each operation's Picks as a JSON decoding of them holds them,
+// so a body the bar builds from them checks against the route's schema as the stored call does.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
 	held := make([]Operation, len(operations))
 	copy(held, operations)
 	slices.SortFunc(held, func(a, b Operation) int { return strings.Compare(a.Name, b.Name) })
 	index := make(map[string]int, len(held))
 	for at, operation := range held {
+		fixed, err := jsonValues(operation.Picks)
+		if err != nil {
+			return Catalogue{}, fmt.Errorf("%s picks body values that are no JSON: %w", operation.Name, err)
+		}
+		held[at].Picks = fixed
 		switch {
 		case operation.Method == "" || operation.Pattern == "":
 			return Catalogue{}, fmt.Errorf("the catalogue holds an operation with no method or pattern: %q", operation.Name)
@@ -424,6 +455,11 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return !slices.Contains(operation.Since.Members, member)
 		}):
 			return Catalogue{}, fmt.Errorf("%s sends a body member the value of a member its Since read does not hold: %v", operation.Name, operation.Since.Sends)
+		case operation.New != "" && (!operation.Writes() || !strings.HasSuffix(operation.Pattern, "/{"+operation.New+"}")):
+			return Catalogue{}, fmt.Errorf("%s fills %q with a new id, and that is not the last value of the path of a write", operation.Name, operation.New)
+		case operation.Once && (operation.Kept != "" || operation.Since.Kept()):
+			return Catalogue{}, fmt.Errorf("%s keeps each value its record holds, and its row reads the record by a kept change or a Since read, "+
+				"which the bar does not compare with what the write sends", operation.Name)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
@@ -635,22 +671,26 @@ func (c Catalogue) EditedDocument(method, path string) (string, bool) {
 
 func picks(operation Operation, body map[string]any) bool {
 	for member, value := range operation.Picks {
-		held, named := body[member]
-		if !named {
-			return false
-		}
-		if text, isText := value.(string); isText {
-			given, givenText := held.(string)
-			if !givenText || given != text {
-				return false
-			}
-			continue
-		}
-		if held != value {
+		if held, named := body[member]; !named || !sameJSON(held, value) {
 			return false
 		}
 	}
 	return true
+}
+
+func jsonValues(values map[string]any) (map[string]any, error) {
+	if len(values) == 0 {
+		return values, nil
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var decoded map[string]any
+	err = decoder.Decode(&decoded)
+	return decoded, err
 }
 
 func pathValues(pattern string, taken []string) (map[string]string, bool) {

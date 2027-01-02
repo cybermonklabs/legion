@@ -417,3 +417,25 @@ func TestAWriteSendsTheListItsReadShowedAndAnEmptyOneWhereTheReadLeftItOut(t *te
 		t.Errorf("where the read holds no version the write sends %+v, want the version null with words that say so", none)
 	}
 }
+
+func TestAPickedValueMatchesOnlyAValueOfItsOwnType(t *testing.T) {
+	t.Parallel()
+	catalogue, err := New([]Operation{{
+		Name: "PUT /api/v2/projects/{key}/controller", Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/controller", Group: "projects",
+		Picks: map[string]any{"session": nil, "place": 1},
+		Body:  json.RawMessage(`{"type":"object","properties":{"session":{"type":["string","null"]},"place":{"type":["integer","string"]}}}`),
+	}}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	for body, taken := range map[string]bool{
+		`{"session":null,"place":1}`:    true,
+		`{"session":"<nil>","place":1}`: false,
+		`{"session":null,"place":"1"}`:  false,
+		`{"place":1}`:                   false,
+	} {
+		if _, _, err := catalogue.Resolve(call(t, `{"method":"PUT","path":"/api/v2/projects/DEMO/controller","body":`+body+`}`)); (err == nil) != taken {
+			t.Errorf("the body %s resolves with %v, want it taken: %t", body, err, taken)
+		}
+	}
+}

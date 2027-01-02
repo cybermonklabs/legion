@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -280,7 +281,7 @@ func sameJSON(a, b any) bool {
 	if json.Unmarshal(left, &x) != nil || json.Unmarshal(right, &y) != nil {
 		return false
 	}
-	return fmt.Sprint(x) == fmt.Sprint(y)
+	return reflect.DeepEqual(x, y)
 }
 
 func listed(options []any) string {

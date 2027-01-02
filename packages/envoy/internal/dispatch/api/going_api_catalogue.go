@@ -168,6 +168,7 @@ func goingAPIOperations(
 		Query:         query,
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
 		Keyed:         usecases.KeyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
+		Picks:         route.Going.Picks,
 		QueryDefaults: route.Going.QueryDefaults,
 		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,
@@ -199,6 +200,10 @@ func goingAPIOperations(
 		Copied:        goingAPICopied(route.Going.Copied),
 		Leaves:        route.Going.Leaves,
 		Unfilled:      route.Going.Unfilled,
+		New:           route.Going.New,
+		Once:          route.Going.Once,
+		Now:           route.Going.Now,
+		Together:      route.Going.Together,
 	}
 	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
 		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
@@ -223,6 +228,9 @@ func goingAPIArms(
 	shared goingapi.Operation,
 ) ([]goingapi.Operation, []goingapi.LeftOut, error) {
 	member := goingAPIArmMember(route)
+	if _, clash := shared.Picks[member]; clash {
+		return nil, nil, fmt.Errorf("its declaration picks %s, which each of its arms picks", member)
+	}
 	declared := make(map[string]goingapi.Arm, len(route.Going.Arms))
 	for _, arm := range route.Going.Arms {
 		if _, armed := route.Body.Arms[arm.Value]; !armed {
@@ -251,6 +259,7 @@ func goingAPIArms(
 		operation.Name = name
 		operation.Body = raw
 		operation.Picks = map[string]any{member: value}
+		maps.Copy(operation.Picks, shared.Picks)
 		operation.Needs = arm.Needs
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto

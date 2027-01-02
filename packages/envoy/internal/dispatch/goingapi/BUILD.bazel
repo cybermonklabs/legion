@@ -21,6 +21,8 @@ go_test(
     srcs = [
         "bare_test.go",
         "call_test.go",
+        "makes_test.go",
+        "same_json_test.go",
         "values_test.go",
         "words_test.go",
     ],

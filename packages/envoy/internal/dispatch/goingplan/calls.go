@@ -163,26 +163,48 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
-	if errors.Is(err, errPastPages) {
+	unread := errors.Is(err, errPastPages)
+	if unread {
 		shown.Also, err = pastPagesWords, nil
 	}
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
-	if changes := operation.Method != http.MethodPost; err == nil && (changes || record != nil && pattern == operation.Pattern) {
+	if changes := operation.Method != http.MethodPost && !operation.Makes(); err == nil && (changes || record != nil && pattern == operation.Pattern) {
 		if changes {
 			pattern, record, err = changedRecord(ctx, lookups, operation, values, pattern, record)
 			if errors.Is(err, errPastPages) {
-				shown.Also, err = pastPagesWords, nil
+				unread, shown.Also, err = true, pastPagesWords, nil
 			}
 		}
 		if err == nil && record != nil {
 			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
+		}
+		if err == nil && operation.Once {
+			if record == nil && !unread {
+				err = refusal("the target does not exist or is not available to this person")
+			} else {
+				err = heldOnce(operation, call, shown, unread)
+			}
 		}
 	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+func heldOnce(operation goingapi.Operation, call goingapi.Call, shown Observation, unread bool) error {
+	var held map[string]json.RawMessage
+	if unread || json.Unmarshal(shown.Before, &held) != nil {
+		return refusal("it cannot read whether the record already holds a value that this write sends, and Dispatch keeps a value that it records")
+	}
+	for _, member := range shown.Fields {
+		sent, err := json.Marshal(call.Body[member])
+		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !SameValue(value, sent) {
+			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)
+		}
+	}
+	return nil
 }
 
 // changedRecord is the record whose members the row of a change to a record (a PUT, a PATCH or a
@@ -559,7 +581,7 @@ func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
-	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) && !operation.Makes() {
 		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
 	}
 	if !found {
@@ -967,7 +989,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 	}
 	record := maps.Clone(values)
-	if call.Method == http.MethodPost && status == http.StatusCreated {
+	if call.Method == http.MethodPost && status == http.StatusCreated || operation.Makes() && status == http.StatusOK {
 		var made struct {
 			Key string `json:"key"`
 			ID  string `json:"id"`

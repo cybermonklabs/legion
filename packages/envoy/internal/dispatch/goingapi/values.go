@@ -57,6 +57,9 @@ func (o Operation) Says() string {
 func (c Catalogue) Values(operation Operation, call Call, path map[string]string, needs []int) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
+		if name == operation.New {
+			continue
+		}
 		raw, _ := json.Marshal(path[name])
 		values = append(values, Value{In: "path", Name: name, Label: cmp.Or(operation.Word(name), c.Noun(operation.Pattern, name)), Value: raw, Type: "string", Head: operation.heads(name)})
 	}
