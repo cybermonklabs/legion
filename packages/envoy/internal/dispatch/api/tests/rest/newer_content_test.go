@@ -193,7 +193,7 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 			return nil
 		})
 	})
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	answer := apitest.DecodeBody[struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`

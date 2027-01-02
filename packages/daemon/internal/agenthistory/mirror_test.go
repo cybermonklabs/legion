@@ -301,10 +301,8 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 	} else {
 		_, agent, ok := claim.Token(entry.RoleToken).Cut()
 		token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
-		numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
-		ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
-		if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
-			return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
+		if !ok || !claim.IsRole(role) || err != nil || string(token) != entry.RoleToken {
+			return Entry{}, fmt.Errorf("role_token %s is no agent token of %s and %s, or %s is no role", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
 		}
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
@@ -348,9 +346,14 @@ func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing
 	}{
 		{"first agent", "legion-sjawharlegion-legion-7-implementer", true},
 		{"numbered agent", "legion-sjawharlegion-legion-7-implementer-2", true},
-		{"other role", "legion-sjawharlegion-legion-7-reviewer-2", false},
+		{"another role's name", "legion-sjawharlegion-legion-7-reviewer-2", true},
+		{"a place of the pod", "legion-sjawharlegion-legion-7-place-1", true},
+		{"a task's slot", "legion-sjawharlegion-legion-7-task-7f569b224f5a3668621f69bf", true},
+		{"a plan agent", "legion-sjawharlegion-legion-7-alice", true},
 		{"other issue", "legion-sjawharlegion-legion-8-implementer-2", false},
+		{"a place of another issue", "legion-sjawharlegion-legion-8-place-1", false},
 		{"other project", "legion-otherproject-legion-7-implementer-2", false},
+		{"the controller's token", "legion-sjawharlegion-controller", false},
 		{"malformed token", "implementer-2", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -432,6 +435,53 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 	_, puts, _ := listener.snapshot()
 	if len(puts) != 1 || puts[0].SessionID != "ses-implementer-2-next" || puts[0].RoleToken != string(numbered.Token) || puts[0].Role != "implementer" {
 		t.Fatalf("registration puts = %+v; want the numbered agent's session and actual token", puts)
+	}
+}
+
+func TestTheMirrorWritesAnAgentInAPlaceOrUnderAPlanNameUnderItsRole(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	conversation := func(session string, role claim.Role, token claim.Token, minute int) store.AgentConversation {
+		r := testerRow(t, session, minute)
+		r.Role, r.Token = role, token
+		return r
+	}
+	taken := []store.AgentConversation{
+		conversation("ses-retro", "retro", "legion-sjawharlegion-legion-7-place-1", 0),
+		conversation("ses-planner", claim.RolePlanner, "legion-sjawharlegion-legion-7-task-7f569b224f5a3668621f69bf", 1),
+		conversation("ses-alice", claim.RoleImplementer, "legion-sjawharlegion-legion-7-alice", 2),
+	}
+	refused := []store.AgentConversation{
+		conversation("ses-other-issue", "retro", "legion-sjawharlegion-legion-8-place-1", 3),
+		conversation("ses-other-project", "retro", "legion-otherproject-legion-7-place-1", 4),
+	}
+	st := &fakeStore{rows: append(slices.Clone(taken), refused...)}
+	log := &logs{}
+	m, clock := runMirror(t, server, st, log)
+	clock.wait(t)
+	batches, _, _ := listener.snapshot()
+	if len(batches) != 1 || len(batches[0]) != len(taken) {
+		t.Fatalf("boot batches = %+v; want the entries of the %d agents in a place or under a plan's name, and none of another issue or project", batches, len(taken))
+	}
+	for i, row := range taken {
+		if got := batches[0][i]; got.SessionID != row.Session || got.RoleToken != string(row.Token) || got.Role != string(row.Role) || got.Issue != row.Issue {
+			t.Errorf("boot entry = %+v; want session %s of role %s under its claim's token %s", got, row.Session, row.Role, row.Token)
+		}
+	}
+	for _, row := range refused {
+		if lines := log.lines("does not write the conversation", "session="+row.Session); len(lines) != 1 {
+			t.Errorf("the refusal of %s, whose token %s is of another issue or project, logged %q; want one line", row.Session, row.Token, lines)
+		}
+	}
+	recorder := Recorder{Store: st, Harness: ompHarness, Now: clock.Now, Mirror: m, Log: log.logger()}
+	recorder.Registered(context.Background(), supervise.Claim{
+		Token: "legion-sjawharlegion-legion-7-place-2", Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-7", Role: claim.RoleMerger,
+		Session: "ses-merger", SessionFile: "/sessions/ses-merger.jsonl",
+	})
+	clock.wait(t)
+	_, puts, _ := listener.snapshot()
+	if len(puts) != 1 || puts[0].SessionID != "ses-merger" || puts[0].RoleToken != "legion-sjawharlegion-legion-7-place-2" || puts[0].Role != "merger" {
+		t.Fatalf("registration puts = %+v; want the merger's session in place-2 under its role", puts)
 	}
 }
 

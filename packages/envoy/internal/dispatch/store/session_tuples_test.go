@@ -367,7 +367,7 @@ func TestSessionTuplesNoMarkCommitsAndCallsObserver(t *testing.T) {
 func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	sessionTupleSeed(t, database, "order", 103, 103, 3)
-	changeRow(t, database, `update graph_tuples set kind=case when seq % 2=0 then 'aaa' else 'zzz' end, at='2026-12-27'::timestamptz where to_id='order' or from_id='order'`)
+	changeRow(t, database, `update graph_tuples set kind=case when seq % 2=0 then 'invented_aaa' else 'invented_zzz' end, at='2026-12-27'::timestamptz where to_id='order' or from_id='order'`)
 	sessionTupleUse(t, database, "order", "ALPHA")
 	var visited []int64
 	changeRow(t, database, `create table session_visited(seq bigint primary key);
