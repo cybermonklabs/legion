@@ -4,6 +4,7 @@ package cipherclient
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -540,8 +541,7 @@ func TestAPodKeeperKeyIsTheKeyItEnrolsWhateverKeyPemHolds(t *testing.T) {
 	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
 	held, err := LoadPEMKey(filepath.Join(dir, PodKeyFile), PodKeyFile)
 	require.NoError(t, err)
-	require.NotNil(t, keeper.Key())
-	require.True(t, keeper.Key().Equal(held), "Key is the key the keeper enrolled")
+	requireKey(t, keeper, held, "Key is the key the keeper enrolled")
 
 	// Another enrolment puts its own key in key.pem while the keeper's lease is live.
 	other, err := proof.NewKey()
@@ -550,7 +550,7 @@ func TestAPodKeeperKeyIsTheKeyItEnrolsWhateverKeyPemHolds(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, WriteFileAtomic(filepath.Join(dir, PodKeyFile), otherPEM))
 	requireLease(t, keeper, "enrollment-1", keeperStart.Add(time.Hour), "the keeper's lease is live")
-	require.True(t, keeper.Key().Equal(held), "Key stays the key of the live lease, not the key key.pem holds now")
+	requireKey(t, keeper, held, "Key stays the key of the live lease, not the key key.pem holds now")
 
 	broker.end("enrollment-1")
 	fake.Set(keeperStart.Add(20 * time.Minute))
@@ -558,12 +558,20 @@ func TestAPodKeeperKeyIsTheKeyItEnrolsWhateverKeyPemHolds(t *testing.T) {
 		id := keeper.EnrollmentID()
 		return id, id == "enrollment-2"
 	})
-	require.True(t, keeper.Key().Equal(held), "the keeper enrols the same key again, and Key stays that key")
+	requireKey(t, keeper, held, "the keeper enrols the same key again, and Key stays that key")
 	thumbprint, err := proof.Thumbprint(&held.PublicKey)
 	require.NoError(t, err)
 	enrolments := broker.enrolments()
 	require.Len(t, enrolments, 2)
 	require.Equal(t, thumbprint, enrolments[1].body["thumbprint"], "the enrolment again enrols the key Key names")
+}
+
+// requireKey fails the test, where Equal on a nil key would panic and stop the whole test binary.
+func requireKey(t *testing.T, keeper *PodKeeper, want *ecdsa.PrivateKey, msg string) {
+	t.Helper()
+	got := keeper.Key()
+	require.NotNil(t, got, msg)
+	require.True(t, got.Equal(want), msg)
 }
 
 func TestAPodKeeperRenewsWithTheTokenItReadsBeforeEachRenewal(t *testing.T) {
