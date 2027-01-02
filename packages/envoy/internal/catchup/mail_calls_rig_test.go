@@ -685,7 +685,11 @@ func (p *program) waitsFor(ms uint64) {
 		return
 	}
 	for _, r := range p.replicas {
-		r.clock.Advance(max(p.pause, time.Duration(ms)*time.Millisecond))
+		by := time.Duration(ms) * time.Millisecond
+		if r.standIn {
+			by = max(by, p.pause)
+		}
+		r.clock.Advance(by)
 	}
 }
 

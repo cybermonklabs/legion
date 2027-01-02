@@ -277,6 +277,7 @@ type replica struct {
 	token   string
 	end     context.CancelFunc
 	ended   chan error
+	standIn bool
 }
 
 func runReplica(t *testing.T, url string) *replica {

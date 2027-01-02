@@ -206,6 +206,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if with.old != nil {
 		r.service.ReadOldBy(with.old, with.mayFollow)
+		r.standIn = true
 	}
 	if !with.duties {
 		r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
