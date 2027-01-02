@@ -562,6 +562,40 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 	}
 }
 
+func TestAListedValueThatHoldsAFieldWithoutANameIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		kind    byte
+		content func(field string) func(*encoding.Encoder)
+	}{
+		{"an encoded value", anyContent, func(field string) func(*encoding.Encoder) {
+			return func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteAny(map[string]any{field: "x"})
+			}
+		}},
+		{"a value in JSON", jsonContent, func(field string) func(*encoding.Encoder) {
+			return func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteVarString(fmt.Sprintf(`{%q:"x"}`, field))
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, page, _, logs := pageCheckRoom(t, "First.\n")
+			requireSaved(t, page, "a field with a name", craftedItemInMarks(836, row.kind, row.content("note")))
+			page.sendSync(ygsync.EncodeUpdate(craftedItemInMarks(837, row.kind, row.content(""))))
+			page.readTheAnswers("the answer to a field without a name")
+			requireSizeClose(t, page, "a field without a name", contracts.DocumentUpdateRefusedCloseReason, [][2]uint64{{837, 0}})
+			if lines := logs.Lines("dispatch: refuse"); !strings.Contains(lines, "whose name is empty") {
+				t.Fatalf("the refusal's log line names no empty field name: %q", lines)
+			}
+		})
+	}
+}
+
 func TestADocumentThatHoldsAFieldWithoutANameTakesOtherEdits(t *testing.T) {
 	t.Parallel()
 	s, room, page, _, logs := pageCheckRoom(t, "First.\n\nSecond.\n")

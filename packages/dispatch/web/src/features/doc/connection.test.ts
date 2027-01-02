@@ -65,8 +65,8 @@ import {
   connectionLabel,
   loadDocumentTransport,
   pendingNotice,
+  refusalNotice,
   type ShownPending,
-  sizeRefusalNotice,
   wsUrl,
 } from "./connection";
 import { createEditor } from "./editor";
@@ -1960,20 +1960,21 @@ test("the notice of an update refusal says the last edit was not saved and is ke
 test("the size refusal notice names dependent edits and where each is kept", () => {
   const first =
     "Your last edit was not saved: with it, this document would be over its limit of 1 MB.";
+  const reason = DOCUMENT_TOO_LARGE_CLOSE_REASON;
   const advice = "To add more, shorten the text or split the document.";
-  expect(sizeRefusalNotice({ dropped: 1, kept: 1, keptInTab: 0 })).toBe(
+  expect(refusalNotice({ dropped: 1, kept: 1, keptInTab: 0, reason })).toBe(
     `${first} It is kept in this browser. ${advice}`
   );
-  expect(sizeRefusalNotice({ dropped: 3, kept: 2, keptInTab: 1 })).toBe(
+  expect(refusalNotice({ dropped: 3, kept: 2, keptInTab: 1, reason })).toBe(
     `${first} 2 later edits that build on it were not saved either. 1 of them is kept in this browser and 1 in this tab. ${advice}`
   );
-  expect(sizeRefusalNotice({ dropped: 1, kept: 1, keptInTab: 1 })).toBe(
+  expect(refusalNotice({ dropped: 1, kept: 1, keptInTab: 1, reason })).toBe(
     `${first} It is kept in this tab. ${advice}`
   );
-  expect(sizeRefusalNotice({ dropped: 1, kept: 0, keptInTab: 0 })).toBe(
+  expect(refusalNotice({ dropped: 1, kept: 0, keptInTab: 0, reason })).toBe(
     `${first} It could not be kept in this browser. ${advice}`
   );
-  expect(sizeRefusalNotice({ dropped: 0, kept: 0, keptInTab: 0 })).toBeUndefined();
+  expect(refusalNotice({ dropped: 0, kept: 0, keptInTab: 0, reason })).toBeUndefined();
 });
 
 test("the notice of an update refusal says how many of its edits are kept where the store keeps only some or none", () => {

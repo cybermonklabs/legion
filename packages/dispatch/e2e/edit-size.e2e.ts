@@ -1,4 +1,4 @@
-/** @stack real a near-limit document refuses a browser paste, retains it for the reader and saves a later smaller edit on the Spec and Verification tabs */
+/** @stack real a document refuses a browser's edit, for its size or for its content, tells the reader, retains the edit and saves a later one on the Spec and Verification tabs */
 import { getArtifactText } from "./api";
 import { lastSocket, refusalCloses } from "./document-checks";
 import { carriesClocks } from "./document-frames";
@@ -12,10 +12,16 @@ import {
   SAVED_TEN,
   SIZE_WARNING,
   seedSizeDocument,
+  seedTabDocument,
   settledSizeSocket,
   sizeWarning,
 } from "./edit-size";
-import { deleteEditorText, documentEditor, placeCaretAtEnd } from "./editor";
+import {
+  deleteEditorText,
+  documentEditor,
+  insertRefusedList,
+  placeCaretAtEnd,
+} from "./editor";
 import { pendingEditRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -55,6 +61,8 @@ for (const tab of ["spec", "verification"] as const) {
       await expect(line).toBeInViewport({ ratio: 1 });
       await transport.releaseServerFrames();
       await expect(line).toHaveCount(0);
+      const kept = page.getByTestId("kept-edits-link");
+      await expect(kept).toHaveAttribute("href", `/unsent-edits/${document.id}`);
       const saved = (await getArtifactText(document.id)).markdown;
       expect(saved).not.toContain(PASTE);
       expect(saved).not.toContain(LAST_PARAGRAPH);
@@ -62,6 +70,7 @@ for (const tab of ["spec", "verification"] as const) {
       await expect(documentEditor(page)).toContainText(SAVED_TEN);
       await expect(documentEditor(page)).not.toContainText(LAST_PARAGRAPH);
       await expect(documentEditor(page)).not.toContainText(PASTE);
+      await expect(kept).toBeVisible();
       expect((await getArtifactText(document.id)).markdown).toBe(saved);
       await expectKeptPaste(page, document.id, PASTE);
     } finally {
@@ -69,6 +78,48 @@ for (const tab of ["spec", "verification"] as const) {
     }
   });
 }
+
+// SLOW(>=2s): the real editor reconnects after a refused edit and reloads its later saved edit.
+test("edit refused for its content: the Verification tab says so until a later edit saves, and links to the kept edit from then on", async ({
+  browser,
+}) => {
+  const document = await seedTabDocument(
+    "verification",
+    `Before insertion.\n\n${LAST_PARAGRAPH}\n`,
+    "An edit refused on the Verification tab"
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const transport = await openSizeDocument(page, document);
+    await insertRefusedList(page, "paragraph", "A listed line.");
+    await expectRefusedOnce(transport, "DOC_UPDATE_REFUSED");
+    const line = page.getByRole("status").filter({
+      hasText: "Your last edit was not saved: it holds content this document does not take.",
+    });
+    await expect(line).toContainText("kept in this browser.");
+    await expect(line).toBeInViewport({ ratio: 1 });
+    await expect(line.getByRole("link", { name: "Kept edits" })).toHaveAttribute(
+      "href",
+      `/unsent-edits/${document.id}`
+    );
+    await settledSizeSocket(page, transport, document.id, 0);
+    await placeCaretAtEnd(documentEditor(page));
+    await page.keyboard.type(SAVED_TEN);
+    await expect
+      .poll(async () => (await getArtifactText(document.id)).markdown)
+      .toContain(SAVED_TEN);
+    await expect(line).toHaveCount(0);
+    const kept = page.getByTestId("kept-edits-link");
+    await expect(kept).toHaveAttribute("href", `/unsent-edits/${document.id}`);
+    await page.reload();
+    await expect(documentEditor(page)).toContainText(SAVED_TEN);
+    await expect(kept).toBeVisible();
+    await expectKeptPaste(page, document.id, "A listed line.");
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): three edits are saved offline, then one reconnect frame reaches the real server.
 test("edit size: three offline edits combined in one frame are all refused and kept", async ({

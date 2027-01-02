@@ -176,6 +176,7 @@ export function renderProofDocument({
   anchoredThread,
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
+  hasConnectionDot,
   highlightTerm,
   isClosed = false,
   onAskAnswered,
@@ -191,6 +192,7 @@ export function renderProofDocument({
   anchoredThread?: ComponentProps<typeof ProofDocument>["anchoredThread"];
   document?: Artifact;
   fake?: FakeDocumentRuntime;
+  hasConnectionDot?: boolean;
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
@@ -234,6 +236,7 @@ export function renderProofDocument({
               <ProofDocument
                 anchoredThread={anchoredThread}
                 artifact={next.document ?? document}
+                hasConnectionDot={hasConnectionDot}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
