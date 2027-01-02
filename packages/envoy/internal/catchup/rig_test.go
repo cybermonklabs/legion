@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,6 +271,7 @@ func (w *waits) count(holds func(begun *wait, due time.Time) bool) (waits int) {
 
 type replica struct {
 	service *catchup.Service
+	store   *testnats.Cluster
 	clock   *clocktest.Fake
 	list    *clocktest.Fake
 	waits   *waits
@@ -390,9 +392,26 @@ func (r *replica) awaitReady(t *testing.T, want int) {
 
 func (r *replica) stop(t *testing.T) error {
 	t.Helper()
+	clients := r.service.Clients()
 	r.end()
 	err := testwait.Receive(t, "the replica to stop", r.ended)
 	r.ended <- err
+	if r.store != nil {
+		testwait.Until(t, "no server to list a connection of the stopped replica", func() (left []catchup.Client, gone bool) {
+			for _, server := range r.store.Servers {
+				connz, err := server.Connz()
+				if err != nil {
+					continue
+				}
+				for _, conn := range connz.Conns {
+					if client := (catchup.Client{Server: connz.ID, ID: conn.Cid}); slices.Contains(clients, client) {
+						left = append(left, client)
+					}
+				}
+			}
+			return left, len(left) == 0
+		})
+	}
 	return err
 }
 
