@@ -357,7 +357,8 @@ type keptDeliveryAttempts struct {
 	owner        model.Event
 	// fail ends each attempt that the copy envelopeID carried and that has no reply: one that waits for a holder
 	// with the failure of the component that deferred it, unheld.listener or unheld.roleService, and one that was
-	// sent to a session with the failure sent.
+	// sent to a session with the failure sent. An attempt that records no keeper (an earlier build queued it) takes
+	// unheld.roleService where unheld.fromService.
 	fail       func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error)
 	deliver    func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error)
 	queuedMode func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error)
@@ -365,6 +366,9 @@ type keptDeliveryAttempts struct {
 
 type keptFailures struct {
 	listener, roleService string
+	// fromService says that the notice of the copy's end came from the role service: it names a final_reason, which
+	// the role service alone writes (bus.KeptCopyExpiry's FinalReason).
+	fromService bool
 }
 
 type settledAttempt struct {
@@ -409,14 +413,14 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries d set state = 'failed',
 					error = coalesce(`+lostAnswerCauseSQL("$6", "d.comment_id", "d.target")+`,
-						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' then $7 else $4 end),
+						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' or d.deferred_by is null and $8 then $7 else $4 end),
 					`+model.KeptExpiryMoveSQL+`
 				from comment_deliveries was
 				where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3 and d.reply_id is null
 				  and (d.state = 'sent' and $5 <> '' or d.state = 'queued' and d.session_id is null)
 				  and was.comment_id = d.comment_id and was.target = d.target and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, target, envelopeID, unheld.listener, sent, model.IntentPostComment, unheld.roleService)
+			`, post.ID, target, envelopeID, unheld.listener, sent, model.IntentPostComment, unheld.roleService, unheld.fromService)
 			if err != nil {
 				return nil, err
 			}
@@ -484,14 +488,14 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update message_deliveries d set state = 'failed',
 					error = coalesce(`+lostAnswerCauseSQL("$5", "d.message_id", "$6")+`,
-						case when d.state = 'sent' then $4 when d.deferred_by = '`+model.DeferredByRoleService+`' then $7 else $3 end),
+						case when d.state = 'sent' then $4 when d.deferred_by = '`+model.DeferredByRoleService+`' or d.deferred_by is null and $8 then $7 else $3 end),
 					`+model.KeptExpiryMoveSQL+`
 				from message_deliveries was
 				where d.message_id = $1 and d.envelope_id = $2 and d.reply_id is null
 				  and (d.state = 'sent' and $4 <> '' or d.state = 'queued' and d.session_id = '')
 				  and was.message_id = d.message_id and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, envelopeID, unheld.listener, sent, model.IntentPostMessage, target, unheld.roleService)
+			`, post.ID, envelopeID, unheld.listener, sent, model.IntentPostMessage, target, unheld.roleService, unheld.fromService)
 			if err != nil {
 				return nil, err
 			}
@@ -581,7 +585,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if forwarded {
 		sentFailure = ""
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, keptFailures{listener: unheld.Failure(), roleService: atService.Failure()}, sentFailure)
+	settled, err := attempts.fail(ctx, tx, notice.EventID, keptFailures{
+		listener: unheld.Failure(), roleService: atService.Failure(), fromService: notice.FinalReason != "",
+	}, sentFailure)
 	if err != nil {
 		return holderWrite{}, false, err
 	}
