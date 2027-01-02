@@ -83,7 +83,7 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				}
 				relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy(private...)}
 				if s.unreadable {
-					relays.private = newPrivateProjects(nil, logging.NewWithWriter("test", io.Discard))
+					relays.private = unlistedCopy()
 					answers["SECRET"] = rolelease.Unknown
 				}
 				if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {

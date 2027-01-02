@@ -79,7 +79,7 @@ func TestMailHoldsCallersWithoutATokenAndKeepsWildcards(t *testing.T) {
 	if refused, err := hold.topicRefused("ses_public", privTopic); err != nil || !refused {
 		t.Errorf("explicit private topic refused %t, %v", refused, err)
 	}
-	private.view.Store(nil)
+	private.unlist()
 	if refused, err := hold.topicRefused("ses_public", issueWild); err != nil || refused {
 		t.Errorf("wildcard with unknown list refused %t, %v", refused, err)
 	}

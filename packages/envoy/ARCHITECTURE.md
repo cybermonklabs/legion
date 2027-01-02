@@ -4023,7 +4023,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So an agent stays hidden with its project when its person loses that project.
   What a session receives goes by those projects without the refused ones.
   The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`).
-  `mailAccess` holds two lists, which `visible.Reader` takes as `Projects` and `TokenProjects`: `receives` says of which private projects the session gets messages, and `named`, every project its token names, only whether a result or a notice of a public project is shown to it.
+  `mailAccess` holds three lists, which `visible.Reader` takes as `Projects`, `TokenProjects` and `AwaitingCheck`.
+  `receives` says of which private projects the session gets messages.
+  `named`, every project its token names, says only whether a result or a notice of a public project is shown to it.
+  `awaiting` says of which projects the messages wait, because the last check came too soon after they turned private.
   A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
 
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
@@ -4031,6 +4034,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one exception is a message on a role that the session still holds, whose own project is private and not one the session receives: it is given back, not dropped, until the session's next registration releases the role and the takeover copies it to the role's kept lane (`sessionRelays.judgeCheckedFrame`).
   The registration writes a takeover record before it releases the role, so the message reaches the role's kept lane also where the session stops cleanly before the message comes again, up to 30 seconds later.
   One reading of the session's entry and of the list of private projects decides both that the message is withheld and that it is given back, since an entry that changes between two readings would drop it (`privateCheckedWithholds`).
+  For a project that turned private, a check counts only where it was made at least 10 seconds after the switch (`privateSwitchSettles`), because until then a token from before the switch can still name the project.
+  Before such a check, the frames of that project wait for a session whose last check allowed it the project, and so do the frames that cannot be judged without it; those of its other projects go on.
+  The mark that says that an event's list of references was shortened makes no frame wait: the frame goes out without the mark, as for a reader that does not see every project.
+  A session whose check allows it no such project is judged as at any other time, so its frames of that project are dropped.
+  A listener reads the time of the switch from the project's entry in `envoy_private_projects` (`bus.SwitchedToPrivateAt`), so every listener goes by the same time, also one that starts later.
+  The entry's revision is that time in microseconds, so Dispatch must never write a plain counter there.
+  An entry that names no switch counts from the time at which NATS stored it.
+  A listener that can no longer read the list still goes by the switches it has read.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
@@ -4038,6 +4049,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
+
+- For mail, a list counts only on the connection it was read on, and only while that connection is up: session mail comes over a connection of its own, the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
+  Each reconnect has the list read at once, and until a read is answered every frame waits that needs the list or needs a project that the session's last check allowed.
+  The same holds from a start until its first read is answered.
+  A missing bucket, a list without its completion marker and a refused grant are answers: they end that wait, though not the wait of the frames that need the list.
+  A request still goes by the list for its 30 seconds.
 
 - A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
   The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
@@ -4155,6 +4172,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No listener recreates a copied bucket, but operator provisioning is not an atomic write fence.
   `RegistrationBucket` checks the incarnation after the write for optional proof metadata, not as a pre-write fence.
   A full registration admitted over unreadable metadata replaces it only at the exact admitted revision, using its supplied complete record and no unverified layout for chunk deletion.
+  A registration without a token leaves a record of which nothing decodes as it stands where a project is private ("A registration without a token says", below).
 
 - An unknown-outcome removal attempts forced reconciliation within its budget before returning `503`, including remove-all, administrator DELETE, named removal, private refusal and edge prune; a conclusively empty remove-all replay does not force a known-record write.
   An attempted repair that also fails can leave stale known topics beside an empty row under its truthful `503`; a later held registration whose own reconciliation also fails can retain that stale metadata until a successful reconciliation.
@@ -4269,9 +4287,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A registration without a token says that its session may see no private project only where the listener could read the session's known-session record, or where the entry that it replaces already says so.
   Where that record names a private project, the listener refuses the registration with 403, as it does where the record holds a key, so the session's waiting messages, topics and roles stay for its next registration with a token.
-  Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay and are left out of the answer.
-  In that state the listener refuses a role claim without a token, also of a public role: with 503 while it cannot read the record, and then with 404.
+  A damaged record whose head decodes names its projects and its key there, so the listener decides by it.
+  Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay.
+  Where a project is private, a record of which nothing decodes counts as one that the listener cannot read (`session.Admission.Unread`), and that registration leaves the record as it stands (`session.Admission.LeavingRecord`).
+  Where the consumer's filter cannot carry a wildcard of the registration beside such a stored topic, the stored topic stays, and the wildcard is left out and named in a warning (`planWithoutLeftOut`).
+  A registration without a token that names a topic of a private project is answered 503 `known_record_unreadable` in that state.
+  Where a project is private, the listener refuses a role claim without a token in that state, also of a public role: with 503 while it cannot read its known-session store, and otherwise with 404.
+  Where no project is private, it takes the claim.
   The next registration after the record can be read ends that state: it is refused, or it brings a token, or it drops the private messages that waited.
+  Where the record does not decode, a registration with a token ends that state, since it writes the record again, and so does the end of the record, by an operator's deletion or the bucket's maximum age.
+
+- A registration without a token keeps the folder of the session's interest row, where it names none itself, only where no project is private, or where the session's entry or its known-session record says that the last registration came without a token too.
+  Otherwise the row and the answer hold the folder that the registration names, or none (`store.InterestPlan.DropsDir`).
+  A role claim keeps the row's folder.
+
+- Where an answer lists the topics of a session, a caller that may not read a private project gets none that names it, the session's own inbox of that project included.
+  That caller has no token, or its token does not name the project, or Dispatch refused the project to it.
+  The rule holds in the answer to a registration, a role claim or an unsubscribe, and in each read of a session or of its interests (`privateHold.hidesTopic`, `cmd/listener/private_projects.go`).
+  It changes neither what the session follows nor what an unsubscribe removes.
+
+- The listener tells a caller without a token that it removed private topics or released private roles in one warning each, without their names, and a release that failed is answered without the role's name too.
+  The listener's log holds the names.
+  A caller with a token that does not name the project is told each topic and role.
 
 - A listener ends a frame that a session may not have only once it has read that its copy of the session entries holds everything stored there before the frame (`storedEntries`, `cmd/listener/stored_entries.go`).
   A session can register through another edge, or another replica of an ordinary listener, and until this one's copy has that entry, it names the earlier projects, and at an edge the admission agrees with it, so nothing else here tells that the session may have the frame.
@@ -4436,7 +4473,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
-  Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.
+  Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old, or came too soon after a project turned private; an edge listener cuts such a quote and passes the reply at once.
   A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.
   A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
   While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and an edge listener asks for that one too.

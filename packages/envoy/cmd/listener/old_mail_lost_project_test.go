@@ -475,7 +475,7 @@ func TestAnAgentThatLostAProjectIsRenewedWhileTheListOfPrivateProjectsCannotBeRe
 				r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
 			}
 			before := leaderEntry(t, r.privateRig, id)
-			r.private.view.Store(nil)
+			r.private.unlist()
 			requirePrivateProjectsUnknown(t, r.subscribe(t, token, id, issueWild, privTopic), "a registration while the list of private projects cannot be read")
 			after := leaderEntry(t, r.privateRig, id)
 			if after.UpdatedAt <= before.UpdatedAt {
@@ -528,7 +528,7 @@ func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) 
 
 			before := leaderEntry(t, r.privateRig, id)
 			r.at(t, r.clock.Now().Add(time.Minute))
-			r.private.view.Store(nil)
+			r.private.unlist()
 			requirePrivateProjectsUnknown(t, r.subscribe(t, token, id, issueWild, privTopic), "a registration while the list of private projects cannot be read")
 			if after := leaderEntry(t, r.privateRig, id); after.UpdatedAt <= before.UpdatedAt {
 				t.Errorf("the entry was last renewed at %d, as before the registration", after.UpdatedAt)

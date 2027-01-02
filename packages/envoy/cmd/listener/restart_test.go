@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,6 +20,12 @@ import (
 func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	js, err := admin.JetStream()
+	if err := errors.Join(err, bustest.ProvisionPrivateProjects(js, 1), bustest.MarkPrivateProjectsSynced(js)); err != nil {
+		t.Fatalf("give the listener a list of private projects: %v", err)
+	}
+	admin.Close()
 	listener := startListenerProcess(t, heldInterestScanListenerBinary(t), uri, "restart-test")
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)

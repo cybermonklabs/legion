@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -80,6 +79,7 @@ func unreadPrivateList(harness listenerDeliveryHarness) *privateProjects {
 	at := time.Now()
 	private := newPrivateProjects(nil, harness.config.logger)
 	private.now = func() time.Time { return at }
+	private.unlist()
 	return private
 }
 
@@ -367,7 +367,7 @@ func TestTheListenerBesideDispatchLeavesTheFollowedWakesToTheOthers(t *testing.T
 	t.Parallel()
 	for name, list := range map[string]*privateProjects{
 		"with no list of private projects": nil, "with a list that names PRIV": listedCopy("PRIV"),
-		"with a list that it cannot read": newPrivateProjects(nil, logging.New("test")),
+		"with a list that it cannot read": unlistedCopy(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

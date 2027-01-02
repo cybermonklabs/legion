@@ -41,8 +41,9 @@ func TestTheListenerKeepsAPrivateProjectsRoleEventForAHolderWithTheProject(t *te
 		t.Fatalf("open JetStream: %v", err)
 	}
 	private := createSyncedBucket(t, js)
+	longPrivate := fmt.Sprintf("%d committed", time.Now().Add(-time.Hour).UnixMicro())
 	for _, project := range []string{"INFRA", "PRIV"} {
-		if _, err := private.Put(project, []byte("private")); err != nil {
+		if _, err := private.Put(project, []byte(longPrivate)); err != nil {
 			t.Fatalf("make %s private: %v", project, err)
 		}
 	}

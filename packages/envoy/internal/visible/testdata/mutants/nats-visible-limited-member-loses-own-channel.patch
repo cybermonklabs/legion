@@ -7,11 +7,11 @@
 # must fail: TestJudge/limited-meeting-of-an-own-and-a-public-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -463,9 +463,7 @@
+@@ -621,9 +621,7 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
  	if copied.isOf(contracts.ChannelEvents) || copied.isOf(contracts.SlackEvents) {
--		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.mayName) {
 -			worst = public
 -		}
 +		worst = public

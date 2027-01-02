@@ -7,10 +7,10 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -363,7 +363,7 @@
- 	switch {
- 	case project != "" && (project == owner || r.names(project)):
+@@ -528,7 +528,7 @@
  		return seen
+ 	case r.awaits(project):
+ 		return unread
 -	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
 +	case public && project != "" && r.NoToken:
  		return seen

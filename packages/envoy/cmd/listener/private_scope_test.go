@@ -34,6 +34,24 @@ func listedCopy(projects ...string) *privateProjects {
 	return copied
 }
 
+func unlistedCopy() *privateProjects {
+	copied := newPrivateProjects(nil, logging.New("test"))
+	copied.unlist()
+	return copied
+}
+
+// unlist leaves p as after a read that was answered with no list, by a missing bucket or a refused grant. A p that
+// was never read is another state: until its first answered read, all mail that names a project waits.
+func (p *privateProjects) unlist() { p.view.Store(&privateProjectsView{login: p.login()}) }
+
+func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
+	switched := make(map[string]time.Time, len(projects))
+	for _, project := range projects {
+		switched[project] = asked.Add(-time.Hour)
+	}
+	p.recordView(&privateProjectsView{projects: projects, switched: switched, readAt: asked, login: p.login(), known: true}, none)
+}
+
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
 	putFields(t, rig.harness.client.JS(), bucket, key, fields)
@@ -847,7 +865,7 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 			want    frameAction
 		}{
 			{"a token naming only INFRA, PRIV private", listedCopy("PRIV"), payloadSession, frameDrop},
-			{"a token naming only INFRA, no list", newPrivateProjects(nil, logging.New("test")), payloadSession, frameGiveBack},
+			{"a token naming only INFRA, no list", unlistedCopy(), payloadSession, frameGiveBack},
 			{"a token naming only INFRA, PRIV public (control)", listedCopy(), payloadSession, framePass},
 			{"a token naming PRIV (control)", listedCopy("PRIV"), "ses_priv_name", framePass},
 			{"a session without a token", listedCopy("PRIV"), "ses_service", frameDrop},
@@ -1077,7 +1095,7 @@ func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
 	both := []string{"INFRA", "PRIV"}
 	listed := func() *listenerDeps { return &listenerDeps{privateProjects: listedCopy("PRIV")} }
 	unread := func() *listenerDeps {
-		return &listenerDeps{privateProjects: newPrivateProjects(nil, logging.New("test"))}
+		return &listenerDeps{privateProjects: unlistedCopy()}
 	}
 	answers := func(projects ...string) func() *listenerDeps {
 		return func() *listenerDeps {

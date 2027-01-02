@@ -5,11 +5,11 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -425,9 +425,6 @@
+@@ -612,9 +612,6 @@
  }
  
  func (r Reader) seesCutReferences(private PrivateList) sight {
--	if private.State == ListWhole && !r.RightsKnown {
+-	if private.State == ListWhole && (!r.RightsKnown || len(r.AwaitingCheck) > 0) {
 -		return hidden
 -	}
  	return r.seesEvery(private)

@@ -99,9 +99,10 @@ import (
 // Registration continuity is checked before dropRefusedStored holds the session's stored
 // interests and role claims to that rule. Where the listener found a newer registration, or has
 // no known-session store open, a registration with a broker token is refused without that.
-// With no store open, one without a broker token is answered known_record_unreadable, or 403
-// where the session's entry names a key. Wildcard interests stay accepted and their messages are
-// judged at delivery.
+// With no store open, or over a record that does not decode, one without a broker token is answered
+// known_record_unreadable, or 403 where the session's entry names a key or says that the last
+// registration came without a token. Wildcard interests stay accepted and their messages are judged
+// at delivery.
 //
 // registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
 // session's recorded projects to those the token of its registration names
@@ -424,7 +425,9 @@ var errPrivateProjectsUnknown = errors.New("the listener cannot read which proje
 
 type privateProjectsView struct {
 	projects []string
+	switched map[string]time.Time
 	readAt   time.Time
+	login    rolePassLifetime
 	known    bool
 	absent   bool
 }
@@ -436,6 +439,7 @@ type privateProjects struct {
 	stale           time.Duration
 	static          bool
 	missingIsUnread bool
+	reconnected     chan struct{}
 	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
@@ -446,7 +450,7 @@ type privateProjects struct {
 	copies        bus.CopyNote
 	seenSynced    bool
 	leftAbsent    bool
-	refusedOn     *nats.Conn
+	refusedOn     rolePassLifetime
 	refusedUntil  time.Time
 	failing       bool
 	failedLogged  time.Time
@@ -456,7 +460,10 @@ type privateProjects struct {
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
-	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+	if conn == nil {
+		conn = func() *nats.Conn { return nil }
+	}
+	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale, reconnected: make(chan struct{}, 1)}
 }
 
 func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
@@ -470,7 +477,27 @@ func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client
 	private := newPrivateProjects(client.Connection, logger)
 	private.static = static
 	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
+	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		select {
+		case private.reconnected <- struct{}{}:
+		default:
+		}
+		return nil
+	})
 	return private
+}
+
+func (p *privateProjects) login() rolePassLifetime {
+	conn := p.conn()
+	if conn == nil {
+		return rolePassLifetime{}
+	}
+	return rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
+}
+
+func (p *privateProjects) cutOff() bool {
+	conn := p.conn()
+	return conn != nil && !conn.IsConnected()
 }
 
 func walkedPrivateProjects(cfg config.Service, private *privateProjects) func() (projects []string, readable bool) {
@@ -499,12 +526,15 @@ func (p *privateProjects) age(at time.Time) time.Duration {
 	return max(now.Sub(at), now.Round(0).Sub(at.Round(0)))
 }
 
+func (p *privateProjects) counts(view *privateProjectsView) bool {
+	return view != nil && view.known && p.age(view.readAt) < p.stale
+}
+
 func (p *privateProjects) fresh() *privateProjectsView {
-	view := p.view.Load()
-	if view == nil || !view.known || p.age(view.readAt) >= p.stale {
-		return nil
+	if view := p.view.Load(); p.counts(view) {
+		return view
 	}
-	return view
+	return nil
 }
 
 func (p *privateProjects) current() ([]string, bool) {
@@ -530,17 +560,24 @@ func (p *privateProjects) public(project string) rolelease.Answer {
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {
+	private, _, _ := p.listing()
+	return private
+}
+
+func (p *privateProjects) listing() (private visible.PrivateList, switched map[string]time.Time, behind bool) {
 	if p == nil {
-		return visible.PrivateList{State: visible.ListWhole}
+		return visible.PrivateList{State: visible.ListWhole}, nil, false
 	}
-	view := p.fresh()
+	view := p.view.Load()
 	switch {
-	case view == nil:
-		return visible.PrivateList{State: visible.ListUnread}
+	case view == nil, p.cutOff(), view.login != p.login():
+		return visible.PrivateList{State: visible.ListUnread}, nil, true
+	case !p.counts(view):
+		return visible.PrivateList{State: visible.ListUnread}, view.switched, false
 	case view.absent:
-		return visible.PrivateList{State: visible.ListAbsent}
+		return visible.PrivateList{State: visible.ListAbsent}, nil, false
 	}
-	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}, view.switched, false
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -564,66 +601,72 @@ func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 			return
 		case <-ticks:
 			p.refresh(ctx)
+		case <-p.reconnected:
+			p.readList(ctx, func(error) {})
 		}
 	}
 }
 
-func (p *privateProjects) refresh(ctx context.Context) {
+func (p *privateProjects) refresh(ctx context.Context) { p.readList(ctx, p.failed) }
+
+func (p *privateProjects) readList(ctx context.Context, unanswered func(error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
-	asked := p.now()
+	asked, login := p.now(), p.login()
 	if p.static {
-		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket", asked)
+		p.recordView(&privateProjectsView{readAt: asked, login: login, known: true}, "the listener connects as a static NATS user, whose grant does not read the bucket")
 		return
 	}
-	conn := p.conn()
-	if conn != nil && conn == p.refusedOn && p.now().Before(p.refusedUntil) {
+	if login.conn != nil && login == p.refusedOn && p.now().Before(p.refusedUntil) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, held, err := p.read(ctx, conn, asked)
+	view, held, err := p.read(ctx, login, asked)
 	switch {
 	case err == nil:
 		p.seenSynced = true
 		if held != nil {
-			p.recordRead(projects, "", asked)
+			p.recordView(view, "")
 			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
 		}
 	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		}
-		p.recordAbsent(err, asked)
+		p.recordAbsent(err, asked, login)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
-		p.view.Store(nil)
+		p.dropView(login)
 		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
-		p.dropView()
+		p.dropView(login)
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
-		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
-		p.dropView()
+		p.refusedOn, p.refusedUntil = login, p.now().Add(privateProjectsRefusalBackoff)
+		p.dropView(login)
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
-		p.failed(err)
+		unanswered(err)
 	}
 }
 
-func (p *privateProjects) dropView() {
-	if view := p.view.Swap(nil); view != nil && view.absent {
-		p.leftAbsent = true
+func (p *privateProjects) dropView(login rolePassLifetime) {
+	dropped := &privateProjectsView{login: login}
+	if view := p.view.Load(); view != nil {
+		p.leftAbsent = p.leftAbsent || view.absent
+		dropped.switched = view.switched
 	}
+	p.view.Store(dropped)
 }
 
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
-		p.dropView()
+		p.dropView(view.login)
 	}
 	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
 		p.failedLogged = p.now()
@@ -633,9 +676,9 @@ func (p *privateProjects) failed(err error) {
 	p.failing = true
 }
 
-func (p *privateProjects) recordAbsent(err error, asked time.Time) {
+func (p *privateProjects) recordAbsent(err error, asked time.Time, login rolePassLifetime) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{readAt: asked, known: true, absent: true})
+	p.view.Store(&privateProjectsView{readAt: asked, login: login, known: true, absent: true})
 	p.lastErr, p.failing = err, false
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
@@ -665,11 +708,10 @@ func (p *privateProjects) reportUnknown() {
 		slog.String("error", cause))
 }
 
-func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
-	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: asked, known: true})
+func (p *privateProjects) recordView(view *privateProjectsView, none string) {
+	last := p.view.Swap(view)
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
-		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
+		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(view.projects)))
 	}
 	if none == "" {
 		p.leftAbsent = false
@@ -684,7 +726,8 @@ func (p *privateProjects) recordRead(projects []string, none string, asked time.
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) ([]string, *bus.Held, error) {
+func (p *privateProjects) read(ctx context.Context, login rolePassLifetime, asked time.Time) (*privateProjectsView, *bus.Held, error) {
+	conn := login.conn
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
@@ -703,10 +746,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if err != nil {
 		return nil, nil, err
 	}
-	if view := p.view.Load(); view != nil && !view.absent && state.Unchanged(p.listed) {
-		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked, known: true})
+	if view := p.view.Load(); view != nil && view.known && !view.absent && state.Unchanged(p.listed) {
+		view = &privateProjectsView{projects: view.projects, switched: view.switched, readAt: asked, login: login, known: true}
+		p.view.Store(view)
 		if p.age(p.fullAt) < bus.PrivateProjectsListedFor {
-			return view.projects, nil, nil
+			return view, nil, nil
 		}
 	}
 	p.fullAt = time.Time{}
@@ -720,15 +764,14 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	case !counts:
 		return nil, nil, errPrivateProjectsMarker
 	}
-	projects := make([]string, 0, len(held.Entries))
+	switched := make(map[string]time.Time, len(held.Entries))
 	for _, entry := range held.Entries {
 		if entry.Key() != bus.PrivateProjectsSyncedKey {
-			projects = append(projects, entry.Key())
+			switched[entry.Key()] = bus.SwitchedToPrivateAt(entry)
 		}
 	}
-	slices.Sort(projects)
 	p.listed, p.fullAt = state, asked
-	return slices.Compact(projects), &held, nil
+	return &privateProjectsView{projects: slices.Sorted(maps.Keys(switched)), switched: switched, readAt: asked, login: login, known: true}, &held, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
@@ -872,6 +915,10 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
+func (h *privateHold) hidesTopic(topic string) (bool, error) {
+	return h.refusesAny(contracts.SubjectProjects(topic))
+}
+
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
 	var refused []string
 	for _, topic := range topics {
@@ -913,6 +960,9 @@ type mailAccess struct {
 	known    bool
 	stale    bool
 	noToken  bool
+
+	awaiting  []string
+	checkedAt time.Time
 }
 
 func (s sessionScope) mail() mailAccess {
@@ -1159,17 +1209,17 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 	return shown, nil
 }
 
-func (h *privateHold) topics(sessionID string, topics []string) ([]string, error) {
+func (h *privateHold) topics(topics []string) ([]string, error) {
 	if h == nil {
 		return topics, nil
 	}
 	shown := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		refused, err := h.topicRefused(sessionID, topic)
+		hidden, err := h.hidesTopic(topic)
 		if err != nil {
 			return nil, err
 		}
-		if !refused {
+		if !hidden {
 			shown = append(shown, topic)
 		}
 	}

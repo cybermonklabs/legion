@@ -277,7 +277,7 @@ func TestOneReadingWithholdsARoleMessageAndGivesItBack(t *testing.T) {
 		change func(*testing.T, *privateProjects)
 	}{
 		{"the registration names PRIV", func(t *testing.T, _ *privateProjects) { put(t, widened) }},
-		{"the list cannot be read", func(_ *testing.T, private *privateProjects) { private.view.Store(nil) }},
+		{"the list cannot be read", func(_ *testing.T, private *privateProjects) { private.unlist() }},
 	} {
 		for changedAt := 1; changedAt <= 4; changedAt++ {
 			t.Run(fmt.Sprintf("%s from read %d on", row.name, changedAt), func(t *testing.T) {
@@ -435,7 +435,7 @@ func (g *roleGiveBackRig) awaitScope(t *testing.T, after string, receives ...str
 	t.Helper()
 	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
-		scope := g.rig.relays.privateScope(g.session)
+		scope, _ := g.rig.relays.privateScope(g.session)
 		if scope.known && slices.Equal(slices.Sorted(slices.Values(scope.receives)), receives) {
 			g.step("after %s the relay reads the holder's projects as %v", after, scope.receives)
 			return

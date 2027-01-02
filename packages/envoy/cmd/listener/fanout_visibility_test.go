@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -114,7 +113,7 @@ func TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes(t *testing.T
 		list *privateProjects
 		want frameAction
 	}{
-		{"unread_list", newPrivateProjects(nil, logging.New("test")), frameGiveBack},
+		{"unread_list", unlistedCopy(), frameGiveBack},
 		{"synced_list", listedCopy("PUB"), framePass},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -141,7 +140,7 @@ func TestAFollowedWakeForSlackNeedsNoPrivateList(t *testing.T) {
 		state func(*privateProjects)
 	}{
 		{"unread_list", func(*privateProjects) {}},
-		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(errPrivateProjectsUnsynced, list.now()) }},
+		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(errPrivateProjectsUnsynced, list.now(), list.login()) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

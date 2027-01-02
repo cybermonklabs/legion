@@ -79,7 +79,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
-	unlisted := newPrivateProjects(nil, logging.New("test"))
+	unlisted := unlistedCopy()
 	for _, row := range []struct {
 		name, source, payload string
 		private               *privateProjects
@@ -222,7 +222,7 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			cfg := harness.config
 			cfg.now = func() time.Time { return now }
-			cfg.private = newPrivateProjects(nil, logging.New("test"))
+			cfg.private = unlistedCopy()
 			if row.young {
 				cfg.undecided.begin(0, 0, now)
 			}
@@ -258,7 +258,7 @@ func TestItemsThatWaitForTheUnreadListStopAtTheDeferralCap(t *testing.T) {
 			cfg.unplaceableRetryWindow = capWait
 			cfg.now = func() time.Time { return time.Now().Add(capWait) }
 			cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
-			cfg.private = newPrivateProjects(nil, logging.New("test"))
+			cfg.private = unlistedCopy()
 			subject := contracts.LegacyAgentSubject(target)
 			var stored []uint64
 			for index := range unplaceableDeferralCap + past {

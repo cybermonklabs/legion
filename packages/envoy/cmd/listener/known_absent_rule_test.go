@@ -798,7 +798,7 @@ func TestAStrangerRenewsNothingThroughAnOutageWithoutTheKnownSessionStore(t *tes
 // that needs it: that of the private projects, or at an edge that of a project's repositories.
 func (c *accessCase) blind() (topic string) {
 	if c.private != nil {
-		c.private.private.view.Store(nil)
+		c.private.private.unlist()
 		return contracts.DispatchRecordTopicPrefix + "PRIV.PRIV-9.plan.recorded"
 	}
 	c.rig.repositories.failWith(http.StatusServiceUnavailable)

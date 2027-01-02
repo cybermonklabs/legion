@@ -7,7 +7,7 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -400,7 +400,7 @@
+@@ -568,7 +568,7 @@
  }
  
  func (r Reader) names(project string) bool {
@@ -15,4 +15,4 @@
 +	return project != "" && r.RightsKnown && (slices.Contains(r.Projects, project) || slices.Contains(r.TokenProjects, project))
  }
  
- func (r Reader) seesBeyondRights() sight {
+ func (r Reader) awaits(project string) bool {

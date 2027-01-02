@@ -3,8 +3,8 @@
 # must fail: TestJudge/own-project-list-partial
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -420,8 +420,6 @@
- 	switch {
+@@ -553,8 +553,6 @@
+ 		return unread
  	case !named && public == hidden:
  		return hidden
 -	case private.State == ListPartial:

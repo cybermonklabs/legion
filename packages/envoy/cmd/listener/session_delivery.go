@@ -2134,7 +2134,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // The last two kinds are no topic the session can follow as its row spells it, so none of them
 // leaves silently: sessionFilter returns each with what made it go (filterLeftOut), a
 // registration keeps it out of the row it stores and names it in its answer and a WARN line
-// (planWithoutLeftOut, subscribeHandler), a rebuild from a stored row an earlier build wrote
+// (planWithoutLeftOut, subscribeHandler), except a topic of a private project that its caller may
+// not read, which stays in the row and which the answer does not name, a rebuild from a stored row
 // logs the same line (storedRowFilter), a publish counts no session as a recipient through such a
 // topic of a row or a known-session record an earlier build stored (recipientCounts), and the
 // durable path skips such a session for a message it matches only through one, with the same line

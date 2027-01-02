@@ -5,11 +5,11 @@
 # must fail: TestJudge/limited-team-topic-of-an-own-project-list-partial
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -463,7 +463,10 @@
+@@ -621,7 +621,10 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
  	if copied.isOf(contracts.ChannelEvents) || copied.isOf(contracts.SlackEvents) {
--		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.mayName) {
 +		if slices.ContainsFunc(copied.Projects, r.names) {
 +			return seen
 +		}

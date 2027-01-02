@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -43,4 +44,35 @@ func TestThePrivateProjectsMarkerCountsOnlyTheFormDispatchWrites(t *testing.T) {
 	found, counts := PrivateProjectsMarker(Held{Entries: []nats.KeyValueEntry{leaderEntry{bucket: PrivateProjectsBucket, key: "PRIV", value: []byte(dispatchs)}}})
 	require.False(t, found, "a project's key was read as the marker")
 	require.False(t, counts)
+}
+
+func TestASwitchToPrivateIsDatedByTheKeyOrElseByWhenNATSStoredIt(t *testing.T) {
+	t.Parallel()
+	stored := time.Date(2026, 12, 31, 14, 5, 9, 123456780, time.UTC)
+	switched := stored.Add(-time.Hour).Truncate(time.Microsecond)
+	micros := strconv.FormatInt(switched.UnixMicro(), 10)
+	for _, row := range []struct {
+		name   string
+		value  string
+		server bool
+		want   time.Time
+	}{
+		{"a switch that is done", micros + " committed", false, switched},
+		{"a switch that is under way", micros + " preparing", false, switched},
+		{"a cancelled switch", micros + " cancelled", false, stored},
+		{"a revision without a state", micros, false, stored},
+		{"a value of no switch", "private", false, stored},
+		{"revision 0", "0 committed", false, stored},
+		{"a negative revision", "-5 committed", false, stored},
+		{"a revision that is no number", "soon committed", false, stored},
+		{"a JSON object", `{"revision":1}`, false, stored},
+		{"no value", "", false, stored},
+		{"a switch in an entry that the server wrote", micros + " committed", true, stored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			at := SwitchedToPrivateAt(leaderEntry{bucket: PrivateProjectsBucket, key: "PRIV", value: []byte(row.value), created: stored, op: nats.KeyValuePut, servers: row.server})
+			require.WithinDuration(t, row.want, at, time.Microsecond)
+		})
+	}
 }

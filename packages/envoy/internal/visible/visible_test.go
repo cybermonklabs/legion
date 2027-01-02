@@ -194,6 +194,11 @@ func rightsUnread() Reader {
 	return Reader{Session: reads, Member: FullMember, ScopeOpensMail: true}
 }
 
+func awaiting(project string, reader Reader) Reader {
+	reader.AwaitingCheck = []string{project}
+	return reader
+}
+
 func successor(projects ...string) Reader {
 	reader := full(projects...)
 	reader.Addressed, reader.Replaced = []string{replaced}, []string{replaced}
@@ -359,6 +364,22 @@ func TestJudge(t *testing.T) {
 		{name: "ambiguous-text-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: ambiguous, want: Whole},
 		{name: "ambiguous-text-list-unread", reader: full("INFRA"), list: unlisted, copied: ambiguous, want: NotNow},
 		{name: "ambiguous-text-rights-unread", reader: rightsUnread(), list: listed, copied: ambiguous, want: NotNow},
+
+		{name: "awaiting-project", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: priv, want: NotNow},
+		{name: "awaiting-project-limited", reader: awaiting("PRIV", limited("INFRA")), list: listed, copied: priv, want: NotNow},
+		{name: "awaiting-project-list-unread", reader: awaiting("PRIV", full("INFRA")), list: unlisted, copied: priv, want: NotNow},
+		{name: "awaiting-project-list-absent", reader: awaiting("PRIV", full("INFRA")), list: absent, copied: priv, want: NotNow},
+		{name: "own-project-while-another-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: infra, want: Whole},
+		{name: "public-project-while-another-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: pub, want: Whole},
+		{name: "another-private-project-while-one-awaits", reader: awaiting("PRIV", full("INFRA")),
+			list: PrivateList{State: ListWhole, Projects: []string{"PRIV", "SEAL"}}, copied: issueCopy(t, "SEAL", "issue.updated", nothing), want: Withheld},
+		{name: "agent-message-while-a-project-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: sent, want: Whole},
+		{name: "mention-of-an-awaiting-project", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: mentioning, want: NotNow},
+		{name: "mention-of-a-public-project-while-another-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: ownMentioning(`"PUB-3"`), want: Whole},
+		{name: "quote-of-an-unnamed-project-while-one-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: quoting, want: NotNow},
+		{name: "ambiguous-text-while-a-project-awaits", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: ambiguous, want: NotNow},
+		{name: "channel-of-an-awaiting-project", reader: awaiting("PRIV", full("INFRA")), list: listed, copied: of(slack, "PRIV"), want: NotNow},
+		{name: "channel-of-an-awaiting-project-limited", reader: awaiting("PRIV", limited("INFRA")), list: listed, copied: of(slack, "PRIV"), want: NotNow},
 
 		{name: "channel-of-no-private-project", reader: full("INFRA"), list: listed, copied: slack, want: Whole},
 		{name: "channel-of-a-private-project", reader: full("INFRA"), list: listed, copied: of(slack, "PRIV"), want: Withheld},
@@ -975,6 +996,9 @@ func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *te
 			{"login-names-no-project", full(), nonePrivate, login, Withheld, nil},
 			{"login-names-every-private-project-but-not-this-one", full("HIDE", "PRIV", "SEAL"), private, login, Withheld, nil},
 			{"login-not-read", rightsUnread(), nonePrivate, login, NotNow, nil},
+			{"login-names-the-awaiting-project", awaiting("PUB", full("HIDE")), nonePrivate, login, NotNow, nil},
+			{"login-names-another-project-while-one-awaits", awaiting("PRIV", full("HIDE")), nonePrivate, login, Withheld, nil},
+			{"one-of-two-projects-awaits", awaiting("PRIV", full("HIDE")), private, two, NotNow, nil},
 			{"login-names-one-of-two-projects", full("PUB"), nonePrivate, loginOfTwo, Cut, nil},
 			{"login-names-none-of-two-projects", full("HIDE"), nonePrivate, loginOfTwo, Withheld, nil},
 			{"no-login-may-have-it", full("HIDE", "OPEN", "PRIV", "PUB", "SEAL"), nonePrivate, nobody, Withheld, nil},

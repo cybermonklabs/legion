@@ -200,6 +200,26 @@ func TestMergeForUpsertKeepsTheStoredDirectoryForARoleClaimThatCarriesNone(t *te
 	}
 }
 
+func TestMergeForUpsertKeepsNoStoredDirectoryWhereThePlanDropsIt(t *testing.T) {
+	t.Parallel()
+	cur := Interest{
+		SessionID: "ses_dropped_dir",
+		MachineID: "machine-first",
+		Dir:       "/work/first",
+		Topics:    []string{"notifications.agent.ses_dropped_dir"},
+	}
+	for _, requested := range []string{"", "/work/second"} {
+		item := Interest{SessionID: "ses_dropped_dir", MachineID: "machine-first", Dir: requested}
+		result, err := mergeForUpsert(cur, nil, item, 304, InterestPlan{Topics: cur.Topics, DropsDir: true})
+		if err != nil {
+			t.Fatalf("mergeForUpsert returned unexpected error: %v", err)
+		}
+		if result.Dir != requested {
+			t.Errorf("Dir = %q, want %q, the one that the registration names", result.Dir, requested)
+		}
+	}
+}
+
 func TestMergeForUpsertKeepsTheStoredMachineIDForARequestThatCarriesNone(t *testing.T) {
 	t.Parallel()
 	cur := Interest{

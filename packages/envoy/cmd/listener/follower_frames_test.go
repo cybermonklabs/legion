@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/visible"
 )
@@ -189,7 +188,7 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 
 func TestAFrameNamingAnotherFollowerWaitsWhileThePrivateProjectsAreUnread(t *testing.T) {
 	t.Parallel()
-	judge := relayFrames(publicSessionRig(t), newPrivateProjects(nil, logging.New("test")))
+	judge := relayFrames(publicSessionRig(t), unlistedCopy())
 	for _, row := range []struct{ kind, item string }{
 		{"ask.follower_added", "of a question that FOLLOWER follows"},
 		{"thread.follower_removed", "of a thread that FOLLOWER follows"},

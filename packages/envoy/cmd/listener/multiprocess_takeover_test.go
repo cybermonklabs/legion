@@ -1514,20 +1514,20 @@ func TestTwoPodsLeaseTakenOnALateGrantLeavesALaterPodStandingBy(t *testing.T) {
 // pod started after, under a grant that carries it, takes the absent lease and waits out the first
 // pod's push binding as a pre-lease build's. Once the first pod's grant carries the bucket too, it
 // reads that holder's record: it stops delivering at once, its relays stop and settle, its
-// subscription goes and it stands by, and the holder's wait for the binding ends at its next poll,
-// so delivery passes to the holder within relayFormerSettle and a poll of the join, the join itself
-// coming within the first pod's wait and one try of the grant. Every message reaches its session
-// exactly once. Before, the first pod ran without a lease for good and the holder never received.
+// subscription goes and it stands by, and the holder's wait for the binding ends at a later look at
+// it, so delivery passes to the holder within relayFormerSettle, a refusedRetryFirst and three looks
+// at the binding of the join, the join itself coming within the first pod's wait and one try of the
+// grant. Every message reaches its session exactly once.
 func TestTwoPodsLeaseHeldElsewhereOnALateGrantHandsDeliveryToItsHolder(t *testing.T) {
-	// Not parallel: pod-b must receive within relayFormerSettle, a refusedRetryFirst and a second of pod-a's join.
+	// Not parallel: pod-b must receive within relayFormerSettle, a refusedRetryFirst and three looks at the binding of pod-a's join.
 	row := mpStartLateGrantRow(t, "late_yield")
 	b := mpStartLateGrantHolder(t, row)
 	granted := row.grant.grant(t)
 	joined := mpJoined(t, row.a, leaseJoinedStandbyLine, granted)
-	handOver := relayFormerSettle + refusedRetryFirst + time.Second
+	handOver := relayFormerSettle + refusedRetryFirst + 3*durablePoll
 	receiving := mpReceiving(t, b, handOver+5*time.Second)
 	if handed := receiving.Sub(joined); handed > handOver {
-		t.Fatalf("pod-b received the durable %s after pod-a joined the lease, past relayFormerSettle and a poll (%s)", handed.Round(time.Millisecond), handOver)
+		t.Fatalf("pod-b received the durable %s after pod-a joined the lease, past relayFormerSettle, a refusedRetryFirst and three looks at the binding (%s)", handed.Round(time.Millisecond), handOver)
 	}
 	mpWaitActive(t, b, 10*time.Second)
 	mpWaitStandby(t, row.a, 10*time.Second)

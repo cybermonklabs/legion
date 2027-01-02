@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -173,15 +175,15 @@ func (r *cipherMailRig) register(t *testing.T, sessionID, token string) {
 	requireStatus(t, r.subscribe(t, token, sessionID, issueWild), http.StatusOK, "registration through Cipher")
 }
 
-func (r *cipherMailRig) registerSender(t *testing.T, sessionID, token string, roles ...string) {
+func (p *privateRig) registerSender(t *testing.T, sessionID, token string, roles ...string) {
 	t.Helper()
-	registration := r.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, map[string]any{
+	registration := p.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, map[string]any{
 		"session_id": sessionID, "title": cipherSenderTitle, "dir": cipherSenderFolder, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 	}))
 	requireStatus(t, registration, http.StatusOK, sessionID+"'s registration as a sender")
 	for _, role := range roles {
-		requireStatus(t, r.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
+		requireStatus(t, p.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
 	}
 }
 
@@ -189,9 +191,9 @@ func cipherSender(sessionID string, roles ...string) *contracts.EnvelopeSender {
 	return &contracts.EnvelopeSender{SessionID: sessionID, Machine: "test-machine", Cwd: cipherSenderFolder, Title: cipherSenderTitle, Roles: roles}
 }
 
-func (r *cipherMailRig) sendMail(t *testing.T, token, path, body, what string) string {
+func (p *privateRig) sendMail(t *testing.T, token, path, body, what string) string {
 	t.Helper()
-	answer := r.call(t, http.MethodPost, token, path, body)
+	answer := p.call(t, http.MethodPost, token, path, body)
 	requireStatus(t, answer, http.StatusOK, what)
 	var sent struct {
 		EventID string `json:"event_id"`
@@ -974,58 +976,431 @@ func TestAStartWithoutATokenLosesNothingWhereTheRecordHoldsNoKey(t *testing.T) {
 	}
 }
 
+func (r *cipherMailRig) breakRecord(t *testing.T, sessionID string) (requireBroken func(after string)) {
+	t.Helper()
+	records, err := r.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken, err := records.Put(sessionID, []byte(`{"session_id":`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(after string) {
+		t.Helper()
+		if entry, err := records.Get(sessionID); err != nil || entry.Revision() != broken {
+			t.Errorf("%s's record does not stand as it was after %s: %+v, %v", sessionID, after, entry, err)
+		}
+	}
+}
+
+func (r *cipherMailRig) deleteRecord(t *testing.T, sessionID string) {
+	t.Helper()
+	records, err := r.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.Delete(sessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *cipherMailRig) startWithoutTokenIn(t *testing.T, sessionID, dir string, topics ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	return r.services(t)["open loopback"](http.MethodPost, subscribeRoute, consumerRegistrationIn(t, sessionID, "epoch-1", dir, topics...))
+}
+
+func requireNothingPrivate(t *testing.T, answer *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	for _, private := range []string{"PRIV", "-priv-"} {
+		if strings.Contains(answer.Body.String(), private) {
+			t.Errorf("%s is answered %s, want nothing with %q", what, answer.Body, private)
+		}
+	}
+}
+
 func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
-	for _, again := range []bool{false, true} {
-		t.Run(fmt.Sprintf("registers again without a token %t", again), func(t *testing.T) {
-			t.Parallel()
-			r := newCipherMailRig(t)
-			const id = "ses_mail_unread_record"
-			token := r.mint(t, id, true)
-			stand := startSessionStandIn(t, r.url, id, answerDone)
-			requireStatus(t, r.subscribe(t, token, id, privEvent, infraEvent), http.StatusOK, id+"'s first registration")
-			requireStatus(t, r.claimAs(t, token, id, privRole), http.StatusOK, id+"'s claim of "+privRole)
-			r.stopWithToken(t, id, token)
-			r.requireRecord(t, id, "PRIV", true)
-			waiting, seq := r.wakeByPrivateMail(t, id)
-			open, acks := r.closeKnownRecords(), watchAcks(t, r.url)
-			waits := func(when string) {
-				t.Helper()
-				if !t.Failed() {
-					requireMailWaits(t, acks, id, seq, when)
+	for _, record := range []struct {
+		name         string
+		broken       bool
+		refusedClaim int
+		warning      string
+	}{
+		{"the store is not open", false, http.StatusServiceUnavailable, knownBucketNotOpenWarning},
+		{"the record does not decode", true, http.StatusNotFound, knownRecordUnreadWarning},
+	} {
+		for _, again := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/registers again without a token %t", record.name, again), func(t *testing.T) {
+				t.Parallel()
+				r := newCipherMailRig(t)
+				const id, folder = "ses_mail_unread_record", "/folder/of/the/first/registration"
+				inbox := contracts.AgentSubject("PRIV", id)
+				token := r.mint(t, id, true)
+				stand := startSessionStandIn(t, r.url, id, answerDone)
+				first := r.call(t, http.MethodPost, token, subscribeRoute, consumerRegistrationIn(t, id, "epoch-1", folder, privEvent, infraEvent, inbox))
+				requireStatus(t, first, http.StatusOK, id+"'s first registration")
+				requireStatus(t, r.claimAs(t, token, id, privRole), http.StatusOK, id+"'s claim of "+privRole)
+				r.stopWithToken(t, id, token)
+				r.requireRecord(t, id, "PRIV", true)
+				waiting, seq := r.wakeByPrivateMail(t, id)
+				open, requireUnchanged := func() {}, func(string) {}
+				if record.broken {
+					requireUnchanged = r.breakRecord(t, id)
+				} else {
+					open = r.closeKnownRecords()
 				}
+				acks := watchAcks(t, r.url)
+				waits := func(when string) {
+					t.Helper()
+					if !t.Failed() {
+						requireMailWaits(t, acks, id, seq, when)
+					}
+				}
+				keepsAll := func(after string) {
+					t.Helper()
+					r.requirePrivateTopicAndRole(t, id, after)
+					requireUnchanged(after)
+				}
+
+				named := r.startWithoutToken(t, id, privEvent)
+				if named.Code != http.StatusServiceUnavailable || !strings.Contains(named.Body.String(), listenerwire.CodeKnownRecordUnreadable) || named.Header().Get("Retry-After") != "1" {
+					t.Errorf("a start without a token that names %s is answered %d %s (Retry-After %q), want 503 %s with Retry-After 1",
+						privEvent, named.Code, named.Body, named.Header().Get("Retry-After"), listenerwire.CodeKnownRecordUnreadable)
+				}
+				keepsAll("a start without a token that names its private topic")
+
+				answer := r.startWithoutToken(t, id)
+				requireWarned(t, answer, record.warning, "a start without a token while no record can be read")
+				keepsAll("a start without a token")
+				requireNothingPrivate(t, answer, "a start without a token while no record can be read")
+				if strings.Contains(answer.Body.String(), folder) {
+					t.Errorf("the start without a token is told of the session's folder: %s", answer.Body)
+				}
+				row, _, err := r.deps.registry.FromLeader(testwait.Context(t), id)
+				if err != nil || row.Dir != "" || !slices.Contains(row.Topics, inbox) {
+					t.Errorf("%s's row after a start without a token is %+v, %v, want no folder and the topic %s in it", id, row, err, inbox)
+				}
+				r.requirePublicClaimWithoutToken(t, id, record.refusedClaim, "while no record can be read")
+				waits("after its start without a token")
+				if again {
+					const ownFolder = "/folder/the/caller/names"
+					next := r.startWithoutTokenIn(t, id, ownFolder)
+					requireStatus(t, next, http.StatusOK, "the next registration without a token while no record can be read")
+					keepsAll("the next registration without a token")
+					requireNothingPrivate(t, next, "the next registration without a token")
+					if !strings.Contains(next.Body.String(), ownFolder) {
+						t.Errorf("the next registration without a token is answered %s, want the folder %s that it names", next.Body, ownFolder)
+					}
+					waits("after the next registration without a token")
+				}
+				public, _ := r.storeEvent(t, infraEvent)
+				requireMarkerFirst(t, id+" after its start without a token", stand, public)
+
+				open()
+				if !record.broken {
+					r.requirePublicClaimWithoutToken(t, id, http.StatusNotFound, "once its record can be read")
+					waits("once its record can be read")
+					if again {
+						requireStatus(t, r.startWithoutToken(t, id), http.StatusForbidden, "a registration without a token once the record can be read")
+						r.requirePrivateTopicAndRole(t, id, "a registration without a token once the record can be read")
+						waits("after a registration without a token once the record can be read")
+					}
+				}
+
+				requireStatus(t, r.subscribe(t, token, id), http.StatusOK, id+"'s registration with its token")
+				r.requirePrivateMail(t, id, stand, waiting.EventID)
+				r.requirePrivateTopicAndRole(t, id, "its registration with a token")
+				r.requireRecord(t, id, "PRIV", true)
+			})
+		}
+	}
+}
+
+func TestAStartWithoutATokenWritesARecordThatDoesNotDecodeAgainWhereNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		tokenless bool
+	}{
+		{"no project is private", false},
+		{"the session last registered without a token", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRigBeforeTheClick(t)
+			const id = "ses_mail_unread_public"
+			if row.tokenless {
+				r.makePrivate(t, "PRIV")
+				requireStatus(t, r.startWithoutToken(t, id, infraEvent), http.StatusOK, id+"'s first registration, without a token")
+			} else {
+				token := r.mint(t, id, true)
+				requireStatus(t, r.subscribe(t, token, id, infraEvent), http.StatusOK, id+"'s first registration")
+				r.stopWithToken(t, id, token)
+			}
+			r.breakRecord(t, id)
+			if row.tokenless {
+				requireStatus(t, r.startWithoutToken(t, id, privEvent), http.StatusForbidden, "a start without a token that names "+privEvent)
 			}
 
-			answer := r.startWithoutToken(t, id)
-			requireStatus(t, answer, http.StatusOK, "a start without a token while no record can be read")
-			r.requirePrivateTopicAndRole(t, id, "a start without a token")
-			if strings.Contains(answer.Body.String(), privEvent) || strings.Contains(answer.Body.String(), privRole) {
-				t.Errorf("the start without a token is told of the private topic or role: %s", answer.Body)
+			requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "a start without a token over a record that does not decode")
+			record, found, err := r.deps.known.Read(testwait.Context(t), id)
+			if err != nil || !found || len(record.ScopeProjects()) != 0 || !slices.Contains(record.Topics, infraEvent) {
+				t.Errorf("%s's record after that start is %+v (found %t, %v), want one that names no project and holds %s", id, record, found, err, infraEvent)
 			}
-			r.requirePublicClaimWithoutToken(t, id, http.StatusServiceUnavailable, "while no record can be read")
-			waits("after its start without a token")
-			if again {
-				requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "the next registration without a token while no record can be read")
-				r.requirePrivateTopicAndRole(t, id, "the next registration without a token")
-				waits("after the next registration without a token")
-			}
-			public, _ := r.storeEvent(t, infraEvent)
-			requireMarkerFirst(t, id+" after its start without a token", stand, public)
-
-			open()
-			r.requirePublicClaimWithoutToken(t, id, http.StatusNotFound, "once its record can be read")
-			waits("once its record can be read")
-			if again {
-				requireStatus(t, r.startWithoutToken(t, id), http.StatusForbidden, "a registration without a token once the record can be read")
-				r.requirePrivateTopicAndRole(t, id, "a registration without a token once the record can be read")
-				waits("after a registration without a token once the record can be read")
-			}
-
-			requireStatus(t, r.subscribe(t, token, id), http.StatusOK, id+"'s registration with its token")
-			r.requirePrivateMail(t, id, stand, waiting.EventID)
-			r.requirePrivateTopicAndRole(t, id, "its registration with a token")
+			r.requirePublicClaimWithoutToken(t, id, http.StatusOK, "after that start")
 		})
 	}
+}
+
+func TestAStartWithoutATokenOverARecordThatDoesNotDecodeIsJudgedByTheEntryTheLeaderHolds(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_unread_leader"
+	requireStatus(t, r.startWithoutToken(t, id, infraEvent), http.StatusOK, id+"'s first registration, without a token")
+	r.deps.sessions.StopWatch()
+	rewriteWithout(t, r.harness.client.JS(), bus.SessionBucket, id, "credential_at")
+	requireUnchanged := r.breakRecord(t, id)
+
+	requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "a start without a token over a record that does not decode")
+	requireUnchanged("a start without a token where the leader's entry records no credential")
+}
+
+func TestAStartWithoutATokenKeepsAStoredPrivateTopicAndLeavesItsOwnWildcardOut(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const (
+		id     = "ses_mail_overlap"
+		stored = "notifications.envoy.exceptions.notifications.dispatch.issue.PRIV.>"
+		own    = "notifications.envoy.exceptions.*.dispatch.issue.*.opened"
+	)
+	token := r.mint(t, id, true)
+	requireStatus(t, r.subscribe(t, token, id, stored), http.StatusOK, id+"'s first registration")
+	r.stopWithToken(t, id, token)
+	r.closeKnownRecords()
+
+	answer := r.startWithoutToken(t, id, own)
+	requireStatus(t, answer, http.StatusOK, "a start without a token that follows "+own)
+	row, _, err := r.deps.registry.FromLeader(testwait.Context(t), id)
+	if err != nil || !slices.Contains(row.Topics, stored) || slices.Contains(row.Topics, own) {
+		t.Errorf("%s follows %v after that start (%v), want %s in it and not %s", id, row.Topics, err, stored, own)
+	}
+	requireNothingPrivate(t, answer, "a start without a token that follows "+own)
+	if !slices.ContainsFunc(registrationWarnings(t, answer), func(warning string) bool { return strings.HasPrefix(warning, own+" was not registered") }) {
+		t.Errorf("that start is answered %s, want a warning that %s was not registered", answer.Body, own)
+	}
+}
+
+func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refused bool
+		claim   string
+	}{
+		{"the session has no record", false, ""},
+		{"Dispatch refused the project at the last check", true, ""},
+		{"the release of the role fails", false, `{"holder_session_id":7}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRig(t)
+			const id = "ses_mail_removed_names"
+			inbox := contracts.AgentSubject("PRIV", id)
+			token := r.mint(t, id, true)
+			requireStatus(t, r.subscribe(t, token, id, privEvent, inbox), http.StatusOK, id+"'s first registration")
+			requireStatus(t, r.claimAs(t, token, id, privRole), http.StatusOK, id+"'s claim of "+privRole)
+			if row.refused {
+				r.removeMember()
+				r.at(t, r.clock.Now().Add(10*time.Minute))
+				requireStatus(t, r.claimAs(t, token, id, "legion-infra-infra-3-tester"), http.StatusOK, id+"'s claim of a public role after Dispatch's no")
+			}
+			r.stopWithToken(t, id, token)
+			r.requirePrivateTopicAndRole(t, id, "its stop")
+			if row.refused {
+				r.dropRecordedKey(t, id)
+			} else {
+				r.deleteRecord(t, id)
+			}
+			if row.claim != "" {
+				if _, err := registryRoleKV(t, r.deps.registry).Put(privRole, []byte(row.claim)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			logs := &logtest.Buffer{}
+			r.harness.config.logger = logging.NewWithWriter("test", logs)
+			r.rebuildRoutes()
+
+			answer := r.startWithoutToken(t, id)
+			requireNothingPrivate(t, answer, "a start without a token")
+			if row.claim != "" {
+				if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), listenerwire.CodeEdgeReleaseFailed) {
+					t.Errorf("a start without a token whose release of a role fails is answered %d %s, want 503 %s", answer.Code, answer.Body, listenerwire.CodeEdgeReleaseFailed)
+				}
+				return
+			}
+			requireStatus(t, answer, http.StatusOK, "a start without a token")
+			if holder := r.holder(t, privRole); holder == id {
+				t.Errorf("%s holds %s after that start", id, privRole)
+			}
+			if stored, _, err := r.deps.registry.FromLeader(testwait.Context(t), id); err != nil || slices.Contains(stored.Topics, privEvent) {
+				t.Errorf("%s follows %v after that start (%v), want no %s", id, stored.Topics, err, privEvent)
+			}
+			for line, name := range map[string]string{"listener subscribe warned about": privEvent, "listener released a role claim": privRole} {
+				if logged := logs.Lines(line); !strings.Contains(logged, name) {
+					t.Errorf("the listener's log says %q of that start, want a line with %s", logged, name)
+				}
+			}
+			for _, told := range []string{"topics of private projects were removed", "roles of private projects were released"} {
+				if !slices.ContainsFunc(registrationWarnings(t, answer), func(warning string) bool { return strings.HasPrefix(warning, told) }) {
+					t.Errorf("a start without a token is answered %s, want a warning that begins %q", answer.Body, told)
+				}
+			}
+		})
+	}
+}
+
+func TestACallerThatMayNotReadAPrivateProjectIsAnsweredNoTopicThatNamesIt(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const (
+		id     = "ses_mail_answered_topics"
+		other  = "ses_mail_answered_other_token"
+		member = "ses_mail_answered_member"
+	)
+	inbox := func(id string) string { return contracts.AgentSubject("PRIV", id) }
+	requireTopics := func(answer *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		requireStatus(t, answer, http.StatusOK, what)
+		requireNothingPrivate(t, answer, what)
+		if !strings.Contains(answer.Body.String(), infraEvent) {
+			t.Errorf("%s is answered %s, want %s in it", what, answer.Body, infraEvent)
+		}
+	}
+	claim := fmt.Sprintf(`{"session_id":%q,"role":"legion-infra-infra-3-tester"}`, id)
+	requireTopics(r.startWithoutToken(t, id, infraEvent, inbox(id)), "a registration without a token")
+	requireTopics(r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim), "a claim of a public role without a token")
+	otherToken, memberToken := r.mintPerson(t, mailPerson, other, "INFRA"), r.mint(t, member, true)
+	requireTopics(r.subscribe(t, otherToken, other, infraEvent, inbox(other)), "a registration whose token names INFRA alone")
+	requireTopics(r.claimAs(t, otherToken, other, "legion-infra-infra-4-tester"), "a claim of a public role whose token names INFRA alone")
+
+	callers := r.services(t)
+	callers["a token that names INFRA alone"] = func(method, path, body string) *httptest.ResponseRecorder {
+		return r.call(t, method, otherToken, path, body)
+	}
+	for caller, call := range callers {
+		for _, path := range []string{"/v1/sessions", "/v1/registry/" + id, "/v1/interests/", "/v1/interests/" + id} {
+			requireTopics(call(http.MethodGet, path, ""), caller+"'s GET "+path)
+		}
+		bySubject := call(http.MethodGet, "/v1/interests/?subject="+inbox(id), "")
+		requireStatus(t, bySubject, http.StatusOK, caller+"'s read of the sessions that follow one topic")
+		requireNothingPrivate(t, bySubject, caller+"'s read of the sessions that follow one topic")
+	}
+	for _, row := range []struct {
+		what, topic string
+		answer      *httptest.ResponseRecorder
+	}{
+		{"registration", inbox(member), r.subscribe(t, memberToken, member, infraEvent, inbox(member))},
+		{"role claim", inbox(member), r.claimAs(t, memberToken, member, "legion-infra-infra-5-tester")},
+		{"read of another session's topics", inbox(id), r.call(t, http.MethodGet, memberToken, "/v1/interests/"+id, "")},
+	} {
+		if row.answer.Code != http.StatusOK || !strings.Contains(row.answer.Body.String(), row.topic) {
+			t.Errorf("a %s whose token names PRIV is answered %d %s, want %s in it", row.what, row.answer.Code, row.answer.Body, row.topic)
+		}
+	}
+
+	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
+		return r.services(t)["open loopback"](http.MethodDelete, path, "")
+	}, id)
+	for caller, call := range callers {
+		requireTopics(call(http.MethodGet, "/v1/registry/"+id+"?include=stopped", ""), caller+"'s read of the stopped session")
+	}
+}
+
+func TestAStartWithoutATokenKeepsTheStoredFolderOnlyWhereTheLastOneCameWithoutAToken(t *testing.T) {
+	t.Parallel()
+	stop := func(t *testing.T, r *cipherMailRig, id, token string) {
+		r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
+			if token != "" {
+				return r.call(t, http.MethodDelete, token, path, "")
+			}
+			return r.services(t)["open loopback"](http.MethodDelete, path, "")
+		}, id)
+	}
+	for _, row := range []struct {
+		name     string
+		public   bool
+		projects []string
+		before   func(t *testing.T, r *cipherMailRig, id, token string)
+		kept     bool
+	}{
+		{"the session has no record", false, []string{"PRIV"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.deleteRecord(t, id)
+		}, false},
+		{"the record names a token's public project", false, []string{"INFRA"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.dropRecordedKey(t, id)
+		}, false},
+		{"the entry names a token's public project and no record can be read", false, []string{"INFRA"}, func(t *testing.T, r *cipherMailRig, id, _ string) {
+			rewriteWithout(t, r.harness.client.JS(), bus.SessionBucket, id, "admission_token")
+			r.closeKnownRecords()
+		}, false},
+		{"no project is private", true, []string{"PRIV"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.deleteRecord(t, id)
+		}, true},
+		{"the record says that the last one came without a token", false, nil, stop, true},
+		{"the entry says that the last one came without a token and no record can be read", false, nil, func(_ *testing.T, r *cipherMailRig, _, _ string) {
+			r.closeKnownRecords()
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRigBeforeTheClick(t)
+			if !row.public {
+				r.makePrivate(t, "PRIV")
+			}
+			const id, folder = "ses_mail_stored_folder", "/folder/of/the/first/registration"
+			token := ""
+			if row.projects == nil {
+				requireStatus(t, r.startWithoutTokenIn(t, id, folder, infraEvent), http.StatusOK, id+"'s first registration, without a token")
+			} else {
+				token = r.mintPerson(t, mailPerson, id, row.projects...)
+				requireStatus(t, r.call(t, http.MethodPost, token, subscribeRoute, consumerRegistrationIn(t, id, "epoch-1", folder, infraEvent)), http.StatusOK, id+"'s first registration")
+			}
+			row.before(t, r, id, token)
+
+			want := ""
+			if row.kept {
+				want = folder
+			}
+			requireFolder := func(after string) {
+				t.Helper()
+				stored, _, err := r.deps.registry.FromLeader(testwait.Context(t), id)
+				if err != nil || stored.Dir != want || !slices.Contains(stored.Topics, infraEvent) {
+					t.Errorf("%s's row after %s is %+v (%v), want the folder %q and the topic %s in it", id, after, stored, err, want, infraEvent)
+				}
+			}
+			answer := r.startWithoutToken(t, id)
+			requireStatus(t, answer, http.StatusOK, "a start without a token that names no folder")
+			if strings.Contains(answer.Body.String(), folder) != row.kept {
+				t.Errorf("a start without a token that names no folder is answered %s, want the folder %s in it: %t", answer.Body, folder, row.kept)
+			}
+			requireFolder("that start")
+			r.requirePublicClaimWithoutToken(t, id, http.StatusOK, "after that start")
+			requireFolder("a role claim after that start")
+		})
+	}
+}
+
+func TestAClaimWithoutATokenIsTakenWhereNoProjectIsPrivateAlsoWhileNoRecordCanBeRead(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRigBeforeTheClick(t)
+	const id = "ses_mail_nothing_private"
+	r.closeKnownRecords()
+	requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "a start without a token while no record can be read")
+	r.requirePublicClaimWithoutToken(t, id, http.StatusOK, "where no project is private")
 }
 
 func TestAStartWithoutATokenDropsPrivateMailWhereTheRecordNamesOnlyAPublicProject(t *testing.T) {

@@ -153,12 +153,18 @@ type InterestPlan struct {
 	// out as no topic it can follow, one that does not begin with the literal notifications. and
 	// a wildcard that fed a merge of the filter reaching another session's subjects (cmd/listener's
 	// planWithoutLeftOut), and names each in its answer, so the row holds no topic the session's
-	// consumer never delivers and no publish counts the session as a recipient for one. The write
-	// takes each out of the row it merges (mergeForUpsert), an earlier build's row that holds one
-	// included. A plan with none leaves the merge as it is. A row or a known-session record that
-	// still holds one, until the session's next registration, counts the session as no recipient
-	// for it (cmd/listener's recipientCounts).
-	LeftOut    []string
+	// consumer never delivers and no publish counts the session as a recipient for one. Only a
+	// topic of a private project that the caller may not read stays in the row all the same, and
+	// the answer does not name it (edgeTopicHold.hides). The write takes each topic of the list
+	// out of the row it merges (mergeForUpsert), an earlier build's row that holds one included.
+	// A plan with none leaves the merge as it is. A row or a known-session record that still holds
+	// one, until the session's next registration, counts the session as no recipient for it
+	// (cmd/listener's recipientCounts).
+	LeftOut []string
+	// DropsDir says that the row keeps the directory of the registration itself, also where that
+	// names none. Without it the stored directory stands for a registration that names none
+	// (mergeForUpsert).
+	DropsDir   bool
 	Revision   uint64
 	WasStopped bool
 	read       interestRead
