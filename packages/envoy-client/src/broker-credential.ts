@@ -285,10 +285,21 @@ export function dropTradedToken(
   dropHeld(keyOf(env, traded.session, undefined, path), traded.token.accessToken);
 }
 
+export function discardTradedToken(
+  env: BrokerEnvironment,
+  traded: Pick<TradedToken, "session" | "token">,
+  path?: PathTrade | undefined
+): void {
+  if (usesTokenFile(env)) return;
+  const { session, variables } = keyOf(env, traded.session, undefined, path);
+  CLIENTS.get(session)?.get(variables)?.made?.client?.discard(traded.token.accessToken);
+}
+
 export interface PathTokens {
   trade(signal?: AbortSignal, waitForReady?: boolean): Promise<TradedToken>;
   held(session: string): TradedToken | undefined;
   drop(traded: Pick<TradedToken, "session" | "token">): void;
+  discard(traded: Pick<TradedToken, "session" | "token">): void;
   admitted(): void;
   whyNone(): unknown;
 }
@@ -302,6 +313,7 @@ export function pathTokens(env: BrokerEnvironment, own: string, path: PathTrade)
     trade: (signal, waitForReady) => tokenForSession(env, own, { signal, waitForReady, path }),
     held: (session) => heldTokenFor(env, session, path),
     drop: (traded) => dropTradedToken(env, traded, path),
+    discard: (traded) => discardTradedToken(env, traded, path),
     admitted: () => client()?.admitted(),
     whyNone: () => client()?.whyNone(),
   };

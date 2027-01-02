@@ -197,6 +197,7 @@ export interface BrokerTokenClientOptions {
 interface HeldToken {
   readonly token: BrokerToken;
   readonly renewsAt: number;
+  readonly kept?: true;
 }
 
 let tradesBegun = 0;
@@ -401,8 +402,15 @@ export class BrokerTokenClient {
   }
 
   drop(accessToken?: string): void {
-    if (accessToken !== undefined && this.#held?.token.accessToken !== accessToken) return;
-    this.#held = null;
+    const held = this.#held;
+    if (held === null || (accessToken !== undefined && held.token.accessToken !== accessToken)) {
+      return;
+    }
+    this.#held = { token: held.token, renewsAt: 0, kept: true };
+  }
+
+  discard(accessToken: string): void {
+    if (this.#held?.token.accessToken === accessToken) this.#held = null;
   }
 
   admitted(): void {
@@ -484,17 +492,17 @@ export class BrokerTokenClient {
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
       return false;
     }
+    const held = this.#held;
+    const live = held !== null && now < held.token.expiresAt.getTime();
     let wait: number;
     if (failure.kind === "pending") {
       wait = this.#jittered(this.#pendingWait);
       this.#pendingWait = Math.min(this.#pendingWait * 2, PENDING_MAX_WAIT_MS);
     } else {
-      wait = this.#jittered(this.#retryWait);
+      wait = live && held.kept === true ? this.#retryWait : this.#jittered(this.#retryWait);
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
     }
-    const held = this.#held;
-    const live = held !== null && now < held.token.expiresAt.getTime();
-    if (live) {
+    if (live && held.kept !== true) {
       const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
       wait =
         held.token.pathProblem === PATH_TRY_AGAIN

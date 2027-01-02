@@ -6,6 +6,7 @@ import type { PathServers, RelayAlone } from "../envoy-settings";
 import { LoggableError, messageFor } from "../errors";
 import { brokerRedialWaitMs, type NatsServers } from "../nats-connection";
 import {
+  discardNatsToken,
   type NatsToken,
   type NatsTokenFunctions,
   tokenNotReady,
@@ -257,7 +258,7 @@ export function relayAlone(host: {
       async trade(signal, waitForReady) {
         for (;;) {
           if (pathless !== undefined && Date.now() >= pathless.askedAgainAt) {
-            named.drop(pathless.answer);
+            discardNatsToken(named, pathless.answer);
             pathless = undefined;
           }
           const answer = await named.trade(signal, waitForReady);
@@ -288,6 +289,10 @@ export function relayAlone(host: {
       drop(token) {
         named.drop(token);
         silent.drop(token);
+      },
+      discard(token) {
+        discardNatsToken(named, token);
+        discardNatsToken(silent, token);
       },
       stood(token) {
         standing = token;
@@ -398,7 +403,9 @@ export function createTransportPath<Context>(
         void settle();
         return;
       }
-      if (newest !== undefined && !selects(newest, active?.path)) options.broker?.drop(newest);
+      if (newest !== undefined && !selects(newest, active?.path) && options.broker !== undefined) {
+        discardNatsToken(options.broker, newest);
+      }
       void ask();
     });
   }
@@ -458,7 +465,7 @@ export function createTransportPath<Context>(
     waitForReady: boolean | undefined
   ): Promise<NatsToken> {
     if (!isUp(active)) {
-      for (const token of stood.values()) broker.drop(token);
+      for (const token of stood.values()) discardNatsToken(broker, token);
       stood.clear();
     }
     return broker.trade(signal, waitForReady);
@@ -492,7 +499,16 @@ export function createTransportPath<Context>(
       drop: (token) => {
         if (ended.aborted) return;
         broker.drop(token);
-        if (newest !== undefined && !selects(newest, current.path)) broker.drop(newest);
+        if (newest !== undefined && !selects(newest, current.path)) {
+          discardNatsToken(broker, newest);
+        }
+      },
+      discard: (token) => {
+        if (ended.aborted) return;
+        discardNatsToken(broker, token);
+        if (newest !== undefined && !selects(newest, current.path)) {
+          discardNatsToken(broker, newest);
+        }
       },
       stood: (token) => {
         if (ended.aborted) return;
