@@ -82,6 +82,11 @@ func (cfg *campaignConfig) readLoads() error {
 		}
 		loads.MixItemsSHA256 = items.sha256
 	}
+	if path := argAfterFlag(cfg.ReplayArgs, "--"+mixAgentSessionsFlag); path != "" {
+		if _, err := readAgentSessions(path, 1); err != nil {
+			return fmt.Errorf("--%s: %w", mixAgentSessionsFlag, err)
+		}
+	}
 	if share := argAfterFlag(cfg.ReplayArgs, "--share"); share != "" {
 		if loads.Share, err = strconv.ParseFloat(share, 64); err != nil {
 			return fmt.Errorf("--share %q is not a number", share)

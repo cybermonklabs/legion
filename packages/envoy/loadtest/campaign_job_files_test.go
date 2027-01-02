@@ -201,6 +201,7 @@ func TestCampaignRefusesALoadItsRunsWouldRefuse(t *testing.T) {
 		{name: "a load that another schedule shapes", mix: otherSchedule, flags: []string{"-headroom", ""}, names: []string{"--mix", "-schedule"}},
 		{name: "a part of the load under the tenfold floors", mix: testAgentsLoad(10), more: []string{"--share", "0.5"}, flags: []string{"-headroom", ""}, names: []string{"--share 0.5", "-floors tenfold"}},
 		{name: "items of another hour", mix: testAgentsLoad(10), more: []string{"--mix-items", testMixItems(t, otherHour.Agents.Hour, 0)}, flags: []string{"-headroom", ""}, names: []string{"-mix-items", otherHour.Agents.Hour.UTC().Format(time.RFC3339)}},
+		{name: "an hour's sessions that name no session", mix: testAgentsLoad(10), more: []string{"--agent-sessions", write(t, "sessions.json", map[string]any{"requests_by_session": []int{}})}, flags: []string{"-headroom", ""}, names: []string{"--agent-sessions", "sessions.json", "no session's requests"}},
 		{name: "a share above the whole load", mix: testAgentsLoad(10), more: []string{"--share", "1.2"}, flags: []string{"-headroom", ""}, names: []string{"-share", "1.2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
