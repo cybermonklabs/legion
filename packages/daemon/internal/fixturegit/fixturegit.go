@@ -88,15 +88,6 @@ func compiled(tb testing.TB, name string) string {
 		tb.Fatalf("PATH holds no %s at all: this test runs a real %s", name, name)
 		return ""
 	}
-	if name == "git" {
-		git, refused := compiledBehind(tb, wrappers)
-		if git != "" {
-			return git
-		}
-		why := append([]string{strings.Join(passed, ", ")}, refused...)
-		tb.Fatalf("no git on PATH outside a shims directory is a compiled program or names, as git in its --exec-path outside a shims directory, a compiled program that answers --version, so none is a real git: %s", strings.Join(why, "; "))
-		return ""
-	}
 	tb.Fatalf("no %s on PATH is a compiled program, so none is a real %s: %s", name, name, strings.Join(passed, ", "))
 	return ""
 }
