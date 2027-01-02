@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { DISPATCH_AGENT_PREFIX } from "@legion/contracts/envoy-native";
+import { DISPATCH_AGENT_PREFIX, encodeRoleHoldersAnswer } from "@legion/contracts/envoy-native";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -310,6 +310,9 @@ async function dispatchListener(
             state: registrations.has(sid) ? "live" : "unknown",
             title: text(registered(sid)?.title),
             capabilities: [],
+            last_seen: registrations.has(sid) ? Date.now() : 0,
+            handoff: false,
+            from_record: false,
           },
         });
       case "resolve":
@@ -323,6 +326,18 @@ async function dispatchListener(
       }
       case "roles":
         return Response.json({ outcome: "roles", registered: [], unregistered: [] });
+      case "role-holders": {
+        const group = { number: 1, side: "listener" } as const;
+        return new Response(
+          encodeRoleHoldersAnswer({
+            result: "page",
+            holders: [],
+            groups: { small: group, rest: group },
+            listener_serves_all: true,
+            next: null,
+          })
+        );
+      }
       case "follows":
         return Response.json([]);
       default:
