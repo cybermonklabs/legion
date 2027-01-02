@@ -171,6 +171,25 @@ func detectSilentCuts(o *nats.Options) error {
 
 var permissionRefusal = regexp.MustCompile(`(?i)(publish|subscription) to "([^"]+)"`)
 
+func refusal(err error) (operation, subject string) {
+	if err == nil || fault.NATS(fault.NATSAsync, err).Class != fault.Permanent {
+		return "", ""
+	}
+	if m := permissionRefusal.FindStringSubmatch(err.Error()); m != nil {
+		return strings.ToLower(m[1]), m[2]
+	}
+	return "", ""
+}
+
+// RefusedSubscription answers the subject of the subscription that err, an error NATS reports
+// asynchronously, says the server refused the daemon's NATS user, and "" for any other error.
+func RefusedSubscription(err error) string {
+	if operation, subject := refusal(err); operation == "subscription" {
+		return subject
+	}
+	return ""
+}
+
 func LogEvents(log *slog.Logger) nats.Option {
 	return func(o *nats.Options) error {
 		servers := slices.Clone(o.Servers)
@@ -183,12 +202,14 @@ func LogEvents(log *slog.Logger) nats.Option {
 				log.Warn("NATS reported an asynchronous error", "subject", subject, "error", natsconn.ConnectionClass(err))
 				return
 			}
-			operation, subject := "", ""
-			if m := permissionRefusal.FindStringSubmatch(err.Error()); m != nil {
-				operation, subject = strings.ToLower(m[1]), m[2]
-			}
+			operation, subject := refusal(err)
 			if operation == "subscription" && subject == listenerwire.GitHubRepositoryCacheSubject {
 				log.Warn("workflow: repository cache events unavailable; recheck on demand", "subject", subject, "error", natsconn.ConnectionClass(err))
+				return
+			}
+			if operation == "subscription" && slices.Contains(listenerwire.GitHubInstallationSubjects(), subject) {
+				log.Warn("workflow: installation events unavailable; a repository GitHub answers a role App is not installed on is read again on the reread lane's timer, and each App's installation list lasts five minutes",
+					"subject", subject, "error", natsconn.ConnectionClass(err))
 				return
 			}
 			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))

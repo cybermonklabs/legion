@@ -10,3 +10,11 @@ type GitHubRepositoryCacheChange struct {
 	Branch       string `json:"branch,omitempty"`
 	RepositoryID string `json:"repository_id,omitempty"`
 }
+
+// GitHubInstallationSubjects are the subjects on which the webhook listener publishes GitHub's
+// installation and installation_repositories deliveries, over every owner and repository token:
+// such a delivery names no repository, so the listener writes its subject's owner and repository
+// as "unknown". A daemon reads them to learn that an App was installed on a repository.
+func GitHubInstallationSubjects() []string {
+	return []string{"notifications.github.*.*.installation", "notifications.github.*.*.installation_repositories"}
+}

@@ -37,6 +37,7 @@ type requestHarness struct {
 	client    *repositoryDispatch
 	installs  *installations
 	refresher *refresherFake
+	event     func(kind, action, account string, added []string, every bool)
 
 	mu      sync.Mutex
 	named   int
@@ -95,7 +96,7 @@ func (h *requestHarness) countFromNow() {
 	h.mu.Unlock()
 }
 
-func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool) *requestHarness {
+func newRequestHarness(t *testing.T, before func(h *requestHarness), native, events bool) *requestHarness {
 	t.Helper()
 	h := &requestHarness{installs: &installations{}, refresher: newRefresherFake()}
 	url := githubtest.Server(t, githubtest.Spec{Handle: h.serveName})
@@ -106,6 +107,9 @@ func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool
 		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
 		if native {
 			w.taskIssues, w.issueReconcileWake = &taskIssueQueue{work: w}, make(chan struct{}, 1)
+		}
+		if events {
+			h.event = liveInstallationEvents(t, w)
 		}
 	})
 	rigHandlers(h.w)
@@ -165,13 +169,14 @@ type requestPath struct {
 	before   func(h *requestHarness)
 	run      func(t *testing.T, h *requestHarness)
 	native   bool
+	events   bool
 	served   []string
 	recorded map[string]string
 }
 
 func (path requestPath) check(t *testing.T) {
 	t.Parallel()
-	h := newRequestHarness(t, path.before, path.native)
+	h := newRequestHarness(t, path.before, path.native, path.events)
 	path.run(t, h)
 	got := h.count()
 	t.Logf("GitHub requests on %q: total=%d charged=%d", path.name, got.total, got.charged)
@@ -294,6 +299,74 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 		{name: "a start while GitHub fails, 1 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 		}},
+	} {
+		t.Run(path.name, path.check)
+	}
+}
+
+func TestTheInstallationEventPathsSendNoMoreGitHubRequestsThanMain(t *testing.T) {
+	t.Parallel()
+	missing := func(h *requestHarness) { h.installs.setMissing(true, "review zeta/tools") }
+	installed := func(h *requestHarness) { h.installs.setMissing(false, "review zeta/tools") }
+	both := []string{"acme/widgets", "zeta/tools"}
+	for _, path := range []requestPath{
+		{name: "an App is not installed 2 h, then an installation event names it", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, 2*time.Hour)
+			installed(h)
+			h.event("installation_repositories", "added", "zeta", []string{"zeta/tools"}, false)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
+		{name: "a start while an App is not installed, 2 h", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, 2*time.Hour)
+		}},
+		{name: "an App is not installed 2 h, then a truncated installation event", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, 2*time.Hour)
+			installed(h)
+			h.event("installation_repositories", "added", "zeta", []string{"zeta/elsewhere"}, true)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
+		{name: "an App is not installed 2 h, suspended, then unsuspended", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, time.Hour)
+			h.event("installation", "suspend", "zeta", nil, false)
+			h.refresher.run(t, time.Hour)
+			installed(h)
+			h.event("installation", "unsuspend", "zeta", nil, false)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
+		{name: "a new installation, its event 1 s before GitHub shows it", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, 2*time.Hour)
+			h.event("installation", "created", "zeta", nil, false)
+			h.refresher.Set(h.refresher.Now().Add(time.Second))
+			installed(h)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
+		{name: "a missed installation event, then a new issue", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, 2*time.Hour)
+			installed(h)
+			h.refresher.run(t, time.Hour)
+			deliver(t, h.w, h.client, issue("LEGION-3681", "zeta/tools", "todo", true, "", 1))
+			h.refresher.run(t, time.Hour)
+		}, served: both, recorded: map[string]string{"LEGION-3681": "zeta/tools"}},
+		{name: "an installation event for another account while an App is not installed 2 h", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			h.refresher.run(t, time.Hour)
+			h.event("installation", "created", "acme", nil, false)
+			h.refresher.run(t, time.Hour)
+		}},
+		{name: "an App is not installed 2 h, with a NATS reconnect each 10 min", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			for range 12 {
+				h.refresher.run(t, 10*time.Minute)
+				reconnectInstallationEvents(h.w)
+			}
+			installed(h)
+			h.event("installation_repositories", "added", "zeta", []string{"zeta/tools"}, false)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
+		{name: "installation events refused, an App is not installed 2 h", events: true, before: missing, run: func(t *testing.T, h *requestHarness) {
+			refuseInstallationEvents(h.w)
+			h.refresher.run(t, 2*time.Hour)
+			installed(h)
+			h.refresher.run(t, time.Hour)
+		}, served: both},
 	} {
 		t.Run(path.name, path.check)
 	}

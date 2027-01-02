@@ -114,6 +114,7 @@ go_library(
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/githubauthorityevents",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",

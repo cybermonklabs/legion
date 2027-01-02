@@ -842,10 +842,7 @@ func Daemon() Permissions {
 			jsAck + bus.Stream + ".>",
 			githubRateLane,
 		},
-		Subscribe: []string{
-			listenerwire.GitHubRepositoryCacheSubject,
-			inboxes,
-		},
+		Subscribe: append(append([]string{listenerwire.GitHubRepositoryCacheSubject}, listenerwire.GitHubInstallationSubjects()...), inboxes),
 	})
 }
 

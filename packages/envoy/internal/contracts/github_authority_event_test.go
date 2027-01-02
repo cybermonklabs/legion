@@ -3,9 +3,13 @@ package contracts
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nats-io/nats-server/v2/server"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
@@ -199,6 +203,34 @@ func publishedAuthorityEnvelope(t *testing.T, event string, body map[string]any)
 		t.Fatalf("a %s %s delivery published %d envelopes, want one", event, body["action"], len(envelopes))
 	}
 	return envelopes[0]
+}
+
+func TestGitHubAuthorityEventGrantsReachTheDaemonsInstallationSubjects(t *testing.T) {
+	t.Parallel()
+	heard := func(subject string) bool {
+		return slices.ContainsFunc(listenerwire.GitHubInstallationSubjects(), func(filter string) bool {
+			return server.SubjectMatchesFilter(subject, filter)
+		})
+	}
+	for _, tc := range []struct{ event, name string }{
+		{"installation", "installation.created.provider-example.json"},
+		{"installation", "installation.new_permissions_accepted.provider-example.json"},
+		{"installation", "installation.unsuspend.provider-example.json"},
+		{"installation_repositories", "installation_repositories.added.provider-example.json"},
+	} {
+		envelope := publishedAuthorityEnvelope(t, tc.event, readGitHubEvent(t, tc.name))
+		if !heard(envelope.Topic) {
+			t.Errorf("%s: topic %q is outside the daemon's installation subjects %v", tc.name, envelope.Topic, listenerwire.GitHubInstallationSubjects())
+		}
+		if event, ok, err := DecodeGitHubAuthorityEvent(envelope); err != nil || !ok || !event.Grants() {
+			t.Errorf("%s: DecodeGitHubAuthorityEvent = %+v, %v, %v; want a grant", tc.name, event, ok, err)
+		}
+	}
+	for _, subject := range []string{GithubSubject("acme", "widgets", "repository"), GithubSubject("unknown", "unknown", "github_app_authorization"), "notifications.github.repository_cache"} {
+		if heard(subject) {
+			t.Errorf("the daemon's installation subjects reach %s", subject)
+		}
+	}
 }
 
 func TestGitHubAuthorityEventRepositoriesEventListsTheRepositoriesItsActionMoved(t *testing.T) {

@@ -1749,9 +1749,9 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 | Publish | Subscribe |
 | --- | --- |
 | `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.github.repository_cache` |
-| `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
-| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
+| `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `notifications.github.*.*.installation` |
+| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | `notifications.github.*.*.installation_repositories` |
+| `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | `_INBOX.>` |
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
 | `notifications.envoy.github_rate.>` | |
@@ -1760,7 +1760,12 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`.
+back on `_INBOX.>`. The two `installation` rows are the webhook listener's GitHub `installation` and
+`installation_repositories` deliveries, which name no repository, so their owner and repository
+tokens are `unknown`: the daemon waits for one to read a repository again that GitHub answered an
+App is not installed on, and to list an App's installations again. A user without them works as
+before: NATS refuses the subscription, and the daemon reads such a repository on its reread timer and
+lists installations every five minutes.
 
 With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's
 oldest waiting message when the daemon does not hold the message. NATS does not answer a refused

@@ -183,7 +183,10 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		case listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
-			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
+			if !slices.Contains(listenerwire.GitHubInstallationSubjects(), entry) {
+				return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
+			}
+			out.Subscribe = append(out.Subscribe, entry)
 		}
 	}
 	if direction, open := OpenDirection(out); open {

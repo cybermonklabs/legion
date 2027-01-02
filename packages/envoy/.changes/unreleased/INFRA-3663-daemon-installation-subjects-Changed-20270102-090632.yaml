@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon's NATS grant (`natsgrant.Daemon`, and the hubs' `daemon: true` users) may subscribe to
+  `notifications.github.*.*.installation` and `notifications.github.*.*.installation_repositories`,
+  the subjects of the webhook listener's GitHub installation deliveries
+  (`listenerwire.GitHubInstallationSubjects`). A hub user set through `permissions` needs those two
+  entries added by hand; without them the daemon reads as before.
+time: 2027-01-02T09:06:32Z
+custom:
+  Issue: INFRA-3663

@@ -38,10 +38,11 @@ type repositories struct {
 	project string
 	renames ghrepo.Renames
 
-	mu      sync.RWMutex
-	entries map[string]*repositoryEntry
-	live    map[string]ghrepo.Repository
-	streaks map[string]*readStreak
+	mu           sync.RWMutex
+	entries      map[string]*repositoryEntry
+	live         map[string]ghrepo.Repository
+	streaks      map[string]*readStreak
+	absenceWaits bool
 }
 
 type repositoryEntry struct {
@@ -680,7 +681,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	for {
 		now := clockNow()
 		bad := w.badAnswers()
-		if len(bad) != 0 || !w.repositories.rereadsParked() {
+		parked, absent := w.repositories.rereadsParked()
+		if absent {
+			reread.wait = retry.Max
+		}
+		if len(bad) != 0 || !parked {
 			reread.stand(len(bad) != 0, now, retry)
 		} else {
 			reread.due = time.Time{}

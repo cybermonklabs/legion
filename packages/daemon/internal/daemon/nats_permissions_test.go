@@ -114,6 +114,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				t.Fatalf("the daemon logged no warning for its refused delete of %s:\n%s", subject, logs.String())
 			}
 		}
+		if !absenceWaits(restarted) {
+			t.Fatal("the restarted daemon does not wait for installation events under its grant")
+		}
 		t.Logf("the restarted daemon read lag, NAKed and acknowledged each of its %d durables, and logged the refused deletes", len(consumers))
 	})
 
@@ -198,6 +201,26 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if got := github.reads.Load(); got != 2 {
 			t.Fatalf("GitHub metadata reads = %d, want two", got)
 		}
+	})
+
+	run("an old grant keeps the reread lane for a repository GitHub answers an App is not installed on", func(t *testing.T) {
+		grant := natsgrant.Daemon()
+		grant.Subscribe = slices.DeleteFunc(grant.Subscribe, func(subject string) bool {
+			return strings.HasSuffix(subject, ".installation") || strings.HasSuffix(subject, ".installation_repositories")
+		})
+		seed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
+		createDaemonNotificationStream(t, js)
+		logs := &syncBuffer{}
+		w := grantWorkflow(t, logs)
+		if err := w.connect(t.Context(), daemonGrantConfig(uri), natsConnection{seed: seed}); err != nil {
+			t.Fatalf("connect with the old grant: %v", err)
+		}
+		testwait.Eventually(t, "the server refusing the installation events", func() bool {
+			return matchingLogLine(daemonGrantServerLogs(t, server), "Subscription Violation", ".installation") != ""
+		})
+		testwait.Eventually(t, "the daemon ending its wait for installation events", func() bool {
+			return !absenceWaits(w) && matchingLogLine(logs.String(), "level=WARN", "installation events unavailable") != ""
+		})
 	})
 	wait()
 }

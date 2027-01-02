@@ -234,6 +234,9 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
 	}
+	if !absenceWaits(w) {
+		t.Fatal("the daemon does not wait for installation events under the auth service's grant")
+	}
 	requireLogsNoToken(t, logs.String(), token)
 
 	t.Run("control: no credential", func(t *testing.T) {

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The daemon subscribes to the webhook listener's GitHub `installation` and
+  `installation_repositories` events. While it hears them, a repository that GitHub answers a role
+  App is not installed on is read again only when an event adds it or names its owner's account
+  (installation created, new permissions accepted, unsuspended, or a truncated repository list),
+  after a NATS reconnect, for new work (an issue, a spawn or a follow) and at start. Before, the
+  reread lane read it every 30 s to 10 min. Each App's installation list for the credential
+  refresh lasts until an installation event, not five minutes. Where NATS refuses the
+  subscription, the daemon logs a warning and reads as before.
+time: 2027-01-02T09:06:32Z
+custom:
+  Issue: INFRA-3663

@@ -47,6 +47,10 @@ var daemonGrantCalls = []daemonGrantCall{
 		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
 	{"subscribe", "notifications.github.repository_cache", "watchRepositoryCache",
 		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "notifications.github.*.*.installation", "watchInstallations",
+		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "notifications.github.*.*.installation_repositories", "watchInstallations",
+		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 }

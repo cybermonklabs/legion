@@ -147,6 +147,7 @@ type Manager struct {
 	loginReleases        map[AppRole]releasedInstallation
 	checkedApps          map[checkedApp]bool
 	keys                 map[string]*rsa.PrivateKey
+	events               installationEvents
 
 	refusals map[scope]refusedNarrowingAt
 
@@ -577,10 +578,48 @@ type ownerListing struct {
 
 func (m *Manager) keptOwnersLocked(app config.GitHubApp, now time.Time) ([]string, bool) {
 	listing, listed := m.listings[app.AppID]
-	if !listed || now.Sub(listing.at) >= installationListKept {
+	if !listed || now.Sub(listing.at) >= installationListKept && !m.events.keep(listing.at) {
 		return nil, false
 	}
 	return slices.Sorted(maps.Keys(listing.owners)), true
+}
+
+type installationEvents struct {
+	heard          bool
+	since, changed time.Time
+}
+
+func (e installationEvents) keep(listedAt time.Time) bool {
+	return e.heard && !listedAt.Before(e.since) && e.changed.Before(listedAt)
+}
+
+// HearInstallationEvents tells the Manager that its daemon hears each GitHub installation and
+// installation_repositories event from now on, so a listing of an App's owners that starts now or
+// later lasts past its five minutes until InstallationChanged. The daemon calls it once its
+// subscription stands and again on each NATS reconnect: a listing from before the reconnect may
+// have missed an event, so it lasts its five minutes alone.
+func (m *Manager) HearInstallationEvents() {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events.heard, m.events.since = true, now
+}
+
+// InstallationEventsStopped tells the Manager that its daemon no longer hears installation
+// events, as when NATS refuses the subscription, so each listing lasts its five minutes again.
+func (m *Manager) InstallationEventsStopped() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events.heard = false
+}
+
+// InstallationChanged tells the Manager of an installation or installation_repositories event.
+// The event names no App, so it ends the listing of every App once that listing's five minutes end.
+func (m *Manager) InstallationChanged() {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events.changed = now
 }
 
 func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, holds func([]string) bool) ([]string, error) {

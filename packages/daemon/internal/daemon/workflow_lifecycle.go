@@ -87,6 +87,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		}
 	}
 	w.watchRepositoryCache(conn)
+	w.watchInstallations(conn)
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
 			"project", cfg.Project)
@@ -149,7 +150,7 @@ func (daemonIntakeClock) WithTimeout(ctx context.Context, d time.Duration) (cont
 }
 
 func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string) (*nats.Conn, error) {
-	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
+	options := []nats.Option{natsauth.LogEvents(w.log), w.installationEventOption(), natsauth.ReconnectForever()}
 	if nc.credential.Source() == natsauth.SourceServiceToken {
 		file, setting, account := nc.credential.ServiceToken()
 		if cfg.ScopedNATSIntake {

@@ -176,19 +176,27 @@ func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
 	}
 }
 
-func TestDaemonMaySubscribeOnlyToTheRepositoryCacheProjection(t *testing.T) {
+func TestDaemonMaySubscribeOnlyToTheRepositoryCacheAndInstallationProjections(t *testing.T) {
 	t.Parallel()
 	base := natsgrant.Daemon()
 	scoped, err := natsgrant.WithinProjects(base, []string{"ACME"}, "daemon-account")
 	require.NoError(t, err)
 	for _, grant := range []natsgrant.Permissions{base, scoped} {
-		const cache = "notifications.github.repository_cache"
-		require.True(t, slices.Contains(grant.Subscribe, cache), "daemon cannot subscribe to %s", cache)
-		require.False(t, publishes(grant, cache), "daemon can publish to %s", cache)
+		for _, heard := range []string{
+			"notifications.github.repository_cache",
+			"notifications.github.unknown.unknown.installation",
+			"notifications.github.unknown.unknown.installation_repositories",
+		} {
+			require.True(t, slices.ContainsFunc(grant.Subscribe, func(pattern string) bool {
+				return bus.SubjectContains(pattern, heard)
+			}), "daemon cannot subscribe to %s", heard)
+			require.False(t, publishes(grant, heard), "daemon can publish to %s", heard)
+		}
 		for _, subject := range []string{
 			"notifications.github.>", "notifications.github.acme.widgets.push.tag.release",
 			"notifications.github.acme.widgets.push.branch.main", "notifications.github.acme.widgets.repository",
 			"notifications.github.acme.widgets.pr.7", "notifications.github.acme.widgets.body",
+			"notifications.github.acme.widgets.github_app_authorization",
 			"notifications.envoy.exceptions.notifications.role.ACME.architect", "notifications.envoy.exceptions.notifications.role.PEER.architect",
 		} {
 			require.False(t, slices.ContainsFunc(grant.Subscribe, func(pattern string) bool {

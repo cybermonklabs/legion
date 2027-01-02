@@ -66,12 +66,13 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	seed, public := testnkeys.User(t)
 	const denied, deniedPublish = "notifications.denied.>", "notifications.role.denied"
 	const optional = "notifications.github.repository_cache"
+	const installation = "notifications.github.*.*.installation"
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 		Public:      public,
-		Permissions: `{ subscribe: { deny: ["` + denied + `","` + optional + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
+		Permissions: `{ subscribe: { deny: ["` + denied + `","` + optional + `","` + installation + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 	})
 	var out lockedBuffer
-	refused := make(chan struct{}, 3)
+	refused := make(chan struct{}, 4)
 	conn, err := natsauth.Connect([]string{url}, seed, t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(refused, make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)))
@@ -85,13 +86,16 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	if _, err := conn.SubscribeSync(optional); err != nil {
 		t.Fatalf("subscribe to the optional cache notifications: %v", err)
 	}
+	if _, err := conn.SubscribeSync(installation); err != nil {
+		t.Fatalf("subscribe to the optional installation events: %v", err)
+	}
 	if err := conn.Publish(deniedPublish, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	for range 3 {
+	for range 4 {
 		wait(t, refused, "the server's refusal", &out)
 	}
 	logged := out.String()
@@ -99,10 +103,14 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 		`level=ERROR msg="NATS refused the daemon a permission: its NATS user lacks that grant" operation=subscription subject=` + denied,
 		`level=ERROR msg="NATS refused the daemon a permission: its NATS user lacks that grant" operation=publish subject=` + deniedPublish,
 		`level=WARN msg="workflow: repository cache events unavailable; recheck on demand" subject=` + optional,
+		`level=WARN msg="workflow: installation events unavailable; a repository GitHub answers a role App is not installed on is read again on the reread lane's timer, and each App's installation list lasts five minutes" subject=` + installation,
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log = %s\nwant a line containing %s", logged, want)
 		}
+	}
+	if refusedAtError := `level=ERROR msg="NATS refused the daemon a permission: its NATS user lacks that grant" operation=subscription subject=` + installation; strings.Contains(logged, refusedAtError) {
+		t.Errorf("log = %s\nholds %s: a refusal of the optional installation events is no missing grant", logged, refusedAtError)
 	}
 	if strings.Contains(logged, seed) {
 		t.Errorf("log carries the seed: %s", logged)
