@@ -116,7 +116,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
 	for _, rule := range step.Route.Authorities {
-		if rule.Scope == "" || !requestkit.HoldsFor(rule, step.Decoded) {
+		if rule.Scope == "" || !requestkit.HoldsFor(rule, request.Header, step.Decoded) {
 			continue
 		}
 		scoped := scopedBy(rule, *step.Route)
@@ -128,7 +128,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
 	for _, rule := range step.Route.Authorities {
-		if rule.Caller.Kind != routing.CallerUndeclared && requestkit.HoldsFor(rule, step.Decoded) {
+		if rule.Caller.Kind != routing.CallerUndeclared && requestkit.HoldsFor(rule, request.Header, step.Decoded) {
 			return requestkit.LayerJudgement{}, fmt.Errorf("no layer judges the caller rule %s, which %s %s states for %s",
 				requestkit.CallerKindName(rule.Caller.Kind), step.Route.Method, step.Route.Pattern, rule)
 		}

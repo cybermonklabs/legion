@@ -34,6 +34,11 @@ func ApproveOnlyRefusalFor(routes []core.ApiRoute) string {
 		if route.ApproveStates != nil {
 			name += " (state " + strings.Join(route.ApproveStates, " or ") + ")"
 		}
+		for _, rule := range route.Authorities {
+			if rule.RefusesApproveOnly {
+				name += " (not for " + rule.String() + ")"
+			}
+		}
 		v2 = append(v2, name)
 	}
 	slices.Sort(v1)
@@ -107,7 +112,7 @@ func credentialCreationStateRefusal(credential *model.Credential, route *core.Ap
 		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
 	}
 	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
-		return HoldsFor(routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: state}, decoded)
+		return HoldsFor(routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: state}, nil, decoded)
 	}) {
 		return core.CredentialNeedsBrowserError()
 	}

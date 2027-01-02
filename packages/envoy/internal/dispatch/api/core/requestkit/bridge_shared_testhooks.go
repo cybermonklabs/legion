@@ -2,6 +2,11 @@
 
 package requestkit
 
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -23,7 +28,10 @@ type HandlerRefusalForTest = HandlerRefusal
 
 func HandlerRefusalStatusForTest(v *HandlerRefusal) int { return v.Status }
 
-var HoldsForForTest = HoldsFor
+// HoldsForForTest asks of a request with no header.
+func HoldsForForTest(rule routing.AuthorityRule, decoded *core.V2Request) bool {
+	return HoldsFor(rule, nil, decoded)
+}
 
 const KeyedBodyInMemoryForTest = KeyedBodyInMemory
 

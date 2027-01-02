@@ -369,7 +369,7 @@ func (shape inputShape) fill(input reflect.Value, request *Request) error {
 	return nil
 }
 
-// complete gives input what Huma does not read: the chain's own, and that a key was given with an
+// complete gives input what Huma does not read: the chain's own, and that a key or a header was given with an
 // empty value. Once Huma has read a body, it gives a key its default where the query said 0 or false, and
 // complete puts that value back; a Resolve, which runs before, sees the default. It refuses the body where the body's own check does (JSONBodyValidator), which the
 // server's decoder asks where that reads the request.
@@ -392,6 +392,12 @@ func (shape inputShape) complete(input reflect.Value, request *Request) error {
 			*set = given.Has(key.name)
 		case given.Has(key.name) && saysZero(field, given.Get(key.name)):
 			field.SetZero()
+		}
+	}
+	for _, header := range shape.headers {
+		if optional, ok := input.FieldByIndex(header.index).Addr().Interface().(optionalParameter); ok {
+			set, _ := optional.optionalParts()
+			*set = len(request.Headers.Values(header.name)) > 0
 		}
 	}
 	if shape.body == nil || len(request.Raw) == 0 {
@@ -625,6 +631,11 @@ func (shape inputShape) readBy(facts OperationFacts) error {
 func (shape inputShape) agrees(policy Policy) error {
 	if _, takes := shape.key("as_of"); takes != (policy.Read.AsOf == AsOfAnswers) {
 		return fmt.Errorf("its query takes as_of: %t, and its policy's Read answers a past time: %t (an input takes as_of from routing.PastTime)", takes, !takes)
+	}
+	for _, rule := range policy.Authorities {
+		if rule.Where.In == PartHeader && !slices.ContainsFunc(shape.headers, func(header inputField) bool { return strings.EqualFold(header.name, rule.Where.Name) }) {
+			return fmt.Errorf("its policy has a rule on the header %s, which its input does not take", rule.Where.Name)
+		}
 	}
 	return shape.boundsPages(policy.List)
 }

@@ -899,6 +899,7 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 				extension.Caller = requestkit.CallerKindName(rule.Caller.Kind)
 			}
 			extension.WriteScope = string(rule.Scope)
+			extension.CreatesCredential, extension.RefusesApproveOnly = rule.CreatesCredential, rule.RefusesApproveOnly
 			authorities = append(authorities, extension)
 		}
 		members["x-authorities"] = authorities
@@ -915,6 +916,9 @@ type authorityExtension struct {
 	Alternative string   `json:"alternative,omitempty"`
 	Caller      string   `json:"caller,omitempty"`
 	WriteScope  string   `json:"write_scope,omitempty"`
+
+	CreatesCredential  bool `json:"creates_credential,omitempty"`
+	RefusesApproveOnly bool `json:"refuses_approve_only,omitempty"`
 }
 
 func CallerCodes() []apicode.Code {
@@ -950,7 +954,8 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.RequestTimeout)
 	}
 	if !p.CallerIntrospection {
-		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
+		if !p.ApproveOnly || len(facts.ApproveStates) > 0 ||
+			slices.ContainsFunc(p.Authorities, func(rule routing.AuthorityRule) bool { return rule.RefusesApproveOnly }) {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
 		if !p.ResultsScope {
@@ -974,7 +979,8 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	} else if publisher := core.LegionPublisherService; core.LimitedServiceRefusal(model.Actor{Service: &publisher}, core.PolicyTokenFacts(p, facts.Method), "", facts.Method, nil) != nil {
 		codes = append(codes, apicode.ReadOnlyToken)
 	}
-	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
+	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 ||
+		slices.ContainsFunc(p.Authorities, func(rule routing.AuthorityRule) bool { return rule.CreatesCredential }) {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0

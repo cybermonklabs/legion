@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -54,6 +55,8 @@ const (
 	ofACME         = "a-session-of-acme"
 	ofEveryProject = "a-session-of-every-project"
 	readOnly       = "a-reader"
+	approveOnly    = "an-approver"
+	boxSignIn      = "a-confirmed-box-sign-in"
 )
 
 type scratchForms struct {
@@ -75,6 +78,10 @@ func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	broker.Says(ofACME, writer)
 	writer.ProjectScope, writer.Projects = ciphertoken.ProjectScopePerson, nil
 	broker.Says(ofEveryProject, writer)
+	writer.Scope = ciphertoken.ScopeApprove
+	broker.Says(approveOnly, writer)
+	writer.Scope = model.ScopePerson + " " + ciphertoken.ScopeApprove
+	broker.Says(boxSignIn, writer)
 	broker.Says(readOnly, reader)
 	account := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
@@ -89,7 +96,7 @@ func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 		tokens, err := ciphertoken.New(ciphertoken.Options{
 			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
 			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
+			WaitArm: testwait.BoundArm(t), ServesReadOnly: true, ServesApproveOnly: true,
 		})
 		if err != nil {
 			t.Fatal(err)
