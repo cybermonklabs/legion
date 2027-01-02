@@ -68,26 +68,30 @@ _ONE_SOURCE = [
 
 # keep
 _GENERATED_SQL = [
-    "TestContentRowSecurityMigrationMatchesRegistry",
-    "TestEveryFixedKeyTableHasNoMutableProtectionSource",
-    "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
-    "TestFunctionsThatHoldOneTextHaveItsClass",
-    "TestInstalledStampAndPredecessorAgreeWithQuery",
-    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
-    "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
-    "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
-    "TestPrimaryKeyStampReadsPreservePredecessorLocks",
-    "TestStampAndQueryAgreeOnSourceExistence",
-    "TestStampAndQueryAgreeOnTargetsAndCopies",
-    "TestStampAndQueryAgreeOnTheDirectKey",
-    "TestStampAndQueryFillOldRowsOnUnrelatedWrites",
-    "TestStampAndQueryKeepRetainedSourceProtection",
-    "TestStampAndQueryKeepWriterPlacement",
-    "TestStampAndQueryPreferEveryProjectInScalarTargets",
-    "TestTheDatabaseHoldsWhatTheGeneratorRenders",
-    "TestTheFunctionListIsTheMigratedDatabases",
-    "TestTheMigrationsFunctionListIsTheMigrations",
-    "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
+    [
+        "TestEveryFixedKeyTableHasNoMutableProtectionSource",
+        "TestFunctionsThatHoldOneTextHaveItsClass",
+        "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
+        "TestStampAndQueryAgreeOnSourceExistence",
+        "TestStampAndQueryAgreeOnTargetsAndCopies",
+        "TestStampAndQueryAgreeOnTheDirectKey",
+        "TestStampAndQueryFillOldRowsOnUnrelatedWrites",
+        "TestStampAndQueryKeepRetainedSourceProtection",
+        "TestStampAndQueryKeepWriterPlacement",
+        "TestStampAndQueryPreferEveryProjectInScalarTargets",
+        "TestTheDatabaseHoldsWhatTheGeneratorRenders",
+        "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
+    ],
+    [
+        "TestContentRowSecurityMigrationMatchesRegistry",
+        "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
+        "TestInstalledStampAndPredecessorAgreeWithQuery",
+        "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+        "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
+        "TestPrimaryKeyStampReadsPreservePredecessorLocks",
+        "TestTheFunctionListIsTheMigratedDatabases",
+        "TestTheMigrationsFunctionListIsTheMigrations",
+    ],
 ]
 
 # keep
@@ -164,7 +168,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
+        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL[0] + _GENERATED_SQL[1] + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -403,21 +407,24 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "store_generated_sql_test",
-    size = "small",
-    timeout = "short",
-    # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
-    of = "store_builtin_ranker_test",
-    args = [
-        "-test.run",
-        anchored(_GENERATED_SQL),
-    ],
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:3"],
-)
+[
+    go_test_part(
+        name = "store_generated_sql_%d_test" % (part + 1),
+        size = "small",
+        timeout = "short",
+        # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
+        of = "store_builtin_ranker_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:3"],
+    )
+    for part, tests in enumerate(_GENERATED_SQL)
+]
 
 # keep
 filegroup(
