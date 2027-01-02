@@ -340,24 +340,20 @@ func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subje
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select kind, body, created_at from (
-			select 'comment' as kind, c.id, c.author, c.body, c.created_at from comments c
-			where c.issue_key = $1 or c.artifact_id in (select id from artifacts where issue_key = $1)
-			union all
-			select 'message', m.id, m.author, m.body, m.created_at from messages m where m.issue_key = $1
-		) texts
-		where ((author->>'kind' = 'session' and author->>'id' = $2) or
-		       (author->>'kind' = 'user' and author->'act'->>'session' = $2))
-			and id::text <> $3 and ($4::timestamptz is null or created_at < $4)
-		order by created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
+		select c.body, c.created_at from comments c
+		where (c.issue_key = $1 or c.artifact_id in (select id from artifacts where issue_key = $1))
+			and ((c.author->>'kind' = 'session' and c.author->>'id' = $2) or
+			     (c.author->>'kind' = 'user' and c.author->'act'->>'session' = $2))
+			and c.id::text <> $3 and ($4::timestamptz is null or c.created_at < $4)
+		order by c.created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read what the writer wrote on issue %s: %w", key, err)
 	}
 	defer rows.Close()
 	var entries []Entry
 	for rows.Next() {
-		entry := Entry{Author: authorWriter}
-		if err := rows.Scan(&entry.Kind, &entry.Text, &entry.At); err != nil {
+		entry := Entry{Kind: KindComment, Author: authorWriter}
+		if err := rows.Scan(&entry.Text, &entry.At); err != nil {
 			return nil, fmt.Errorf("reviewer: read what the writer wrote on issue %s: %w", key, err)
 		}
 		entries = append(entries, entry)
