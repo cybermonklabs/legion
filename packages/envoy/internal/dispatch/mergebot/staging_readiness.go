@@ -33,16 +33,37 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 
 // admissionWait is how long a staged member at its unchanged head may lack a merge window
 // admission after its staging's run completed (StagingPush.CompletedAt, by the database's
-// clock) before it leaves: the window's bound on a missing fact (mergewindow.GitHubReadBound,
+// clock) before it leaves, where the window's verdict names no reason to leave it out
+// (awaitsAdmission): the window's bound on a missing fact (mergewindow.GitHubReadBound,
 // 15 minutes), after which the window's own check says "Not judged". Each pass in that time
 // judges the member again. It ends 15 minutes before the stall bound counted from the same
 // completion (StagingStallAfter), so a member that no pass admits leaves not_ready and the
 // staging does not stall.
 const admissionWait = mergewindow.GitHubReadBound
 
+// awaitsAdmission is whether a later window pass may admit member at its unchanged head, where
+// the window's evaluation has no admission for it there: the window gives it no verdict at that
+// head, or one that names no reason to leave it out (Free, or Not judged for a fact not read).
+// Any other verdict names one, such as a conflict with the default branch, a place in the merge
+// queue, or a wait for the queue cap or a layer below it, and the member leaves at once.
+func awaitsAdmission(e mergewindow.Evaluation, member Member) bool {
+	for _, h := range e.Heads {
+		if h.Head != member.Head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number == member.Number {
+				return v.Kind == mergewindow.Free || v.Kind == mergewindow.NotJudged
+			}
+		}
+	}
+	return true
+}
+
 // notReadyAtConclusion judges a staging's members at the conclusion of push's run, at now by
 // the database's clock. pending is a judgement that waits for the window: a peer read within its
-// bound, or a member at its unchanged head with no admission there within admissionWait.
+// bound, or a member at its unchanged head with no admission there that awaits one
+// (awaitsAdmission), within admissionWait.
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingPush, now time.Time) (notReady []StagingLeft, ready, judged, pending bool) {
 	run := push.Run
 	seen, found := b.latest[s.Repo]
@@ -89,7 +110,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		switch {
 		case err == errPeerReadPending:
 			wait = true
-		case err == errNoWindowAdmission && now.Before(push.CompletedAt.Add(admissionWait)):
+		case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, member) && now.Before(push.CompletedAt.Add(admissionWait)):
 			wait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error(), []int{})

@@ -91,22 +91,30 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 }
 
 // A member at its unchanged head with no admission row waits for the next window pass until
-// admissionWait has passed since its run completed, then leaves; a Not judged verdict whose peer
-// read passed its bound leaves at once, named Not judged, since the window already waited.
+// admissionWait has passed since its run completed, then leaves, where the window's verdict there
+// names no reason to leave it out (none, Free); a verdict that names one (a conflict with the
+// default branch) makes it leave at once. A Not judged verdict whose peer read passed its bound
+// leaves at once, named Not judged, since the window already waited.
 func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
 	at := time.Now()
 	ended := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.NotJudged,
 		PeerReadUntil: at.Add(-time.Second), Line: "Not judged: #1 waits for GitHub's conflict result for #3"}}}}
+	verdict := func(kind mergewindow.VerdictKind) []mergewindow.HeadVerdict {
+		return []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: kind}}}}
+	}
+	within := at.Add(-admissionWait + time.Second)
 	for _, tc := range []struct {
 		name      string
 		heads     []mergewindow.HeadVerdict
 		completed time.Time
 		fact      string
 	}{
-		{"absent within the bound", nil, at.Add(-admissionWait + time.Second), ""},
+		{"absent within the bound", nil, within, ""},
+		{"absent within the bound, with a Free verdict", verdict(mergewindow.Free), within, ""},
 		{"absent at the bound", nil, at.Add(-admissionWait), "no merge window admission at this head"},
+		{"absent within the bound, with a verdict that names a reason", verdict(mergewindow.ConflictsWithBase), within, "no merge window admission at this head"},
 		{"peer read past its bound", ended, at, string(LeftOutNotJudged)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,19 +142,23 @@ func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 // A landing's recheck of a member at its unchanged head with no admission row waits for the
 // next window pass until the window's read bound (mergewindow.GitHubReadBound) has passed since
 // its staging's run passed (Staging.TestedAt), then refuses the member; a staging with no stored
-// pass time refuses it at once.
+// pass time, or a window verdict that names why it leaves the member out, refuses it at once.
 func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
 	at := time.Now()
+	within := at.Add(-mergewindow.GitHubReadBound + time.Second)
+	queued := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Queued}}}}
 	for _, tc := range []struct {
 		name   string
+		heads  []mergewindow.HeadVerdict
 		tested time.Time
 		waits  bool
 	}{
-		{"within the bound", at.Add(-mergewindow.GitHubReadBound + time.Second), true},
-		{"at the bound", at.Add(-mergewindow.GitHubReadBound), false},
-		{"no stored pass time", time.Time{}, false},
+		{"within the bound", nil, within, true},
+		{"at the bound", nil, at.Add(-mergewindow.GitHubReadBound), false},
+		{"no stored pass time", nil, time.Time{}, false},
+		{"within the bound, with a verdict that names a reason", queued, within, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,7 +166,7 @@ func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
 			mergewindowtest.SetGitHubInputs(&pr, "base")
 			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
-				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input"})
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads})
 			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: tc.tested}
 			_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base")
 			if tc.waits {
