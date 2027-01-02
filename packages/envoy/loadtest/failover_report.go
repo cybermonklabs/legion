@@ -45,6 +45,7 @@ type failoverLoad struct {
 	Asked  time.Time    `json:"asked_to_end,omitzero"`
 	Window windowRecord `json:"window"`
 
+	Minutes  []minuteFailures  `json:"minutes,omitempty"`
 	Schedule *failoverSchedule `json:"schedule,omitempty"`
 }
 
@@ -504,7 +505,23 @@ func (r *failoverRecord) markdown() string {
 	} else {
 		line("\nThe server of this run holds %s, merged as `%s`.", r.IntakeRule, r.IntakeMerge)
 	}
+	r.minutesTable(line)
 	return b.String()
+}
+
+func (r *failoverRecord) minutesTable(line func(string, ...any)) {
+	if len(r.Load.Minutes) == 0 {
+		return
+	}
+	line("\n| Minute of the load | Requests | Answered 5xx | Connection reset | No whole answer | Reads answered | Their p50, ms | Their p95, ms |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, m := range r.Load.Minutes {
+		var reads stat
+		if m.Reads != nil {
+			reads = *m.Reads
+		}
+		line("| %s | %d | %d | %d | %d | %d | %.1f | %.1f |", clockText(m.Minute), m.Requests, m.FiveXX, m.Resets, m.Aborted, reads.N, reads.P50, reads.P95)
+	}
 }
 
 func answeredAt(probe *failoverProbe) *time.Time {
