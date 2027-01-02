@@ -258,6 +258,10 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
 	t.Run("the minute pass", func(t *testing.T) { passCopiesAsItIs(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { nobodyMayServe(t, r) })
+}
+
+func TestTheGroupsWithAStoreAwayOrSpoiled(t *testing.T) {
+	r := start(t)
 	t.Run("a store is away", func(t *testing.T) { oneStoreIsAway(t, r) })
 	t.Run("a store gives no answer", func(t *testing.T) { oneStoreIsSilent(t, r) })
 	t.Run("a spoiled value lies over a record", func(t *testing.T) { recordIsCovered(t, r) })
