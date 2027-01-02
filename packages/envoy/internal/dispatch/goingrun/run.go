@@ -80,8 +80,6 @@ func runSeenBy(viewer, atOwnSignIn, writer string) string {
 			or (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `
-			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
-				where noted.key is not null and not ` + access.ProjectClause("noted.key", viewer) + `)
 			or exists (select 1 from unnest(conversation.copied_repositories) as noted_repository(key)
 				where ` + access.RepositoryHiddenClause("noted_repository.key", viewer) + `)))`
 }
