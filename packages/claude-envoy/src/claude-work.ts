@@ -65,9 +65,9 @@ const NOTIFICATION_CLOSE = "</task-notification>"
 const QUEUED_HEAD =
   /^<task-notification>(?:\n<task-id>[^<\n]+<\/task-id>)*(?:\n<tool-use-id>[^<\n]+<\/tool-use-id>)?(?:\n<task-type>[^<\n]+<\/task-type>)?(?:\n<output-file>[^<\n]+<\/output-file>)?\n<status>[^<\n]+<\/status>/
 const ELEMENT_OPEN = /\n<([\w-]+)>/y
-const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/gm
+const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/gm
-const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/gm
+const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
 const RESUMED = /^\{(?=.*"success":true)(?=.*"resumedAgentId":"([\w-]{1,128})")/
@@ -85,8 +85,8 @@ function isOneNotice(content: string): boolean {
   while (at !== -1 && at !== last - 1) {
     ELEMENT_OPEN.lastIndex = at
     const close = `</${ELEMENT_OPEN.exec(content)?.[1] ?? ""}>`
-    const closes = content.lastIndexOf(close)
-    at = closes > at ? closes + close.length : -1
+    const closes = content.indexOf(`${close}\n`, at)
+    at = closes === -1 ? -1 : closes + close.length
   }
   return at !== -1 && content[at] === "\n"
 }
@@ -117,14 +117,15 @@ function notices(prompt: string): Notice[] {
     .slice(1)
     .map((notification) => {
       const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const found = (field: RegExp) =>
-        [...element.matchAll(field)].flatMap((match) => match[1]?.trim() ?? [])
+      const status = NOTIFIED_STATUS.exec(element)
+      const head = element.slice(0, status?.index ?? 0)
+      const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
       return {
         digest: createHash("sha256").update(element).digest("base64"),
-        status: found(NOTIFIED_STATUS)[0] ?? "",
-        tasks: found(NOTIFIED_TASK),
-        toolCount: count(Number(found(NOTIFIED_TOOL_USES).at(-1))),
-        toolUse: found(NOTIFIED_TOOL_USE)[0],
+        status: status?.[1]?.trim() ?? "",
+        tasks: [...head.matchAll(NOTIFIED_TASK)].flatMap((match) => match[1]?.trim() ?? []),
+        toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
+        toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
       }
     })
 }

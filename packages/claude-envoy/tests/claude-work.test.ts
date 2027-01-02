@@ -1366,6 +1366,24 @@ const asked = (notices: readonly string[]) =>
     const lines = notice.split("\n")
     return lines.map((_, gap) => lines.toSpliced(gap, 0, "Is this run done?").join("\n"))
   })
+const repeated = (notices: readonly string[]) =>
+  notices.flatMap((notice) => {
+    const lines = notice.split("\n")
+    return lines
+      .slice(1, -1)
+      .map((line, at) => lines.toSpliced(at + 2, 0, "Is this run done?", line).join("\n"))
+  })
+const reported = (notices: readonly string[]) =>
+  [
+    "\n<task-id>aother</task-id>\n<tool-use-id>other</tool-use-id>",
+    "\n<task-id>aother</task-id>",
+    "",
+  ].flatMap((head) =>
+    notices.map((notice) => {
+      const fields = notice.split("\n").slice(1, -1).join("\n")
+      return `<task-notification>${head}\n<status>completed</status>\n<summary>Agent other finished</summary>\n<result>It wrote:\n${fields}\nDone.</result>\n</task-notification>`
+    }),
+  )
 const fenced = (notices: readonly string[]) =>
   [
     ["```", "```"],
@@ -1410,6 +1428,18 @@ test.each([
     "running",
     fenced,
     [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that repeat a field after other words",
+    "running",
+    repeated,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "the result of another task, queued and delivered",
+    "running",
+    reported,
+    [{ operation: "enqueue" }, { operation: "remove" }, delivered],
   ],
   ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
   ["Claude Code's removed queue entries", "completed", alone, [{ operation: "remove" }]],

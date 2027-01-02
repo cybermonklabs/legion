@@ -1511,7 +1511,9 @@ does not say who wrote it, so a prompt that is only a copy of one notice, also w
 inside one of its elements, still ends its subagent or its background call. A notice that a task
 was stopped, which Claude Code also writes at a resume for the work of the process before, ends a
 row only while it runs, the session's own row and a nested row alike, as a stop of all agents
-does; so it does not move the end of a row older than the start of the process.
+does; so it does not move the end of a row older than the start of the process. A notice
+names its work only in the fields above its status. Claude Code escapes the text it puts into a
+notice, so an ID that stands in the summary or the result names nothing.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
