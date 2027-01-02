@@ -122,6 +122,26 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 	}
 }
 
+// The rules_go test main lists a func whose parameter is *X.T, whatever X names and whatever type
+// parameters the func has, and none whose parameter has no qualifier, so the census of a target lists
+// the same and its shards match the binary's.
+func TestSourceOfListsACaseOnlyThroughAQualifier(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a_test.go")
+	text := "package a\n\nimport (\n\t. \"testing\"\n\ttt \"testing\"\n\th \"example.com/h\"\n)\n\n" +
+		"func TestDotted(t *T) {}\n\nfunc TestSelector[P int](t *tt.T) {}\n\nfunc Testgone[P int](t *T) {}\n\n" +
+		"func TestMain[P any](t *T) {}\n\nfunc TestHelper(t *h.T) {}\n\nfunc TestKept(t *tt.T) {}\n"
+	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := source(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"TestSelector", "TestHelper", "TestKept"}; !slices.Equal(p.tests, want) {
+		t.Errorf("sourceOf() listed %q, want %q", p.tests, want)
+	}
+}
+
 // A case is a declaration the parser reads, whatever the file's build constraint, as the pinned
 // rules_go test main or go test reads it. A line of a string or a comment that looks like one is no
 // case, nor is TestMain, nor a func that returns a value. go test also takes a func with an empty
@@ -142,10 +162,11 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 			"func FuzzTagged(f *testing.F) {}\n\nfunc ExampleTagged() {\n\t// Output:\n}\n\nfunc ExampleNoOutput() {}\n",
 			"TestTagged FuzzTagged ExampleTagged"},
 		{"c_test.go", "package a\n\nimport tt `testing`\n\nfunc TestRaw(t *tt.T) {}\n", "TestRaw"},
-		{"d_test.go", "package a\n\nimport . `testing`\n\nfunc TestDotted(t *T) {}\n\nfunc FuzzDotted(f *F) {}\n", "TestDotted FuzzDotted"},
+		{"d_test.go", "package a\n\nimport . `testing`\n\nfunc TestDotted(t *T) {}\n\nfunc FuzzDotted(f *F) {}\n\n" +
+			"func Testdotted(t *T) {}\n", "TestDotted FuzzDotted"},
 		{"f_test.go", "package a\n\nimport \"testing\"\n\ntype T = testing.T\n\nfunc TestAlias(t *T) {}\n\n" +
 			"func Testlower(t *testing.T) () {}\n", "TestAlias"},
-		{"e_test.go", "package a\n\nfunc TestNoImport(t *testing.T) {}\n", ""},
+		{"e_test.go", "package a\n\nfunc TestNoImport(t *testing.T) {}\n\nfunc FuzzNoImport(f *testing.F) {}\n", ""},
 		{"_scratch_test.go", "package a\n\nfunc (\n", ""},
 		{".scratch_test.go", "package a\n\nfunc (\n", ""},
 		{"_cgo_live_test.go", "package a\n\nimport \"testing\"\n\nfunc TestCgoName(t *testing.T) {}\n", "TestCgoName"},
@@ -156,6 +177,15 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 		// source set that names it, could declare one too.
 		{"lib/lib_test.go", "package lib\n\nfunc TestLib(t *T) {}\n", "TestLib"},
 		{"lib/ext_test.go", "package lib_test\n\nfunc TestExternal(t *T) {}\n", "TestExternal"},
+		// The rules_go test main reads no type parameters, and go test takes a generic TestMain with
+		// a parameter *T as a test. Go 1.27.5 stops with an internal compiler error on each generated
+		// main, but a compiler that instantiates the func runs it.
+		{"generic/g_test.go", "package generic\n\nimport \"testing\"\n\nfunc TestRulesGo[P int](t *testing.T) {}\n\n" +
+			"func FuzzRulesGo[P int](f *testing.F) {}\n\nfunc TestResults[P int](t *testing.T) () {}\n\n" +
+			"func TestBare[T any](t *T) {}\n", "TestRulesGo FuzzRulesGo"},
+		{"genericmain/m_test.go", "package genericmain\n\ntype T struct{}\n\nfunc TestMain[T any](t *T) {}\n", "TestMain"},
+		{"genericdot/d_test.go", "package genericdot\n\nimport . \"testing\"\n\nfunc Testgone[P int](t *T) {}\n\n" +
+			"func TestBare[P int](t *T) {}\n\nfunc TestMain[P int](t *T) {}\n", "TestMain"},
 	} {
 		file := filepath.Join(dir, fixture.name)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -174,9 +204,8 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 	}
 	var out bytes.Buffer
 	if err := declared(strings.NewReader(input.String()), &out); err != nil {
-		t.Fatal(err)
-	}
-	if got := out.String(); got != want.String() {
+		t.Errorf("declared() = %v", err)
+	} else if got := out.String(); got != want.String() {
 		t.Errorf("declared() wrote %q, want %q", got, want.String())
 	}
 
@@ -217,13 +246,13 @@ func TestDeclaredCountsAnOpenCaseUnlessItsFileShowsItIsNone(t *testing.T) {
 		{"rev/zz_good.go", "//go:build rigalias\n\npackage rev\n\n" + alias, ""},
 		{"rev/aa_other.go", "//go:build !rigalias\n\npackage rev\n\ntype T = int\n", ""},
 		{"rev/extra_test.go", "package rev\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		// Each of these files a build can leave out, so its case counts, though T is int in it.
-		{"gobuild/g_test.go", "//go:build !amd64\n\npackage gobuild\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		{"gobuildtab/g_test.go", "//go:build\t!amd64\n\npackage gobuildtab\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		{"plus/p_test.go", "// +build ignore\n\npackage plus\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		{"plusnospace/p_test.go", "//+build ignore\n\npackage plusnospace\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		{"goos/x_windows_test.go", "package goos\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
-		{"goarch/x_linux.x_test.go", "package goarch\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		// Each of these files a build can leave out, so its case counts, though T is a struct in it.
+		{"gobuild/g_test.go", "//go:build !amd64\n\npackage gobuild\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"gobuildtab/g_test.go", "//go:build\t!amd64\n\npackage gobuildtab\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"plus/p_test.go", "// +build ignore\n\npackage plus\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"plusnospace/p_test.go", "//+build ignore\n\npackage plusnospace\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"goos/x_windows_test.go", "package goos\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"goarch/x_linux.x_test.go", "package goarch\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", "TestGone"},
 		// Another file, or another package's T, decides: each counts.
 		{"osalias/types_linux.go", "package osalias\n\n" + alias, ""},
 		{"osalias/o_test.go", "package osalias\n\nfunc TestGone(t *T) {}\n", "TestGone"},

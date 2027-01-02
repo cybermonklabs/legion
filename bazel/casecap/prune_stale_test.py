@@ -397,6 +397,28 @@ class PruneStaleTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
             self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), fragment)
 
+    def test_a_generic_case_that_a_test_main_runs_keeps_the_row(self):
+        # The pinned rules_go test main reads no type parameters, and go test takes a generic TestMain
+        # with a parameter *T as a test, where T is its type parameter, not the struct of the file.
+        # Go 1.27.5 stops with an internal compiler error on each generated main, but a compiler that
+        # instantiates the func runs it.
+        for name, case, text in (
+            ("rules_go", "TestGone", 'package a\n\nimport "testing"\n\nfunc TestGone[P int](t *testing.T) {}\n'),
+            ("go test", "TestMain", "package a\n\ntype T struct{}\n\nfunc TestMain[T any](t *T) {}\n"),
+        ):
+            names = sorted(["TestKept", case])
+            rows = "".join(f'//a:test\tgo\t["{test}"]\t300\t-\n' for test in names) + (
+                '//b:test\tgo\t["TestB"]\t900\t-\n//b:test\tgo\t["TestBGone"]\t900\t-\n'
+            )
+            fragment = "".join(f'["{test}"]\t300\n' for test in names)
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, rows=rows, fragments={"bazel/casecap/fragments/a/test.tsv": fragment},
+                        tests={"a/gone_test.go": text})
+                result = prune(root)
+                self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
+                self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), fragment)
+
     def test_keeps_a_bun_row_whose_title_holds_a_line_break_other_than_a_line_feed(self):
         # The inventory splits the table at line feeds alone, and its JSON leaves U+0085 as it is.
         title = '["a/x.test.ts","Gone\u0085next"]'
