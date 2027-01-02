@@ -2959,9 +2959,10 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 
 // PendingForward is a forward on its way to the stream, whose acknowledgement Wait reads. A refusal of
 // the forward's subject on its connection while it waits makes its outcome uncertain; a forward that is
-// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own. A
-// loss of the connection that ends the wait first keeps the uncertain outcome beside
-// ErrRequestLostWithConnection.
+// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own: the
+// stream's acknowledgement or the repeat's refusal, while any other stream error there answers for the
+// repeat alone and keeps the outcome uncertain. A loss of the connection that ends the wait first keeps
+// the uncertain outcome beside ErrRequestLostWithConnection.
 type PendingForward struct {
 	client      *Client
 	msg         *nats.Msg

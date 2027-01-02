@@ -120,7 +120,10 @@ func (c *Client) watchNotificationInbox(ctx context.Context, conn *nats.Conn, in
 // an earlier send's of the same subject. It matches ErrPublishUnconfirmed, since the send may have
 // been taken, and never ErrPublishDenied: it starts no grant backoff. A send that is safe to send
 // twice gets a definite answer instead, from a connection of its own that carries it alone
-// (definiteCall). A JetStream API write that is not, a stream create, update or purge or a consumer
+// (definiteCall). For a write under a message ID that answer is the stream's acknowledgement, a
+// duplicate's included, or the repeat's refusal (ErrPublishDenied): any other stream error, a sealed
+// stream's among them, answers for the repeat alone, and the send keeps this outcome beside it. A
+// JetStream API write that is not safe to send twice, a stream create, update or purge or a consumer
 // create, update or delete, gets one from a probe: a request on the write's subject with a body the
 // server refuses before it acts, as the one publish of a connection of its own. The body is empty
 // for a create or an update, which must name the stream, and is a purge request that names both a
@@ -608,7 +611,8 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	if errors.Is(verdict, errNoDefiniteAnswer) {
 		return none, false, nil
 	}
-	if noResponder(verdict) {
+	var rejected *repeatRejected
+	if noResponder(verdict) || errors.As(verdict, &rejected) {
 		return none, true, uncertainOver(err, verdict)
 	}
 	if errors.Is(verdict, ErrPublishDenied) {
@@ -969,6 +973,9 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		}
 		if answer.Subject == reply {
 			read()
+			if rejected := writeRepeatRejected(msg, answer); rejected != nil {
+				return nil, rejected
+			}
 			return answer, nil
 		}
 	}
@@ -977,6 +984,25 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 func dropDefiniteReplies(subject string, replies *nats.Subscription) {
 	beforeDefiniteRepliesDropForTest(subject)
 	_ = replies.Unsubscribe()
+}
+
+type repeatRejected struct {
+	answer *nats.APIError
+}
+
+func (e *repeatRejected) Error() string {
+	return "bus: the stream refused the repeat of the write, an answer for the repeat alone: " + e.answer.Error()
+}
+
+func writeRepeatRejected(msg, reply *nats.Msg) error {
+	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
+		return nil
+	}
+	ack, ok := readPublishAcknowledgement(reply.Data)
+	if !ok || ack.Error == nil {
+		return nil
+	}
+	return &repeatRejected{answer: ack.Error}
 }
 
 func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.PubAck, error) {

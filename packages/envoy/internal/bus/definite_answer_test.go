@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -518,4 +519,76 @@ func TestAStoredForwardKeepsTheAcknowledgementQueuedBeforeItsDeadline(t *testing
 			t.Fatalf("a stored forward whose acknowledgement reached its inbox before its deadline answered %+v, %v to a Wait after the deadline while a write held its connection, want the acknowledgement before the write let the connection go", ack, err)
 		}
 	})
+}
+
+// TestAStreamErrorToTheRepeatLeavesTheStoredWriteUncertain stores the first copy of a write under a
+// message ID, drops the stream's acknowledgement of it, seals the stream and then hears a refusal of
+// the write's subject. The repeat on a connection of its own gets the sealed stream's error, which
+// answers for the repeat alone, so each write path answers uncertain and the stream holds the one copy.
+func TestAStreamErrorToTheRepeatLeavesTheStoredWriteUncertain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		send heardSend
+		also error
+	}{
+		{heardWindowRequest(), ErrNotAcknowledged},
+		{heardWindowPublish(), ErrNotAcknowledged},
+		{heardStoredForward(), ErrForwardNotStored},
+	} {
+		t.Run(row.send.name, func(t *testing.T) {
+			t.Parallel()
+			w, proxy := pinnedThroughProxy(t, row.send.options(t)...)
+			held := proxy.WithholdPublishAck(Stream, 1)
+			defer held.Release()
+			hear, answer := row.send.start(t, w, internalBatchItems()[0], publishAcknowledgementTimeout)
+			testwait.Receive(t, "the stream's acknowledgement of "+row.send.name+" to be held", held.Held())
+			held.Drop()
+			direct := testnats.Connect(t, proxy.URL())
+			changeServedStream(t, direct, func(config *jetstream.StreamConfig) { config.Sealed = true })
+			hear()
+			err := testwait.Receive(t, "the answer of "+row.send.name, answer)
+			requireUncertainBesideTheSealedRepeat(t, row.send.name, err, row.also)
+			requireTheOneStoredCopy(t, direct, row.send.name)
+		})
+	}
+	t.Run("a stored publish", func(t *testing.T) {
+		t.Parallel()
+		client, hold := heldClient(t, WithReconnectWait(10*time.Millisecond))
+		subject := contracts.AgentSubject(contracts.NoProject, "ses_sealed_repeat")
+		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+		defer cancel()
+		held := hold.Hold(subject)
+		answered := make(chan error, 1)
+		go func() {
+			_, err := client.PublishStoredAck(ctx, subject, contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "sealed-repeat"}, "sealed-repeat")
+			answered <- err
+		}()
+		testwait.Receive(t, "the hold to withhold the stored publish's acknowledgement", held.Withheld())
+		direct := testnats.Connect(t, testnats.URL(t))
+		changeServedStream(t, direct, func(config *jetstream.StreamConfig) { config.Sealed = true })
+		hold.Release()
+		hearPublishRefusal(client.Connection(), permissionsViolationOf(subject))
+		err := testwait.Receive(t, "the answer of the stored publish", answered)
+		requireUncertainBesideTheSealedRepeat(t, "a stored publish", err, ErrUnacknowledged)
+		requireTheOneStoredCopy(t, direct, "a stored publish")
+	})
+}
+
+func requireUncertainBesideTheSealedRepeat(t *testing.T, name string, err, also error) {
+	t.Helper()
+	if !errors.Is(err, ErrPublishUncertain) || !errors.Is(err, also) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("%s whose repeat the sealed stream refused answered %v, want ErrPublishUncertain and %v, and no ErrPublishDenied: the sealed stream's error answers for the repeat alone, and the stream holds the first copy", name, err, also)
+	}
+}
+
+func requireTheOneStoredCopy(t *testing.T, conn *nats.Conn, name string) {
+	t.Helper()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(Stream, nats.Context(testnats.Context(t)))
+	if err != nil || info.State.Msgs != 1 {
+		t.Fatalf("control: the stream after %s whose repeat it refused sealed is %+v, %v, want the one copy its first send stored", name, info, err)
+	}
 }

@@ -49,7 +49,9 @@ var ErrUnavailable = errors.New("NATS is unreachable")
 // refused a publish to its subject on the window's connection, with no acknowledgement, is uncertain
 // (ErrPublishUncertain, under this error): the refusal names the subject alone and can be another
 // send's. A send under a message id gets a definite answer instead, from a connection of its own that
-// sends it alone (answeredDefinitely): ErrPublishDenied when the server refuses it there.
+// sends it alone (answeredDefinitely): ErrPublishDenied when the server refuses it there, and the
+// stream's acknowledgement when the stream takes it. Any other stream error there answers for the
+// repeat alone, so the send stays uncertain.
 var ErrNotAcknowledged = errors.New("NATS did not acknowledge the publish")
 
 // ErrNotCaptured is wrapped by the outcome of a window's PublishAsync of a topic the stream does
@@ -616,13 +618,15 @@ const requestReplies = 4
 //     while the request waited and no acknowledgement had come: the refusal names the subject
 //     alone and can be another send's, so the request goes out again as the only publish of a
 //     connection of its own (definitely), and the server's answer there is the request's:
-//     ErrPublishDenied when it refuses it, the stream's acknowledgement otherwise, and
-//     ErrPublishUncertain under ErrNotAcknowledged when that connection answers nothing by the
-//     deadline. The server's no-responders answer in the request's inbox shows that the server
-//     took the request, as it drops a publish it refuses before any answer, so a refusal heard
-//     beside that answer is another send's: the request is not sent again and waits on as if
-//     no refusal had come. The flush runs beside the wait for the answer, not ahead of it, so an
-//     acknowledgement that lands first answers the request while the flush is still out;
+//     ErrPublishDenied when it refuses it, the stream's acknowledgement when the stream takes it,
+//     and ErrPublishUncertain under ErrNotAcknowledged when that connection answers nothing by the
+//     deadline or answers another stream error, which is the repeat's alone, as a sealed stream
+//     refuses the repeat of a copy it stored. The server's no-responders answer in the request's
+//     inbox shows that the server took the request, as it drops a publish it refuses before any
+//     answer, so a refusal heard beside that answer is another send's: the request is not sent
+//     again and waits on as if no refusal had come. The flush runs beside the wait for the
+//     answer, not ahead of it, so an acknowledgement that lands first answers the request while
+//     the flush is still out;
 //   - ErrUnavailable once the window's connection is lost or reconnects before an answer, whether
 //     the loss came before the flush, during it, or after it: the moment connLife ends the life
 //     the window pinned, whether or not the client has heard of the loss yet (lifeEnded), and
