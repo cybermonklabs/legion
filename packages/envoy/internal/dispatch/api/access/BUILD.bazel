@@ -4,6 +4,7 @@ go_library(
     name = "access",
     srcs = [
         "access_answer.go",
+        "access_read_operations.go",
         "agent_stream.go",
         "agent_stream_history.go",
         "agent_stream_testhooks.go",
@@ -161,6 +162,7 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/accessreads",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/live",
