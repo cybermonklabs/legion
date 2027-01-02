@@ -146,11 +146,24 @@ func (l *settlementLimit) allow(stops, blocks int) {
 	l.armReadingLocked()
 }
 
-func (l *settlementLimit) hasLock() {
+func (l *settlementLimit) hasLock(held time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.locked = l.clock.Now()
+	l.locked = l.clock.Now().Add(-held)
 	l.armReadingLocked()
+}
+
+func (l *settlementLimit) pause() (goOn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.disarmLocked()
+	since := l.clock.Now()
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.began = l.began.Add(l.clock.Now().Sub(since))
+		l.armReadingLocked()
+	}
 }
 
 func (l *settlementLimit) changes() error {
@@ -186,25 +199,31 @@ func (l *settlementLimit) named(err error) error {
 	return err
 }
 
-func (st *settlement) noteHold() {
-	l := st.limit
-	l.mu.Lock()
-	locked, hold := l.locked, l.holdLocked()
-	l.locked = time.Time{}
-	l.mu.Unlock()
-	if !locked.IsZero() {
-		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: "settlement", Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
-	}
+type settlementWait struct{ left time.Duration }
+
+func (w *settlementWait) lasts() bool { return w == nil || w.left > 0 }
+
+type settlementWaitKey struct{}
+
+func withSettlementWait(ctx context.Context, wait *settlementWait) context.Context {
+	return context.WithValue(ctx, settlementWaitKey{}, wait)
 }
 
-type settlementNowKey struct{}
+func settlementWaitOf(ctx context.Context) *settlementWait {
+	wait, _ := ctx.Value(settlementWaitKey{}).(*settlementWait)
+	return wait
+}
 
-func withSettlementNow(ctx context.Context) context.Context {
-	return context.WithValue(ctx, settlementNowKey{}, true)
+func (s *Service) countWait(wait *settlementWait) (waited func()) {
+	if wait == nil {
+		return func() {}
+	}
+	began := s.clock.Now()
+	return sync.OnceFunc(func() { wait.left -= s.clock.Now().Sub(began) })
 }
 
 func (st *settlement) isAwaited() bool {
-	return st.parent.Value(settlementNowKey{}) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
+	return settlementWaitOf(st.parent) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
 }
 
 func (st *settlement) endedByTime(err error) bool {
@@ -308,7 +327,7 @@ func (st *settlement) noteIfStopped(outcome settleOutcome) settleOutcome {
 func (st *settlement) noteStop(cause error) {
 	s := st.service
 	next := s.clock.Now().Add(s.settlementLimits.nextTry)
-	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.WithoutCancel(st.parent)), settlementStopTimeout)
+	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(store.AsideFromRequest(context.WithoutCancel(st.parent))), settlementStopTimeout)
 	defer cancel()
 	stops := st.stops + 1
 	if err := s.store.Pool.QueryRow(ctx, `
