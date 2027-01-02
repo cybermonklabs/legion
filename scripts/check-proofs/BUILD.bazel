@@ -4,44 +4,40 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
+_TESTS = [
+    ("check_proofs_bun_assertion_test", "BunAssertionTest"),
+    ("check_proofs_bun_report_test", "BunReportTest"),
+    ("check_proofs_driver_input_test", "DriverInputTest"),
+    ("check_proofs_driver_test", "DriverTest"),
+    ("check_proofs_driver_verdict_test", "DriverVerdictTest"),
+    ("check_proofs_go_assertion_test", "GoAssertionTest"),
+    ("check_proofs_guarded_baseline_test", "GuardedBaselineTest"),
+    ("check_proofs_parser_test", "ParserTest"),
+    ("check_proofs_planner_test", "PlannerTest"),
+    ("check_proofs_probe_test", "ProbeTest"),
+    ("check_proofs_receipt_test", "ReceiptTest"),
+]
+
 test_suite(
     name = "check_proofs_test",
-    tests = [
-        ":check_proofs_driver_test",
-        ":check_proofs_parser_test",
-    ],
+    tests = [":" + name for name, _ in _TESTS],
 )
 
-harness_test(
-    name = "check_proofs_driver_test",
-    size = "small",
-    shard_count = 8,
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/check-proofs",
-        "check_proofs_test.driver_tests",
-    ],
-    cacheable = True,
-    data = [
-        "check_proofs.py",
-        "check_proofs_test.py",
-    ],
-    tags = ["block-network"],
-)
-
-harness_test(
-    name = "check_proofs_parser_test",
-    size = "small",
-    shard_count = 5,
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/check-proofs",
-        "check_proofs_test.parser_tests",
-    ],
-    cacheable = True,
-    data = [
-        "check_proofs.py",
-        "check_proofs_test.py",
-    ],
-    tags = ["block-network"],
-)
+[
+    harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "scripts/check-proofs",
+            "check_proofs_test." + cases,
+        ],
+        cacheable = True,
+        data = [
+            "check_proofs.py",
+            "check_proofs_test.py",
+        ],
+        tags = ["block-network"],
+    )
+    for name, cases in _TESTS
+]
