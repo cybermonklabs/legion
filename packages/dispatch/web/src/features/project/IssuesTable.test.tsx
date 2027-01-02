@@ -1359,10 +1359,11 @@ test("Claimed by draws no count beside the values the agent registry decides unt
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
-  expect(claims()).toHaveLength(3);
-  expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
+  expect(claims()).toEqual(["Nobody, 1 issue", "Nobody or lapsed"]);
+  expect(screen.getByText("Reading the agents' names…")).toBeVisible();
   registry.resolve([]);
   await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
+  expect(claims()).toHaveLength(3);
 });
 
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {

@@ -82,6 +82,7 @@ import {
   compareGroups,
   facetCounts,
   groupValue,
+  hasAgentIn,
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
@@ -683,8 +684,17 @@ export function IssuesTable({
   useEffect(() => onCount?.(count, loaded), [count, loaded, onCount]);
   const readingMenu = awaitsNames && namesAgents(openFilter);
   const openFacets = useMemo(
-    () => (openFilter ? facetCounts(items, openFilter, filters, search, closed) : EMPTY_FACETS),
-    [items, openFilter, filters, search, closed]
+    () =>
+      openFilter
+        ? facetCounts(
+            readingMenu ? items.filter((item) => !hasAgentIn(openFilter, item.issue)) : items,
+            openFilter,
+            filters,
+            search,
+            closed
+          )
+        : EMPTY_FACETS,
+    [items, openFilter, filters, search, closed, readingMenu]
   );
   // A header filter's count is drawn once every read it counts has answered, and a read it does
   // not count never hides it. Every count counts the rows the table waits on (`counted`), as the
@@ -847,7 +857,7 @@ export function IssuesTable({
                         : "No issues match these filters."
                 }
                 filterCounted={filterCounted}
-                filterCounts={readingMenu ? EMPTY_FACETS : openFacets}
+                filterCounts={openFacets}
                 filterLoading={readingMenu ? READING_NAMES : undefined}
                 filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
                 label={`${name} table`}

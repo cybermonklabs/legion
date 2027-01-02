@@ -199,8 +199,8 @@ test("another order reads the whole list once, and then the facts of the rows on
   });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");
 
-  const byTitle = numbers
-    .toSorted((left, right) => titleOf(left).localeCompare(titleOf(right)))
+  const byTitle = [...numbers]
+    .sort((left, right) => titleOf(left).localeCompare(titleOf(right)))
     .map((number) => `CORE-${number}`);
   await waitFor(() => expect(keysShown()[0]).toBe(byTitle[0]));
   expect(keysShown()).toEqual(byTitle.slice(0, keysShown().length));
@@ -283,7 +283,7 @@ test.each([
         status: "in_progress",
       }),
     });
-    answerDoneReads({ issues: issues.toReversed() });
+    answerDoneReads({ issues: [...issues].reverse() });
     openProject("/projects/CORE/issues?view=list");
     await waitFor(() => expect(keysShown()).toContain("CORE-120"));
     expect(keysShown()).not.toContain("CORE-3");

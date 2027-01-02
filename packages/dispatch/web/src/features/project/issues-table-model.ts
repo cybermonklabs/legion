@@ -240,6 +240,8 @@ const AGENT_COLUMNS: Readonly<Record<string, (issue: IssueSummary) => Actor | nu
 } satisfies Partial<Record<ColumnId, (issue: IssueSummary) => Actor | null>>;
 export const namesAgents = (column: string | undefined) =>
   column !== undefined && Object.hasOwn(AGENT_COLUMNS, column);
+export const hasAgentIn = (column: string, issue: IssueSummary) =>
+  AGENT_COLUMNS[column]?.(issue)?.kind === "session";
 export const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
   ...new Set(
     Object.values(AGENT_COLUMNS).flatMap((actorOf) =>
