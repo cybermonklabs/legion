@@ -220,13 +220,15 @@ export const A_MINUTE_MS = 60_000
 export async function untilItComes(
   passes: (ms: number) => void,
   isThere: () => boolean,
+  isLive: () => boolean = () => false,
 ): Promise<void> {
   let left = A_MINUTE_MS
   let looked = performance.now()
   await until("what the row waits for, while the mod's time passes", () => {
     const now = performance.now()
-    passes(left > 0 ? A_SECOND_MS : now - looked)
-    left -= A_SECOND_MS
+    const isAhead = left > 0 && !isLive()
+    passes(isAhead ? A_SECOND_MS : now - looked)
+    if (isAhead) left -= A_SECOND_MS
     looked = now
     return isThere()
   })

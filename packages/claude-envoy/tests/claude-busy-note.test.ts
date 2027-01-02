@@ -1792,9 +1792,7 @@ test.each([
     const { clock, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
-    let killedAt = 0
     const kills = (): Promise<never> => {
-      killedAt = Date.now()
       killed.abort()
       return never()
     }
@@ -1820,19 +1818,15 @@ test.each([
     })
     const { server } = first
     let isHeld = false
-    const answersSlowly = async (): Promise<void> => {
-      isHeld = true
-      await until(
-        "a minute of the row's time since the kill",
-        () => Date.now() - killedAt >= A_MINUTE_MS,
-      )
-    }
     const running: ReturnType<typeof busyProcess> = busyProcess(at, {
       holdsRequests: true,
       now: () => Math.trunc(performance.timeOrigin + performance.now()),
       records: (records) => ({
         async findChangedRow(identity) {
-          if (isSlow && killed.signal.aborted && !isHeld) await answersSlowly()
+          if (isSlow && killed.signal.aborted && !isHeld) {
+            isHeld = true
+            passes(A_MINUTE_MS)
+          }
           return await records.findChangedRow(identity)
         },
       }),
@@ -1847,7 +1841,12 @@ test.each([
         },
       },
     })
-    server.onGivenUp(() => running.session.modGivenUp())
+    let isGivenUp = false
+    server.onGivenUp(() => {
+      isGivenUp = true
+      running.session.modGivenUp()
+    })
+    const isLive = (): boolean => isGivenUp && server.connected()
     let isShown = false
     const second = await startMod({
       version,
@@ -1874,12 +1873,12 @@ test.each([
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await untilItComes(passes, () => isOver(sent))
+    await untilItComes(passes, () => isOver(sent), isLive)
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await untilItComes(passes, () => isShown || isOver(last))
+    await untilItComes(passes, () => isShown || isOver(last), isLive)
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await untilItComes(passes, () => isOver(last))
+    await untilItComes(passes, () => isOver(last), isLive)
     const rows = await at.showing(WORDS)
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), isHeld }).toEqual({
       isDone: true,
