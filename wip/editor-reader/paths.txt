@@ -1,0 +1,13 @@
+bun.lock
+packages/envoy/.changes/unreleased/editor-reads-as-the-server-Fixed-20270102-040000.yaml
+packages/proof-editor/docs/copied-files.md
+packages/proof-editor/package.json
+packages/proof-editor/src/editor/schema/linked-image.ts
+packages/proof-editor/src/html-blocks.ts
+packages/proof-editor/src/lib-headless.ts
+packages/proof-editor/src/lib.ts
+packages/proof-editor/src/link-definitions.ts
+packages/proof-editor/src/remark-plugins.ts
+packages/proof-editor/src/whole-addresses.ts
+packages/proof-editor/tests/read-only-directives.test.ts
+packages/proof-editor/tests/reads-as-the-server.test.ts

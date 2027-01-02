@@ -1,0 +1,99 @@
+{"id": "ang", "md": "[<https://u.test>][r]\n\n[r]: /u\n"}
+{"id": "ang2", "md": "[x<https://u.test>][r]\n\n[r]: /u\n"}
+{"id": "ref32", "md": "[&#32;][r]\n\n[r]: /u\n"}
+{"id": "spc", "md": "[ ][r]\n\n[r]: /u\n"}
+{"id": "nbsp", "md": "[\u00a0][r]\n\n[r]: /u\n"}
+{"id": "fnref", "md": "[[^1]][r]\n\n[r]: /u\n\n[^1]: a\n"}
+{"id": "cm", "md": "[<!-- c -->][r]\n\n[r]: /u\n"}
+{"id": "cmt", "md": "[<!-- c --> t][r]\n\n[r]: /u\n"}
+{"id": "em", "md": "[*a*][r]\n\n[r]: /u\n"}
+{"id": "del", "md": "[~~a~~][r]\n\n[r]: /u\n"}
+{"id": "imgtxt", "md": "[![a](/i.png) b][r]\n\n[r]: /u\n"}
+{"id": "imgcm", "md": "[![a](/i.png)<!-- -->][r]\n\n[r]: /u\n"}
+{"id": "emimg", "md": "[*![a](/i.png)*][r]\n\n[r]: /u\n"}
+{"id": "imgref", "md": "[![a][p]][r]\n\n[r]: /u\n[p]: /i.png\n"}
+{"id": "br", "md": "[\\\n][r]\n\n[r]: /u\n"}
+{"id": "emptyuse", "md": "[][r] [a][r]\n\n[r]: /u\n"}
+{"id": "span", "md": "[<span data-proof=\"comment\" data-id=\"x\">t</span>][r]\n\n[r]: /u\n"}
+{"id": "esc2", "md": "[x]:\n/u\\\n'title'\n"}
+{"id": "esc3", "md": "[x]: /a\\*b*\n"}
+{"id": "ent", "md": "[x]: &lt;b&gt;\n"}
+{"id": "nb2", "md": "[x]: u\u00a0\n"}
+{"id": "nb3", "md": "\u00a0[x]: u\n"}
+{"id": "ff", "md": "[x]: u\f\n"}
+{"id": "wwwesc", "md": "[x]: www\\.example.com\n"}
+{"id": "urlesc", "md": "[x]: https://e.x/a\\)b)c\n"}
+{"id": "ctl", "md": "[a][x]\n\n[x]: a\u0001b\n"}
+{"id": "nul", "md": "[x]: a\u0000b\n"}
+{"id": "q1", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  - b\n  :::\n\n[x]: u\n"}
+{"id": "q1b", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  - b\n  :::\n"}
+{"id": "q2", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n\n  b\n  :::\n\n[x]: u\n"}
+{"id": "q3", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  # a\n  b\n  :::\n\n[x]: u\n"}
+{"id": "q3b", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  # a\n  b\n  :::\n"}
+{"id": "s1", "md": "- [r]: /u\n\n  - x [r]\n"}
+{"id": "s2", "md": "- [r]: /u\n\n  b [r]\n"}
+{"id": "s3", "md": "- [r]: /u\n\n  # h\n\n  b [r]\n"}
+{"id": "s4", "md": "- # h [r]\n\n  [r]: /u\n"}
+{"id": "s5", "md": "- # h [r]\n\n  [r]: /u\n  # g\n"}
+{"id": "s6", "md": "- # h [r]\n  [r]: /u\n\n  # g\n"}
+{"id": "s7", "md": "- a [r]\n\n  [r]: /u\n\n- b\n"}
+{"id": "s8", "md": "- a [r]\n\n  [r]: /u\n\n\n- b\n- c\n"}
+{"id": "s9", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  [r]: /u\n\n  x [r]\n  :::\n"}
+{"id": "s10", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  x [r]\n\n  [r]: /u\n  :::\n- b\n"}
+{"id": "s11", "md": "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  x [r]\n\n  [r]: /u\n  :::\n- b\n"}
+{"id": "s12", "md": "- a\n  [^1]: x\n\n      [y]: u\n"}
+{"id": "s13", "md": "- a\n  [^1]: [y]: u\n      b\n"}
+{"id": "s14", "md": "- > a [r]\n  >\n  > [r]: /u\n- b\n"}
+{"id": "s15", "md": "- a [r]\n\n  > [r]: /u\n- b\n"}
+{"id": "s16", "md": "- - a [r]\n\n    [r]: /u\n- b\n"}
+{"id": "s17", "md": "- - a [r]\n\n  [r]: /u\n- b\n"}
+{"id": "s18", "md": "- a\n  - b [r]\n\n  [r]: /u\n- c\n"}
+{"id": "s19", "md": "- [x] a [r]\n\n  [r]: /u\n- [ ] b\n"}
+{"id": "s20", "md": "- a\n\n  - [r]: /u\n- b [r]\n"}
+{"id": "s21", "md": "- a\n  - [r]: /u\n\n    c\n- b [r]\n"}
+{"id": "s22", "md": "- a\n  - [r]: /u\n    c\n- b [r]\n"}
+{"id": "s23", "md": "- a\n  - [r]: /u\n    - c\n- b [r]\n"}
+{"id": "s24", "md": "- a\n  1. [r]: /u\n- b [r]\n"}
+{"id": "s25", "md": "- a\n  * [r]: /u\n  * c\n- b [r]\n"}
+{"id": "s26", "md": "- a\n  * b\n  * [r]: /u\n- b [r]\n"}
+{"id": "s27", "md": "- # a\n  - [r]: /u\n- b [r]\n"}
+{"id": "s28", "md": "- - [r]: /u\n- b [r]\n"}
+{"id": "s29", "md": "- a\n  > - [r]: /u\n- b [r]\n"}
+{"id": "s30", "md": "- a\n  > [r]: /u\n- b [r]\n"}
+{"id": "s31", "md": "- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  - [r]: /u\n  :::\n- b [r]\n"}
+{"id": "s32", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  - [r]: /u\n  :::\n- b [r]\n"}
+{"id": "s33", "md": "- a\n  - [r]: /u\n  - [s]: /v\n- b [r] [s]\n"}
+{"id": "s34", "md": "a [r]\n- [r]: /u\n"}
+{"id": "s35", "md": "> a [r]\n> - [r]: /u\n"}
+{"id": "s36", "md": "- - a\n    - [r]: /u\n- b [r]\n"}
+{"id": "s37", "md": "- [r]: /u\n\n- b [r]\n"}
+{"id": "s38", "md": "- a [r]\n- [r]: /u\n\n- c\n"}
+{"id": "s39", "md": "- a [r]\n\n  [r]: /u\n\n  [x]: v\n"}
+{"id": "s40", "md": "- a [r]\n  - k\n\n    [r]: /u\n- b\n"}
+{"id": "s41", "md": "- [x]: u\n  - a\n"}
+{"id": "s42", "md": "- [x]: u\n  # a\n"}
+{"id": "s43", "md": "- # a\n  [x]: u\n"}
+{"id": "s44", "md": "- [x]: u\n  > a\n"}
+{"id": "s45", "md": "- [x]: u\n  ```\n  a\n  ```\n"}
+{"id": "s46", "md": "- > a\n\n  [x]: u\n"}
+{"id": "s47", "md": "1. a\n2. [x]: u\n   b\n"}
+{"id": "s48", "md": "- a\n- b\n\n[x]: u\n"}
+{"id": "s49", "md": "-\n  [x]: u\n"}
+{"id": "s50", "md": "-\n  [x]: u\n  b\n"}
+{"id": "s51", "md": "- [ ] a\n\n  [x]: u\n"}
+{"id": "s52", "md": "- [x]: u\n\n\n  b\n"}
+{"id": "s53", "md": "- a\n\n\n- b\n\n  [x]: u\n\n- c\n"}
+{"id": "t1", "md": "[a](/u 'x\n      y')"}
+{"id": "t2", "md": "[a](\n      /u\n      'x')"}
+{"id": "t3", "md": "![a\n      b](/u)"}
+{"id": "t4", "md": "a  \n      b"}
+{"id": "t5", "md": "a <!-- b\n\f c --> d"}
+{"id": "t6", "md": "a <!-- b\n\u000b c --> d"}
+{"id": "t7", "md": "- a <!-- b\n c --> d"}
+{"id": "t8", "md": "a <!-- b\n- c --> d"}
+{"id": "t9", "md": "> a <b\n>   c='>\n>   d'>e</b>"}
+{"id": "t10", "md": "a <span data-proof=\"comment\" data-id=\"x\n       y\">t</span>"}
+{"id": "t11", "md": "| a <!-- b --> |\n| - |"}
+{"id": "t12", "md": "*a <!-- b\n      c --> d*"}
+{"id": "t13", "md": "[a <!-- b\n      c --> d](/u)"}
+{"id": "t14", "md": "**x** <i\n        >y</i>"}

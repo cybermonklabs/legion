@@ -1,0 +1,109 @@
+{"id": "after-quote", "md": "- > a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-quote", "md": "- [r]: /u\n\n  > a\n- b [r] [^1]\n"}
+{"id": "tight-quote", "md": "- > a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-quote", "md": "- [r]: /u\n  > a\n- b [r] [^1]\n"}
+{"id": "keep-quote", "md": "- > a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-quote", "md": "- [x]: u\n  > a\n- b [r] [^1]\n"}
+{"id": "after-code", "md": "- ```\n  a\n  ```\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-code", "md": "- [r]: /u\n\n  ```\n  a\n  ```\n- b [r] [^1]\n"}
+{"id": "tight-code", "md": "- ```\n  a\n  ```\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-code", "md": "- [r]: /u\n  ```\n  a\n  ```\n- b [r] [^1]\n"}
+{"id": "keep-code", "md": "- ```\n  a\n  ```\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-code", "md": "- [x]: u\n  ```\n  a\n  ```\n- b [r] [^1]\n"}
+{"id": "after-icode", "md": "-     a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-icode", "md": "- [r]: /u\n\n      a\n- b [r] [^1]\n"}
+{"id": "tight-icode", "md": "-     a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-icode", "md": "- [r]: /u\n      a\n- b [r] [^1]\n"}
+{"id": "keep-icode", "md": "-     a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-icode", "md": "- [x]: u\n      a\n- b [r] [^1]\n"}
+{"id": "after-table", "md": "- | a |\n  | - |\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-table", "md": "- [r]: /u\n\n  | a |\n  | - |\n- b [r] [^1]\n"}
+{"id": "tight-table", "md": "- | a |\n  | - |\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-table", "md": "- [r]: /u\n  | a |\n  | - |\n- b [r] [^1]\n"}
+{"id": "keep-table", "md": "- | a |\n  | - |\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-table", "md": "- [x]: u\n  | a |\n  | - |\n- b [r] [^1]\n"}
+{"id": "after-hr", "md": "- ***\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-hr", "md": "- [r]: /u\n\n  ***\n- b [r] [^1]\n"}
+{"id": "tight-hr", "md": "- ***\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-hr", "md": "- [r]: /u\n  ***\n- b [r] [^1]\n"}
+{"id": "keep-hr", "md": "- ***\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-hr", "md": "- [x]: u\n  ***\n- b [r] [^1]\n"}
+{"id": "after-fn", "md": "- [^1]: a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-fn", "md": "- [r]: /u\n\n  [^1]: a\n- b [r] [^1]\n"}
+{"id": "tight-fn", "md": "- [^1]: a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-fn", "md": "- [r]: /u\n  [^1]: a\n- b [r] [^1]\n"}
+{"id": "keep-fn", "md": "- [^1]: a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-fn", "md": "- [x]: u\n  [^1]: a\n- b [r] [^1]\n"}
+{"id": "after-callout", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-callout", "md": "- [r]: /u\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n- b [r] [^1]\n"}
+{"id": "tight-callout", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-callout", "md": "- [r]: /u\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n- b [r] [^1]\n"}
+{"id": "keep-callout", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-callout", "md": "- [x]: u\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n- b [r] [^1]\n"}
+{"id": "after-head", "md": "- # a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-head", "md": "- [r]: /u\n\n  # a\n- b [r] [^1]\n"}
+{"id": "tight-head", "md": "- # a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-head", "md": "- [r]: /u\n  # a\n- b [r] [^1]\n"}
+{"id": "keep-head", "md": "- # a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-head", "md": "- [x]: u\n  # a\n- b [r] [^1]\n"}
+{"id": "after-list", "md": "- - a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-list", "md": "- [r]: /u\n\n  - a\n- b [r] [^1]\n"}
+{"id": "tight-list", "md": "- - a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-list", "md": "- [r]: /u\n  - a\n- b [r] [^1]\n"}
+{"id": "keep-list", "md": "- - a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-list", "md": "- [x]: u\n  - a\n- b [r] [^1]\n"}
+{"id": "after-ol", "md": "- 1. a\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-ol", "md": "- [r]: /u\n\n  1. a\n- b [r] [^1]\n"}
+{"id": "tight-ol", "md": "- 1. a\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-ol", "md": "- [r]: /u\n  1. a\n- b [r] [^1]\n"}
+{"id": "keep-ol", "md": "- 1. a\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-ol", "md": "- [x]: u\n  1. a\n- b [r] [^1]\n"}
+{"id": "after-callout2", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-callout2", "md": "- [r]: /u\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n- b [r] [^1]\n"}
+{"id": "tight-callout2", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-callout2", "md": "- [r]: /u\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n- b [r] [^1]\n"}
+{"id": "keep-callout2", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-callout2", "md": "- [x]: u\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  # b\n  :::\n- b [r] [^1]\n"}
+{"id": "after-fn2", "md": "- [^1]: a\n      # b\n\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "before-fn2", "md": "- [r]: /u\n\n  [^1]: a\n      # b\n- b [r] [^1]\n"}
+{"id": "tight-fn2", "md": "- [^1]: a\n      # b\n  [r]: /u\n- b [r] [^1]\n"}
+{"id": "tightb-fn2", "md": "- [r]: /u\n  [^1]: a\n      # b\n- b [r] [^1]\n"}
+{"id": "keep-fn2", "md": "- [^1]: a\n      # b\n  [x]: u\n- b [r] [^1]\n"}
+{"id": "keepb-fn2", "md": "- [x]: u\n  [^1]: a\n      # b\n- b [r] [^1]\n"}
+{"id": "e1", "md": "- a\n- [r]: /u\n\n  [s]: /v\n- b [r] [s]\n"}
+{"id": "e2", "md": "- [^1]: x [r]\n\n      [r]: /u\n- b[^1]\n"}
+{"id": "e3", "md": "- a\n  [^1]: x\n      - [r]: /u\n- b[^1] [r]\n"}
+{"id": "e4", "md": "- [^1]: x\n      - [r]: /u\n- b[^1] [r]\n"}
+{"id": "e5", "md": "- [x]: u\n  - [r]: /u\n- b [r]\n"}
+{"id": "e6", "md": "- a\n\n[r]: /u\n\n- b [r]\n"}
+{"id": "e7", "md": "    a\n\n[r]: /u\n\n    b\n\n[r]\n"}
+{"id": "e8", "md": "- [^1]: [y]: u\n      b\n"}
+{"id": "e9", "md": "[^1]: - a\n      - [r]: /u\n\nb[^1] [r]\n"}
+{"id": "e10", "md": "[^1]: a\n    - [r]: /u\n\nb[^1] [r]\n"}
+{"id": "e11", "md": "- a [r]\n\n  [r]: /u\n\n  [s]: /u\n- b [s]\n"}
+{"id": "e12", "md": "- - a [r]\n\n    [r]: /u\n\n    c\n- b\n"}
+{"id": "e13", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  - a [r]\n\n    [r]: /u\n  :::\n- b\n"}
+{"id": "e14", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  > a [r]\n\n  [r]: /u\n  :::\n- b\n"}
+{"id": "e15", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  [r]: /u\n\n  [s]: /u\n  :::\n- b [r] [s]\n"}
+{"id": "e16", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  [x]: u\n  # a\n  :::\n- b\n"}
+{"id": "e17", "md": "- > [x]: u\n  > b\n- c\n"}
+{"id": "e18", "md": "- a\n  > [r]: /u\n  > - b [r]\n- c\n"}
+{"id": "e19", "md": "- a\n\n  [r]: /u\n\n      c\n- b [r]\n"}
+{"id": "e20", "md": "- a\n  - b\n\n  [r]: /u\n\n  - c [r]\n"}
+{"id": "e21", "md": "- a\n  - b\n\n  [r]: /u\n  * c [r]\n"}
+{"id": "e22", "md": "- a [r]\n\n  [r]: /u\n  ***\n- b\n"}
+{"id": "e23", "md": "- ***\n  [r]: /u\n  ***\n- b [r]\n"}
+{"id": "e24", "md": "- ***\n  [r]: /u\n\n- b [r]\n"}
+{"id": "e25", "md": "- [r]: /u\n  [x]: u\n- b [r]\n"}
+{"id": "e26", "md": "- [x]: u\n  [r]: /u\n  [y]: u\n- b [r]\n"}
+{"id": "e27", "md": "- [x]: u\n  [r]: /u\n  # h\n- b [r]\n"}
+{"id": "e28", "md": "- [x]: u\n\n  [r]: /u\n- b [r]\n"}
+{"id": "e29", "md": "- [r]: /u\n\n  [x]: u\n- b [r]\n"}
+{"id": "o1", "md": "1) a [r]\n\n   [r]: /u\n2) b\n"}
+{"id": "o2", "md": "- a\n\n  [r]: /u\n\n  1. [s]: /v\n- b [r] [s]\n"}
+{"id": "o3", "md": "- a\n  1. [r]: /u\n  2. c\n- b [r]\n"}
+{"id": "fm", "md": "---\na: b\n---\n[x]: u\n"}
+{"id": "bom", "md": "\ufeff[x]: u\n"}
+{"id": "tbl", "md": "| [a][r] |\n| - |\n\n[r]: /u\n"}
+{"id": "tbl2", "md": "[x]: u\n| a |\n| - |\n"}
+{"id": "long", "md": "[x]: u \"a\nb\nc\"\n\n[x]\n"}

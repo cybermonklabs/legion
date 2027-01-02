@@ -1,0 +1,119 @@
+{"id": "d1", "md": "[x]: u"}
+{"id": "d2", "md": "- a\n\n  [x]: u"}
+{"id": "d3", "md": "> [x]: u\n>\n> a"}
+{"id": "url", "md": "[spec]: https://example.com"}
+{"id": "urlmid", "md": "Before.\n\n[spec]: https://example.com\n\nAfter.\n"}
+{"id": "used", "md": "See [a][r].\n\n[r]: /u\n"}
+{"id": "usedtitle", "md": "See [a][r].\n\n[r]: /u \"t\"\n"}
+{"id": "dup", "md": "[a][r]\n\n[r]: /first\n[r]: /second\n"}
+{"id": "case", "md": "[a][My   Label]\n\n[my label]: /u\n"}
+{"id": "pic", "md": "![alt][p]\n\n[p]: /i.png\n"}
+{"id": "empty", "md": "[<b>][r]\n\n[r]: /u\n"}
+{"id": "emptycode", "md": "[``` ```][r]\n\n[r]: /u\n"}
+{"id": "linkimg", "md": "[![alt](/i.png)][r]\n\n[r]: /u\n"}
+{"id": "link2img", "md": "[![a](/i.png)![b](/j.png)][r]\n\n[r]: /u\n"}
+{"id": "ctl", "md": "[![alt](/i.png)][r]\n\n[r]: a\u0001b\n"}
+{"id": "noaddr", "md": "[![alt](/i.png)][r]\n\n[r]: <>\n"}
+{"id": "imgdesc", "md": "![[alt][r]](/i.png)\n\n[r]: /u\n"}
+{"id": "adj", "md": "[x]: u\n[y]: v\n"}
+{"id": "adjused", "md": "See [a][ref].\n\n[TODO]: fix\n[ref]: /u\nMore.\n"}
+{"id": "prose", "md": "[x]: u\nmore\n"}
+{"id": "itemprose", "md": "- [x]: u\n  more\n"}
+{"id": "itemadj", "md": "- [x]: u\n  [y]: v\n"}
+{"id": "itemquote", "md": "- > [x]: u\n  > more\n- b\n"}
+{"id": "multi", "md": "[A *b*]:\n  </u v>\n  'title'\n"}
+{"id": "multiquote", "md": "> [A *b*]:\n>   </u v>\n> 'title'\n"}
+{"id": "lazy", "md": "> [x]:\nu\n"}
+{"id": "lazy2", "md": "> [x]: u\n'a\nb'\n"}
+{"id": "item3", "md": "- [x]:\n  u\n  'a\n  b'\n"}
+{"id": "labeladdr", "md": "[https://a.test]: https://b.test\n"}
+{"id": "labeladdr2", "md": "[see https://x.test/1]: /u\n"}
+{"id": "mail", "md": "[m]: me@example.com\n"}
+{"id": "mailto", "md": "[m]: mailto:me@example.com\n"}
+{"id": "www", "md": "[m]: www.example.com\n"}
+{"id": "angle", "md": "[m]: <https://example.com/a b>\n"}
+{"id": "angle2", "md": "[m]: <https://example.com/a>\n"}
+{"id": "disp", "md": "[m]: dispatch://INFRA-1/spec\n"}
+{"id": "disp2", "md": "[m]: dispatch://INFRA-1/https://a.test\n"}
+{"id": "esc", "md": "[a\\]b]: https://e.x/a\\_b\n"}
+{"id": "amp", "md": "[a&amp;b]: https://e.x/?a=1&amp;b=2\n"}
+{"id": "fn", "md": "a[^1]\n\n[^1]: [x]: u\n"}
+{"id": "fn2", "md": "a[^1]\n\n[^1]: t\n\n    [x]: u\n"}
+{"id": "typed", "md": ":::callout{#c1 kind=\"note\" title=\"T\"}\n[x]: u\n:::\n"}
+{"id": "typed2", "md": ":::callout{#c1 kind=\"note\" title=\"T\"}\n[x]: u\nmore\n:::\n"}
+{"id": "typeditem", "md": "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  [x]: u\n  more\n  :::\n"}
+{"id": "colon", "md": "[x]: :::a\n"}
+{"id": "colon2", "md": "[x]:\n:::note\n"}
+{"id": "colon3", "md": "[x]:\n::note{a=b}\n"}
+{"id": "html", "md": "[x]: <b>\n"}
+{"id": "html2", "md": "[x]: u '<b>t</b>'\n"}
+{"id": "comment", "md": "[x]: u '<!-- t -->'\n"}
+{"id": "star", "md": "[x]: *u*\n"}
+{"id": "tab", "md": "[x]:\tu\n"}
+{"id": "trail", "md": "[x]: u   \n"}
+{"id": "trail2", "md": "[x]: u  \n[y]: v\n"}
+{"id": "indent", "md": "   [x]: u\n"}
+{"id": "fnlab", "md": "[x]: [^1]\n\n[^1]: a\n"}
+{"id": "setext", "md": "[x]: u\n===\n"}
+{"id": "usedonly", "md": "[r]: /u\n\n# [a][r]\n"}
+{"id": "emptyused", "md": "- [r]: /u\n- [a][r]\n"}
+{"id": "spaceused", "md": "- a [r]\n\n  [r]: /u\n- b\n"}
+{"id": "nested", "md": "[a]\n- k\n  - [a]: /u"}
+{"id": "callout", "md": "+\t:::callout{}\n\t[a]: /u\n\t["}
+{"id": "itemend", "md": "- a\n\n  [x]: u\n- b\n"}
+{"id": "usedmid", "md": "- a [r]\n\n  [r]: /u\n\n  b\n"}
+{"id": "usedmid2", "md": "- a\n\n  [r]: /u\n  b [r]\n"}
+{"id": "ordered", "md": "[a]\n1. k\n   1. [a]: /u"}
+{"id": "onlyitem", "md": "[a]\n\n- [a]: /u"}
+{"id": "onlyquote", "md": "[a]\n\n> [a]: /u"}
+{"id": "headitem", "md": "[a]\n\n- # k\n  - [a]: /u"}
+{"id": "cr1", "md": "a\rb"}
+{"id": "cr2", "md": "```\na\rb\n```"}
+{"id": "cr3", "md": "a&#13;b"}
+{"id": "cr4", "md": "a\r\rb"}
+{"id": "cr5", "md": "- a\r- b"}
+{"id": "cr6", "md": "| a |\r| - |\r| b |"}
+{"id": "cr7", "md": "a  \rb"}
+{"id": "cr8", "md": "`a\rb`"}
+{"id": "cr9", "md": "# a\rb"}
+{"id": "crlf", "md": "a\r\nb"}
+{"id": "crlf2", "md": "```\r\na\r\nb\r\n```\r\n"}
+{"id": "crlf3", "md": "a  \r\nb\r\n"}
+{"id": "crdef", "md": "[x]:\ru"}
+{"id": "crhtml", "md": "a\r<div>\rb"}
+{"id": "crhtml2", "md": "a <!-- b\r      c --> d"}
+{"id": "crtitle", "md": "[a](/u 'x\ry')"}
+{"id": "crattr", "md": ":::callout{#c1 kind=\"note\" title=\"T\"}\ra\r:::"}
+{"id": "crend", "md": "a\r"}
+{"id": "crrefs", "md": "a&#13;&#10;b"}
+{"id": "crfront", "md": "---\ra: b\r---\rc"}
+{"id": "crdiv", "md": "a\r<div>"}
+{"id": "crdiv2", "md": "<div>\ra"}
+{"id": "crtask", "md": "- [ ]\ra"}
+{"id": "crlfdef", "md": "[x]:\r\nu\r\n'a\r\nb'"}
+{"id": "crlfhtml", "md": "a <!-- b\r\n      c --> d"}
+{"id": "crlfcode", "md": "`a\r\nb`"}
+{"id": "crlftitle", "md": "[a](/u 'x\r\ny')"}
+{"id": "h1", "md": "a <!-- b\n      c --> d"}
+{"id": "h2", "md": "| <!n\n    -->"}
+{"id": "h3", "md": "a <b\n      c=\"d\">x</b>"}
+{"id": "h4", "md": "> a <!-- b\n>       c --> d"}
+{"id": "h5", "md": "- a <!-- b\n        c --> d"}
+{"id": "h6", "md": "<!-- b\n      c --> d"}
+{"id": "h7", "md": "<!-- b\n      c -->"}
+{"id": "h8", "md": "# a <!-- b\n      c -->"}
+{"id": "h9", "md": "a <!-- b\n      c --> d\n==="}
+{"id": "h10", "md": "a <!-- b\n\t\tc --> d"}
+{"id": "h11", "md": "a <!-- b   \n      c --> d"}
+{"id": "h12", "md": "a <b c='x\n      y'>z</b>"}
+{"id": "h13", "md": "a <!-- b\n c -->"}
+{"id": "h14", "md": "a <!-- b\n   \t c\n\t  d -->"}
+{"id": "h15", "md": "a[^1] \n\n[^1]: x <!-- b\n           c -->"}
+{"id": "h16", "md": "a <span data-proof=\"comment\"\n      data-id=\"x\">t</span>"}
+{"id": "h17", "md": "a <!-- b\n  >     c --> d"}
+{"id": "h18", "md": "a `b\n      c` d"}
+{"id": "h19", "md": "> a <!-- b\n      c --> d"}
+{"id": "h20", "md": "| a |\n| - |\n| <!-- b --> |"}
+{"id": "h21", "md": "a <!-- b\n\u00a0   c --> d"}
+{"id": "h22", "md": "a <?php\n       b ?> d"}
+{"id": "h23", "md": "a <![CDATA[\n       b ]]> d"}
