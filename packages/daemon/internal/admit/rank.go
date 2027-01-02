@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -292,15 +293,30 @@ func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.
 		return false, err
 	}
 	if d := state.Decision; d != nil && d.Committed != nil {
-		if order.Revision < d.Committed.Revision || order.Revision == d.Committed.Revision &&
+		if order.Revision < d.Committed.Revision || order.Unread == "" && order.Revision == d.Committed.Revision &&
 			(state.Unread == nil || !slices.Equal(order.Keys, d.Committed.Keys)) {
 			return false, nil
 		}
 	}
+	if order.Unread != "" {
+		ranked := state.Decision != nil && state.Decision.Committed == nil && state.Unread == nil
+		if ranked || state.Unread != nil && state.Unread.Reason == order.Unread {
+			return false, nil
+		}
+		pg.OnCommit(ctx, func() {
+			a.log.Warn("admission: Dispatch can read no order of the project, so its ranks order the line",
+				"project", order.Project, "reason", order.Unread)
+		})
+		return true, a.putRankUnread(ctx, tx, state, order.Unread)
+	}
+	return true, a.storeRankOrder(ctx, tx, order)
+}
+
+func (a *operation) storeRankOrder(ctx context.Context, tx pgx.Tx, order intake.RankOrder) error {
 	decision := &record.RankDecision{Project: order.Project, Setting: record.BoardRankAlone,
 		Committed: &record.CommittedOrder{Revision: order.Revision, Keys: order.Keys}}
 	if err := a.putRankState(ctx, tx, record.RankState{Decision: decision}); err != nil {
-		return false, err
+		return err
 	}
 	r := &a.rank
 	serial := r.serial()
@@ -316,7 +332,7 @@ func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.
 			r.wake()
 		}
 	})
-	return true, nil
+	return nil
 }
 
 func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
@@ -333,6 +349,10 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	}
 	if state.Decision != nil && state.Decision.Committed != nil && state.Unread == nil {
 		return false, nil
+	}
+	if order := fact.Order; order != nil {
+		a.rankNeedsTaskRead = a.taskAdmission != nil
+		return true, a.storeRankOrder(ctx, tx, *order)
 	}
 	answer, refused, stale := fact.Answer, fact.Unread, ""
 	switch {

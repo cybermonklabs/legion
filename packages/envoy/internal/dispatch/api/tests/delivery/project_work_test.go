@@ -254,6 +254,36 @@ func TestTheWorkOfAProjectWithNoOrderGivesTheRanksOfToday(t *testing.T) {
 	}
 }
 
+func TestTheWorkAndTheHeldTasksHaveTheReadersOfToday(t *testing.T) {
+	t.Parallel()
+	rig := newWorkRig(t)
+	project := apitest.BrokerTestProject
+	setStatus(t, rig, "todo", rig.Issue(t, project, "Of the project of the daemon", nil))
+	const listed, ofListed = "listed@other.example", "the-daemon-with-a-listed-person"
+	testserver.SeedMember(t, rig.Database, rig.Deps, listed, string(model.MemberRestricted), project)
+	daemon := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
+	daemon.Person = listed
+	rig.Broker.Says(ofListed, daemon)
+	for now, today := range map[string]string{
+		workPath(project): orderPath(project),
+		"/api/internal/projects/" + project + "/held-tasks": "/api/v2/projects/" + project + "/outside-task-grants",
+	} {
+		answered := 0
+		for _, token := range []string{workDaemon, workOtherDaemon, workReadOnly, workService, ofListed} {
+			got, want := rig.Send(t, token, http.MethodGet, now, nil), rig.Send(t, token, http.MethodGet, today, nil)
+			if want.Code == http.StatusOK {
+				answered++
+			}
+			if got.Code != want.Code || want.Code != http.StatusOK && apitest.GateRefusalOf(got).Code != apitest.GateRefusalOf(want).Code {
+				t.Errorf("%s of %s: %d %s, want what %s answers: %d %s", now, token, got.Code, got.Body, today, want.Code, want.Body)
+			}
+		}
+		if answered == 0 {
+			t.Errorf("%s answers none of the tokens, want at least the project's daemon", today)
+		}
+	}
+}
+
 func TestTheRanksGoOnlyToWhoeverDeliveryRankAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newWorkRig(t)

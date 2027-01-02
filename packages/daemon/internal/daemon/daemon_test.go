@@ -2428,9 +2428,9 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+		case outsideTaskRosterRequest(r, project):
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"held_tasks": []any{}}); err != nil {
 				t.Errorf("write the empty outside-task roster: %v", err)
 			}
 		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
@@ -2521,7 +2521,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
 		return true
 	}
-	if serveFixtureRank(t, w, r, project, nil) {
+	if serveFixtureRank(t, w, r, project) {
 		return true
 	}
 	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
@@ -2556,12 +2556,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = dispatchtest.Page(r.URL.Query(), []any{})
 	case r.URL.Path == "/api/v2/projects":
 		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": project}})
-	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
-	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
-		body = map[string]any{"grants": []any{}}
+	case outsideTaskRosterRequest(r, project):
+		body = map[string]any{"held_tasks": []any{}}
 	default:
 		return false
 	}

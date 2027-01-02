@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchops/projectcalls"
 	wire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -52,7 +51,7 @@ func (s *Server) projectAdmissionBlock(ctx context.Context, key string) (wire.Pr
 		if err != nil {
 			return err
 		}
-		if !access.SeesEveryRow(reader) && !reader.Reads(key) {
+		if !core.ProjectSeen(ctx)(key) {
 			return core.ErrProjectNotFound()
 		}
 		if _, err := s.LoadProject(ctx, tx, key); err != nil {

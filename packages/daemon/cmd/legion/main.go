@@ -296,6 +296,9 @@ func admissionRankLine(rank api.AdmissionRankView) string {
 	switch {
 	case rank.ReadAt != nil:
 		line := fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
+		if rank.NoOrder != "" {
+			line += "; Dispatch can read no order: " + rank.NoOrder
+		}
 		if rank.Unread != nil {
 			line += "; unread: " + rank.Unread.Reason
 		}

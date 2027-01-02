@@ -29,6 +29,7 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	without     []string
 	headers     map[string]string
 	answerOf    string
 	fullPage    bool
@@ -72,6 +73,14 @@ var eventRefusals = []string{dispatch.PositionInvalid}
 const patchedIssue = "IssuePatchAnswerWithWriteAdvice"
 
 var documentedCalls = map[string]documentedCall{
+	"AdmissionBlock": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.AdmissionBlock(ctx, callProject))
+		},
+		answer:   map[string]any{"project": callProject},
+		refusals: []string{"ADMISSION_BLOCK_NOT_FOUND"},
+		routes:   []string{"GET /api/internal/projects/{key}/admission-block"},
+	},
 	"IssueRow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.IssueRow(ctx, callIssue))
@@ -100,7 +109,8 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.DeliveryRank(ctx, callProject, []string{callIssue}, []string{"ACME-2"}, []string{"ACME-3"}, []string{callIssue}))
 		},
-		routes: []string{"POST /api/v2/projects/{key}/delivery-rank"},
+		answer: map[string]any{"project": callProject},
+		routes: []string{"GET /api/internal/projects/{key}/work"},
 	},
 	"HandOver": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -218,6 +228,13 @@ var documentedCalls = map[string]documentedCall{
 		answer:   map[string]any{"project": callProject},
 		refusals: []string{dispatch.ProjectNotFound},
 		routes:   []string{"GET /api/v2/projects/{key}/legion/daemon"},
+	},
+	"NamesDaemon": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.NamesDaemon(ctx, callProject))
+		},
+		answer: map[string]any{"project": callProject},
+		routes: []string{"GET /api/v2/projects/{key}/legion/daemon"},
 	},
 	"DocumentVersion": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -362,8 +379,15 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RankOrder(ctx, callProject))
 		},
-		answer: map[string]any{"project": callProject},
-		routes: []string{"GET /api/v2/projects/{key}/rank-order"},
+		answer:  map[string]any{"project": callProject},
+		without: []string{"unread", "ranks"},
+		routes:  []string{"GET /api/internal/projects/{key}/work"},
+	},
+	"ProjectKeys": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ProjectKeys(ctx))
+		},
+		routes: []string{"GET /api/v2/projects"},
 	},
 	"RequestClose": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -621,8 +645,8 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.OutsideTaskGrants(ctx, callProject))
 		},
-		answer: map[string]any{"grants.issue": "OTHER-1", "grants.team_issue": callIssue},
-		routes: []string{"GET /api/v2/projects/{key}/outside-task-grants"},
+		answer: map[string]any{"held_tasks.issue": "OTHER-1", "held_tasks.team_issue": callIssue},
+		routes: []string{"GET /api/internal/projects/{key}/held-tasks"},
 	},
 	"Whoami": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -888,10 +912,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"an outstanding check may have no result for the delivery": {
 			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
 		},
-		"one of the two answers of the route has it": {
-			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
-			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
-		},
+		"Dispatch gives an order, or why it can read none": {"ProjectWork keys ranks unread"},
 	},
 	nullReadsAsZero: {
 		"no close is refused with an empty code":                             {"IssueCloseRecord code"},
@@ -903,7 +924,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
-		"the daemon makes the list before it fills it":              {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
+		"the daemon makes the list before it fills it":              {"TaskOpenInput ended"},
 		"a retained task without inputs is refused beforehand":      {"PreparedPullCheckInput inputs"},
 		"the return uses a failure round read from Dispatch":        {"TaskFailureRound failed inputs members released reports"},
 		"the daemon initializes both lists before sending a return": {"TaskRetry findings inputs"},
@@ -918,10 +939,9 @@ const (
 	besideActor    = "it holds no actor, and each answer or body that holds it holds one"
 	exportedUnused = "Dispatch exports its type, and the daemon does not use it yet"
 	untilExported  = "Dispatch does not export its type yet"
-	joinsAnswers   = "the route answers one of several types, and it reads them all"
 )
 
-var ownReasons = []string{besideActor, joinsAnswers, untilExported, exportedUnused, holdsActor}
+var ownReasons = []string{besideActor, untilExported, exportedUnused, holdsActor}
 
 var documentedCommandReads = map[string]documentedCall{
 	"tree-waits issue": {
@@ -1015,7 +1035,6 @@ var ownStructs = map[string][]string{
 		"unnamed BlockAttributeValue",
 	},
 	exportedUnused: {
-		"dispatch.OutsideTaskGrant",
 		"dispatch.PlanAttemptSummary",
 		"dispatch.TaskCapability",
 		"dispatch.TaskGrant",
@@ -1042,6 +1061,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowTaskGuidance",
 		"dispatch.WorkflowTaskReference",
 		"dispatch.WorkflowTaskSlot",
+		"unnamed ProjectWork",
 	},
 	untilExported: {
 		"dispatch.Caller",
@@ -1072,14 +1092,9 @@ var ownStructs = map[string][]string{
 		"dispatch.outageBody",
 		"dispatch.projectResponse",
 		"unnamed IssueCloseState",
-		"unnamed OutsideTaskGrants",
-		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
 		"unnamed RunReportReturnInput",
 		"unnamed WorkflowWaitAcknowledgement",
 		"unnamed WorkflowWaitRequest",
-	},
-	joinsAnswers: {
-		"unnamed DeliveryRankDecision|DeliveryRankUnread",
 	},
 }
 
@@ -1148,10 +1163,6 @@ func (n *namedExceptions) own(t reflect.Type, schema, reason string) {
 	if slices.Index(ownReasons, reason) > slices.Index(ownReasons, n.owned[name]) {
 		n.owned[name] = reason
 	}
-}
-
-func (n *namedExceptions) joinsExported(schemas string) bool {
-	return strings.Contains(schemas, "|") && !slices.ContainsFunc(strings.Split(schemas, "|"), func(schema string) bool { return !n.exported[schema] })
 }
 
 func (n *namedExceptions) check(t *testing.T) {
@@ -1361,6 +1372,13 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 			return
 		}
 		value, _ := s.document.sample(schema)
+		for _, member := range s.call.without {
+			object, _ := value.(map[string]any)
+			if _, held := object[member]; !held {
+				s.fault("the answer has no %s to leave out", member)
+			}
+			delete(object, member)
+		}
 		for at, member := range s.call.answer {
 			s.placed[at] = put(value, at, member) || s.placed[at]
 		}
