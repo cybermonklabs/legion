@@ -1,5 +1,5 @@
 Fault: the pull-request attestation route drops the repository and number of its target, so the stored verdict names no pull request
-Expect: write lost the task's pull request or passed head|attestations do not list acme/widgets #12
+Expect: write lost the task's pull request or passed head
 diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
 index d16969e83e3..63bf008d765 100644
 --- a/packages/envoy/internal/dispatch/api/issues/attestations.go
