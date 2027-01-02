@@ -4734,10 +4734,11 @@ reads it. The family is one of a fixed list, never the request's own `User-Agent
 `aiohttp`, `node`, `node-fetch`, `undici`, `axios`, `bun`, `octokit`, `github-actions-toolkit`,
 `omp`, or `unknown` for any other.
 
-`agent-secrets NAME -- command` sets the proxy username to
-`agent-secrets+<session>+<machine>+<invocation>`.
-The call log records the available session ID, hostname and an invocation ID shared by the command's requests.
-Clients can still use the bare `agent-secrets` username and omit all three fields.
+`agent-secrets NAME -- command` writes the bare `agent-secrets` username into `HTTPS_PROXY` and the other proxy variables, so their Basic credential is at most 57 bytes and fits on one Base64 line even in a client that wraps at 76 characters, such as the Google Cloud CLI.
+The git proxy pairs that the command writes (`http.https://<host>/.proxy`) set the username to `agent-secrets+<session>+<machine>+<invocation>`, a longer credential that git sends on one line.
+The call log of a git call through the command records the available session ID, hostname and an invocation ID shared by the command's git requests.
+A call line of any other program through the command names the grant and the enrollment and no `session`, `machine` or `invocation`; the `airlock proxy: a tunnel` line of its connection, and a refusal line, name the session of the grant's enrollment.
+Any client may send the bare `agent-secrets` username and omit all three fields.
 A grant’s enrollment can cover several sessions of a box, so it cannot identify an individual caller.
 The proxy username is the caller’s own claim and grants no access.
 A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
