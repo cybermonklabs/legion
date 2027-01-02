@@ -266,6 +266,9 @@ func TestASessionThatClaimsItsRoleAgainAfterItsHandBackKeepsItsOwnMessage(t *tes
 	frames := crashAwaitEvents(t, holder, sent, nil, "the holder, before it reads it")
 	requireStatus(t, postRoleRelease(rig.mux, freedHolder, freedRole, freedProcess), http.StatusOK, "the hand-back")
 	rig.requireHeldBy("", "after its hand-back")
+	if records := rig.records(freedRole, freedHolder); len(records) != 1 {
+		t.Fatalf("UNKNOWN: the hand-back left the takeover records %+v, want one", records)
+	}
 	requireStatus(t, rig.claimThrough(rig.mux, freedHolder, freedRole, freedProcess), http.StatusOK, "the session's second claim")
 	rig.sweep(rig.cfg(), freedRole)
 	crashRequireOneEach(t, "while the session holds its role again, the kept lane", rig.kept(freedRole), nil)
@@ -289,7 +292,7 @@ func TestAHandBackThatFreesNothingWritesNoTakeoverRecord(t *testing.T) {
 	} {
 		requireStatus(t, postRoleRelease(rig.mux, row.session, row.role, row.process), http.StatusOK, row.name)
 		rig.requireHeldBy(freedHolder, "after a hand-back by "+row.name)
-		if records := rig.records(row.role, row.session); len(records) != 0 {
+		if records := rig.records(row.role, freedHolder); len(records) != 0 {
 			t.Errorf("a hand-back by %s left the takeover records %+v, want none", row.name, records)
 		}
 	}
