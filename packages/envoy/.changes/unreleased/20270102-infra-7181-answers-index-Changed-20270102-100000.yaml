@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An agent's answers that are read after a cursor keep their indexes once their route reads as the caller: the words of a question, the event of which a controller's feed tells, whose session wrote a post, and the post that a reply answers are each found by a key that is worked out first.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-7181

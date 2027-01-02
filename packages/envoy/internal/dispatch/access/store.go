@@ -588,8 +588,8 @@ func lockSessionTie(ctx context.Context, sender advisorystore.BatchSender, sessi
 // time are both read.
 func newestSessionOwners(session string) string {
 	return `
-	select login, first_at from public.session_owners
-	where session_id = ` + session + ` order by first_at desc fetch first row with ties
+	select login, first_at from ` + store.RowByKey(`public.session_owners`, `owner`, `session_id`, session) + `
+	order by first_at desc fetch first row with ties
 `
 }
 

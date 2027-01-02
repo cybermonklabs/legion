@@ -308,7 +308,7 @@ var touchedQuery = `
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'comment', p.answers::text
-		from own o join comments p on p.id::text = coalesce(o.payload->>'answers', o.payload->>'in_reply_to')
+		from own o cross join lateral ` + store.RowByKey(`comments`, `p`, `id`, store.CastableUUID(`coalesce(o.payload->>'answers', o.payload->>'in_reply_to')`)) + `
 		where o.type in ('message.created', 'message.answered', 'comment.created', 'comment.answered') and p.answers is not null
 		union all
 		select k.kind, o.payload->>'ask_id'
