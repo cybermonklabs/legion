@@ -208,6 +208,8 @@ type mailProgram interface {
 	Handler() http.Handler
 }
 
+// startsPrograms runs fan-out, the read service and the role service's endpoint. The endpoint's connection asks for its own
+// login first, as the role service does: the endpoint ends at once only where the connection made a request before it.
 func (s *reachStand) startsPrograms(t *testing.T) {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -229,6 +231,9 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 	runs(t, "the read service", catchup.New(reads, logger, clock.Real()))
 
 	roles := s.requireIn(t, s.sessions[0], program{kind: config.NATSRoleService, user: natscred.RoleServiceUser, inbox: natsgrant.RoleServiceInbox})
+	if _, err := roles.RequestWithContext(testwait.Context(t), natsgrant.LoginSubject, nil); err != nil {
+		t.Fatal(err)
+	}
 	sends := server.NewSends(metrics.New())
 	endpoint, err := server.Serve(roles, server.NewPass(roles, logger, sends), nil, sends, logger)
 	if err != nil {
