@@ -54,8 +54,9 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
       const before = getComputedStyle(button, "::before");
       const width = Number.parseFloat(before.width);
       const height = Number.parseFloat(before.height);
+      const top = Number.parseFloat(before.top);
       const x = face.x + face.width / 2;
-      const y = face.y + face.height / 2;
+      const y = face.y + (Number.isNaN(top) ? face.height / 2 : top);
       return {
         name: button.getAttribute("aria-label"),
         face: face.height,

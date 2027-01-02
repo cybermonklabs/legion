@@ -1,0 +1,5 @@
+kind: Changed
+body: On a snoozed card in the Inbox the issue's title keeps more room, since "Un-snooze" is its clock alone in a narrower card, and a list that finds nothing is read out by a screen reader
+time: 2027-01-02T08:17:21Z
+custom:
+  Issue: INFRA-8370

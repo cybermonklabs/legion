@@ -141,7 +141,7 @@ export function Page() {
               : undefined,
             waits: false,
           }}
-          replied={params.has("unmarked") ? undefined : "Rae"}
+          replied={params.get("replied") ?? (params.has("unmarked") ? undefined : "Rae")}
           status={{
             issue: { state: "todo", word: "Todo" },
             record: settled ? (params.get("record") ?? "Answered") : undefined,

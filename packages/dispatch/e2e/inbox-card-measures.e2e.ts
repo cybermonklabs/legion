@@ -829,7 +829,7 @@ const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
 const SNOOZED_WORDS_ROOM = 576;
 const TIGHT_ROOM = 592;
-const UNSNOOZE_WORD_ROOM = 640;
+const UNSNOOZE_WORD_ROOM = 864;
 
 function headSpace(card: Locator): Promise<number> {
   return card.evaluate((frame) => {
@@ -1508,35 +1508,37 @@ for (const pointer of ["mouse", "finger"] as const) {
     });
   }
 
-  // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at 1024 px with one pointer.
-  test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at 1024 px with a ${pointer}${presses}`, async ({
-    browser,
-  }, testInfo) => {
-    const states = await seedStates();
-    const numbers: Record<string, number> = {};
-    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
-    try {
-      const page = await context.newPage();
-      await page.addInitScript(() =>
-        window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
-      );
-      await page.setViewportSize({ height: 900, width: 1024 });
-      for (const item of states) {
-        const card = await openItem(page, item, "/?assignee=everyone");
-        await frames(page, 4);
-        await expectShare(
-          card,
-          `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
-          0.3,
-          numbers,
-          pointer === "finger"
+  for (const width of [1440, 1024]) {
+    // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at one width with one pointer.
+    test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at ${width} px with a ${pointer}${presses}`, async ({
+      browser,
+    }, testInfo) => {
+      const states = await seedStates();
+      const numbers: Record<string, number> = {};
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(() =>
+          window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
         );
+        await page.setViewportSize({ height: 900, width });
+        for (const item of states) {
+          const card = await openItem(page, item, "/?assignee=everyone");
+          await frames(page, 4);
+          await expectShare(
+            card,
+            `the reading pane at ${width} px with a ${pointer}, ${item.at}`,
+            0.3,
+            numbers,
+            pointer === "finger"
+          );
+        }
+      } finally {
+        await context.close();
+        await recordNumbers(testInfo, numbers, "states");
       }
-    } finally {
-      await context.close();
-      await recordNumbers(testInfo, numbers, "states");
-    }
-  });
+    });
+  }
 }
 
 // SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
