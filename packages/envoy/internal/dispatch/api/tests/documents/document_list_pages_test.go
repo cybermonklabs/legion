@@ -185,6 +185,32 @@ func TestAListOfDocumentsCountsWithoutARow(t *testing.T) {
 	}
 }
 
+// sort=-created_at is the same list from its other end, on one page and page by page. A token of one direction
+// is none of the other.
+func TestAListOfDocumentsIsReadNewestFirst(t *testing.T) {
+	t.Parallel()
+	world, lists := newPagedDocuments(t)
+	for _, list := range lists {
+		want := world.page(t, list.target).names()
+		slices.Reverse(want)
+		newest := apitest.WithQuery(list.target, "sort=-created_at")
+		if whole := world.page(t, newest); !slices.Equal(whole.names(), want) || *whole.Total != len(want) || whole.Next != nil {
+			t.Errorf("GET %s: answered %q of %d and the next page %v, want %q and no next page", newest, whole.names(), *whole.Total, whole.Next, want)
+		}
+		if read := world.follow(t, apitest.WithQuery(newest, "limit=1")); !slices.Equal(read, want) {
+			t.Errorf("GET %s: its pages of one row hold %q, want %q", newest, read, want)
+		}
+		next := world.page(t, apitest.WithQuery(newest, "limit=1")).Next
+		if next == nil {
+			t.Fatalf("GET %s with limit=1 names no next page", newest)
+		}
+		other := strings.Replace(*next, "sort=-created_at", "sort=created_at", 1)
+		if answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, other, nil, "alice"); other == *next || answer.Code != http.StatusBadRequest {
+			t.Errorf("GET %s, with the token of the other direction: answered %d %s, want 400", other, answer.Code, answer.Body)
+		}
+	}
+}
+
 // Rows that were made at one time are in the order of their ids, and a page that ends between two of them
 // loses none and repeats none.
 func TestThePagesOfRowsOfOneTimeHoldEachRowOnce(t *testing.T) {

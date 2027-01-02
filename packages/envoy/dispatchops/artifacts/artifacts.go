@@ -84,7 +84,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
 	Answers: routing.AnswerForm{Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: wire.OutsideSchemaText{}}}},
 })
 
-const listText = "List documents, files and images, the oldest first, of exactly one of issue=, project=, agent= and ids=. " +
+const listText = "List documents, files and images, the oldest first or, with sort=-created_at, the newest, of exactly one of issue=, project=, agent= and ids=. " +
 	"Each artifact is one row: latest_version is the number of its newest version, latest_version_at and latest_version_size are when " +
 	"that version was written and how many bytes it stores, and version_count is how many versions there are. A document has its " +
 	"approval too. The versions themselves are GET /api/v2/artifacts/{id}/versions. " +
@@ -109,6 +109,8 @@ type ListInput struct {
 	routing.Chain
 	resource.TokenPage
 	routing.PastTime
+
+	Sort string `query:"sort" enum:"created_at,-created_at" default:"created_at" doc:"The order of the rows: created_at lists the oldest first, and -created_at the newest."`
 
 	Issue   routing.Optional[string] `query:"issue" doc:"The key of the issue whose artifacts are listed, its spec among them. Beside project=, none keeps the artifacts that no issue holds."`
 	Project routing.Optional[string] `query:"project" doc:"The key of the project whose artifacts are listed, its own and those of its issues."`

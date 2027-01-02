@@ -53,6 +53,8 @@ func TestEachPageOfALongListOfDocumentsReadsItsOwnRows(t *testing.T) {
 		{"/api/v2/artifacts?project=LONG&issue=none", "artifacts_project_own_created_order", rows, 0},
 		{"/api/v2/artifacts?issue=" + issue, "artifacts_issue_created_order", rows, 0},
 		{"/api/v2/artifacts?agent=" + artifactsSession, "artifacts_session_id", rows, batch},
+		{"/api/v2/artifacts?project=LONG&sort=-created_at", "artifacts_project_created_order", 2 * rows, 0},
+		{"/api/v2/artifacts?agent=" + artifactsSession + "&sort=-created_at", "artifacts_session_id", rows, batch},
 	} {
 		next, pages, read := apitest.WithQuery(list.target, fmt.Sprintf("limit=%d", limit)), 0, 0
 		for next != "" && pages < 40 {
