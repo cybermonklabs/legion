@@ -173,11 +173,6 @@ func (r *pauseRig) starts(role claim.Role) []heldStart {
 	return starts
 }
 
-func (r *pauseRig) releasedLines() []map[string]any {
-	r.t.Helper()
-	return r.lines(pause.HeldRowReleasedMessage)
-}
-
 func (r *pauseRig) lines(msg string) []map[string]any {
 	r.t.Helper()
 	var lines []map[string]any

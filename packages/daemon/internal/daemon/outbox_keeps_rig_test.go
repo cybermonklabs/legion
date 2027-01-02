@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -313,18 +313,6 @@ func (g *keepsGitHub) address(t *testing.T, sender string) string {
 		},
 		Handle: func(w http.ResponseWriter, r *http.Request) { g.serve(t, sender, w, r) },
 	})
-}
-
-func (g *keepsGitHub) sentBy(sender string) []keepsRequest {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var found []keepsRequest
-	for _, request := range g.requests {
-		if request.sender == sender {
-			found = append(found, request)
-		}
-	}
-	return found
 }
 
 func (g *keepsGitHub) serve(t *testing.T, sender string, w http.ResponseWriter, r *http.Request) {

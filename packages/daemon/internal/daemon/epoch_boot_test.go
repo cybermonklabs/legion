@@ -29,19 +29,6 @@ func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, query := range data.Batch.QueuedQueries {
-		s.sql = append(s.sql, query.SQL)
-	}
-	return ctx
-}
-
-func (*sentStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*sentStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 func (s *sentStatements) statements() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

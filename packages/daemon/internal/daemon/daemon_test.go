@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -32,7 +31,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/listenfd"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -51,7 +49,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1696,108 +1693,6 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	}
 	t.Fatalf("no launch of %s was made; the runtime saw %v", token, rt.Methods())
 	return runtime.SpawnSpec{}
-}
-
-type shim struct {
-	t        *testing.T
-	conn     net.Conn
-	lines    *bufio.Reader
-	writer   *shimwire.Writer
-	inTurn   atomic.Bool
-	stopping chan struct{}
-	serving  sync.WaitGroup
-}
-
-func dialShim(t *testing.T, address, bootToken string) *shim {
-	t.Helper()
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
-	if err != nil {
-		t.Fatalf("dial the worker stream %s: %v", address, err)
-	}
-	s := newTestShim(t, conn)
-	return s
-}
-
-func (s *shim) serve(answer func()) {
-	_ = s.conn.SetReadDeadline(time.Time{})
-	s.serving.Add(1)
-	go func() {
-		defer s.serving.Done()
-		answer()
-	}()
-}
-
-func (s *shim) end() {
-	close(s.stopping)
-	_ = s.conn.SetReadDeadline(time.Now())
-	testwait.Returns(s.t, "the shim's serving goroutines to return", s.serving.Wait)
-	_ = s.conn.Close()
-}
-
-func (s *shim) ending() bool {
-	select {
-	case <-s.stopping:
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *shim) send(frame shimwire.Frame) {
-	s.t.Helper()
-	switch frame.(type) {
-	}
-	if err := s.writer.WriteFrame(frame); err != nil {
-		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
-	}
-}
-
-func (s *shim) next() shimwire.Frame {
-	s.t.Helper()
-	deadline, bounded := s.t.Deadline()
-	if bounded {
-		deadline = deadline.Add(-testwait.Margin())
-	}
-	return s.nextBefore(deadline)
-}
-
-func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {
-	s.t.Helper()
-	if err := s.conn.SetReadDeadline(deadline); err != nil {
-		s.t.Fatalf("set the read deadline: %v", err)
-	}
-	line, err := s.lines.ReadBytes('\n')
-	if err != nil {
-		s.t.Fatalf("read a frame from the daemon: %v", err)
-	}
-	frame, err := shimwire.Decode(line)
-	if err != nil {
-		s.t.Fatalf("decode %q: %v", line, err)
-	}
-	return frame
-}
-
-func (s *shim) closed() {
-	s.t.Helper()
-	if err := s.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		s.t.Fatalf("set the read deadline: %v", err)
-	}
-	if line, err := s.lines.ReadBytes('\n'); err == nil {
-		s.t.Fatalf("the daemon sent %q where the connection should have closed", line)
-	}
-}
-
-func (s *shim) prompt() shimwire.Prompt {
-	s.t.Helper()
-	for {
-		switch f := s.next().(type) {
-		case shimwire.GetState:
-		case shimwire.Prompt:
-			return f
-		default:
-			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
-		}
-	}
 }
 
 func liveTreeBoard(t *testing.T, project string) string {

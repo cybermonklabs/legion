@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -66,7 +68,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 	wants := make(map[executionRequest]int)
 	keys := []claim.TaskLaunch{first, {Issue: source, Task: task, Attempt: custodyTestAttempt, Launch: 2}}
 	for n, key := range keys {
-		worker, machine, conn := readyExecutionWorker(t, r, life.Epoch, fmt.Sprintf("observer-%d", n+1))
+		worker, machine, _ := readyExecutionWorker(t, r, life.Epoch, fmt.Sprintf("observer-%d", n+1))
 		c := machine.Claim()
 		launch, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker)
 		if err != nil {
@@ -79,16 +81,14 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 			t.Fatal(err)
 		}
 		assertExecutionCount(t, st, n*2)
-		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), "must-not-record-before-turn")
+		foreign := launch
+		foreign.BindingID = take.TeamRun
+		turnEndsOn(t, st, worker, c.Session, 1, "a turn without a task launch")
+		turnEndsOn(t, st, worker, c.Session, 2, "a turn of another binding", foreign)
+		turnEndsOn(t, st, worker+"-other", c.Session, 3, "a turn of another worker", launch)
 		assertExecutionCount(t, st, n*2)
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
-			t.Fatal(err)
-		}
-		executionAnswer(t, machine, worker, c.Generation+1, conn.Sequence(), "wrong-generation")
-		executionAnswer(t, machine, worker, c.Generation, conn.Sequence()+1, "wrong-connection")
-		assertExecutionCount(t, st, n*2)
-		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), models[n])
-		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), "observed/later-fallback")
+		turnEndsOn(t, st, worker, c.Session, 4, models[n], launch)
+		turnEndsOn(t, st, worker, c.Session, 5, "observed/later-fallback", launch)
 		assertExecutionCount(t, st, n*2+1)
 		clock.advance(time.Second)
 		ended := r.rt.Now().UTC().Truncate(time.Microsecond)
@@ -252,8 +252,20 @@ func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) 
 	return worker, m, conn
 }
 
-func executionAnswer(t *testing.T, m *supervise.Machine, worker claim.Token, generation, sequence uint64, model string) {
+// turnEndsOn saves the end of the numbered turn of the session, which worked on the launches with model.
+func turnEndsOn(t *testing.T, st *store.Store, worker claim.Token, session string, number uint64, model string, launches ...store.SavedTaskLaunch) bool {
 	t.Helper()
+	turn, at := fmt.Sprintf("turn-%d", number), time.Now().UTC()
+	end := shimwire.LauncherTurnEnded{ID: turn, Generation: 1, Session: session,
+		End: shimwire.LauncherTurnEnd{Turn: turn, Number: number, Reason: launcherwire.EndReasonCompleted, At: at, Model: model}}
+	for _, l := range launches {
+		end.End.Launches = append(end.End.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: l.TaskLaunch, BindingID: l.BindingID})
+	}
+	saved, err := st.SaveTurnEnd(t.Context(), worker, end, at)
+	if err != nil {
+		t.Fatalf("save %s of session %s: %v", turn, session, err)
+	}
+	return saved
 }
 
 func assertExecutionCount(t *testing.T, st *store.Store, want int) {

@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -98,11 +98,6 @@ func (f *composedOutside) waitForMergedReviewChecks(pull composedPull) {
 		}
 		return settled
 	})
-}
-
-type composedOwnerAcceptance struct {
-	shimwire.Prompt
-	stream *shim
 }
 
 func composedReviewGitHub(t *testing.T, w http.ResponseWriter, req *http.Request, name string, repo *githubtest.GitRepo, observations *sync.Map) {

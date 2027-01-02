@@ -67,7 +67,8 @@ func TestABootedCommandClaimDropsAnOldRelaunchWithoutALivingProcess(t *testing.T
 	}
 	got := m.Claim()
 	if got.Locator == nil || got.Generation != 2 {
-		t.Fatalf("old recovery blocked next process: generation=%d locator=%+v pending=", got.Generation, got.Locator)
+		t.Fatalf("old recovery blocked next process: generation=%d locator=%+v",
+			got.Generation, got.Locator)
 	}
 	if got.EndedWork.Told {
 		t.Fatal("old-way interruption was marked told by the agent runner")

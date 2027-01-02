@@ -10,12 +10,12 @@ import (
 
 func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntry(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	before := len(r.hears())
+	before := len(r.heard())
 	r.takeTheTask()
 	entry := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if entry.Entry != 1 || entry.EntryTask == "" {
@@ -30,7 +30,7 @@ func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntry(t *testing.T) {
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: mainPathRoot,
 		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: task}, time.Now().UTC()))
 	r.runStarts()
-	if heard := r.hears()[before:]; len(heard) != 1 || heard[0] != task {
+	if heard := r.heard()[before:]; len(heard) != 1 || heard[0] != task {
 		t.Fatalf("the architect heard %q after the start, want the start's own task %q", heard, task)
 	}
 	r.takeTheTask()

@@ -979,8 +979,8 @@ type retainedReviewConfirmation struct {
 	placement *report.Placement
 }
 
-func (c *retainedReviewConfirmation) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
-	return report.Confirmation{Placement: c.placement, ReportWriteRoute: "reports"}, nil
+func (c *retainedReviewConfirmation) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{Placement: c.placement, ReportWriteRoute: "reports", TaskText: boundTaskText(binding)}, nil
 }
 
 func (*retainedReviewConfirmation) EndTaskCheckoutMismatch(context.Context, claim.TaskLaunch, claim.TaskLaunchProof) (report.Retirement, error) {

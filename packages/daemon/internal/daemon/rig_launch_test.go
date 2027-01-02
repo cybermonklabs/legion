@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -34,8 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestRigLaunch(t *testing.T) {
@@ -455,10 +454,6 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	composer, err := prompts.New(req.StateDir)
 	if err != nil {
 		t.Fatalf("compose the label's prompts: %v", err)
-	}
-	_, err := prompts.NewFor(req.StateDir, prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
-	if err != nil {
-		t.Fatalf("compose the label's prompts of roles that work by command: %v", err)
 	}
 	envoyToken, err := config.ReadSecretPointer("envoyTokenFile", req.EnvoyTokenFile)
 	if err != nil {

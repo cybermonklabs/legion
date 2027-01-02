@@ -326,7 +326,7 @@ func (c *retroWorkerReleaseClient) ConfirmTaskLaunch(_ context.Context, issue, a
 	c.mu.Unlock()
 	return report.Confirmation{ReportWriteRoute: "reports",
 		Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
-			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *retroWorkerReleaseClient) CloseTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {

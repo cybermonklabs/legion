@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -193,84 +191,25 @@ type liveSession struct {
 	token      claim.Token
 	role       claim.Role
 	session    string
-	secret     string
-	sh         *shim
 	generation uint64
 }
 
+// register waits for the launch of a role's claim, whose agent opens session.
 func (p *liveIssueProof) register(role claim.Role, session string) *liveSession {
-	t := p.t
-	t.Helper()
+	p.t.Helper()
 	token := p.token(role)
 	launch := p.awaitLaunch(token)
-	p.built.mu.Lock()
-	address := p.built.address
-	p.built.mu.Unlock()
 	p.notices.holds(string(token), session)
-	sh := dialShim(t, address, launch.BootToken)
-	status, body := p.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s: %v", token, err)
-	}
-	return &liveSession{p: p, token: token, role: role, session: session, secret: registered.Secret, sh: sh,
-		generation: launch.Generation}
+	p.d.registers(token, launch.Generation, session)
+	return &liveSession{p: p, token: token, role: role, session: session, generation: launch.Generation}
 }
 
 func (c *liveSession) ready() {
-	t := c.p.t
-	t.Helper()
-}
-
-func (c *liveSession) grant() string {
-	t := c.p.t
-	t.Helper()
-	status, body := c.p.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the grant of %s = %d %s, want 200", c.token, status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the grant of %s: %v", c.token, err)
-	}
-	return granted.GrantID
-}
-
-func (c *liveSession) report(word string) string {
-	return handoffReport(c.p.key, c.session, word)
-}
-
-func (c *liveSession) complete(summary, commit, verdict, report string) (int, api.Failure) {
 	c.p.t.Helper()
-	return c.completeWith(api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, Report: report})
+	c.p.d.tells(c.token, supervise.RequestReady{Claim: c.token, Generation: c.generation, Session: c.session, Launcher: true})
 }
 
-func (c *liveSession) completeWith(req api.HandoffCompleteRequest) (int, api.Failure) {
-	t := c.p.t
-	t.Helper()
-	req.GrantID = c.grant()
-	status, body := c.p.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
-	if status == http.StatusOK {
-		return status, api.Failure{}
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(body, &failure); err != nil {
-		t.Fatalf("decode the %s's refused completion %s: %v", c.role, body, err)
-	}
-	return status, failure
-}
-
-type liveClaimant struct {
-	*liveSession
-	turn string
-}
+type liveClaimant struct{ *liveSession }
 
 func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant {
 	p.t.Helper()
@@ -279,10 +218,10 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-func (c *liveClaimant) startTurn(prompt string) {
+func (c *liveClaimant) startTurn() {
 	t := c.p.t
 	t.Helper()
-	c.turn = prompt
+	c.p.d.tells(c.token, supervise.StreamTurnStart{Claim: c.token, Generation: c.generation})
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
 		return claimHeldIn(c.p.d.claim(c.token), supervise.StateWorking, nil)
 	})
@@ -291,10 +230,7 @@ func (c *liveClaimant) startTurn(prompt string) {
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
-	if c.turn != "" {
-		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
-	}
-	c.turn = ""
+	c.p.d.tells(c.token, supervise.StreamTurnEnd{Claim: c.token})
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
 			return storedClaimState(t, c.p.st.Pool(), c.token)
@@ -348,29 +284,6 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }
 
-func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, true, g.mergeState)}
-	if g.reportEmptyChecks {
-		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
-			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
-		}}
-	}
-	for path, answer := range g.also {
-		number, isPull := strings.CutPrefix(path, "/pulls/")
-		pull, isObject := answer.(map[string]any)
-		if !isPull || strings.Contains(number, "/") || !isObject {
-			continue
-		}
-		onto, _ := pull["base"].(map[string]string)
-		head, _ := pull["head"].(map[string]string)
-		n, _ := pull["number"].(int)
-		mergeable, _ := pull["mergeable"].(bool)
-		state, _ := pull["mergeable_state"].(string)
-		nodes[n] = liveBatchNode(n, head["sha"], head["ref"], onto["ref"], mergeable, state)
-	}
-	return nodes
-}
-
 func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo)
 	if !ours {
@@ -418,33 +331,4 @@ func (g *liveGitHub) write(w http.ResponseWriter, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		g.t.Errorf("write the GitHub stand-in's answer: %v", err)
 	}
-}
-
-func liveBatchQuery(req *http.Request) ([]int, bool) {
-	var sent struct {
-		Query string `json:"query"`
-	}
-	if json.NewDecoder(req.Body).Decode(&sent) != nil {
-		return nil, false
-	}
-	var asked []int
-	for _, match := range liveAlias.FindAllStringSubmatch(sent.Query, -1) {
-		number, _ := strconv.Atoi(match[1])
-		asked = append(asked, number)
-	}
-	return asked, len(asked) > 0
-}
-
-var liveAlias = regexp.MustCompile(`\w+: pullRequest\(number: (\d+)\)`)
-
-func liveBatchNode(number int, head, branch, base string, mergeable bool, state string) map[string]any {
-	spelled := "CONFLICTING"
-	if mergeable {
-		spelled = "MERGEABLE"
-	}
-	node := map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": branch, "baseRefName": base, "mergeable": spelled}
-	if state != "" {
-		node["mergeStateStatus"] = strings.ToUpper(state)
-	}
-	return node
 }

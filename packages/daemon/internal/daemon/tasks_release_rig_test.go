@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -455,23 +456,6 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 	}
 	if held := r.d.claim(token); held.Session != recorded {
 		r.t.Fatalf("the daemon holds %s in the session %q, want %q, the one the release before recorded", token, held.Session, recorded)
-	}
-}
-
-func (r *leftIssueRig) onTheIssuesCopy() {
-	r.t.Helper()
-	want := r.issuesCopy()
-	for _, step := range r.walked {
-		if step.copy() != want {
-			r.t.Fatalf("the %s step %d of task %s (%s) was told the working copy %s in %s, want the issue's %+v",
-				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
-		}
-	}
-	r.pod.mu.Lock()
-	copies := len(r.pod.copies)
-	r.pod.mu.Unlock()
-	if copies != 0 {
-		r.t.Fatalf("the roles' `legion working-copy` made %d working copies of a task's branch: want none beside the issue's", copies)
 	}
 }
 

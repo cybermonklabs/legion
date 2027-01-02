@@ -294,18 +294,6 @@ func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Rol
 	}
 }
 
-const stoppedImplementerFailures = 3
-
-func (r *idleRig) stoppedImplementer(t *testing.T, keepsProcess bool) {
-	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update claims set state = 'failed',
-		launch_failures = $2, locator = case when $3 then locator else null end,
-		updated_at = now() - interval '30 minutes' where token = $1`,
-		string(r.token), stoppedImplementerFailures, keepsProcess); err != nil {
-		t.Fatalf("fail the implementer: %v", err)
-	}
-}
-
 func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	t.Helper()
 	c, found, err := r.st.ReadClaim(context.Background(), token)

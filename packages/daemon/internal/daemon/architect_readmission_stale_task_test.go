@@ -9,7 +9,7 @@ import (
 
 func TestAReadmittedArchitectIsNotToldTheTaskThatWaitedInTheRunBefore(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
@@ -21,7 +21,7 @@ func TestAReadmittedArchitectIsNotToldTheTaskThatWaitedInTheRunBefore(t *testing
 	r.runStarts()
 	r.bringUp()
 
-	heard := r.hears()
+	heard := r.heard()
 	if len(heard) != 1 || strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 1") || strings.Contains(heard[0], "open at generation 1") {
 		t.Fatalf("the re-admitted architect heard %q, want the task of generation 2 alone: the task of generation 1 waited as its run ended", heard)
 	}

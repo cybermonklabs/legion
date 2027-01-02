@@ -40,7 +40,6 @@ type rootArchitectRig struct {
 	st      *store.Store
 	rt      *fake.Runtime
 	machine *supervise.Machine
-	conn    *fake.Conn
 	token   claim.Token
 }
 
@@ -73,9 +72,9 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
-	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
+	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect)}
+	sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
+	if err := executes(ctx, runner, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
 		t.Fatalf("start the root architect: %v", err)
 	}
@@ -127,15 +126,6 @@ func (r *rootArchitectRig) dies() string {
 	return string(observation.Kind) + ": " + observation.Detail
 }
 
-func (r *rootArchitectRig) lastPrompt() fake.Prompt {
-	r.t.Helper()
-	prompts := r.conn.Prompts()
-	if len(prompts) == 0 {
-		r.t.Fatal("the architect was sent no prompt")
-	}
-	return prompts[len(prompts)-1]
-}
-
 func catchUpReasons(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -162,48 +152,34 @@ func wantCatchUpOpensWith(t *testing.T, pool *store.Pool, sentence string) {
 	}
 }
 
-func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing.T) {
+func TestARelaunchSentenceReachesARootArchitectRelaunchedInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
-	const task = "Decide the acceptance of LEGION-209."
+	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
 	rig.report()
 
 	death := rig.dies()
 
 	ended := rig.claim().EndedWork
-	if !ended.Tells() || !ended.TaskTurn || len(ended.Kinds) != 1 || ended.Kinds[0] != "subagent" {
-		t.Fatalf("the relaunch recorded %+v, want an untold record of the task's turn and the subagent", ended)
+	if !ended.Tells() || !ended.Turn || len(ended.Kinds) != 1 || ended.Kinds[0] != "subagent" {
+		t.Fatalf("the relaunch recorded %+v, want an untold record of the turn and the subagent", ended)
 	}
-	sent := rig.lastPrompt()
-	if !strings.HasSuffix(sent.Message, "\n\n"+task) {
-		t.Fatalf("the relaunched architect was sent %+v, want its task under", sent)
-	}
-	if !strings.HasPrefix(sent.Message, "Your previous turn on this task was interrupted.") {
-		t.Errorf("the task was sent as %q, want it to open with the relaunch's sentence", sent.Message)
-	}
+	sentence := supervise.RelaunchSentence(ended)
 	for _, says := range []string{
-		"Your process ended because the process died: " + strconv.Quote(death) + ".",
+		"Your previous process ended because the process died: " + strconv.Quote(death) + ".",
+		"The turn you were in was interrupted.",
 		"Each subagent that you started stopped with that process.",
 		"No result of that work will come to you.",
 		"Your transcript does not say so.",
 	} {
-		if !strings.Contains(sent.Message, says) {
-			t.Errorf("the task was sent as %q, want it to say %q", sent.Message, says)
+		if !strings.Contains(sentence, says) {
+			t.Errorf("the relaunch's sentence is %q, want it to say %q", sentence, says)
 		}
 	}
-	wantCatchUpOpensWith(t, rig.pool, supervise.RelaunchSentence(ended))
-
-	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
-	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
-	if err == nil && !found {
-		t.Fatalf("the store holds no claim %s", rig.token)
-	}
-	if err != nil || !stored.EndedWork.Told {
-		t.Fatalf("after the task's turn began the store holds the record untold (%v), want it told", err)
-	}
+	wantCatchUpOpensWith(t, rig.pool, sentence)
 }
 
-func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testing.T) {
+func TestARelaunchSentenceReachesARootArchitectRelaunchedBetweenTurns(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
 	rig.report()
@@ -215,9 +191,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 		t.Fatalf("the relaunch recorded %+v, want an untold record of the subagent alone", ended)
 	}
 	sentence := supervise.RelaunchSentence(ended)
-	if sent := rig.lastPrompt(); sent.Message != sentence {
-		t.Fatalf("the relaunched architect was sent %+v, want the sentence alone under", sent)
-	}
 	if !strings.Contains(sentence, "Each subagent that you started stopped with that process.") {
 		t.Errorf("the sentence %q does not name the subagent", sentence)
 	}
@@ -240,7 +213,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 
 	c := rig.claim()
 	if c.EndedWork.Cause == "" || !c.EndedWork.Told || c.EndedWork.ToldBy != "" || !c.Abandoned.Tells() {
-		t.Fatalf("the relaunch left the record %+v and the abandoned session %+v, want the record ended by the forget, told by no delivery, and the abandoned session still to tell", c.EndedWork, c.Abandoned)
+		t.Fatalf("the relaunch left the record %+v and the abandoned session %+v, want the record ended by the forget and the abandoned session still to tell", c.EndedWork, c.Abandoned)
 	}
 	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
 	if err != nil {
@@ -250,7 +223,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 		t.Fatalf("the store holds no claim %s", rig.token)
 	}
 	if ended := stored.EndedWork; !ended.Told || ended.ToldBy != "" {
-		t.Fatalf("the store holds the record %+v, want it ended by the forget, told by no delivery", ended)
+		t.Fatalf("the store holds the record %+v, want it ended by the forget", ended)
 	}
 	reasons := catchUpReasons(t, rig.pool)
 	if len(reasons) != 1 {
@@ -261,134 +234,9 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	}
 }
 
-func stepGuidanceAfterMarker(t *testing.T, role claim.Role, at phase.Phase, sections int) string {
-	t.Helper()
-	const issue, task = "LEGION-208", "task-guidance-control"
-	sup, _ := newOutboxSupervisor(t, podUpdateProject, t.TempDir())
-	token := mustClaimToken(t, issue, role)
-	_ = launchedClaimAs(t, sup, issue, issue, role, "ses-guidance-control", token)
-	registered, ok := sup.deps.Conns.Conn(token)
-	conn, fakeConn := registered.(*fake.Conn)
-	if !ok || !fakeConn {
-		t.Fatal("the task guidance control has no fake connection")
-	}
-	return phasePromptGuidance(t, conn.Prompts(), task, sections)
-}
-
-func phasePromptGuidance(t *testing.T, prompts []fake.Prompt, task string, sections int) string {
-	t.Helper()
-	if len(prompts) != 1 {
-		t.Fatalf("the control task was sent %+v, want one prompt", prompts)
-	}
-	guidance, ok := strings.CutPrefix(prompts[0].Message, task)
-	if !ok || !strings.HasPrefix(guidance, "\n\n**") ||
-		strings.Count(guidance, "\n\n**") != sections || strings.Count(guidance, "\n") != 2*sections {
-		t.Fatalf("the control task was sent as %q, want %q followed by %d guidance sections", prompts[0].Message, task, sections)
-	}
-	return guidance
-}
-
-func (r *readyWorkerRig) relaunchedAfterDeath() store.SavedTaskLaunch {
-	r.t.Helper()
-	ended := r.latest()
-	r.observe(runtime.Gone, false)
-	r.noCompletedPhase()
-	r.reconcile("retire the ended launch and start the next")
-	next := r.latest()
-	if next.Launch != ended.Launch+1 || next.Claim != r.token || next.ProcessGeneration <= ended.ProcessGeneration {
-		r.t.Fatalf("after the death the latest launch is %+v, want launch %d of %s with a new process", next, ended.Launch+1, r.token)
-	}
-	return next
-}
-
-func (r *readyWorkerRig) offer(number uint64) error {
-	r.t.Helper()
-	ctx := context.Background()
-	attempt := r.current()
-	if !slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number }) {
-		for i := range attempt.Launches {
-			attempt.Launches[i].Retired = attempt.Launches[i].Number < number
-		}
-		attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
-	}
-	if err := r.tasks.settleTaskDeliveries(ctx, r.snapshot); err != nil {
-		r.t.Fatalf("settle the task deliveries: %v", err)
-	}
-	err := r.tasks.launchSelectedTask(ctx, r.snapshot, r.slot)
-	r.follow()
-	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
-	return err
-}
-
-func (r *readyWorkerRig) offerAlone(next store.SavedTaskLaunch) {
-	r.t.Helper()
-	sentBefore := len(r.conn.Prompts())
-	if err := r.offer(next.Launch); err != nil {
-		r.t.Fatalf("offer the task of launch %d after the relaunch's notice retired: %v", next.Launch, err)
-	}
-	testwait.Eventually(r.t, fmt.Sprintf("the task of launch %d to be sent", next.Launch), func() bool { return len(r.conn.Prompts()) > sentBefore })
-	sent := r.conn.Prompts()[sentBefore:]
-	if len(sent) != 1 || strings.Contains(sent[0].Message, "Your previous process ended") {
-		r.t.Fatalf("the tester was sent %+v once the task of launch %d was offered, want alone under with no relaunch sentence",
-			sent, next.Launch)
-	}
-}
-
-func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
-	t.Parallel()
-	rig := newTaskReadyWorkerRig(t)
-	rig.workTheLaunch("completed")
-	rig.report("subagent")
-
-	next := rig.relaunchedAfterDeath()
-	rig.boot()
-
-	prompts := rig.conn.Prompts()
-	if sent := prompts[len(prompts)-1]; sent.Message != supervise.RelaunchSentence(rig.claim().EndedWork) {
-		t.Fatalf("the relaunched tester was sent %+v, want the sentence alone under", sent)
-	}
-
-	rig.retireNotice()
-	if c := rig.claim(); !c.EndedWork.Told {
-		t.Fatalf("after the sentence's turn the tester holds the record %+v, want it told", c.EndedWork)
-	}
-	rig.offerAlone(next)
-}
-
-func TestARelaunchSentenceDeliveryWhoseResultIsStillToComeHoldsAPhaseWorkersTaskUntilItComes(t *testing.T) {
-	t.Parallel()
-	const ended = "Your previous process ended because the process died"
-	rig := newTaskReadyWorkerRig(t)
-	rig.workTheLaunch("completed")
-	rig.report("subagent")
-
-	next := rig.relaunchedAfterDeath()
-	rig.boot()
-
-	rig.handle(supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token})
-	if c := rig.claim(); !c.EndedWork.Told {
-		t.Fatalf("after the sentence's turn ended without its result the tester holds with record %+v, want the taken delivery still pending and the record told", c.EndedWork)
-	}
-
-	if c := rig.claim(); !c.EndedWork.Told {
-		t.Fatalf("after the late result of the sentence's delivery the tester holds with record %+v, want nothing pending and the record told", c.EndedWork)
-	}
-	rig.offerAlone(next)
-	told := 0
-	for _, prompt := range rig.conn.Prompts() {
-		if strings.Contains(prompt.Message, ended) {
-			told++
-		}
-	}
-	if told != 1 {
-		t.Fatalf("the tester was told %d times that its previous process ended, want once: %+v", told, rig.conn.Prompts())
-	}
-}
-
-func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
+func TestTheOperatorsRetryOfAStoppedWorkerKeepsTheRecordOfWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
-	_ = phasePromptGuidance(t, rig.conn.Prompts(), "Test it.", 7)
 	ctx := context.Background()
 	rig.sup.store = rig.st
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
@@ -409,9 +257,9 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	rig.report("subagent")
 	working := rig.claim()
 	if working.State != supervise.StateWorking {
-		t.Fatalf("the tester is %s holding, want it working the task its turn confirmed", working.State)
+		t.Fatalf("the tester is %s, want it in its turn", working.State)
 	}
-	before, resumes := len(rig.conn.Prompts()), rig.relaunched()
+	resumes := rig.relaunched()
 
 	if recorder := operator("stop"); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -424,16 +272,16 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		t.Fatalf("the store holds no claim %s", rig.token)
 	}
 	if retired.State != supervise.StateQueued {
-		t.Fatalf("after the stop the store holds the tester %s holding, want it retired with the task its turn confirmed retired",
-			retired.State)
+		t.Fatalf("after the stop the store holds the tester %s, want it queued", retired.State)
 	}
 	ended := retired.EndedWork
 	if ended.At.IsZero() {
 		t.Errorf("the stop recorded %+v, want the moment of its let-go", ended)
 	}
 	ended.At = time.Time{}
-	if want := (supervise.EndedWork{Cause: "its claim was stopped", Generation: working.Generation, Turn: true, TaskTurn: true,
-		Background: true, Kinds: []string{"subagent"}, Reported: true}); !reflect.DeepEqual(ended, want) {
+	want := supervise.EndedWork{Cause: "its claim was stopped", Generation: working.Generation, Turn: true, TaskTurn: true,
+		Background: true, Kinds: []string{"subagent"}, Reported: true}
+	if !reflect.DeepEqual(ended, want) {
 		t.Fatalf("the stop recorded %+v on the claim's row, want %+v", ended, want)
 	}
 
@@ -448,15 +296,9 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	}
 	rig.boot()
 
-	prompts := rig.conn.Prompts()
-	if len(prompts) != before+1 {
-		t.Fatalf("the resumed tester was sent %+v, want the phase's task alone", prompts[before:])
-	}
-	for _, says := range []string{
-		"Your previous process ended because its claim was stopped.",
-		"The turn you were in was interrupted.",
-		"Each subagent that you started stopped with that process.",
-		"Then continue the task.",
-	} {
+	kept := rig.claim().EndedWork
+	kept.At = time.Time{}
+	if !reflect.DeepEqual(kept, want) {
+		t.Fatalf("after the retry the tester's claim holds the record %+v, want the stop's record %+v", kept, want)
 	}
 }

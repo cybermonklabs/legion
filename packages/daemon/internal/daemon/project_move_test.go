@@ -270,29 +270,29 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Error(why)
 		}
 		if relaunched {
-			moveEventually(t, "the claim the boot relaunched given its task after the restart", func() bool {
-				return slices.ContainsFunc(r.agents.prompts(c.issue, string(role)), func(p idleRigMessage) bool { return !p.At.Before(rd.restarted) })
+			moveEventually(t, "the claim the boot relaunched in a turn after the restart", func() bool {
+				return slices.ContainsFunc(r.agents.role(c.issue, string(role)).Turns, func(turn idleRigMessage) bool { return !turn.At.Before(rd.restarted) })
 			})
 		}
 	}
 	if rd.arrivedText != "" {
 		token := r.token(m.silent)
 		moveEventually(t, "the claim whose task Dispatch gave work under the release given that work", func() bool {
-			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.arrivedText) > 0
+			return idleRigTasksWith(r.agents.tasks(m.silent.key, string(m.silent.role))[rd.before[token].tasks:], rd.arrivedText) > 0
 		})
-		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.arrivedText); given != 1 {
+		if given := idleRigTasksWith(r.agents.tasks(m.silent.key, string(m.silent.role)), rd.arrivedText); given != 1 {
 			t.Errorf("the claim whose task Dispatch gave work under the release was given that work %d times, want once", given)
 		}
 	}
-	// The turn the bound cut ran on a task its role had reported, so the boot sends that task no more: only a
-	// task with no report holds the pod, and no bound cuts the turn on such a task.
+	// The turn that the bound cut was on a task that its role had reported. Only a task with no report holds the pod,
+	// and no bound cuts the turn on such a task.
 	turn := rd.before[r.token(m.turn)]
 	switch {
-	case turn.pending == "":
-		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
-	case !strings.Contains(turn.pendingTask, m.turnWork):
-		t.Errorf("the claim in a turn held the task %q when the %s release cut its turn, want one carrying its task's work %q",
-			turn.pendingTask, rd.name, m.turnWork)
+	case turn.launch == "":
+		t.Errorf("the claim in a turn had started no task when the %s release cut its turn", rd.name)
+	case !strings.Contains(turn.work, m.turnWork):
+		t.Errorf("the claim in a turn had started the task %q when the %s release cut its turn, want one carrying its task's work %q",
+			turn.work, rd.name, m.turnWork)
 	case rd.turnAttempt == "":
 		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
 	}
@@ -571,7 +571,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// The silent role's task ended before the release stopped it, so its relaunch holds no task: the
 			// daemon first tells its agent what the relaunch ended, and the work Dispatch gave comes after that
 			// turn. The role takes turns from this boot on, since each later release ends its task too.
-			r.agents.setPlan(m.silent.key, string(m.silent.role), idleRigPlan{Background: moveBackground, TakeTurn: true})
+			r.agents.setPlan(m.silent.key, string(m.silent.role), idleRigPlan{Background: moveBackground})
 			wakes := m.restartOn(t, second, rd, true)
 			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)
@@ -788,22 +788,25 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 func (m *projectMove) handDeletion(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "hand")
-	r.awaitReportsSinceLastTurn()
+	r.awaitTurnsEnded()
 	token, role := r.token(m.silent), string(m.silent.role)
 	plan := r.agents.planOf(m.silent.key, role)
 	holding := plan
 	holding.StayInTurn = true
 	r.agents.setPlan(m.silent.key, role, holding)
-	promptCount := len(r.agents.prompts(m.silent.key, role))
-	attempt, _ := m.giveTaskWork(t, m.silent)
+	given := len(r.agents.tasks(m.silent.key, role))
+	attempt, text := m.giveTaskWork(t, m.silent)
 	m.publishTaskChange(m.silent)
+	moveEventually(t, "the silent role in a turn on the newly given task", func() bool {
+		return claimHeldIn(r.api.claim(token), supervise.StateWorking, nil) &&
+			idleRigTasksWith(r.agents.tasks(m.silent.key, role)[given:], text) == 1
+	})
 	before := m.claimsNow()
 	r.stopDaemon()
 	var held bool
 	if err := r.pool.QueryRow(t.Context(), `select exists (
 		select 1 from claims c
 		join task_agent_launches l on l.claim_token = c.token and l.process_generation = c.generation
-		join pending_task_deliveries d on d.claim_token = c.token and d.delivery_id = l.binding_id::text
 		where c.token = $1 and c.state = 'working' and l.attempt = $2::uuid and l.ended_at is null
 	)`, token, attempt).Scan(&held); err != nil {
 		t.Fatalf("read the silent role's task at shutdown: %v", err)
@@ -815,7 +818,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 		t.Fatalf("the hand deletion deleted %v, want it to delete the silent role's Sandbox %s", deleted, m.silent.pod)
 	}
 	r.agents.setPlan(m.silent.key, role, plan)
-	promptCount = len(r.agents.prompts(m.silent.key, role))
+	given = len(r.agents.tasks(m.silent.key, role))
 	r.aimAt(r.second)
 	r.restart()
 	charged := ""
@@ -844,8 +847,8 @@ func (m *projectMove) handDeletion(t *testing.T) {
 		), '')`, token, attempt, c.generation).Scan(&binding); err != nil {
 			t.Fatalf("read the replacement's launch of task attempt %s: %v", attempt, err)
 		}
-		return binding != "" && slices.ContainsFunc(r.agents.prompts(m.silent.key, role)[promptCount:], func(prompt idleRigMessage) bool {
-			return prompt.Delivery == binding
+		return binding != "" && slices.ContainsFunc(r.agents.tasks(m.silent.key, role)[given:], func(task idleRigTaskStart) bool {
+			return task.Launch.BindingID == binding
 		})
 	})
 	if r.work.holds(t, m.silent.pod, "silent-hand.txt") {
@@ -924,13 +927,14 @@ func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
 			if tc.failBind {
 				options.daemonHooks = func(o *overrides) { o.storeTracer = bind }
 			}
-			r := newIdleWakeRigWith(t, options, map[string]idleRigPlan{"worker": {TakeTurn: true}}, "worker")
+			r := newIdleWakeRigWith(t, options, map[string]idleRigPlan{"worker": {}}, "worker")
 			worker := r.issue("worker")
 			token, role := r.token(worker), string(worker.role)
-			moveEventually(t, "the worker's original task prompt", func() bool {
-				return len(r.agents.prompts(worker.key, role)) > 0
+			moveEventually(t, "the worker's original task started", func() bool {
+				return len(r.agents.tasks(worker.key, role)) > 0
 			})
 			r.reportTask(worker)
+			r.awaitTurnsEnded()
 			before := r.api.claim(token)
 			move := &projectMove{rig: r}
 			attempt, text := move.giveTaskWork(t, worker)
@@ -1000,7 +1004,7 @@ func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
 				c := r.api.claim(token)
 				if launch.Launch == wantLaunch && launch.ProcessGeneration == wantGeneration &&
 					c.Generation == wantGeneration && launch.Session == c.Session &&
-					idleRigCount(r.agents.prompts(worker.key, role), text) == 1 {
+					idleRigTasksWith(r.agents.tasks(worker.key, role), text) == 1 {
 					return true
 				}
 				if time.Now().After(deadline) {

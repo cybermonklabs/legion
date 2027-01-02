@@ -245,11 +245,6 @@ func pacedUntil(letOut time.Time) func(supervise.Clock) supervise.WakePace {
 	return func(clock supervise.Clock) supervise.WakePace { return parkedFor(clock, letOut.Sub(clock.Now())) }
 }
 
-func (r *podUpdateRig) heldStart(role claim.Role) {
-	r.t.Helper()
-	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role]})
-}
-
 func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.tokens[role])

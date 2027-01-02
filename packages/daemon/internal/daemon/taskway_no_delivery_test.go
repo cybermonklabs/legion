@@ -124,7 +124,8 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 					}
 					_, found, err := st.ReadClaim(ctx, worker)
 					if err != nil || !found {
-						t.Fatalf("the persisted queue is not consumed: found %t, pending, %v", found, err)
+						t.Fatalf("Dispatch saved %d task texts, want one",
+							len(client.saved))
 					}
 					if got := conn.Prompts(); len(got) != 0 {
 						t.Fatalf("the agent run received %d prompts", len(got))

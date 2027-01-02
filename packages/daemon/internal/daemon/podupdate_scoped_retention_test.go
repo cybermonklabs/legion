@@ -131,26 +131,6 @@ func scopedReviewPodAPI(t *testing.T, object map[string]any, uid, repository str
 	return cluster
 }
 
-func (r *podUpdateRig) refuseFirstGonePodMessage() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `
-		create sequence refuse_first_gone_pod_message;
-		create function refuse_first_gone_pod_message() returns trigger language plpgsql as $$
-		begin
-			if nextval('refuse_first_gone_pod_message') = 1 then
-				raise exception 'test refuses the first gone-pod report';
-			end if;
-			return new;
-		end $$;
-		create trigger refuse_first_gone_pod_message before insert on outbox for each row
-			when (new.issue = '`+podUpdateIssue+`' and new.kind = '`+string(record.OutboxKindDispatchMessage)+`'
-				and (new.payload::jsonb)->>'body' like 'The pod that ran this issue''s roles is gone.%')
-			execute function refuse_first_gone_pod_message();
-	`); err != nil {
-		r.t.Fatalf("install the one-shot gone-pod outbox refusal: %v", err)
-	}
-}
-
 func TestScopedControllerChecksTheRecordedPodWhenTheRestoredRoundHasNoLocators(t *testing.T) {
 	t.Parallel()
 	const role = claim.RoleArchitect

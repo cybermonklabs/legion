@@ -23,7 +23,7 @@ import (
 
 func (r *idleWakeRig) startRelease(bound string) api.ProjectReleaseResponse {
 	r.t.Helper()
-	r.awaitReportsSinceLastTurn()
+	r.awaitTurnsEnded()
 	status, body := r.api.request(http.MethodPost, api.ProjectReleaseRoute, api.ProjectReleaseRequest{Bound: bound}, true)
 	if status != http.StatusAccepted {
 		r.t.Fatalf("POST %s = %d, want 202; body %s", api.ProjectReleaseRoute, status, body)
@@ -53,78 +53,33 @@ func (r *idleWakeRig) reportOnceRecorded(previous int64, ended func() bool, leav
 	}
 }
 
-func (r *idleWakeRig) awaitReportsSinceLastTurn() {
+// awaitTurnsEnded waits until no running agent of the project is in a turn, but for an agent whose plan keeps it in
+// one. A start begins a turn, and a release waits for a turn.
+func (r *idleWakeRig) awaitTurnsEnded() {
 	r.t.Helper()
-	var unreported []claim.Token
+	var open []claim.Token
 	defer func() {
 		if r.t.Failed() {
-			r.t.Logf("the claims a project release reads that have sent no activity report since their last turn started: %v", unreported)
+			r.t.Logf("the running claims whose agent had not ended its last turn: %v", open)
 		}
 	}()
-	idleRigEventually(r.t, "an activity report since its last turn started from each role of a pod a project release reads", func() bool {
-		claims := r.api.claims()
-		read := map[string]bool{}
-		for _, c := range claims {
-			if c.Issue != "" && c.Locator != nil && idleRigRunningWord(c.State) {
-				read[c.Issue] = true
-			}
-		}
-		reports := r.activityReports()
-		unreported = unreported[:0]
-		for _, c := range claims {
-			if !read[c.Issue] || c.Locator == nil || c.State == string(api.ClaimFailedToStart) ||
-				r.agents.planOf(c.Issue, string(c.Role)).StayInTurn {
-				continue
-			}
-			var lastTurn time.Time
-			if c.LastTurnStart != nil {
-				lastTurn = *c.LastTurnStart
-			}
-			var report idleRigActivity
-			if stored, ok := reports[c.Token]; ok && stored.generation == c.Generation {
-				report = stored
-			}
-			if claim.ReadSessionWork(report.at, lastTurn, report.background) == claim.WorkUnreported {
-				unreported = append(unreported, c.Token)
-			}
-		}
-		return len(unreported) == 0
+	idleRigEventually(r.t, "the end of the last turn of each running agent", func() bool {
+		open = r.openTurns()
+		return len(open) == 0
 	})
 }
 
-type idleRigActivity struct {
-	generation uint64
-	at         time.Time
-	background bool
-}
-
-func (r *idleWakeRig) activityReports() map[claim.Token]idleRigActivity {
-	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(),
-		`select token, generation, activity_at, activity_background from claims where project = $1`, r.project)
-	if err != nil {
-		r.t.Fatalf("read the activity reports of project %s's claims: %v", r.project, err)
-	}
-	defer rows.Close()
-	reports := map[claim.Token]idleRigActivity{}
-	for rows.Next() {
-		var token string
-		var generation int64
-		var at *time.Time
-		var background bool
-		if err := rows.Scan(&token, &generation, &at, &background); err != nil {
-			r.t.Fatalf("read the activity reports of project %s's claims: %v", r.project, err)
+func (r *idleWakeRig) openTurns() []claim.Token {
+	var open []claim.Token
+	for _, c := range r.api.claims() {
+		if c.Locator == nil || !idleRigRunningWord(c.State) || r.agents.planOf(agentKey(c), string(c.Role)).StayInTurn {
+			continue
 		}
-		report := idleRigActivity{generation: uint64(generation)}
-		if at != nil {
-			report.at, report.background = *at, background
+		if c.LastTurnEnd == nil || c.LastTurnStart != nil && c.LastTurnEnd.Before(*c.LastTurnStart) {
+			open = append(open, c.Token)
 		}
-		reports[claim.Token(token)] = report
 	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the activity reports of project %s's claims: %v", r.project, err)
-	}
-	return reports
+	return open
 }
 
 func (r *idleWakeRig) readRelease() (api.ProjectReleaseResponse, []byte) {
@@ -186,20 +141,20 @@ func (r *idleWakeRig) releaseAsks(key string, role claim.Role) []idleRigMessage 
 	return asks
 }
 
-// releaseHeldPlan is a role whose activity reports name a running subagent: a release holds its pod up to the bound.
-var releaseHeldPlan = idleRigPlan{TakeTurn: true, Background: []string{"subagent"}}
+// releaseHeldPlan is a role with a running subagent: a release holds its pod up to the bound.
+var releaseHeldPlan = idleRigPlan{Background: []string{"subagent"}}
 
-// readNoWorkspace fails the test if the role of a pod saw a read of its workspace through its shim.
+// readNoWorkspace fails the test if the role of a pod saw a read of its workspace through its launcher.
 func (r *idleWakeRig) readNoWorkspace(t *testing.T, issue idleRigIssue) {
 	t.Helper()
 	if reads := r.agents.role(issue.key, string(issue.role)).Reads; len(reads) != 0 {
-		t.Errorf("the %s of %s saw %d reads of its workspace through its shim, want none", issue.role, issue.key, len(reads))
+		t.Errorf("the %s of %s saw %d reads of its workspace through its launcher, want none", issue.role, issue.key, len(reads))
 	}
 }
 
 func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"worked": {TakeTurn: true}}, "clean", "worked", "unread")
+	rig := newIdleWakeRig(t, map[string]idleRigPlan{"worked": {}}, "clean", "worked", "unread")
 	clean, worked, unread := rig.issue("clean"), rig.issue("worked"), rig.issue("unread")
 	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token(unread))+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop %s = %d; body %s", rig.token(unread), status, body)

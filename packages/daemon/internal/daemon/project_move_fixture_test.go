@@ -87,7 +87,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
-		projectSecretsOnWrite: true, seededLaunchersOnly: true,
+		seededLaunchersOnly: true,
 		unpacedKubeRequests: true,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
@@ -118,13 +118,13 @@ func newProjectMove(t *testing.T) *projectMove {
 				"Implement "+turn.key+" across the move: the work its role is in a turn on when a release cuts that turn.")
 		},
 	},
-		idleRigSeed{name: "changed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
-		idleRigSeed{name: "committed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "changed", roles: implementer, plan: &idleRigPlan{}},
+		idleRigSeed{name: "committed", roles: implementer, plan: &idleRigPlan{}},
 		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: moveBackground}},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
@@ -145,7 +145,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
 	}
 	controller := rig.agents.role(idleRigControllerPod, string(claim.RoleController))
-	rig.controllerAsksForPodUpdate(controller.Session, controller.Secret, m.old)
+	rig.controllerAsksForPodUpdate("", controller.Secret, m.old)
 	moveEventually(t, "the update round the controller asked for open over the older daemon's pod", func() bool {
 		return rig.claimsByToken()[rig.token(m.old)].UpdateRound != ""
 	})
@@ -299,17 +299,16 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 			t.Logf("the setup's wakes left %s", unsettled)
 		}
 	}()
-	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's, "+
-		"the held-back pod's and the task launch a working role took", func() bool {
+	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no turn open but the one that stays open "+
+		"and the held-back pod's", func() bool {
 		if unsettled = m.unsettledStarts(t, m.unstarted); unsettled != "" {
 			return false
 		}
-		for token, c := range r.claimsByToken() {
-			if token == turn || token == unstarted {
-				continue
+		for _, token := range r.openTurns() {
+			if token != turn && token != unstarted {
+				unsettled = fmt.Sprintf("the claim %s in a turn", token)
+				return false
 			}
-			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery of", token, c.State)
-			return false
 		}
 		return true
 	})
@@ -318,11 +317,6 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 func moveEventually(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, movePoll, condition)
-}
-
-func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
-	t.Helper()
-	return m.unsettledStarts(t, held...) == ""
 }
 
 func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string {
@@ -427,12 +421,12 @@ func (m *projectMove) askCounts() map[string]int {
 }
 
 type moveClaim struct {
-	issue, state, session, pod, pending, pendingTask string
-	generation                                       uint64
-	releaseStopped                                   bool
-	launchFailures, deaths                           int
-	registered, prompts                              int
-	registeredAt                                     time.Time
+	issue, state, session, pod, launch, work string
+	generation                               uint64
+	releaseStopped                           bool
+	launchFailures, deaths                   int
+	registered, tasks                        int
+	registeredAt                             time.Time
 }
 
 func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
@@ -458,10 +452,13 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 	}
 	for token, c := range r.claimsByToken() {
 		role := r.agents.role(agentKey(c), string(c.Role))
-		pending, pendingTask := "", ""
+		launch, work := "", ""
+		if at := len(role.Tasks) - 1; at >= 0 && role.Tasks[at].Generation == c.Generation {
+			launch, work = role.Tasks[at].Launch.BindingID, role.Tasks[at].Text
+		}
 		now[token] = moveClaim{issue: c.Issue, state: c.State, releaseStopped: marked[token], session: c.Session, pod: podOf(c.Locator),
-			pending: pending, pendingTask: pendingTask, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
-			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt}
+			launch: launch, work: work, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
+			registered: role.Registered, tasks: len(role.Tasks), registeredAt: role.RegisteredAt}
 	}
 	return now
 }
@@ -538,7 +535,7 @@ type moveRelease struct {
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	t.Helper()
 	r := m.rig
-	r.awaitReportsSinceLastTurn()
+	r.awaitTurnsEnded()
 	rd := &moveRelease{name: name, before: m.claimsNow(), running: map[string][]claim.Role{}, asksBefore: m.askCounts(),
 		created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts, waited: map[claim.Token]idleRigStart{}}
 	m.retryStarts = map[claim.Token]idleRigStart{}

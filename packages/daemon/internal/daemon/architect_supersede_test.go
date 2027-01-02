@@ -21,7 +21,7 @@ import (
 
 func TestTheResumeOfAnAnsweredRootReachesItsArchitectInPlaceOfAWaitingTaskOfALowerEntry(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
@@ -48,7 +48,7 @@ func TestTheResumeOfAnAnsweredRootReachesItsArchitectInPlaceOfAWaitingTaskOfALow
 	r.bringUp()
 
 	resume := fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
-	if heard := r.hears(); len(heard) != 1 || !strings.Contains(heard[0], resume) {
+	if heard := r.heard(); len(heard) != 1 || !strings.Contains(heard[0], resume) {
 		t.Fatalf("the relaunched architect heard %q, want the resume's task alone, naming %q: the task of entry 1 waited as the root left it", heard, resume)
 	}
 	if given := r.machine().Claim().GivenEntry; given != 2 {
@@ -58,13 +58,13 @@ func TestTheResumeOfAnAnsweredRootReachesItsArchitectInPlaceOfAWaitingTaskOfALow
 
 func TestADecisionThatAStartOfTheRunBeforeNamedIsToldToTheReadmittedArchitect(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	ref := r.decide(mainPathAsk)
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	if heard := r.hears(); len(heard) != 1 || strings.Contains(heard[0], ref) {
+	if heard := r.heard(); len(heard) != 1 || strings.Contains(heard[0], ref) {
 		t.Fatalf("the architect heard %q, want its first task alone without %s: a catch-up tells a kept decision", heard, ref)
 	}
 	if kept := keptDecisions(t, r.pool, r.records, r.key); len(kept) != 1 || kept[0].Ref != ref {
@@ -83,7 +83,7 @@ func TestADecisionThatAStartOfTheRunBeforeNamedIsToldToTheReadmittedArchitect(t 
 
 	before := len(r.said)
 	r.bringUp()
-	if heard := r.hears()[before:]; len(heard) != 1 || !strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(heard[0], ref) {
+	if heard := r.heard()[before:]; len(heard) != 1 || !strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(heard[0], ref) {
 		t.Fatalf("the re-admitted architect heard %q, want generation 2's task alone without %s", heard, ref)
 	}
 	ready := r.machine().Claim()

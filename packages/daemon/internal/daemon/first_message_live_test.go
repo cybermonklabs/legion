@@ -140,4 +140,3 @@ func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervi
 	}
 	return c, found
 }
-

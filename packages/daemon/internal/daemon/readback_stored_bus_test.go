@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-const (
-	answeredByAskLine = "workflow: an architect ask was answered"
-	itemLeftLine      = "workflow: an item of a root's wait left the person, and nothing else is with them"
-)
-
-func (r *busRig) answeredByAsk(key string) []map[string]any {
-	return r.lines(answeredByAskLine, map[string]any{"issue": key, "ask": "ask-" + key})
-}
 
 const taskCutoverObservation = 10 * time.Second
 

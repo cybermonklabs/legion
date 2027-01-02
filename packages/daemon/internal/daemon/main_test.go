@@ -8,10 +8,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/testtransport"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -27,7 +24,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != "" {
+	if os.Getenv(replyOrderCopy) != "" {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()
@@ -51,16 +48,6 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: name this test binary as every daemon's gh (LEGION_GH_PATH): %v\n", err)
 		os.Exit(1)
-	}
-	if processDSN != "" {
-		cfg, err := pgconn.ParseConfig(processDSN)
-		if err == nil && cfg.Password != "" {
-			err = os.Setenv("PGPASSWORD", cfg.Password)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "TestMain: name LEGION_TEST_PG_DSN's password as PGPASSWORD for the idle rig's launchers: %v\n", err)
-			os.Exit(1)
-		}
 	}
 	status := testpg.Main("legion_daemon_test", func() int {
 		return testbuild.Main(func() int {

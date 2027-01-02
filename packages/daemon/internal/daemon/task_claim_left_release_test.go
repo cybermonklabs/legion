@@ -49,7 +49,7 @@ func (d *taskLeftDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt s
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d: binding=%+v", number, binding)
 	}
 	placement := d.placement
-	return report.Confirmation{Placement: &placement}, nil
+	return report.Confirmation{Placement: &placement, TaskText: boundTaskText(binding)}, nil
 }
 
 // taskLeftSpecs names the task placement's repository as the repository of the process it starts, as

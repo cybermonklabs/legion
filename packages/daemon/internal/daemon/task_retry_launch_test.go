@@ -636,9 +636,9 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		}
 		refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return refusedRow() != 0 && r.rowRan(older) })
 		after := r.claim(r.token)
-		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued || !after.StopHolds() || after.Locator != nil {
-			t.Fatalf("the retry row %d queued before the stop was not refused by the stop: the daemon logged that refusal %d times. %s; "+
-				"want the row refused, no runtime launch and the worker left queued with its stop holding and its delivery %s",
+		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued || !after.StopHolds() ||
+			after.Locator != nil {
+			t.Fatalf("the retry row %d queued before the stop was not refused by the stop: the daemon logged that refusal %d times. %s; want the row refused, no runtime launch and the worker left queued with its stop holding and its delivery %s",
 				older, refusedRow(), r.say("after the older retry ran"), r.binding)
 		}
 
@@ -1305,7 +1305,8 @@ func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchIn
 	releaseRead := r.holdTaskReconcile()
 	r.retry("the plain retry")
 	waiting := r.claim(r.token)
-	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Session == "" || waiting.Session != stopped.Session || r.launches() != r.spawned {
+	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Session == "" ||
+		waiting.Session != stopped.Session || r.launches() != r.spawned {
 		releaseRead()
 		t.Fatalf("the premise does not stand: after the plain retry, while its reconcile waits on the workflow read, %s. %s; "+
 			"want it queued for its next launch with no process, its stop lifted, its task held and its session %s kept",

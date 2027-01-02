@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -109,15 +110,11 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 		t.Fatalf("the writer's launch = %+v after %d starts, want one process", writer, len(r.rt.CallsOf("Spawn")))
 	}
 	writing := machineOf(writer.Claim)
-	writerConn := fake.NewConn()
-	r.conns.Register(writer.Claim, writerConn)
+	r.conns.Register(writer.Claim, fake.NewConn())
 	r.sayReady(writer.Claim, writing)
 	bound(0, "")
 	reconcile("build", "give the writer its task")
 	writing.Wait()
-	if len(writerConn.Prompts()) != 1 {
-		t.Fatalf("the writer holds and was sent %d tasks, want its launch's task once", len(writerConn.Prompts()))
-	}
 	if err := writing.Handle(ctx, supervise.StreamTurnStart{Claim: writer.Claim}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,17 +122,23 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 	if before.State != supervise.StateWorking || before.Session == "" || before.Locator == nil {
 		t.Fatalf("the writer is %+v, want it in its turn", before)
 	}
+	if held := sessionLaunches(t, st, before.Session); !slices.Equal(held, bindingsOf(writer)) {
+		t.Fatalf("the writer's session holds the launches %q, want its own %s", held, writer.BindingID)
+	}
 	bound(0, before.Session)
 	keepsWriting := func(stage string) {
 		t.Helper()
 		writing.Wait()
 		now := persisted(writer.Claim)
-		if now.State != supervise.StateWorking || now.Generation != before.Generation || now.Session != before.Session || now.Locator == nil || now.Locator.Incarnation != before.Locator.Incarnation || !now.ProcessEndedAt().IsZero() {
+		if now.State != supervise.StateWorking || now.Generation != before.Generation || now.Session != before.Session || now.Locator == nil ||
+			now.Locator.Incarnation != before.Locator.Incarnation || !now.ProcessEndedAt().IsZero() {
 			t.Fatalf("%s: the writer is %+v, want the same process of generation %d in the same turn", stage, now, before.Generation)
 		}
-		if stops, releases := r.rt.CallsOf("Stop"), r.rt.CallsOf("Release"); len(stops) != 0 || len(releases) != 0 || len(writerConn.Prompts()) != 1 {
-			t.Fatalf("%s: the runtime was asked for %d stops and %d releases and the writer got %d tasks, want no stop and its one task",
-				stage, len(stops), len(releases), len(writerConn.Prompts()))
+		if stops, releases := r.rt.CallsOf("Stop"), r.rt.CallsOf("Release"); len(stops) != 0 || len(releases) != 0 {
+			t.Fatalf("%s: the runtime was asked for %d stops and %d releases, want none", stage, len(stops), len(releases))
+		}
+		if held := sessionLaunches(t, st, before.Session); !slices.Equal(held, bindingsOf(writer)) {
+			t.Fatalf("%s: the writer's session holds the launches %q, want its own %s alone", stage, held, writer.BindingID)
 		}
 	}
 
@@ -166,8 +169,7 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 		t.Fatalf("after the outage the next launch = %+v with starts %+v, want its one process", next, spawned)
 	}
 	starting := machineOf(next.Claim)
-	nextConn := fake.NewConn()
-	r.conns.Register(next.Claim, nextConn)
+	r.conns.Register(next.Claim, fake.NewConn())
 	r.sayReady(next.Claim, starting)
 	bound(1, "")
 
@@ -177,8 +179,8 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 		t.Fatalf("the ready next agent's session confirmation during the outage returned %v, want the outage", err)
 	}
 	starting.Wait()
-	if prompts := nextConn.Prompts(); len(prompts) != 0 || persisted(next.Claim).State == supervise.StateWorking {
-		t.Fatalf("the next agent got %+v during the outage, before Dispatch confirmed its session; want no first turn", prompts)
+	if told := latest("test", nextAttempt); told.Session != "" || persisted(next.Claim).State == supervise.StateWorking {
+		t.Fatalf("the next launch is %+v during the outage, before Dispatch confirmed its session; want it bound to none", told)
 	}
 	keepsWriting("during the second outage")
 
@@ -192,9 +194,8 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 		reconcile("build", "reconcile the writer")
 	}
 	starting.Wait()
-	prompts := nextConn.Prompts()
-	if len(prompts) != 1 || prompts[0].DeliveryID != next.BindingID || len(r.rt.CallsOf("Spawn")) != 2 {
-		t.Fatalf("the next agent got %+v after %d starts, want its launch's task once from one process", prompts, len(r.rt.CallsOf("Spawn")))
+	if held := sessionLaunches(t, st, ready.Session); !slices.Equal(held, bindingsOf(next)) || len(r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("the next agent's session holds the launches %q after %d starts, want its launch %s from one process", held, len(r.rt.CallsOf("Spawn")), next.BindingID)
 	}
 	if sessions := client.sessions(nextAttempt); len(sessions) == 0 || sessions[len(sessions)-1] != ready.Session {
 		t.Fatalf("Dispatch confirmed the next launch with the sessions %q, want the ready agent's %q", sessions, ready.Session)

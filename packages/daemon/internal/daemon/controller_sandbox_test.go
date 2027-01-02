@@ -5,18 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,18 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -48,15 +41,10 @@ const (
 	controllerSandboxGVisorClass   = "gvisor"
 	controllerSandboxMicroVMClass  = "microvm"
 	controllerSandboxDefaultMemory = 256
-	controllerSandboxBootTokenFile = "LEGION_BOOT_TOKEN"
 	controllerSandboxMicroVMFlag   = "--microvm"
 )
 
-const (
-	controllerSandboxSession     = "ses-controller-sandbox"
-	controllerSandboxSessionFile = "/legion/sessions/controller-sandbox.jsonl"
-	controllerSandboxOwner       = "acme"
-)
+const controllerSandboxOwner = "acme"
 
 const (
 	controllerSandboxScaleOut     = "Scale-Out"
@@ -191,8 +179,6 @@ type controllerSandboxRig struct {
 	project                 string
 	kube                    *issueSandboxAPI
 	pods                    *controllerSandboxPods
-	legion                  string
-	agent                   []string
 	logs                    *syncBuffer
 	d                       *daemon
 	apiSocket, streamSocket *os.File
@@ -201,9 +187,6 @@ type controllerSandboxRig struct {
 func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *controllerSandboxRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
-		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
-	}
 	natsURL := workflowNATS(t)
 	kube := newIssueSandboxAPI()
 	kube.serve(t)
@@ -221,23 +204,16 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	k.SessionStore = ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM, Database: ompsessions.Database{
 		Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool),
 	}}
-	idleRigSessionPassword(t, pool)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	tools := testtmp.Dir(t, "die-18446744073709551615")
 	r := &controllerSandboxRig{t: t, cfg: cfg, token: token, name: sandbox.SandboxName(token), project: project,
-		kube: kube, legion: controllerSandboxLegionTool(t, tools), agent: idleRigAgentTool(t, tools), logs: &syncBuffer{},
-		apiSocket: apiSocket, streamSocket: streamSocket}
-	r.pods = newControllerSandboxPods(t, kube, tools, cfg.DaemonURL, pool, k.SessionStore.Database,
-		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
-			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
-		})
+		kube: kube, logs: &syncBuffer{}, apiSocket: apiSocket, streamSocket: streamSocket}
+	r.pods = newControllerSandboxPods(t, kube)
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = func(pod string) { r.pods.launchers.podGone(kube.prefix, pod) }
-	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	t.Cleanup(r.printLogsOnFailure)
 	return r
@@ -295,8 +271,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		}
 		opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return []string{controllerSandboxOwner} }
 		opts.CacheRepositories = func() []ghrepo.Repository { return nil }
-		opts.Tools.Legion = r.legion
-		opts.Agent = r.agent
+		opts.Tools.Legion, opts.Agent = idleRigLegion, []string{idleRigAgent}
 		opts.DaemonURL, opts.EnvoyURL = cfg.DaemonURL, cfg.EnvoyURL
 		rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
 		if err != nil {
@@ -318,7 +293,7 @@ func (r *controllerSandboxRig) awaitServing(what, notUID string, after uint64) c
 	kept := false
 	r.await(what, func() bool {
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation <= after || c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation <= after || c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.agent(c.Generation).registered {
 			return false
 		}
 		serving.generation = c.Generation
@@ -353,7 +328,7 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 			moved = true
 			return true
 		}
-		if r.pods.shim(first.generation).acks < 2 {
+		if r.pods.agent(first.generation).connections < 2 {
 			return false
 		}
 		c, listed := r.claim()
@@ -379,11 +354,9 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 
 func (r *controllerSandboxRig) endGeneration(generation uint64) {
 	r.t.Helper()
-	if err := r.pods.die(generation); err != nil {
-		r.t.Fatal(err)
-	}
+	r.pods.launchers.agents.exit(idleRigControllerPod, string(claim.RoleController), generation)
 	r.await("the controller's generation "+strconv.FormatUint(generation, 10)+" to end", func() bool {
-		return r.pods.shim(generation).ended
+		return r.pods.agent(generation).ended
 	})
 }
 
@@ -436,8 +409,8 @@ func (r *controllerSandboxRig) diagnose() string {
 		claimLine = "unread: " + err.Error()
 	}
 	pod, live := r.kube.controllerSandboxPodOf(r.name)
-	return fmt.Sprintf("the controller's claim is %s; its Sandbox %s is %s, its pod %q (live %t); launchers started: %d; stand-ins: %s",
-		claimLine, r.name, r.kube.mode(r.name), pod.uid, live, r.pods.launchers.starts(r.name), r.pods.shimsLine())
+	return fmt.Sprintf("the controller's claim is %s; its Sandbox %s is %s, its pod %q (live %t); launchers started: %d; agents: %s",
+		claimLine, r.name, r.kube.mode(r.name), pod.uid, live, r.pods.launchers.starts(r.name), r.pods.agentsLine())
 }
 
 func (r *controllerSandboxRig) printLogsOnFailure() {
@@ -551,36 +524,17 @@ func (p controllerSandboxPodSeen) shapeSandbox() (json.RawMessage, error) {
 	return record.Sandbox, nil
 }
 
-func controllerSandboxLegionTool(t *testing.T, dir string) string {
-	t.Helper()
-	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" +
-		": >" + shellQuote(filepath.Join(dir, "run-")) + "\"$LEGION_GENERATION\"\n" +
-		"while [ ! -e " + shellQuote(filepath.Join(dir, "die-")) + "\"$LEGION_GENERATION\" ]; do sleep 0.1; done\n" +
-		"exit 1\n"
-	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("write the controller's legion stand-in: %v", err)
-	}
-	return path
-}
-
 type controllerSandboxPods struct {
 	launchers *idleRigPods
 	kube      *issueSandboxAPI
-	tools     string
-	daemonURL string
-	pool      *store.Pool
-
-	mu    sync.Mutex
-	shims map[uint64]*controllerSandboxShim
 }
 
-func newControllerSandboxPods(t *testing.T, kube *issueSandboxAPI, tools, daemonURL string, pool *store.Pool, session ompsessions.Database,
-	dial func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error),
-) *controllerSandboxPods {
+func newControllerSandboxPods(t *testing.T, kube *issueSandboxAPI) *controllerSandboxPods {
 	t.Helper()
-	p := &controllerSandboxPods{kube: kube, tools: tools, daemonURL: daemonURL, pool: pool, shims: map[uint64]*controllerSandboxShim{}}
-	p.launchers = newIdleRigPods(t, p.launch, session, dial)
+	p := &controllerSandboxPods{kube: kube}
+	agents := newIdleRigAgents(t)
+	agents.unlisted = true
+	p.launchers = newIdleRigPods(t, agents, p.launch)
 	return p
 }
 
@@ -595,23 +549,21 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(p.kube.prefix, pod, uid, "", map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
-		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
-	})
+	p.launchers.podReady(p.kube.prefix, pod, uid, idleRigControllerPod, map[string]string{role: token}, nil)
 }
 
-func (p *controllerSandboxPods) launch(pod, uid string) (connect string, microVM, ok bool) {
+func (p *controllerSandboxPods) launch(pod, uid string) (connect string, ok bool) {
 	seen, live := p.kube.controllerSandboxPodOf(pod)
 	if !live || seen.uid != uid {
 		p.logf("the pod %s/%s was gone before its launcher could start", pod, uid)
-		return "", false, false
+		return "", false
 	}
 	command := seen.command()
 	if connect = controllerSandboxFlag(command, "--connect"); connect == "" {
 		p.logf("the pod %s/%s names no stream: %q", pod, uid, command)
-		return "", false, false
+		return "", false
 	}
-	return connect, slices.Contains(command, controllerSandboxMicroVMFlag), true
+	return connect, true
 }
 
 func controllerSandboxFlag(command []string, flag string) string {
@@ -622,170 +574,27 @@ func controllerSandboxFlag(command []string, flag string) string {
 	return command[i+1]
 }
 
-func (p *controllerSandboxPods) watchGenerations(ctx context.Context, processes *idleRigPodProcesses, dir string) {
-	address := strings.TrimPrefix(processes.connect, "tcp://")
-	handled := map[uint64]bool{}
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-		entries, err := os.ReadDir(p.tools)
-		if err != nil {
-			p.logf("read the generations' run files: %v", err)
-			continue
-		}
-		for _, entry := range entries {
-			number, isRun := strings.CutPrefix(entry.Name(), "run-")
-			generation, err := strconv.ParseUint(number, 10, 64)
-			if !isRun || err != nil || handled[generation] {
-				continue
-			}
-			generationDir := filepath.Join(dir, shimwire.GenerationDir(generation))
-			bootToken, err := os.ReadFile(filepath.Join(generationDir, controllerSandboxBootTokenFile))
-			if err != nil {
-				continue
-			}
-			handled[generation] = true
-			shim := &controllerSandboxShim{pods: p, address: address, generation: generation, bootToken: strings.TrimSpace(string(bootToken)),
-				dir: generationDir, client: &http.Client{Timeout: 20 * time.Second}}
-			p.mu.Lock()
-			p.shims[generation] = shim
-			p.mu.Unlock()
-			processes.run(shim.run)
-		}
+// controllerSandboxAgent is what the controller's agent of one generation did.
+type controllerSandboxAgent struct {
+	connections       int
+	registered, ended bool
+}
+
+func (p *controllerSandboxPods) agent(generation uint64) controllerSandboxAgent {
+	seen := p.launchers.agents.role(idleRigControllerPod, string(claim.RoleController))
+	agent := controllerSandboxAgent{connections: seen.Connections[generation], ended: slices.Contains(seen.Exits, generation)}
+	for _, registration := range seen.Registrations {
+		agent.registered = agent.registered || registration.Generation == generation
 	}
+	return agent
 }
 
-func (p *controllerSandboxPods) die(generation uint64) error {
-	path := filepath.Join(p.tools, "die-"+strconv.FormatUint(generation, 10))
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		return fmt.Errorf("tell the controller's generation %d to die: %w", generation, err)
-	}
-	return nil
-}
-
-type controllerSandboxShimState struct {
-	acks       int
-	registered bool
-	ended      bool
-}
-
-func (p *controllerSandboxPods) shim(generation uint64) controllerSandboxShimState {
-	p.mu.Lock()
-	s := p.shims[generation]
-	p.mu.Unlock()
-	if s == nil {
-		return controllerSandboxShimState{}
-	}
-	return s.state()
-}
-
-func (p *controllerSandboxPods) shimsLine() string {
-	p.mu.Lock()
-	generations := slices.Sorted(maps.Keys(p.shims))
-	p.mu.Unlock()
+func (p *controllerSandboxPods) agentsLine() string {
+	seen := p.launchers.agents.role(idleRigControllerPod, string(claim.RoleController))
 	var lines []string
-	for _, generation := range generations {
-		s := p.shim(generation)
-		lines = append(lines, fmt.Sprintf("g%d acks=%d registered=%t ended=%t", generation, s.acks, s.registered, s.ended))
+	for _, generation := range slices.Sorted(maps.Keys(seen.Connections)) {
+		agent := p.agent(generation)
+		lines = append(lines, fmt.Sprintf("g%d connections=%d registered=%t ended=%t", generation, agent.connections, agent.registered, agent.ended))
 	}
 	return "[" + strings.Join(lines, ", ") + "]"
-}
-
-type controllerSandboxShim struct {
-	pods       *controllerSandboxPods
-	address    string
-	generation uint64
-	bootToken  string
-	dir        string
-	client     *http.Client
-
-	mu         sync.Mutex
-	conn       net.Conn
-	acks       int
-	registered bool
-	ended      bool
-}
-
-func (s *controllerSandboxShim) state() controllerSandboxShimState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return controllerSandboxShimState{acks: s.acks, registered: s.registered, ended: s.ended}
-}
-
-func (s *controllerSandboxShim) end() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ended = true
-	if s.conn != nil {
-		_ = s.conn.Close()
-	}
-}
-
-func (s *controllerSandboxShim) isEnded() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ended
-}
-
-func (s *controllerSandboxShim) run(ctx context.Context) {
-	var watching sync.WaitGroup
-	stop := make(chan struct{})
-	watching.Add(1)
-	go func() {
-		defer watching.Done()
-		tick := time.NewTicker(100 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ctx.Done():
-				s.end()
-				return
-			case <-tick.C:
-				if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
-					s.end()
-					return
-				}
-			}
-		}
-	}()
-	defer func() {
-		close(stop)
-		watching.Wait()
-	}()
-	for !s.isEnded() {
-		err := s.connect()
-		if s.isEnded() {
-			return
-		}
-		s.pods.logf("controller shim g%d: %v; dialing again", s.generation, err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-}
-
-func (s *controllerSandboxShim) connect() error {
-	conn, err := net.DialTimeout("tcp", s.address, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.ended {
-		s.mu.Unlock()
-		_ = conn.Close()
-		return errors.New("the generation ended")
-	}
-	s.conn = conn
-	s.mu.Unlock()
-	defer conn.Close()
-	return errors.New("the stand-in of an agent is not ported to the orders of the launcher")
 }

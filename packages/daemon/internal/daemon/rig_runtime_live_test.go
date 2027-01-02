@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testgo"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -238,7 +237,8 @@ func (r *rigRelay) carry(shim net.Conn) {
 	}
 	token := ""
 	if frame, err := shimwire.Decode(hello); err == nil {
-		switch f := frame.(type) {
+		if f, ok := frame.(shimwire.LauncherHello); ok {
+			token = f.Token
 		}
 	}
 	claimToken, generation, known := r.resolve(token)
@@ -437,12 +437,6 @@ func (f *rigFront) unblockAllRoles() {
 		delete(f.blockedRoles, role)
 		close(held)
 	}
-}
-
-func (f *rigFront) heldRole(role claim.Token) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.roleSeen[string(role)]
 }
 
 func (f *rigFront) refusals(session string) []rigFrontRefusal {

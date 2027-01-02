@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,8 +29,8 @@ const (
 // The daemon queues the failure notice for the key's own worker at once, while docs' turn still
 // runs: the evidence does not wait for the agent's other task. The fix starts nothing on the key
 // while docs runs, before and after docs reports: no launch is reserved, Dispatch is asked to
-// confirm nothing, no second process starts and the key holds docs' delivery alone. Once docs'
-// turn ends, the fix is delivered on the same session.
+// confirm nothing, no second process starts and the key's session holds no launch past docs'. Once docs'
+// turn ends, the fix is launched on the same session.
 //
 // Negative controls: the notice addressed to the role's worker in place of the launched worker
 // (taskCheckFailureLaunch finding no launch) fails the notice's recipient; a worker per task in
@@ -42,13 +43,12 @@ func TestABusyAgentHearsOfItsCIFailureAtOnceAndTakesTheFixAfterItsOtherTask(t *t
 
 	c.launch("build")
 	worker := c.saved("build").Claim
-	conn := fake.NewConn()
-	c.r.conns.Register(worker, conn)
+	c.r.conns.Register(worker, fake.NewConn())
 	m := c.machine(worker)
 	c.r.sayReady(worker, m)
 	c.confirmed("build")
 	c.launch("build")
-	testwait.Returns(t, "the build's delivery to settle", m.Wait)
+	testwait.Returns(t, "the build's launch to settle", m.Wait)
 	build := c.saved("build")
 	turn := func(task string, events ...supervise.Event) {
 		t.Helper()
@@ -61,14 +61,14 @@ func TestABusyAgentHearsOfItsCIFailureAtOnceAndTakesTheFixAfterItsOtherTask(t *t
 	}
 	turn("the build's turn start", supervise.StreamTurnStart{Claim: worker})
 	c.passed("build", build.Session)
+	turn("the build's turn end", supervise.StreamTurnEnd{Claim: worker})
 
 	c.launch("docs")
-	testwait.Returns(t, "the docs' delivery to settle", m.Wait)
+	testwait.Returns(t, "the docs' launch to settle", m.Wait)
 	docs, found := c.find("docs")
-	if prompts := conn.Prompts(); !found || docs.Claim != worker || docs.Session != build.Session || len(prompts) != 2 ||
-		prompts[1].DeliveryID != docs.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("the docs launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
-			docs, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, build.Session)
+	if !found || docs.Claim != worker || docs.Session != build.Session || len(c.r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the docs launched %+v (found %t) with %d processes; want it bound to %s's session %s",
+			docs, found, len(c.r.rt.CallsOf("Spawn")), worker, build.Session)
 	}
 	turn("the docs' turn start", supervise.StreamTurnStart{Claim: worker})
 	if state := m.View().State; state != supervise.StateWorking {
@@ -113,22 +113,22 @@ func TestABusyAgentHearsOfItsCIFailureAtOnceAndTakesTheFixAfterItsOtherTask(t *t
 		if bound := c.client.bindings(busyBuildFix); len(bound) != 0 {
 			t.Fatalf("%s Dispatch was asked to confirm the fix on %+v", when, bound)
 		}
-		if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 2 {
-			t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the build's and the docs' prompts alone", when, spawns, prompts)
+		if spawns, held := len(c.r.rt.CallsOf("Spawn")), sessionLaunches(t, c.st, build.Session); spawns != 1 || !slices.Equal(held, bindingsOf(build, docs)) {
+			t.Fatalf("%s the key ran %d processes and its session holds the launches %q, want the one process with the build's %s and the docs' %s alone",
+				when, spawns, held, build.BindingID, docs.BindingID)
 		}
 	}
 	held("while the docs' turn runs before its report,")
 	c.passed("docs", docs.Session)
 	held("while the docs' turn runs after its report,")
 
+	turn("the docs' turn end", supervise.StreamTurnEnd{Claim: worker})
 	c.launch("build")
-	testwait.Returns(t, "the fix's delivery to settle", m.Wait)
+	testwait.Returns(t, "the fix's launch to settle", m.Wait)
 	launched, found := c.find("build")
-	prompts := conn.Prompts()
-	if !found || launched.Claim != worker || launched.Session != build.Session || len(prompts) != 3 ||
-		prompts[2].DeliveryID != launched.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("after the docs' turn the fix launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
-			launched, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, build.Session)
+	if !found || launched.Claim != worker || launched.Session != build.Session || len(c.r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("after the docs' turn the fix launched %+v (found %t) with %d processes; want it bound to %s's session %s",
+			launched, found, len(c.r.rt.CallsOf("Spawn")), worker, build.Session)
 	}
 	if bound := c.client.bindings(busyBuildFix); len(bound) == 0 || bound[0].Session != build.Session {
 		t.Fatalf("Dispatch confirmed the fix on %+v, want the key's session %s", bound, build.Session)

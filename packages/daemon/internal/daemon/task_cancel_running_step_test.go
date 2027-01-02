@@ -84,7 +84,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		}
 		testwait.Returns(t, "the turn of "+task+" to be recorded", m.Wait)
 		if got := m.Claim(); got.State != supervise.StateWorking {
-			t.Fatalf("before the cancellation the %s worker has state %s and delivery, want its bound turn", task, got.State)
+			t.Fatalf("before the cancellation the %s worker has state %s, want its bound turn", task, got.State)
 		}
 		return running{machine: m, launch: launch, shown: dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: string(agent)}}
 	}
@@ -144,7 +144,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		t.Fatalf("apply the plan that cancels the running %s task: %v", dropped, err)
 	}
 	if got := cancelledRun.machine.Claim(); got.State != supervise.StateQueued || got.ProcessEndedAt().IsZero() {
-		t.Fatalf("the cancelled task's worker has state %s, holds a delivery and ended its process at %v, want its turn and process ended",
+		t.Fatalf("the cancelled task's worker has state %s and ended its process at %v, want its turn and process ended",
 			got.State, got.ProcessEndedAt())
 	}
 	stops := r.rt.CallsOf("Stop")
@@ -183,7 +183,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	}
 
 	if got := keptRun.machine.Claim(); got.State != supervise.StateWorking || !got.ProcessEndedAt().IsZero() {
-		t.Fatalf("the other task's worker has state %s, holds its delivery and ended its process at %v, want its turn still running",
+		t.Fatalf("the other task's worker has state %s and ended its process at %v, want its turn still running",
 			got.State, got.ProcessEndedAt())
 	}
 	if held, err := st.TaskProcessHeld(ctx, keptRun.machine.Claim()); err != nil || !held {

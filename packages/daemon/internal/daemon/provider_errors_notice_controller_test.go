@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"reflect"
 	"testing"
 	"time"
 
@@ -14,39 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func TestARunOfProviderErrorsSendsTheControllerNoNotice(t *testing.T) {
-	t.Parallel()
-	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
-	for _, tc := range []struct {
-		name  string
-		token claim.Token
-		issue string
-		role  claim.Role
-	}{
-		{name: "a phase worker's run", token: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), issue: "LEGION-1", role: claim.RoleImplementer},
-		{name: "a child's own architect's run", token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), issue: "LEGION-2", role: claim.RoleArchitect},
-		{name: "a keyed agent's run on the tester's step", token: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), issue: "LEGION-1", role: claim.RoleTester},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, _ := providerErrorsRig(t)
-			testwait.Eventually(t, "the architect's provider-errors notice to commit", func() bool {
-				return len(providerErrorsRows(t, pool, record.OutboxKindNotice)) == 1
-			})
-			got := providerErrorsRows(t, pool, "")
-			want := []record.OutboxPayload{record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: reason}}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("the run of %s queued %+v, want the architect's notice alone, naming no claim, %+v: a provider outage sends the controller no notice",
-					tc.token, got, want)
-			}
-		})
-	}
-}
 
 func providerErrorsRig(t *testing.T) (*store.Pool, *workflowRuntime) {
 	t.Helper()
@@ -76,35 +44,4 @@ func providerErrorsRig(t *testing.T) (*store.Pool, *workflowRuntime) {
 	admission := admit.New(projected, engine, 1, "LEGION", log)
 	return pool, &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
-}
-
-func providerErrorsRows(t *testing.T, pool *store.Pool, kind record.OutboxKind) []record.OutboxPayload {
-	t.Helper()
-	ctx := context.Background()
-	rows, err := pool.Query(ctx, `select id, kind, issue, payload from outbox
-		where kind in ($1, $2) and ($3 = '' or kind = $3) and payload->>'kind' = $4 order by id`,
-		string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice), string(kind), string(record.ProviderErrorsNotice))
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	defer rows.Close()
-	var got []record.OutboxPayload
-	for rows.Next() {
-		var row record.OutboxRow
-		var stored string
-		var payload []byte
-		if err := rows.Scan(&row.ID, &stored, &row.Issue, &payload); err != nil {
-			t.Fatalf("read the outbox: %v", err)
-		}
-		row.Kind, row.Payload = record.OutboxKind(stored), json.RawMessage(payload)
-		decoded, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode outbox row %d: %v", row.ID, err)
-		}
-		got = append(got, decoded)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	return got
 }

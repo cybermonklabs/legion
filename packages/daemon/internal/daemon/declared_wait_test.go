@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -10,8 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -72,40 +71,6 @@ func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, 
 			}
 		}
 	}
-}
-
-func (r *pauseDaemonRig) startsBlockedBy(issue, blocker string) {
-	r.t.Helper()
-	blockers := []string{blocker}
-	r.board.place(blocker, "in_progress", "", false)
-	r.board.block(issue, blockers)
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: r.project, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry(blockers)}); err != nil {
-			return err
-		}
-		return r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: r.project, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
-	}); err != nil {
-		r.t.Fatalf("mirror what %s waits on: %v", issue, err)
-	}
-}
-
-func (r *pauseDaemonRig) workerEventsOf(delivery string) []string {
-	r.t.Helper()
-	var kinds []string
-	for _, published := range r.envoy.acceptedOn(notify.WorkerTopic(r.project)) {
-		var report record.WorkerEvent
-		if err := json.Unmarshal([]byte(published.Payload), &report); err != nil {
-			r.t.Fatalf("decode the worker report %q: %v", published.Payload, err)
-		}
-		for _, event := range report.Events {
-			if event.Delivery == delivery {
-				kinds = append(kinds, event.Kind)
-			}
-		}
-	}
-	return kinds
 }
 
 type mergerWaitDispatch struct {

@@ -157,10 +157,6 @@ type rigWorldChild struct {
 	Comment string `json:"comment"`
 }
 
-func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || w.Moment == "implementing"
-}
-
 func (w rigWorldFile) watchesPushes() bool {
 	return w.UpdatesHead || w.Moment == "implementing"
 }

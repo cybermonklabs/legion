@@ -68,12 +68,6 @@ func (r *lateOrderRig) saveOrder(revision int64, keys ...string) {
 	r.commit(revision, keys...)
 }
 
-func (q *taskIssueQueue) idle() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
-}
-
 func (r *lateOrderRig) commit(revision int64, keys ...string) {
 	r.order.Store(&dispatch.RankOrder{Project: r.cfg.Project, Revision: revision, Keys: keys})
 }
@@ -715,4 +709,10 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 	if got := rig.slotHolder(t); got != waitingLast {
 		t.Errorf("the only slot is at %q, want %s: %s stopped while the pass waited", got, waitingLast, backlogStopWaiting)
 	}
+}
+
+func (q *taskIssueQueue) idle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
 }

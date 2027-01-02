@@ -246,9 +246,6 @@ var writerRows = []writerRow{
 	onBarrierRig("supervise loop: the start authorization", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.CheckLaunch(ctx, barrierClaim)
 	}),
-	onBarrierRig("supervise loop: the end of a declared wait at a send (waitHolds)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
-		return err
-	}),
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "owed-pass", "barrier-owed", intake.OwedPass{})
 		return err
@@ -315,9 +312,6 @@ var writerRows = []writerRow{
 	{name: "daemon: the follow of Dispatch's resolution", prepare: followedResolution},
 	onBarrierRig("daemon: the design-news queue", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.queueDesignNews(ctx, []string{"TEST-1"})
-	}),
-	onBarrierRig("daemon: the root narrowing", nil, func(ctx context.Context, rig *barrierRig) error {
-		return err
 	}),
 	onOwner("daemon: the rename pass", renameWriteOwner),
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),

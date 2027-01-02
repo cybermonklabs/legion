@@ -20,9 +20,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -922,10 +921,6 @@ func (p *parentWaitsTree) dumpLog() {
 	}
 }
 
-type busArchitect struct {
-	root, session, secret string
-}
-
 func (r *busRig) architectClaim(key string) {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
@@ -941,7 +936,8 @@ func (r *busRig) architectClaim(key string) {
 	writePrompt(r.t, r.cfg, token)
 }
 
-func (r *busRig) registerArchitect(key string) busArchitect {
+// readyArchitect brings up the architect that the daemon launched for an issue, and gives its session.
+func (r *busRig) readyArchitect(key string) string {
 	t := r.t
 	t.Helper()
 	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
@@ -953,40 +949,9 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
 		})
 	})
-	launch := lastLaunch(t, r.rt, token)
-	dialShim(t, r.built.address, launch.BootToken)
 	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s: %v", token, err)
-	}
-	return busArchitect{root: key, session: session, secret: registered.Secret}
-}
-
-func (p *parentWaitsTree) closeRoot(architect busArchitect, reason string) {
-	p.t.Helper()
-	status, answer := p.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret}, false)
-	if status != http.StatusOK {
-		p.t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(answer, &granted); err != nil {
-		p.t.Fatalf("decode the grant: %v", err)
-	}
-	status, answer = p.d.request(http.MethodPost, "/legion/v1/roots/close",
-		map[string]any{"grantId": granted.GrantID, "issue": architect.root, "reason": reason}, false)
-	if status != http.StatusOK {
-		p.t.Fatalf("close_root of %s = %d %s, want 200: the daemon queues the verified close request and Dispatch decides", architect.root, status, answer)
-	}
-	p.note("drove the architect's close_root of %s: %d", architect.root, status)
+	r.d.answers(token, lastLaunch(t, r.rt, token).Generation, session)
+	return session
 }
 
 func (p *parentWaitsTree) waitClose(issue, code string) treeClose {
@@ -1065,6 +1030,114 @@ func (p *parentWaitsTree) finalLedger(takes map[string]int, closes map[string][]
 		p.t.Fatalf("the stand-in's final ledger differs from the takes and closes the case advertises: %s", strings.Join(differs, "; "))
 	}
 	p.note("read back over 2s: the stand-in's final ledger holds the takes %v and the closes %v, and no other take or close", takes, closes)
+}
+
+// TestParentWaitsLive runs a whole daemon on the current task wire against the task stand-in
+// (taskFront). The stand-in serves what Dispatch serves for an issue whose selected plan names roles:
+// each slot's readiness, take, launch binding, release, and the verified close, which refuses to close
+// a parent while a child is open (CLOSE_CHILD_OPEN). A slot is ready only when its issue is in flight
+// and each need is met; a need on a task bound to a child is met only by that child's close, as
+// TestComposedWorkflowOpenChildLive checks on real Dispatch. Each change is an event on the issue's
+// log, published on its subject, and a child's status change adds child.status to its parent's log,
+// as Dispatch does. The root's default plan has a preceding task, a task bound to the child, and a
+// tester that needs the child's result; a later owner plan adds an independent reviewer. At the end
+// the stand-in's ledger holds one take of each task that runs, the parent's own close and the child's
+// close, and no other take or close request.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
+func TestParentWaitsLive(t *testing.T) {
+	p := newParentWaitsTree(t)
+	root, child := p.key(1), p.key(2)
+	p.seedTaskRoot(root, treePlan(root, "default", 1,
+		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester", "delegated")))
+	p.seedChild(child, root, true, treePlan(child, "owner", 1, treeWork("original", "implementer")))
+	p.architectClaim(root)
+	p.boot()
+	var architect, preceding string
+	p.step("step1-the-default-plan-starts-its-preceding-task-and-holds-its-declared-consumer", func() {
+		p.waitSpawn(root, claim.RoleImplementer)
+		architect = p.readyArchitect(root)
+		preceding = p.front.attempt(root, "preceding")
+		if preceding == "" || len(p.front.takesOf(root, "waiting")) != 0 || !p.slotted(root) {
+			t.Fatalf("preceding attempt %q, takes of waiting %+v, slot %t; want the preceding task taken, the consumer of the child not, and the root in its slot",
+				preceding, p.front.takesOf(root, "waiting"), p.slotted(root))
+		}
+		if p.slotted(child) || len(p.spawns(child, claim.RoleImplementer)) != 0 {
+			t.Fatalf("%s was admitted or started before its release", child)
+		}
+		p.note("read back: %s took preceding on attempt %s and holds its slot; waiting is not taken; %s is not admitted", root, preceding, child)
+	})
+	p.step("step2-the-released-child-starts-once-and-only-its-declared-consumer-waits", func() {
+		p.front.move(child, "todo", map[string]any{"kind": "session", "id": architect}, true)
+		testwait.Eventually(t, child+" admitted into a slot", func() bool { return p.slotted(child) })
+		p.waitSpawn(child, claim.RoleImplementer)
+		recorded := p.recorded(child)
+		if recorded.Parent == nil || *recorded.Parent != root || recorded.Tree != root {
+			t.Fatalf("%s is recorded under %v in tree %s, want under %s in its tree", child, recorded.Parent, recorded.Tree, root)
+		}
+		p.takenOnlyWhenReady(root, "waiting")
+		if len(p.front.takesOf(root, "waiting")) != 0 || p.front.attempt(root, "preceding") != preceding {
+			t.Fatalf("the release took the consumer %+v or replaced the preceding attempt %s with %s",
+				p.front.takesOf(root, "waiting"), preceding, p.front.attempt(root, "preceding"))
+		}
+		p.noBlanketWait(root)
+		p.note("read back: %s admitted and its original task started; %s keeps its slot and its preceding attempt %s; waiting waits on %s alone",
+			child, root, preceding, child)
+	})
+	p.step("step3-a-later-plan-starts-its-independent-task-while-the-child-is-open", func() {
+		p.front.selectPlan(root, treePlan(root, "owner", 2, treeWork("preceding", "implementer"), treeDelegated("delegated", child),
+			treeWork("waiting", "tester", "delegated"), treeWork("independent", "reviewer")))
+		p.waitSpawn(root, claim.RoleReviewer)
+		p.takenOnlyWhenReady(root, "waiting")
+		if p.front.attempt(root, "preceding") != preceding || len(p.front.takesOf(root, "waiting")) != 0 {
+			t.Fatal("the later selection restarted the preceding worker or released its waiting consumer")
+		}
+		p.noBlanketWait(root)
+	})
+	p.step("step4-the-parent-whose-other-tasks-passed-asks-no-close-over-the-open-child", func() {
+		p.front.pass(root, "preceding")
+		p.front.pass(root, "independent")
+		p.takenOnlyWhenReady(root, "waiting")
+		if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return len(p.front.closesOf(root)) != 0 }) {
+			t.Fatalf("the daemon asked to close %s while %s is open: %+v", root, child, p.front.closesOf(root))
+		}
+		p.noBlanketWait(root)
+	})
+	p.step("step5-the-childs-verified-close-starts-the-consumer-once-and-then-the-parents-own-close", func() {
+		p.front.pass(child, "original")
+		if closed := p.waitClose(child, ""); !settledClose(closed) {
+			t.Fatalf("the close of %s = %+v, want the daemon's own close of its finished work", child, closed)
+		}
+		p.waitSpawn(root, claim.RoleTester)
+		p.takenOnlyWhenReady(root, "waiting")
+		p.front.pass(root, "waiting")
+		closed := p.waitClose(root, "")
+		if !settledClose(closed) || len(closed.Children) != 0 {
+			t.Fatalf("the close of %s = %+v, want the daemon's own close with no open child", root, closed)
+		}
+		testwait.Eventually(t, root+" done in Dispatch", func() bool { return p.board.statusOf(root) == record.DoneStatus })
+	})
+	p.step("step6-each-start-and-effect-happened-once", func() {
+		p.finalLedger(map[string]int{root + "/preceding": 1, root + "/independent": 1, root + "/waiting": 1, child + "/original": 1},
+			map[string][]string{root: {"own closed"}, child: {"own closed"}})
+		var broken string
+		if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+			switch {
+			case len(p.spawns(root, claim.RoleImplementer)) != 1, len(p.spawns(root, claim.RoleReviewer)) != 1, len(p.spawns(root, claim.RoleTester)) != 1:
+				broken = fmt.Sprintf("%s's implementer, reviewer and tester started %d, %d and %d times, want once each", root,
+					len(p.spawns(root, claim.RoleImplementer)), len(p.spawns(root, claim.RoleReviewer)), len(p.spawns(root, claim.RoleTester)))
+			case len(p.spawns(child, claim.RoleImplementer)) != 1 || p.starts(child, claim.RoleArchitect) != 1:
+				broken = fmt.Sprintf("%s's original task started %d times and its architect start was queued %d times, want once each", child,
+					len(p.spawns(child, claim.RoleImplementer)), p.starts(child, claim.RoleArchitect))
+			}
+			return broken != ""
+		}) {
+			t.Fatal(broken)
+		}
+		p.noDuplicateEffects(0, root, child)
+		p.note("read back over 2s: one start of each task of %s and %s, one architect start of %s, and no notice published twice",
+			root, child, child)
+	})
 }
 
 // TestParentWaitsWithoutAChildInputLive runs the stand-in of TestParentWaitsLive for two parents whose

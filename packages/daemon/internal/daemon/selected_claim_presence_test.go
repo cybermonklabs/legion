@@ -294,7 +294,7 @@ func selectedPresenceTransactions(statements []tracedStatement) int {
 	return begun
 }
 
-func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
+func TestRefusedClaimWritesDoNotPublishSelectedPresence(t *testing.T) {
 	t.Parallel()
 	r := newStateGoldenRig(t)
 	read := bootSelectedPresence(t, r)
@@ -379,7 +379,7 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 		r.agree(t, "the launching claim", taskTester)
 		beforeClaim, found, err := r.claims.ReadClaim(ctx, c.Token)
 		if err != nil || !found || beforeClaim.State != supervise.StateLaunching {
-			t.Fatalf("before the refusals the claim is %+v, found %t, error %v; want launching with no delivery", beforeClaim, found, err)
+			t.Fatalf("before the refusals the claim is %+v, found %t, error %v; want launching", beforeClaim, found, err)
 		}
 		const baseline = `select to_jsonb(b)::text from selected_claim_states b where b.project = 'LEGION' and b.issue = $1`
 		var beforeBaseline string
@@ -450,15 +450,15 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 			expectSelectedPresence(t, r.stateRig, &read, events)
 			visible := wakes.take()
 			if i == 0 && !slices.Equal(visible, []int{1}) || i == 1 && len(visible) != 0 {
-				t.Fatalf("the valid delivery write %d woke with %v state rows visible, want %d wake", i+1, visible, events)
+				t.Fatalf("the valid write %d woke with %v state rows visible, want %d wake", i+1, visible, events)
 			}
-			r.follow(t, "the valid delivery after refusals")
-			r.agree(t, "the valid delivery after refusals", taskTester)
+			r.follow(t, "the valid write after refusals")
+			r.agree(t, "the valid write after refusals", taskTester)
 			if state, turn := r.reader[workerField{stateevent.FieldClaim, taskTester.role}], r.reader[workerField{stateevent.FieldInTurn, taskTester.role}]; state != `"running"` || turn != "true" {
-				t.Fatalf("the valid delivery reader holds state %s and inTurn %s, want running and true", state, turn)
+				t.Fatalf("after the valid write the reader holds state %s and inTurn %s, want running and true", state, turn)
 			}
 			if stored, found, err := r.claims.ReadClaim(ctx, c.Token); err != nil || !found || stored.State != supervise.StateWorking {
-				t.Fatalf("after the valid delivery the claim is %+v, found %t, error %v; want working with delivery", stored, found, err)
+				t.Fatalf("after the valid write the claim is %+v, found %t, error %v; want working", stored, found, err)
 			}
 		}
 	})

@@ -12,16 +12,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestTheStateNamesTheEntryTheArchitectWasGivenPastItsTurn(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	if heard := r.hears(); len(heard) != 1 {
+	if heard := r.heard(); len(heard) != 1 {
 		t.Fatalf("the architect heard %q, want its one start task", heard)
 	}
 	r.takeTheTask()

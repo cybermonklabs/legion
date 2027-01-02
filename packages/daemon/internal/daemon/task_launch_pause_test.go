@@ -89,7 +89,7 @@ func TestAProjectPauseAtTaskPreparationStartsTheSameTaskOnResume(t *testing.T) {
 				wrapRuntime: func(rt *sandbox.Runtime) runtime.Runtime {
 					return pauseAtTaskPreparation{Runtime: rt, start: window}
 				},
-			}, idleRigSeed{name: seed, roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{TakeTurn: true}})
+			}, idleRigSeed{name: seed, roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{}})
 			issue := rig.issue(seed)
 			testwait.Receive(t, "the actual Sandbox preparation to reach the late launch check", window.entered)
 			starting := rig.api.claim(window.token)

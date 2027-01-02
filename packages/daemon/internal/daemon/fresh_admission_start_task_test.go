@@ -10,7 +10,7 @@ import (
 
 func TestAFreshAdmissionGivesItsArchitectItsStartTask(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
@@ -34,7 +34,7 @@ func TestAFreshAdmissionGivesItsArchitectItsStartTask(t *testing.T) {
 	}
 
 	r.bringUp()
-	if heard := r.hears(); len(heard) != 1 || heard[0] != claim.CommandWords(row.EntryTask) {
+	if heard := r.heard(); len(heard) != 1 || heard[0] != claim.CommandWords(row.EntryTask) {
 		t.Fatalf("the architect heard %q, want the one start task %q", heard, row.EntryTask)
 	}
 }

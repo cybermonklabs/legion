@@ -173,7 +173,7 @@ func checkLatePauseStopReplay(t *testing.T, changeClaim func(*supervise.Claim)) 
 	}
 }
 
-func TestALatePauseStopReplayKeepsTheNewerClaimDelivery(t *testing.T) {
+func TestALatePauseStopReplayKeepsTheNewerClaim(t *testing.T) {
 	t.Parallel()
 	w := newParkedPauseWake(t)
 	r := w.rig
@@ -191,14 +191,22 @@ func TestALatePauseStopReplayKeepsTheNewerClaimDelivery(t *testing.T) {
 	}
 	newer := stopped
 	newer.Generation++
+	if _, err := r.st.PutClaim(r.ctx, newer); err != nil {
+		t.Fatalf("write the newer generation: %v", err)
+	}
 	if current := w.claimIn(r.st); current.Generation != newer.Generation {
-		t.Fatalf("before replay, stored generation is %d with delivery, want generation %d with delivery",
-			current.Generation, newer.Generation)
+		t.Fatalf("before replay, stored generation is %d, want %d", current.Generation, newer.Generation)
 	}
 	stopped.BootRelaunchOwed, stopped.BootRelaunchCancelled = false, true
+	if err := r.pauses.launchOwed(r.ctx, stopped, w.held.ID, func(ctx context.Context) error {
+		_, err := r.st.PutClaim(ctx, stopped)
+		return err
+	}); err != nil {
+		t.Fatalf("replay the committed late stop of the older generation: %v", err)
+	}
 	got := w.claimIn(r.st)
 	if got.Generation != newer.Generation || got.BootRelaunchOwed {
-		t.Fatalf("after replay, generation %d owes a wake %t and holds delivery, want generation %d with no wake and delivery",
+		t.Fatalf("after replay, generation %d owes a wake %t, want generation %d with no wake",
 			got.Generation, got.BootRelaunchOwed, newer.Generation)
 	}
 }
@@ -538,6 +546,9 @@ func checkPauseWakeAfterOrdinaryAdmissionFailure(t *testing.T, stepLeaves bool) 
 		fault.Store, sup.deps.Store = sup.deps.Store, fault
 		if stepLeaves {
 			sup.deps.Log = r.pauses.log
+			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, step supervise.StartTask) (bool, error) {
+				return step.Phase != phase.Implementing || stepStands.Load(), nil
+			}
 		}
 	})
 	r := w.rig
@@ -590,7 +601,7 @@ func checkPauseWakeAfterOrdinaryAdmissionFailure(t *testing.T, stepLeaves bool) 
 	}
 	if stepLeaves {
 		const row = 19
-		if err := w.machine.StartedBy(r.ctx, row, nil); err != nil {
+		if err := w.machine.StartedBy(r.ctx, row); err != nil {
 			t.Fatalf("write a start row while the ordinary admission retries: %v", err)
 		}
 		if c := w.claimIn(r.st); c.LastStartRow != row || !c.BootRelaunchOwed || c.Locator != nil {

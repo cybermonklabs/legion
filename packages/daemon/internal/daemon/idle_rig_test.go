@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,18 +32,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const idleRigImage = "ghcr.io/example/worker@sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// idleRigLegion and idleRigAgent are the programs of an image whose pods run no program: the rig's launchers and
+// agents are in this process.
+const (
+	idleRigLegion = "/opt/legion/bin/legion"
+	idleRigAgent  = "/opt/legion/bin/omp"
+)
 
 const idleRigTick = 250 * time.Millisecond
 
@@ -83,7 +87,6 @@ type idleWakeRig struct {
 	work         *idleRigWorkspaces
 	issues       []idleRigIssue
 	daemonLog    *os.File
-	toolsPath    string
 	streamSocket *os.File
 	apiSocket    *os.File
 
@@ -110,7 +113,6 @@ type idleRigOptions struct {
 	wakePaceClock            supervise.Clock
 	refreshClock             *clocktest.Fake
 	releaseTiming            projectReleaseTiming
-	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
 	workspaces               bool
@@ -179,9 +181,6 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) *idleWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
-		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
-	}
 	natsURL := options.natsURL
 	if natsURL == "" {
 		natsURL = testnats.URL(t)
@@ -200,7 +199,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
-	idleRigSessionPassword(t, pool)
 	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: sandboxNamespace, Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
@@ -218,39 +216,18 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	board.lists = true
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
-		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
+		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
 	rig.tasks = newIdleRigTaskWork(rig)
-	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
-		cfg.Runtime.Kubernetes.SessionStore.Database,
-		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
-			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
-		})
+	rig.agents.waiting = rig.tasks.waitingFor
+	rig.pods = newIdleRigPods(t, rig.agents, func(string, string) (string, bool) { return rig.address(), true })
 	keys := make([]string, len(seeds))
 	for i := range seeds {
 		keys[i] = cfg.Project + "-" + strconv.Itoa(i+1)
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
-		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
-			for _, seeded := range rig.issues {
-				if seeded.key == pod {
-					pod = seeded.pod
-				}
-			}
-			live, ok := rig.work.running(pod)
-			if !ok {
-				return idleRigWorkspaceAnswer{}, false
-			}
-			issue := ""
-			for _, seeded := range rig.issues {
-				if seeded.pod == pod {
-					issue = seeded.key
-				}
-			}
-			return idleRigWorkspaceAnswer{Dir: live.dir, Issue: issue, Env: rig.work.env()}, true
-		})
 	}
 	rig.kube.prefix = "a-"
 	rig.serveCluster(rig.kube)
@@ -274,7 +251,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
-		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -293,8 +269,6 @@ func (r *idleWakeRig) serveCluster(cluster *issueSandboxAPI) {
 	r.kubeconfigs[cluster] = writeKubeconfig(r.t, cluster.url, "test")
 	cluster.onPodReady = func(pod, uid string, roles map[string]string) { r.podReady(cluster, pod, uid, roles) }
 	cluster.onPodGone = func(pod string) { r.podGone(cluster, pod) }
-	cluster.onSecret = r.pods.project
-	cluster.projectSecretsOnWrite = r.options.projectSecretsOnWrite
 	cluster.run(r.t)
 }
 
@@ -349,19 +323,6 @@ func idleRigDatabase(t *testing.T, pool *store.Pool) string {
 func idleRigUser(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	return pool.Config().ConnConfig.User
-}
-
-func idleRigSessionPassword(t *testing.T, pool *store.Pool) {
-	t.Helper()
-	if os.Getenv("PGPASSWORD") != pool.Config().ConnConfig.Password {
-		t.Fatal("PGPASSWORD does not hold the password of the rig's database: TestMain sets it from LEGION_TEST_PG_DSN, and the rig's database is on another login")
-	}
-}
-
-func idleRigHostPort(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	conn := pool.Config().ConnConfig
-	return conn.Host + ":" + strconv.Itoa(int(conn.Port))
 }
 
 func (r *idleWakeRig) address() string {
@@ -421,7 +382,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare)
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -821,7 +782,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
-	tools := r.toolsDir()
 	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 	opts.FreePlaces = idleRigFreePlaces
 	opts.LaunchersClosed = listener.Closed()
@@ -841,8 +801,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return []string{strings.Split(liveRepo, "/")[0]}
 	}
 	opts.CacheRepositories = func() []ghrepo.Repository { return nil }
-	opts.Tools.Legion = idleRigLegionTool(r.t, tools, r.agents.url)
-	opts.Agent = idleRigAgentTool(r.t, tools)
+	opts.Tools.Legion, opts.Agent = idleRigLegion, []string{idleRigAgent}
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
 	restConfig, err := kubeClient(k)
@@ -865,16 +824,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return r.options.wrapRuntime(rt), nil
 	}
 	return rt, nil
-}
-
-func (r *idleWakeRig) toolsDir() string {
-	r.t.Helper()
-	r.stopMu.Lock()
-	defer r.stopMu.Unlock()
-	if r.toolsPath == "" {
-		r.toolsPath = testtmp.Dir(r.t, "legion")
-	}
-	return r.toolsPath
 }
 
 type idleRigAppTokens struct{ *workflowTokenRecorder }
@@ -1029,24 +978,6 @@ func (r *idleWakeRig) reportRoleTask(issue idleRigIssue, role claim.Role) string
 		return r.tasks.reportReadsOf(issue.key, attempt) > 0
 	})
 	return ""
-}
-
-func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
-	r.t.Helper()
-	idleRigEventually(r.t, fmt.Sprintf("the report of %s naming background work %q", token, kinds), func() bool {
-		var background bool
-		var held string
-		err := r.pool.QueryRow(context.Background(),
-			`select activity_background, activity_kinds from claims where token = $1 and activity_at is not null`,
-			string(token)).Scan(&background, &held)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			r.t.Fatalf("read the activity report of %s: %v", token, err)
-		}
-		return background == (kinds != "") && held == kinds
-	})
 }
 
 func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {

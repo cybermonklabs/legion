@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -11,19 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func checkStopReplacementControl(t *testing.T, w *workflowRuntime, r *issueRig, m *supervise.Machine, conn *fake.Conn, old store.SavedTaskLaunch) {
+func checkStopReplacementControl(t *testing.T, w *workflowRuntime, r *issueRig, m *supervise.Machine, old store.SavedTaskLaunch) {
 	t.Helper()
 	if stopReplacementReleases(t, w, stopReplacementSnapshot(old.TeamRun, false)) {
 		t.Fatal("the reconcile released a task whose issue no stop holds")
 	}
 	r.sayReady(old.Claim, m)
-	testwait.Returns(t, "the unstopped task's delivery to reach its worker", m.Wait)
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != old.BindingID {
-		t.Fatalf("unstopped worker prompts = %+v, want the one delivery of binding %s", prompts, old.BindingID)
+	testwait.Returns(t, "the unstopped task's launch to settle", m.Wait)
+	if session := m.Claim().Session; session == "" || !slices.Equal(sessionLaunches(t, w.bootStore, session), bindingsOf(old)) {
+		t.Fatalf("the unstopped worker's session %q holds the launches %q, want the task's %s", session, sessionLaunches(t, w.bootStore, session), old.BindingID)
 	}
 }
 
-func checkStopReplacementStopped(t *testing.T, w *workflowRuntime, r *issueRig, m *supervise.Machine, conn *fake.Conn, old store.SavedTaskLaunch, slot dispatch.WorkflowTaskSlot) {
+func checkStopReplacementStopped(t *testing.T, w *workflowRuntime, r *issueRig, m *supervise.Machine, old store.SavedTaskLaunch, slot dispatch.WorkflowTaskSlot) {
 	t.Helper()
 	ctx, pool := t.Context(), w.bootStore.Pool()
 	if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, custodyTestIssue); err != nil {
@@ -47,5 +48,5 @@ func checkStopReplacementStopped(t *testing.T, w *workflowRuntime, r *issueRig, 
 	if err := w.launchSelectedTask(ctx, replaced, next); err != nil {
 		t.Fatalf("launch the replacement after the issue resumed: %v", err)
 	}
-	checkStopReplacementDelivered(t, w, r, conn, old, replaced, next)
+	checkStopReplacementBound(t, w, r, old, replaced, next)
 }

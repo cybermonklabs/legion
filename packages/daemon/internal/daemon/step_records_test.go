@@ -299,26 +299,6 @@ func (r *stepRecordsRig) exec(statement string, args ...any) {
 	}
 }
 
-func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
-	r.t.Helper()
-	ctx := context.Background()
-	var rows []record.PhaseRow
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		rows, err = r.records.Phases(ctx, tx, r.key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the phases of %s: %v", r.key, err)
-	}
-	for _, row := range rows {
-		if row.Role == role {
-			return row
-		}
-	}
-	r.t.Fatalf("%s has no phases row of %s", r.key, role)
-	return record.PhaseRow{}
-}
-
 func (r *stepRecordsRig) rollBackStepRecords() {
 	r.t.Helper()
 	block, err := migrations.WayBack(migrations.StepRecordsRollForward)
@@ -500,36 +480,4 @@ func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
 	r.walkIssue = walkIssue{key: created.Key, title: "Older step records"}
 	return r
-}
-
-func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
-	r.t.Helper()
-	number := r.number + 1
-	return r.seedChildOn(number, "A child in the walk's tree"), number
-}
-
-func (r *stepRecordsRig) seedChildOn(number int, title string) string {
-	t := r.t
-	t.Helper()
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
-	parent := r.key
-	ctx := context.Background()
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-			Key: created.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Parent: &parent, Project: r.cfg.Project,
-			Title: title, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
-			Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
-		}, phase.Reviewing); err != nil {
-			return err
-		}
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: created.Key, Role: claim.RoleReviewer, Claim: "seeded-reviewer",
-			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
-			return err
-		}
-		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
-	}); err != nil {
-		t.Fatalf("seed %s: %v", created.Key, err)
-	}
-	return created.Key
 }

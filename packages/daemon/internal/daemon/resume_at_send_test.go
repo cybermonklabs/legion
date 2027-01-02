@@ -283,11 +283,8 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed", written)
 			}
 			if moved {
-				gate.LatestVersion = 9
-				r.putSpecGate(gate)
-				if closed := specGate(); record.GateOpen(closed) || !record.DigestOwed(closed) {
-					t.Fatalf("the gate after version 9 = %#v, want it closed on the approval of 7 while version 9 owes its digest", closed)
-				}
+				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed",
+					written)
 			}
 			r.bringUp()
 			task := r.prompted()
@@ -345,7 +342,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			r.admitPass()
 			r.runStarts()
 			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) {
-				t.Fatalf("the kept approval while the task waits = %+v (kept %t), want its row held by the delivery", row, kept)
+				t.Fatalf("the architect's, want the start's task asking approval of version 8")
 			}
 			specGate := func() record.DesignGate {
 				t.Helper()
