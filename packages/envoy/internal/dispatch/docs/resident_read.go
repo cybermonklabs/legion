@@ -16,6 +16,7 @@ type residentRendering struct {
 	rendering  *layoutRendering
 	flight     *residentReadFlight
 	blocks     int
+	tree       int64
 	charged    int64
 }
 
@@ -33,31 +34,31 @@ type residentAnswer struct {
 	tree *pmdoc.Node
 }
 
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (*documentRead, *pmdoc.Node, error) {
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc) (*documentRead, *pmdoc.Node, error) {
 	answer, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (residentAnswer, error) {
-		read, tree, err := r.residentReadUnder(ctx, live, wantAskTree, schema)
+		read, tree, err := r.residentReadUnder(ctx, live, schema)
 		return residentAnswer{read: read, tree: tree}, err
 	})
 	return answer.read, answer.tree, err
 }
 
-func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, wantAskTree bool, schema pmdoc.Schema) (read *documentRead, tree *pmdoc.Node, err error) {
+func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, schema pmdoc.Schema) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
 	cache.mu.Unlock()
-	if read != nil && read.schema == schema && (!wantAskTree || !read.holdsAsk) {
+	if read != nil && read.schema == schema {
+		r.renewTree()
 		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
-	var flightTree *pmdoc.Node
 	var lead bool
 	defer func() {
 		if !lead {
 			return
 		}
-		flight.read, flight.tree, flight.err = read, flightTree, err
+		flight.read, flight.tree, flight.err = read, tree, err
 		flight.panicValue = recover()
 		cache.mu.Lock()
 		if cache.flight == flight {
@@ -72,6 +73,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 	}()
 
 	var snapshot *pmdoc.Node
+	var besideTree bool
 	var rendered *layoutRendering
 	var moved error
 	live.View(func(view *crdt.ApplyView) {
@@ -86,9 +88,6 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		}
 		if read != nil {
 			cache.mu.Unlock()
-			if wantAskTree && read.holdsAsk {
-				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
-			}
 			return
 		}
 		if flight != nil && flight.schema == schema {
@@ -100,20 +99,16 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+		if snapshot = r.documentOfTree(schema); snapshot == nil {
+			besideTree = true
+			snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+		}
 	})
 	if moved != nil {
 		return nil, nil, moved
 	}
 	if read != nil {
-		if !wantAskTree || !read.holdsAsk {
-			return read, nil, nil
-		}
-		valid, validErr := validOwnedTree(snapshot, err)
-		if validErr != nil {
-			return nil, nil, validErr
-		}
-		return read, valid.Node(), nil
+		return read, nil, nil
 	}
 	if !lead {
 		r.paths.residentReadJoins.Add(1)
@@ -123,9 +118,6 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		case <-flight.done:
 			if flight.panicValue != nil {
 				panic(flight.panicValue)
-			}
-			if flight.read != nil && !wantAskTree {
-				return flight.read, nil, flight.err
 			}
 			return flight.read, flight.tree, flight.err
 		}
@@ -142,23 +134,33 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		rendered, err = layoutRenderingOf(schema, valid.Node())
 	}
 	if err == nil {
-		read, err = assembleDocumentRead(valid, rendered)
+		read, err = assembleResidentRead(valid, rendered)
 	}
 	if moved := schemaMovedFrom(schema); moved != nil {
 		return nil, nil, moved
 	}
 	if err != nil {
-		flightTree = valid.Node()
-		return nil, flightTree, nil
+		return nil, valid.Node(), nil
 	}
 	r.hooks.residentBuildPublish(r.room)
 	read.schema = schema
 	read.weight = read.measure()
-	if read.holdsAsk {
-		flightTree = valid.Node()
-		if wantAskTree {
-			tree = flightTree
-		}
+	read.tree = valid.Node()
+	if besideTree {
+		read.weight += treeWeight(read.tree)
 	}
-	return read, tree, nil
+	return read, nil, nil
+}
+
+func assembleResidentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+	index, rows, err := tree.BlockIndexAndTableRows()
+	if err != nil {
+		return nil, err
+	}
+	read, err := assembleDocumentRead(tree, rows, rendered)
+	if err != nil {
+		return nil, err
+	}
+	read.index = index
+	return read, nil
 }

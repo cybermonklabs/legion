@@ -11,6 +11,7 @@ import (
 func init() { newServiceHook = recordBuiltService }
 
 func recordBuiltService(service *Service) {
+	service.checkKeptTree = checkKeptTree
 	entry := builtService{service: weak.Make(service), test: buildingTest()}
 	builtServicesMu.Lock()
 	defer builtServicesMu.Unlock()

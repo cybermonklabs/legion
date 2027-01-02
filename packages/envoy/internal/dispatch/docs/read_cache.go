@@ -138,6 +138,7 @@ type documentRead struct {
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
+	index      *pmdoc.BlockIndex
 	tree       *pmdoc.Node
 	unnamed    bool
 	holdsAsk   bool
@@ -236,7 +237,7 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
-	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
+	return weight + tablePositionsWeight(positions) + treeWeight(read.tree) + read.index.HeapBytes()
 }
 
 const (
@@ -304,10 +305,15 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 }
 
 func buildDocumentRead(artifactID string, stamp DocumentStamp, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
+	read, err := assembleDocumentRead(tree, rows, nil)
+	if err != nil {
+		return nil, err
+	}
+	read.paths = paths
 	read.artifactID, read.stamp, read.schema = artifactID, stamp, schema
 	if read.holdsAsk {
 		read.tree = tree.Node()
@@ -316,11 +322,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, schema pmdoc.Sche
 	return read, nil
 }
 
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
-	paths, rows, err := tree.BlockPathsAndTableRows()
-	if err != nil {
-		return nil, err
-	}
+func assembleDocumentRead(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (*documentRead, error) {
 	content, err := assembleRenderedBlocks(tree, rows, rendered)
 	if err != nil {
 		return nil, err
@@ -329,7 +331,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, unnamed: content.unnamed, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, unnamed: content.unnamed, holdsAsk: holdsAsk}, nil
 }
 
 type coldFold struct {

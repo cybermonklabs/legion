@@ -483,7 +483,7 @@ func TestAReadThatTookTheEarlierSchemaLeavesTheInstalledSchemasReadingHeld(t *te
 		}
 	}
 	read("before the late one")
-	if _, _, err := rendering.residentReadUnder(context.Background(), room, false, earlier); !errors.Is(err, errSchemaMoved) {
+	if _, _, err := rendering.residentReadUnder(context.Background(), room, earlier); !errors.Is(err, errSchemaMoved) {
 		t.Fatalf("the read that took the earlier schema answered %v, want %v", err, errSchemaMoved)
 	}
 	if schema, held := residentEntrySchema(t, service, room); !held || schema != pmdoc.ServedSchema() {

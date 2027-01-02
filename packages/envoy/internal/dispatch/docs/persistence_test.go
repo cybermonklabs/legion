@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 	}
 	// TestWindowMembershipRepairEndsAfterTheOlderTriggersStop alone asks for this database.
 	code := storetest.RunFromBeside(func() int { return testwait.Run(m) }, storetest.Through(20261230225300))
-	if reportLeakedServices() && code == 0 {
+	if leaked, differs := reportLeakedServices(), reportKeptTreeProblems(); (leaked || differs) && code == 0 {
 		code = 1
 	}
 	os.Exit(code)

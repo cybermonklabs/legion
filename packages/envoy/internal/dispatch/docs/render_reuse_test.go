@@ -317,11 +317,19 @@ func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live 
 	room.take(sh, log)
 	aligned := false
 	var markdown *string
-	live.View(func(*crdt.ApplyView) {
+	live.View(func(view *crdt.ApplyView) {
 		if log.Pending() > 0 {
 			return
 		}
 		aligned = true
+		for _, when := range []string{"left by the commit", "with each missing block read"} {
+			if problem := keptTreeProblem(view, rendering); problem != "" {
+				sh.failf("after commit %d, the room's tree %s: %s", len(room.updates), when, problem)
+			}
+			rendering.tree.mu.Lock()
+			rendering.readMissingBlocks()
+			rendering.tree.mu.Unlock()
+		}
 		if rendering.rendering != nil {
 			markdown = &rendering.rendering.markdown
 		}
