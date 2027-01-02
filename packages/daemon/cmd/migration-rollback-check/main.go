@@ -35,12 +35,12 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && *columns == "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
-		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
-		return
-	}
-	if *columns != "" && *apply == "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
-		exitOnError(writeReplayColumns(context.Background(), *columns))
+	if (*apply == "") != (*columns == "") && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
+		if *apply != "" {
+			exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
+		} else {
+			exitOnError(writeReplayColumns(context.Background(), *columns))
+		}
 		return
 	}
 	if *records {
