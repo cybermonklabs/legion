@@ -80,7 +80,7 @@ func (p PassWindow) Evaluate(a Answers) Evaluation { return p.w.evaluate(a) }
 func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
 	verdicts := map[int]string{}
 	for _, d := range decisionsOf(s, e) {
-		verdicts[d.number] = d.verdict
+		verdicts[d.number] = d.Verdict
 	}
 	return verdicts
 }
