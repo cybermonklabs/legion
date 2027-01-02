@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var myAgentRootIsDirect = `
@@ -115,7 +113,7 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
+func scanMyAgentRows(rows pgx.Rows, counted bool, lines myReplyLines) ([]displaymodel.MyReplyRow, int, error) {
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
@@ -123,7 +121,7 @@ func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
+		row, err := scanMyAgentRow(rows, lines, extra...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -135,7 +133,7 @@ func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 	return read, total, nil
 }
 
-func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
+func scanMyAgentRow(scanned pgx.Row, lines myReplyLines, extra ...any) (displaymodel.MyReplyRow, error) {
 	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
 	var session, subject, body string
 	var author []byte
@@ -151,8 +149,7 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
 	}
 	row.Ref = "/agents/" + session + "/live"
-	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
-	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.SubjectPiece = lines.hold(row.ThreadID, subject, body)
 	row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
 	row.Reply.NamedDocument = row.NamedDocument
 	row.Unread = row.UnreadCount > 0

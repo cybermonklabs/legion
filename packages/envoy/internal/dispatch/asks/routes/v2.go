@@ -225,7 +225,7 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	}
 	person, _ := refs.DirectPostReader(caller.Actor)
 	source.ID, err = h.Asks.Reads.SourceID(ctx, kind, id, caller.Actor.Recorded(), refs.Viewer{
-		Human: person, Origins: h.Asks.Origins, Projects: viewer,
+		Human: person, Projects: viewer,
 	})
 	return source, err
 }

@@ -570,7 +570,7 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	const id = "0c1d2e3f-0000-4000-8000-000000000001"
 	deletedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	for _, kind := range []string{"comment", "message"} {
-		_, err := itemCandidate(kind, id, nil, "", "", "", testOrigins, postMarks{deletedAt: &deletedAt, deletedBy: []byte("no actor")})
+		_, err := itemCandidate(kind, id, nil, "", "", "", postMarks{deletedAt: &deletedAt, deletedBy: []byte("no actor")})
 		if syntax := new(*json.SyntaxError); !errors.As(err, syntax) {
 			t.Errorf("a %s whose delete mark does not decode failed with %v; want the decode's failure wrapped", kind, err)
 			continue

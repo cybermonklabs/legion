@@ -65,6 +65,7 @@ func (s *Server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
+	listing.Reads = s.Deps.Display.InSnapshot()
 	ctx, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {

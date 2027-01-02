@@ -3,9 +3,11 @@ package refs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -42,15 +44,16 @@ type ExcerptedNode struct {
 // with the words a reader recognises it by. What it answers and what it leaves out is Nodes'. The
 // targets are addressed as the to side of an edge addresses them (TargetOf), so an artifact's id
 // is its ref_key, as in TargetNames; origins are the server's, whose dashboard URLs each excerpt
-// is cut around as references (excerptOf).
-func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]ExcerptedNode, error) {
+// is cut around as references, and reads reads the texts it is cut from.
+func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, reads *doctext.DisplayReads) (map[Target]ExcerptedNode, error) {
 	resolved, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
 	nodes := make(map[Target]ExcerptedNode, len(resolved))
-	for key, node := range resolved {
-		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)}
+	for key, name := range nodeNamesByKey(ctx, reads, resolved, origins) {
+		node := resolved[key]
+		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, name)}
 	}
 	return nodes, nil
 }
@@ -97,7 +100,7 @@ type TargetName struct {
 // TargetNames is the words each of targets is named by where who is shown a reference to it
 // rather than its own text: an issue's title, a document's name, an ask's question, a comment's
 // or a message's body, a component's title and a block's text, each cut as an edge's excerpt is
-// cut (resolvedNode.name), which is what GET /api/v1/references already shows beside an edge at
+// cut (nodeNames), which is what GET /api/v1/references already shows beside an edge at
 // that node; origins are the server's, whose dashboard URLs are references, so no cut splits
 // one. The targets are addressed as the to side of an edge addresses them (TargetOf), so an
 // artifact's id is its ref_key. A comment or a message, and a block of one, carries its post's
@@ -125,18 +128,17 @@ type TargetName struct {
 // not per target; a block of a comment or a message that resolves to nothing, whose post targets
 // does not name too, costs one statement more per kind of post, which reads whether its post was
 // deleted.
-func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
+func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, reads *doctext.DisplayReads) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
+	maps.DeleteFunc(nodes, func(_ [2]string, node resolvedNode) bool { return node.direct })
 	names := make(map[Target]TargetName, len(nodes))
-	for key, node := range nodes {
-		if node.direct {
-			continue
-		}
+	for key, shown := range nodeNamesByKey(ctx, reads, nodes, origins) {
+		node := nodes[key]
 		name := TargetName{
-			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			Name: shown, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 		}
 		if kind, _ := MovedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
@@ -153,7 +155,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 // TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
 // empty for a node that has none), the issue it belongs to (nil for a project document and the
 // items written on one), the project it belongs to, the words it is named by, cut as TargetNames
-// cuts them (resolvedNode.name), and, for a comment or a message its author deleted, the mark's
+// cuts them, and, for a comment or a message its author deleted, the mark's
 // time (nil on every other node).
 type TargetNode struct {
 	Ref       string
@@ -178,15 +180,16 @@ type TargetNode struct {
 // It answers no node who's viewer may not read (nodeKind.access): such a target answers as an
 // address no node holds. A project that a generated status comment names, and that who's viewer may
 // not read, is hidden before the name is cut.
-func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, reads *doctext.DisplayReads) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
 		return nil, err
 	}
 	resolved := make(map[Target]TargetNode, len(nodes))
-	for key, node := range nodes {
+	for key, name := range nodeNamesByKey(ctx, reads, nodes, origins) {
+		node := nodes[key]
 		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
-			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: node.name(origins), DeletedAt: node.DeletedAt,
+			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: name, DeletedAt: node.DeletedAt,
 		}
 	}
 	return resolved, nil

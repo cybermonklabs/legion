@@ -108,7 +108,7 @@ func heldEdgeLines(t *testing.T, edges []Edge) []string {
 
 func heldClosureLines(t *testing.T, pool *store.Pool, who model.Actor, issue string) []string {
 	t.Helper()
-	references, err := Closure(context.Background(), pool, who, issue, text.Origins{})
+	references, err := Closure(context.Background(), pool, who, issue, text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read the closure of %s for %+v: %v", issue, who, err)
 	}

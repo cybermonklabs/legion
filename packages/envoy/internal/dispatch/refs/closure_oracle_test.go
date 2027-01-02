@@ -24,7 +24,7 @@ func TestTheReferencesReadAnswersTheOneHopFixtureForEveryReader(t *testing.T) {
 	for _, who := range edgeReaders {
 		t.Run(edgeReaderName(who), func(t *testing.T) {
 			who := recordedReader(t, fixture.database.Pool, who)
-			references, err := Closure(ctx, fixture.database.Pool, who, fixture.issue, text.Origins{})
+			references, err := Closure(ctx, fixture.database.Pool, who, fixture.issue, text.Origins{}, nil)
 			if err != nil {
 				t.Fatalf("read the references of %s: %v", fixture.issue, err)
 			}
@@ -115,7 +115,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	}
 	for _, who := range edgeReaders {
 		who = recordedReader(t, tx, who)
-		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
+		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins, nil)
 		if err != nil {
 			t.Fatalf("read for %s: %v", edgeReaderName(who), err)
 		}
@@ -198,7 +198,7 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 	s.commit()
 	for _, who := range edgeReaders {
 		who = recordedReader(t, database.Pool, who)
-		got, err := Closure(ctx, database.Pool, who, "ACME-1", closureOrigins)
+		got, err := Closure(ctx, database.Pool, who, "ACME-1", closureOrigins, nil)
 		if err != nil {
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}

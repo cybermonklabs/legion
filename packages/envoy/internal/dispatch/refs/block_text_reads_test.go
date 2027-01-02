@@ -174,7 +174,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 		{
 			Name: "blockPrefixCandidates",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				found, err := blockPrefixCandidates(ctx, tx, &textsReader, Scope{Document: document.RefKey, Version: pin}, "ITEM-", Viewer{Human: true, Origins: origins, Projects: model.Viewer{All: true}})
+				found, err := blockPrefixCandidates(ctx, tx, &textsReader, Scope{Document: document.RefKey, Version: pin}, "ITEM-", Viewer{Human: true, Projects: model.Viewer{All: true}})
 				return candidates(found), err
 			},
 			Want:  strings.Join(named, "\n"),
