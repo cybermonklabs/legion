@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -74,8 +76,11 @@ func (rig planFromDocumentRig) register(t *testing.T, caller testserver.TourCall
 
 const oneTaskPlan = ":::plan_task{#work role=\"implementer\"}\nBuild the change.\n:::\n"
 
-// The tasks that the document defines are those of the same plan written out: the second write, by the project's
-// daemon, finds the plan as it is and records nothing. The last write shows that one different attribute records a plan.
+// The tasks that the document defines are those of the same plan written out. A write of a version
+// at or below the one the plan holds records nothing, so the daemon writes each plan out at a newer
+// version of the document, whose task blocks are the same: at version 2 with the same attributes it
+// records the tasks that the architect's selection recorded, and at version 3 one different
+// attribute records other tasks.
 //
 //nolint:paralleltest // The staged writer setting is process-wide.
 func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
@@ -105,9 +110,24 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 		"",
 	}, "\n\n"))
 
+	tasksOf := func(event int64) []report.PlanTask {
+		t.Helper()
+		for _, row := range apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key) {
+			if row.ID == event {
+				return row.Record.Tasks
+			}
+		}
+		t.Fatalf("no plan.recorded event %d about %s", event, rig.Issue.Key)
+		return nil
+	}
 	before, plan := apitest.EventHead(t, rig.Database), uuid.NewString()
 	apitest.WantStatus(t, "the architect selects the plan from its document", rig.register(t, architect, plan, document, nil), http.StatusOK)
 	recorded := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+	selected := tasksOf(recorded)
+	apitest.WantStatus(t, "the architect selects it again", rig.register(t, architect, plan, document, nil), http.StatusOK)
+	if again := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before); again != recorded {
+		t.Fatalf("the same selection recorded event %d, want only %d", again, recorded)
+	}
 
 	task := func(id, role, kind string, more map[string]any) map[string]any {
 		written := map[string]any{"id": id, "role": role, "type": kind, "needs": []string{}}
@@ -116,25 +136,35 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 		}
 		return written
 	}
-	writtenOut := func(probed string) map[string]any {
-		return map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": 1, "tasks": []map[string]any{
-			task("work", "implementer", "implementation", map[string]any{
-				"agent": "builder", "model": "fixture-b", "workspace": "worktree", "merges": true, "needs": []string{elsewhere},
-			}),
-			task("probe", "prober", "testing", map[string]any{"model": probed, "needs": []string{"work", elsewhere}, "merges": false}),
-			task("check", "reviewer", "review", map[string]any{"attests": []string{"work"}}),
-			task("audit", "reviewer", "review", map[string]any{"repository": "acme/widgets", "pull_request": 73}),
-		}}
+	heading := "# The plan"
+	writtenOut := func(version int, probed string) []report.PlanTask {
+		t.Helper()
+		next := fmt.Sprintf("# The plan, version %d", version)
+		apitest.WantStatus(t, fmt.Sprintf("write version %d of the document", version), apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			"/api/v1/artifacts/"+document+"/edits", map[string]any{"ops": []map[string]any{{"op": "replace", "find": heading, "with": next}}}, "alice"), http.StatusOK)
+		heading = next
+		apitest.WantStatus(t, fmt.Sprintf("read version %d of the same document", version), apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
+			fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, version), nil, "alice"), http.StatusOK)
+		testserver.AwaitSettled(t, rig.Database, document)
+		before := apitest.EventHead(t, rig.Database)
+		apitest.WantStatus(t, fmt.Sprintf("the daemon writes the plan out at version %d with %s", version, probed),
+			rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": document, "version": version, "tasks": []map[string]any{
+					task("work", "implementer", "implementation", map[string]any{
+						"agent": "builder", "model": "fixture-b", "workspace": "worktree", "merges": true, "needs": []string{elsewhere},
+					}),
+					task("probe", "prober", "testing", map[string]any{"model": probed, "needs": []string{"work", elsewhere}, "merges": false}),
+					task("check", "reviewer", "review", map[string]any{"attests": []string{"work"}}),
+					task("audit", "reviewer", "review", map[string]any{"repository": "acme/widgets", "pull_request": 73}),
+				}}), http.StatusOK)
+		return tasksOf(planEventAfter(t, rig.RouteTour, rig.Issue.Key, before))
 	}
-	apitest.WantStatus(t, "the daemon writes the same plan out", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, writtenOut("fixture-a")), http.StatusOK)
-	apitest.WantStatus(t, "the architect selects it again", rig.register(t, architect, plan, document, nil), http.StatusOK)
-	if again := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before); again != recorded {
-		t.Fatalf("the same plan recorded event %d, want only %d", again, recorded)
+	if same := writtenOut(2, "fixture-a"); !reflect.DeepEqual(same, selected) {
+		t.Fatalf("the plan written out recorded the tasks\n%+v\nwant those of the document\n%+v", same, selected)
 	}
-
-	before = apitest.EventHead(t, rig.Database)
-	apitest.WantStatus(t, "the daemon writes another model", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, writtenOut("fixture-c")), http.StatusOK)
-	planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+	if other := writtenOut(3, "fixture-c"); reflect.DeepEqual(other, selected) {
+		t.Fatalf("a plan written out with another model recorded the document's tasks %+v", other)
+	}
 }
 
 func TestAPlanDocumentThatCannotRunIsRefusedByItsTasks(t *testing.T) {
