@@ -13,6 +13,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
@@ -31,6 +32,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
@@ -39,6 +41,7 @@ import { NO_CONNECTION } from "../src/native-stream"
 import { sessionHandoffFile } from "../src/session-identity"
 import { agentMailTo } from "./agent-mail"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
+import { storedRow } from "./claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import {
@@ -54,6 +57,7 @@ import { StandInEnvoy } from "./stand-in-envoy"
 import type { RoleDesk } from "./stand-in-library"
 import {
   ELSEWHERE,
+  type Harness,
   Machine,
   MESSAGE,
   PEOPLE,
@@ -521,6 +525,64 @@ test.each([
     const { host, start } = envoy.library.options
     expect(start.isNew).toBe(isNew)
     expect(await host.wholeList()).toEqual(wholeList)
+  },
+)
+
+test("a conversation that a person resumes here is no new session, also where another terminal began it since this one started", async () => {
+  const claudeStartedAt = Date.now()
+  const { envoy, machine, process } = await startNative({ claudeStartedAt })
+  const first = envoy.library
+  const row = {
+    type: "user",
+    sessionId: ELSEWHERE,
+    uuid: "first",
+    parentUuid: null,
+    timestamp: new Date(claudeStartedAt + 1).toISOString(),
+    message: { role: "user", content: "a prompt of another terminal" },
+  }
+  await appendFile(machine.transcript(ELSEWHERE), `${JSON.stringify(row)}\n`)
+  await process.change(ELSEWHERE, "resume")
+  await until("the resumed session's path to open", () => envoy.library !== first)
+  expect(envoy.library.options.start.isNew).toBe(false)
+  expect(await envoy.library.options.host.wholeList()).toBe("not-known")
+})
+
+test.each([
+  { gone: "record file is", ends: [""] },
+  { gone: "record file and its lock are", ends: ["", ".lock"] },
+])(
+  "a session without a card whose $gone gone hears that once, at a gap of its mailbox",
+  async ({ ends }) => {
+    const { machine, process } = await startNative()
+    await process.kill()
+    for (const end of ends) await rm(`${claudeHostRecordsFile(machine.configDir, SESSION)}${end}`)
+    const gap = {
+      gap_id: "f".repeat(32),
+      kind: "lost",
+      session: SESSION,
+      mailbox_id: "mailbox-a",
+      since: Date.now(),
+    }
+    const next = await startNative({ machine })
+    await next.envoy.library.save({ knewList: true, gap })
+    const old = { mail: { first_at: Date.now() - 3_600_000 } } as const
+    expect(await next.envoy.library.give("m-1", agentMail("card-1"), old)).toBe("handled")
+    const texts = await machine.texts()
+    expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(
+      1,
+    )
+    expect(texts).toContainEqual(expect.stringContaining(MAY_BE_A_REPEAT))
+
+    const { library } = next.envoy
+    expect(await library.options.host.wholeList()).toBe("not-known")
+    await library.save({ followsGone: true })
+    const listLost = async () =>
+      (await machine.texts()).filter((text) => text.includes("Its list was lost."))
+    await until("the line on the lost list", async () => (await listLost()).length > 0)
+    await next.process.kill()
+    const later = await startNative({ machine })
+    expect(await later.envoy.library.options.host.wholeList()).toEqual([])
+    expect(await listLost()).toHaveLength(1)
   },
 )
 
@@ -1234,6 +1296,11 @@ test.each([
       .flatMap(asksOf)
       .filter((ask) => ask.includes(TEAM_TOPIC))
     if (stays) expect(asked.length).toBeGreaterThan(1)
+    else
+      await until(
+        "the agent to hear of the topic",
+        async () => (await first.machine.shown("This session does not follow ")) > 0,
+      )
     expect({
       asked: [...new Set(asked)],
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
@@ -2734,6 +2801,58 @@ test.each(["the native path", "the relay"])(
   },
 )
 
+test.each([
+  { says: "says nothing of that", handledBefore: {}, notes: 1 },
+  { says: "says so", handledBefore: { handled_elsewhere: "yes" }, notes: 0 },
+] as const)(
+  "a card that Claude Code keeps back and that another session has handled since gets $notes lines of its own where it $says",
+  async ({ handledBefore, notes }) => {
+    const machine = await new Machine().create()
+    const raw = agentMail("card-1")
+    const killed = await startNative({ machine })
+    killed.process.harness("took it and lost its row")
+    void killed.envoy.library.give("m-1", raw, { mail: handledBefore })
+    await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
+    expect(await killed.process.entered()).toBe("written")
+    await killed.process.kill()
+    await killed.process.writeLostRow()
+    const [text = ""] = await machine.texts()
+    const row = { sessionId: SESSION, uuid: "kept-back", text }
+    const line = (kind: "card" | "held"): string =>
+      `${JSON.stringify(storedRow("2.1.358", kind, row))}\n`
+    await writeFile(machine.transcript(SESSION), line("held"))
+    const lines = async (words: string): Promise<number> =>
+      (await readFile(machine.transcript(SESSION), "utf8"))
+        .split("\n")
+        .filter((written) => written.includes(words)).length
+
+    const { envoy } = await startNative({ machine })
+    const mail = { handled_elsewhere: "yes" } as const
+    const word = envoy.library.give("m-1", raw, { mail })
+    void envoy.library.give("m-2", agentMail("card-2"))
+    await until("the next card", async () => (await lines(wordsOf("card-2"))) > 0)
+    const note = "Another session has handled message card-1 from "
+    if (notes > 0) await until("the note", async () => (await lines(note)) > 0)
+    const [last = ""] = (await readFile(machine.transcript(SESSION), "utf8"))
+      .trimEnd()
+      .split("\n")
+      .slice(-1)
+    const answer = {
+      type: "assistant",
+      sessionId: SESSION,
+      uuid: "answer",
+      parentUuid: (JSON.parse(last) as { readonly uuid: string }).uuid,
+      timestamp: new Date().toISOString(),
+      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    }
+    await appendFile(machine.transcript(SESSION), `${line("card")}${JSON.stringify(answer)}\n`)
+    expect(await word).toBe("handled")
+    expect(await envoy.library.give("m-1", raw, { mail })).toBe("handled-before")
+    expect(await lines(note)).toBe(notes)
+    expect(await lines(wordsOf("card-1"))).toBe(2)
+  },
+)
+
 test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
   const machine = await new Machine().create()
   const cards = Array.from({ length: 10 }, (_, index) => `card-${index}`)
@@ -3022,6 +3141,7 @@ test.each(["the relay", "the native path"] as const)(
     await until("the answer to the Retry", () => told().length === 1)
     expect(await process.stop()).toEqual([])
     await until("the person to be told of the first attempt", () => told().length === 2)
+    await settled()
     expect(told()).toMatchObject([
       { attempt: 2, body: sideAnswer(WORDS) },
       { attempt: 1, error: STOP_WITHDREW },
@@ -3176,6 +3296,168 @@ test("a person's card that waits behind another agent's is not written once its 
   expect(await machine.shown(wordsOf("card-ahead"))).toBe(1)
   expect(await machine.shown()).toBe(0)
 })
+
+const SENDINGS = [
+  ["steer", "aside"],
+  ["aside", "steer"],
+] as const
+
+test.each(
+  [
+    {
+      card: "that Claude Code has",
+      as: ["wrote it behind a busy reply", "wrote it behind a busy reply"],
+      ends: ["withdrawn", "stop-not-known"],
+      shown: 2,
+    },
+    {
+      card: "that a request has",
+      as: ["wrote it behind a busy reply", "wrote it as a step began"],
+      ends: ["stop-not-known", "stop-not-known"],
+      shown: 2,
+    },
+    {
+      card: "that waits with it behind another agent's",
+      as: ["has not written it", "has not written it"],
+      ends: ["withdrawn", "withdrawn"],
+      shown: 0,
+    },
+  ].flatMap((row) => SENDINGS.map(([first, second]) => ({ ...row, first, second }))),
+)(
+  "a Stop gives a message sent as $first its own end, and another one to its card, sent as $second, $card",
+  async (row) => {
+    const { machine, process, envoy } = await startNative()
+    const mails = [row.first, row.second].map((mode, at) => personMail({ attempt: at + 1, mode }))
+    const ahead = process.holdLine(wordsOf("card-ahead"))
+    if (row.card.endsWith("another agent's")) {
+      void envoy.library.give("m-0", agentMail("card-ahead"))
+      await ahead.reached
+    }
+    const words: Promise<unknown>[] = []
+    for (const [at, mail] of mails.entries()) {
+      machine.dispatch.stores(mail)
+      const before = process.writtenFor.length
+      process.harness(row.as[at] as Harness)
+      words.push(envoy.library.give(`m-${at + 1}`, mail))
+      await until("the mod to have it", () => process.writtenFor.length > before)
+      await settled()
+    }
+    await until("the rows to stand", async () => (await machine.shown()) === row.shown)
+
+    const isTaken = row.shown === 0
+    expect(await process.stop()).toEqual(isTaken ? [MESSAGE] : [])
+    expect(await Promise.all(words)).toEqual(["handled", "handled"])
+    expect([await machine.outcome(1), await machine.outcome(2)]).toEqual([...row.ends])
+    const told = (): object =>
+      Object.fromEntries(machine.dispatch.replies.map(({ body }) => [body.attempt, body.error]))
+    const [turnEnd, cardEnd] = row.ends.map((end) =>
+      end === "withdrawn" ? STOP_WITHDREW : CLAUDE_STOP_NOT_KNOWN,
+    )
+    const expected = isTaken ? { 1: turnEnd } : { 1: turnEnd, 2: cardEnd }
+    await until("the sender to hear", () =>
+      Object.keys(expected).every((attempt) => attempt in told()),
+    )
+    expect(told()).toEqual(expected)
+
+    process.harness("writes its row")
+    ahead.letIn()
+    process.startTurn()
+    await settled()
+    await process.endTurn()
+    expect(await machine.shown()).toBe(row.shown)
+  },
+)
+
+const MODES = ["steer", "aside", "btw"] as const
+
+test.each(MODES.flatMap((first) => MODES.map((second) => [first, second] as const)))(
+  "a Stop names a message sent as %s and again as %s only where neither sending still runs",
+  async (first, second) => {
+    const modes = [first, second] as const
+    const { machine, process, envoy } = await startNative()
+    const asking = Promise.withResolvers<void>()
+    machine.answersWaitFor = asking.promise
+    const ahead = process.holdLine(wordsOf("card-ahead"))
+    void envoy.library.give("m-0", agentMail("card-ahead"))
+    await ahead.reached
+    process.harness("has not written it")
+    const begun = (): number => machine.asked.length + process.writtenFor.length
+    const words: Promise<unknown>[] = []
+    for (const [at, mode] of modes.entries()) {
+      const mail = personMail({ attempt: at + 1, mode })
+      machine.dispatch.stores(mail)
+      const before = begun()
+      words.push(envoy.library.give(`m-${at + 1}`, mail))
+      if (at === 0 || first !== second)
+        await until(`Claude Code to have the ${mode}`, () => begun() > before)
+      await settled()
+    }
+
+    const isAsked = modes.some((mode) => mode === "btw")
+    const ends = (answer: string | undefined) =>
+      modes.flatMap((mode, at) => {
+        const waits = at === 1 && first === second
+        if (mode === "btw" && !waits) return answer === undefined ? [] : [[at + 1, answer]]
+        return isAsked || at === 0 ? [[at + 1, STOP_WITHDREW]] : []
+      })
+    const told = () =>
+      machine.dispatch.replies
+        .map(({ body }) => [body.attempt, body.error ?? body["body"]])
+        .sort(([one], [other]) => Number(one) - Number(other))
+    expect(await process.stop()).toEqual(isAsked ? [] : [MESSAGE])
+    await until("the person to hear", () => told().length >= ends(undefined).length)
+    await settled()
+    expect(told()).toEqual(ends(undefined))
+
+    process.harness("writes its row")
+    ahead.letIn()
+    asking.resolve()
+    const isLate = first === "btw" && second === "btw"
+    expect(await Promise.all(words)).toEqual(["handled", isLate ? "handled-before" : "handled"])
+    const answered = ends(sideAnswer(WORDS))
+    await until("the answers", () => told().length >= answered.length)
+    process.startTurn()
+    await settled()
+    await process.endTurn()
+    expect({ shown: await machine.shown(), told: told() }).toEqual({ shown: 0, told: answered })
+  },
+)
+
+test.each([
+  { sent: "once", attempts: [1], word: "taken" },
+  { sent: "twice", attempts: [1, 2], word: "not-known" },
+] as const)(
+  "a card of a message sent $sent is $word where a pod's bridge names the message",
+  async ({ attempts, word }) => {
+    const host = {
+      notifier: { notification: () => new Promise<never>(() => undefined) },
+      runtime: {
+        binding: { sessionId: SESSION },
+        card: async (_: unknown, text: string) => text,
+        handOver: async () => undefined,
+        heldWords: async () => undefined,
+        wasCarried: () => false,
+      },
+      stopEnds: async () => [MESSAGE],
+      listed: () => undefined,
+    } as unknown as Parameters<ReturnType<typeof claudeMailHarness>>[0]
+    const harness = claudeMailHarness({
+      showLine: () => new Promise<never>(() => undefined),
+      takeBack: async () => "not-known",
+    })(host)
+    const subject = legacyAgentSubject(SESSION)
+    const cards = attempts.map((attempt) => {
+      const rendered = renderInbound(personMail({ attempt, mode: "aside" }), SESSION, subject)
+      const identity = frameIdentity(SESSION, rendered)
+      const message = { identity, rendered, subject, lines: [], startsTurn: true }
+      return harness.show(message, async () => undefined)
+    })
+    await settled()
+    expect(await Promise.all(cards.map((card) => card.takeBack(true)))).toEqual(
+      attempts.map(() => word),
+    )
+  },
+)
 
 test.each([
   { asks: "to write a refused line again", door: "before-write" },

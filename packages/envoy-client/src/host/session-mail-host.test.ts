@@ -103,6 +103,7 @@ const ONE = "2026-12-27T13:00:00Z";
 const ROLE = { role: "deployer", project: "project-a" };
 const OWN_TOPIC = `notifications.agent.${SESSION}`;
 const OTHER_POST = "6b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
+const LAST_POST = "7b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const LATER_GAP = "f".repeat(32);
 const IN_ANOTHER_LOG = { logId: "log-b", listSeq: 3n, write: "write-b" };
 
@@ -1739,6 +1740,66 @@ describe("losses that the agent has not read of", () => {
     world.isUnread = true;
     await giveAll(world, process, [inList, inPage(fields)]);
     expect(world.read).toHaveLength(2);
+  });
+
+  const catchUp = (issues: string): string =>
+    ` To see what happened in ${issues}, run \`dispatch read --ref dispatch://<KEY>/log --events 50\` for each of them. It prints the newest events, oldest first. If the first one is later than the time above, run it again with a larger number.`;
+  const issueTopic = (key: string): string => `notifications.dispatch.issue.ACME.${key}.>`;
+  const pullRequest = (repo: string, number: number | string): string =>
+    `notifications.github.acme.${repo}.pr.${number}.>`;
+  const keys = Array.from({ length: 16 }, (_, index) => `ACME-${101 + index}`);
+  const link = (number: number): string => `https://github.com/acme/widgets/pull/${number}`;
+  test.each([
+    {
+      of: "three issues and two pull requests",
+      topics: [
+        ...keys.slice(0, 3).map(issueTopic),
+        ...[41, 42].map((n) => pullRequest("widgets", n)),
+      ],
+      reads: `${catchUp("ACME-101, ACME-102, ACME-103")} Look also at these pull requests on GitHub: ${link(41)}, ${link(42)}.`,
+    },
+    {
+      of: "sixteen issues",
+      topics: keys.map(issueTopic),
+      reads: catchUp(`${keys.slice(0, 10).join(", ")} and 6 more issues`),
+    },
+    {
+      of: "twelve pull requests",
+      topics: keys.slice(0, 12).map((_, index) => pullRequest("widgets", 101 + index)),
+      reads: ` Look also at these pull requests on GitHub: ${keys
+        .slice(0, 10)
+        .map((_, index) => link(101 + index))
+        .join(", ")} and 2 more.`,
+    },
+    {
+      of: "one issue in two topics, one of them in the older form",
+      topics: [issueTopic("ACME-7"), "notifications.dispatch.issue.ACME-7.comment.created"],
+      reads: catchUp("ACME-7"),
+    },
+    {
+      of: "an issue and a pull request whose repository can have another name",
+      topics: [issueTopic("ACME-7"), pullRequest("widgets_js", 41)],
+      reads: catchUp("ACME-7"),
+    },
+    {
+      of: "a pull request, and a wildcard in place of an issue and of a number",
+      topics: [
+        "notifications.dispatch.issue.ACME.*.>",
+        pullRequest("gears", "*"),
+        pullRequest("widgets", 41),
+      ],
+      reads: ` Look also at these pull requests on GitHub: ${link(41)}.`,
+    },
+    {
+      of: "neither an issue nor a pull request",
+      topics: ["notifications.team.deploys", "notifications.github.acme.widgets.ci.>"],
+      reads: "",
+    },
+  ])("the line of topics that slept says how to catch up with $of", async ({ topics, reads }) => {
+    const world = new World(follows(...topics));
+    await (await world.start()).handle(gap({ followsSlept: true }));
+    const again = "This session follows them again from now on.";
+    expect(world.read.map((text) => text.slice(text.indexOf(again)))).toEqual([again + reads]);
   });
 
   test("topics that slept and direct messages that were lost are one line, from the earlier time", async () => {
@@ -3639,6 +3700,27 @@ describe("a person's message", () => {
     }
   });
 
+  test("a Stop that the harness does not answer for a message that it has takes back the one behind it", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.isBusy = true;
+    process.give(personsMessage("m-1", "look"));
+    const behind = process.give(personsMessage("m-2", "and here", {}, { post: OTHER_POST }));
+    await world.settle();
+    const lost = Promise.reject(new Error("the harness gave no answer"));
+    lost.catch(() => undefined);
+    world.takingBack = lost;
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [POST, "not-known"],
+      [OTHER_POST, "not-run"],
+    ]);
+    await world.becomeFree();
+    expect(process.answerTo(behind)).toMatch(/^handled/);
+    expect(world.read).toEqual(["turn: look"]);
+  });
+
   test("a Stop takes back both copies of one message, and tells of it once", async () => {
     const world = new World();
     world.hasQueue = true;
@@ -4539,6 +4621,147 @@ describe("a record that is gone or older than the mail", () => {
     await world.settle();
     expect(world.read).toEqual([RECORD_LOST, UNSEEN, LAST_DAYS]);
   });
+
+  const envoyKnewList = news({ list: list("alerts"), knewList: true });
+  const startWithoutRecord = async (world: World): Promise<Process> => {
+    const process = await world.start({ isRecordNew: true });
+    await process.mail.host.save(envoyKnewList);
+    return process;
+  };
+  const gapsGiven: readonly [string, (process: Process, world: World) => Promise<unknown>][] = [
+    ["in the mailbox", (process) => process.handle(gap())],
+    ["beside the list", ({ mail }) => mail.host.save(news({ gap: loss() }))],
+    [
+      "in both",
+      async (process) => {
+        await process.mail.host.save(news({ gap: loss() }));
+        await process.handle(gap({ gap_id: LATER_GAP }));
+      },
+    ],
+    ["at the next start", async (_, world) => (await world.start()).handle(gap())],
+  ];
+  test.each(gapsGiven)(
+    "a session without a record, whose list Envoy knew, hears of the lost record once at a gap %s",
+    async (_, give) => {
+      const world = new World();
+      await give(await startWithoutRecord(world), world);
+      await world.settle();
+      expect(world.read.filter((line) => line === RECORD_LOST)).toEqual([RECORD_LOST]);
+      const next = await world.start();
+      next.mail.host.tellSession(lastHandled);
+      await next.handle(personsMessage("m-1", "!deploy", stored));
+      expect(world.read).toContain(`${MAY_BE_A_REPEAT}\n!deploy`);
+      expect(world.read).not.toContain(LOST_OR_PUT_BACK);
+      expect(world.commands).toEqual([]);
+    }
+  );
+
+  test.each([
+    { which: "follows nothing", wished: [], startsAgain: false },
+    { which: "has followed a topic since", wished: ["builds"], startsAgain: false },
+    { which: "starts again before Envoy asks", wished: [], startsAgain: true },
+  ])(
+    "a session without a record that $which hears once that the list is lost that Envoy knew",
+    async ({ wished, startsAgain }) => {
+      const world = new World();
+      let process = await world.start({ isRecordNew: true, startsFirst: true });
+      await process.mail.host.save(news({ knewList: true }));
+      const made = await handedOn(
+        process.mail,
+        wished.map((topic) => ({ topic, kind: "follow" as const }))
+      );
+      if (startsAgain) process = await world.start({ startsFirst: true });
+      expect(await process.mail.host.wholeList()).toBe("not-known");
+      await process.mail.host.save(news({ followsGone: true }));
+      await world.settle();
+      const next = await world.start({ startsFirst: true });
+      expect(await next.mail.host.wholeList()).toEqual(made);
+      await world.settle();
+      expect(world.read).toEqual([FOLLOWS_GONE]);
+    }
+  );
+
+  test("a session without a record follows the list again that Envoy still has", async () => {
+    const world = new World();
+    const { host } = (await world.start({ isRecordNew: true, startsFirst: true })).mail;
+    await host.save(envoyKnewList);
+    expect(await host.wholeList()).toMatchObject([{ topic: "alerts", kind: "follow" }]);
+  });
+
+  test.each([
+    { which: "shows nothing from before", hasNoPast: true, knewList: false, isLost: false },
+    {
+      which: "shows nothing from before, and starts again before the answer,",
+      hasNoPast: true,
+      knewList: false,
+      startsAgain: true,
+      isLost: false,
+    },
+    { which: "may have a past", hasNoPast: false, knewList: false, isLost: true },
+    { which: "had a list that Envoy knew", hasNoPast: true, knewList: true, isLost: true },
+  ])(
+    "a session without a record that cannot say that it is new and that $which hears that the list is lost: $isLost",
+    async ({ hasNoPast, knewList, startsAgain = false, isLost }) => {
+      const world = new World();
+      let process = await world.start({ isRecordNew: true, hasNoPast });
+      await process.mail.host.save(news({ listWasAsked: true, knewList }));
+      if (startsAgain) process = await world.start();
+      const answer = await process.mail.host.wholeList();
+      expect(answer).toEqual(isLost ? "not-known" : []);
+      if (isLost) await process.mail.host.save(news({ followsGone: true }));
+      await world.settle();
+      expect(world.read).toEqual(isLost ? [FOLLOWS_GONE] : []);
+    }
+  );
+
+  test("a gap and a message beside it wait until the lost record is saved", async () => {
+    const world = new World();
+    const process = await startWithoutRecord(world);
+    const saved = Promise.withResolvers<void>();
+    holdLoss(world, saved.promise);
+    const lost = process.give(gap());
+    const old = process.give(message("m-1", "old", stored));
+    await world.settle();
+    expect([process.answerTo(lost), process.answerTo(old), world.read]).toEqual([
+      undefined,
+      undefined,
+      [],
+    ]);
+    holdLoss(world, Promise.resolve());
+    saved.resolve();
+    await world.settle();
+    expect([process.answerTo(lost), process.answerTo(old)]).toEqual(["handled", "handled"]);
+    expect(world.read).toContain(`${MAY_BE_A_REPEAT}\nold`);
+  });
+
+  const noLoss: readonly [string, (world: World) => Promise<unknown>][] = [
+    [
+      "whose list Envoy did not know",
+      async (world) => {
+        const { mail } = await world.start({ isRecordNew: true });
+        await mail.host.save(news({ list: list("alerts"), knewList: false }));
+      },
+    ],
+    [
+      "with a record from before this start",
+      async (world) => (await world.start()).mail.host.save(envoyKnewList),
+    ],
+    [
+      "that has handled a message since",
+      async (world) => (await startWithoutRecord(world)).handle(message("m-1", "hello")),
+    ],
+  ];
+  test.each(noLoss)(
+    "a session %s hears of a gap in its mailbox, and of no lost record",
+    async (_, begin) => {
+      const world = new World();
+      await begin(world);
+      const process = await world.start();
+      expect(await process.handle(gap())).toBe("handled");
+      expect(world.read).not.toContain(RECORD_LOST);
+      expect((await world.view()).native.recordLostAt).toBeUndefined();
+    }
+  );
 
   test("a line in the conversation counts as handled after its record was lost", async () => {
     const world = new World();
@@ -7898,7 +8121,7 @@ describe("a list's answer that names a loss or a move", () => {
 });
 
 describe("a person's message that the program still holds from the path before", () => {
-  const behindASlowOne = async (takesBack: TakenBack) => {
+  const behindASlowOne = async (takesBack: TakenBack | Error) => {
     const world = new World();
     const asked: (boolean | undefined)[] = [];
     const written = Promise.withResolvers<DurableEffect>();
@@ -7909,6 +8132,7 @@ describe("a person's message that the program still holds from the path before",
             effect: written.promise,
             async takeBack(forStop) {
               asked.push(forStop);
+              if (takesBack instanceof Error) throw takesBack;
               return takesBack;
             },
           }
@@ -7952,6 +8176,21 @@ describe("a person's message that the program still holds from the path before",
       );
     }
   );
+
+  test("a Stop at which the program fails to answer for one message takes back the one before it, and does not know of it or of the one behind it, which comes again", async () => {
+    const { world, process } = await behindASlowOne(new Error("the program gave no answer"));
+    const last = process.give(personsMessage("m-3", "last", {}, { post: LAST_POST }));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [POST, "not-run"],
+      [OTHER_POST, "not-known"],
+      [LAST_POST, "not-known"],
+    ]);
+    expect(process.answerTo(last)).toBe("not-now");
+    expect(world.logged.join("\n")).toContain("the program gave no answer");
+  });
 
   test.each(["taken", "seen"] as const)(
     "a move back to the relay asks for it too, and waits for its end only where the program keeps it: %s",

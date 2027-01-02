@@ -29,6 +29,7 @@ import { buildPlugin } from "./plugin-build"
 import {
   exerciseRealTakeRetention,
   expectReference,
+  fileContaining,
   HELD_ROLE,
   heldRelay,
   ISSUE,
@@ -1472,6 +1473,7 @@ describe("over NATS", () => {
       const running = "Answer this once the message is here."
       const waiting = "This prompt waits for the end of that turn."
       const holder = await turnHolder(setup, [card], "nothing")
+      const records = claudeHostRecordsFile(setup.env["CLAUDE_CONFIG_DIR"] as string, setup.session)
       const sent = Promise.withResolvers<void>()
       cleanup.push(async () => sent.resolve())
       setup.standin.respond = async (request) => {
@@ -1488,7 +1490,8 @@ describe("over NATS", () => {
       )
       const second = host.turn(waiting)
       await relay.send(card)
-      await until("the message's note", () => holder.said("noted").length > 0)
+      await fileContaining(records, '"hand-over"')
+      expect(holder.said("noted")).toEqual([])
       sent.resolve()
       await Promise.all([first, second])
       await host.turn("Go on with your own work.")

@@ -1769,15 +1769,13 @@ function startCodexThreadRuntime(
       stores.set(binding.sessionId, store)
       if (binding.sessionId === boundSession) recordsOpen.resolve()
       const hasShownNothing = history.kind === "absent" || history.value.length === 0
+      const hasNoPast = !isKnown && hasShownNothing && target.source === "startup"
       const isFirst =
-        !isKnown &&
-        hasShownNothing &&
-        podSession === undefined &&
-        target.source === "startup" &&
-        transcriptSources(sessionId).kind === "none"
+        hasNoPast && podSession === undefined && transcriptSources(sessionId).kind === "none"
       const records = {
         ...store,
         isFirstStart: async () => ({ kind: "found", value: isFirst }) as const,
+        hasNoPast: () => hasNoPast,
       }
       return { kind: "found", value: { records, view: opened.value } }
     }

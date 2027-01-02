@@ -25,6 +25,7 @@ import {
   turnInterrupted,
   turnStarted,
 } from "./codex-record-fixture"
+import { POD_SESSION } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 
 const open = codexConversations()
@@ -45,6 +46,74 @@ test("a thread whose record file is gone hears that once", async () => {
   journal.append(turnStarted)
   expect(await run.postToolUse()).toContain("messages that it handled was lost")
   expect(run.queuedRuns()).toBe(1)
+})
+
+test.each([
+  { of: "a pod's session", session: POD_SESSION, gone: "record file is", ends: [""] },
+  {
+    of: "a pod's session",
+    session: POD_SESSION,
+    gone: "record file and its lock are",
+    ends: ["", ".lock"],
+  },
+  { of: "a thread", session: THREAD, gone: "record file and its lock are", ends: ["", ".lock"] },
+])("$of whose $gone gone hears that at a gap of its mailbox", async ({ session, ends }) => {
+  const pod = session === POD_SESSION ? { podSession: POD_SESSION } : {}
+  const run = open(THREAD, { ...pod, signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.kill()
+  for (const end of ends) rmSync(`${codexHostRecordsFile(run.state, session)}${end}`)
+
+  await run.start(journal, { native: NATIVE })
+  expect(run.waiting()).toBe(0)
+  await run.native.call("loseMail", session)
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("messages that it handled was lost")
+})
+
+test.each([
+  { what: "a first start", source: "startup", isKilled: false, knewList: false, isLost: false },
+  {
+    what: "a first start that is killed before the answer",
+    source: "startup",
+    isKilled: true,
+    knewList: false,
+    isLost: false,
+  },
+  {
+    what: "a resumed thread without a record",
+    source: "resume",
+    isKilled: false,
+    knewList: false,
+    isLost: true,
+  },
+  {
+    what: "a start whose list Envoy knew",
+    source: "startup",
+    isKilled: false,
+    knewList: true,
+    isLost: true,
+  },
+] as const)("$what in a pod says that the list was lost: $isLost", async (row) => {
+  const { source, knewList, isLost } = row
+  const run = open(THREAD, { podSession: POD_SESSION, signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE, source })
+  await run.native.call("saveNews", POD_SESSION, { listWasAsked: true, knewList })
+  if (row.isKilled) {
+    await run.kill()
+    await run.start(journal, { native: NATIVE, source: "resume" })
+  }
+  const answer = await run.native.call("wholeList", POD_SESSION)
+  expect(answer).toEqual(isLost ? "not-known" : [])
+  expect(run.waiting()).toBe(0)
+  if (!isLost) return
+  await run.native.call("saveNews", POD_SESSION, { followsGone: true })
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("Its list was lost.")
 })
 
 test("a fork whose source showed a message with its marks hears of no lost record", async () => {

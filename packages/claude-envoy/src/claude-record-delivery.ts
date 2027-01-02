@@ -77,6 +77,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { movedDebt } from "@legion/envoy-client/host/records-native"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
+import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
@@ -90,8 +91,10 @@ import {
   slashCommandFrom,
 } from "@legion/pi-shared/dispatch-user-turn"
 import {
+  attemptsTakenBack,
   CLAUDE_STOP_NOT_KNOWN,
   isBeforeStop,
+  namedByStop,
   readAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
@@ -122,7 +125,7 @@ import type { UserTurnState } from "./user-turn-state"
 const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
-export const WITHDRAWAL_SAVE_MS = 1_500
+const WITHDRAWAL_SAVE_MS = 1_500
 const RECORDS_CLOSE_MS = 50
 const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
@@ -158,9 +161,11 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   ): Promise<HostWrite>
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
-  findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  findHeldRow?(identity: HandledIdentity): Promise<HostRead<{ readonly text: string }>>
   isUnread?(line: RowReference): Promise<HostRead<boolean>>
   isFirstStart?(): Promise<HostRead<boolean>>
+  isNew?(): boolean
+  hasNoPast?(): boolean
   carried?(identity: HandledIdentity): void
 }
 
@@ -208,6 +213,8 @@ export interface ClaudeRecordRuntime {
   takenLines(): Promise<TakenLines | undefined>
   isUnread(line: DurableEffect): Promise<boolean>
   isFirstStart(): Promise<boolean>
+  isRecordNew(): boolean
+  hasNoPast(): boolean
   row(
     identity: HandledIdentity,
     check: () => void,
@@ -215,6 +222,7 @@ export interface ClaudeRecordRuntime {
     isHeld?: boolean,
   ): Promise<DurableEffect>
   isHeld(identity: HandledIdentity): Promise<boolean>
+  heldWords(identity: HandledIdentity): Promise<string | undefined>
   stopBegins(): void
   stoppedAt(): number | undefined
   carried(identity: HandledIdentity): void
@@ -612,6 +620,8 @@ export function createClaudeRecordRuntime(
       const line = await ask(() => during(calls, isUnread(row)))
       return line.kind === "found" && line.value
     },
+    isRecordNew: () => store.isNew?.() === true,
+    hasNoPast: () => store.hasNoPast?.() === true,
     async isFirstStart() {
       const { isFirstStart } = store
       if (isFirstStart === undefined) return false
@@ -680,12 +690,12 @@ export function createClaudeRecordRuntime(
       stoppedAt = now() - (options.clockOffset?.() ?? 0)
     },
     stoppedAt: () => stoppedAt,
-    async isHeld(identity) {
+    isHeld: async (identity) => (await runtime.heldWords(identity)) !== undefined,
+    async heldWords(identity) {
       const { findHeldRow } = store
-      return (
-        findHeldRow !== undefined &&
-        (await ask(() => during(calls, findHeldRow(identity)))).kind === "found"
-      )
+      if (findHeldRow === undefined) return undefined
+      const held = await ask(() => during(calls, findHeldRow(identity)))
+      return held.kind === "found" ? held.value.text : undefined
     },
     wasCarried: (identity) => carried.some((earlier) => joins(earlier, identity)),
     carried(identity) {
@@ -996,8 +1006,10 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
     lifetime: DeliveryLifetime,
   ): Promise<boolean>
   showOwed(): Promise<void>
-  savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
-  newestOf(withdrawn: readonly DispatchDelivery[]): Promise<readonly string[]>
+  savedWithdrawals(
+    withdrawn: readonly string[] | undefined,
+    onNative?: Promise<readonly StoppedMessage[]>,
+  ): Promise<readonly string[]>
   listed(rendered: RenderInboundResult, identity: HandledIdentity, now: number): void
 }
 
@@ -1825,13 +1837,10 @@ export function createClaudeRecordDelivery(
       }
     },
 
-    async savedWithdrawals(withdrawn) {
+    async savedWithdrawals(withdrawn, onNative = Promise.resolve([])) {
       const runtime = input.runtime()
-      const recipient = input.identity.id
       const named = new Set(withdrawn)
-      const saved = new Map<string, number>()
-      const takenBack: DispatchDelivery[] = []
-      let view: RecordView | undefined
+      const takenBack: StoppedMessage[] = []
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
@@ -1844,51 +1853,53 @@ export function createClaudeRecordDelivery(
         return entry.saved.then(
           (held) => {
             pending.delete(entry)
-            if (!held) return
-            saved.set(entry.id, Math.max(entry.attempt, saved.get(entry.id) ?? 0))
-            takenBack.push(entry.delivery)
+            if (held) takenBack.push({ delivery: entry.delivery, end: "not-run" })
           },
           () => pending.delete(entry),
         )
       })
       const bound = new AbortController()
-      await Promise.race([
-        Promise.all(saves).then(async () => {
-          if (saved.size > 0) view = await runtime?.read()
-        }),
-        delay(WITHDRAWAL_SAVE_MS, undefined, { signal: bound.signal }).catch(() => undefined),
-      ])
+      const native = onNative.catch(() => undefined)
+      const namesInTime = async (): Promise<readonly string[]> => {
+        const [results] = await Promise.all([native, ...saves])
+        if (results === undefined) return []
+        const all = [...results, ...takenBack]
+        const view = all.some(({ end }) => end === "not-run") ? await runtime?.read() : undefined
+        if (view === undefined) return []
+        return namedByStop(all, ({ id, attempt }) => isNewest(view, id, attempt))
+      }
+      const answer =
+        withdrawn === undefined
+          ? []
+          : await Promise.race([
+              namesInTime(),
+              delay(WITHDRAWAL_SAVE_MS, [], { signal: bound.signal }),
+            ]).catch(() => [])
       bound.abort()
       for (const entry of pending) entry.leftOut()
-      const answer = withdrawn.filter((id) => {
-        const attempt = saved.get(id)
-        return attempt !== undefined && view !== undefined && isNewest(view, id, attempt)
-      })
       if (runtime !== undefined) {
-        void tellUnmarkedWithdrawn(
-          {
-            async tell(delivery, error) {
-              const told = await runtime.answer(delivery, { error }, (client) =>
-                input.reply(delivery, { error }, recipient, client),
-              )
-              if ("refused" in told) throw new Error(told.refused)
+        const own = [...takenBack]
+        const ends = native.then((results = []) => [...results, ...own])
+        void ends.then((all) =>
+          tellUnmarkedWithdrawn(
+            {
+              async tell(delivery, error) {
+                const told = await runtime.answer(delivery, { error }, (client) =>
+                  input.reply(delivery, { error }, runtime.binding.sessionId, client),
+                )
+                if ("refused" in told) throw new Error(told.refused)
+              },
+              failed: (messageId, error) =>
+                input.stderr(
+                  `envoy-channel: could not tell the person that a Stop took back an attempt of message ${messageId} — ${messageFor(error)}\n`,
+                ),
             },
-            failed: (messageId, error) =>
-              input.stderr(
-                `envoy-channel: could not tell the person that a Stop took back an attempt of message ${messageId} — ${messageFor(error)}\n`,
-              ),
-          },
-          takenBack,
-          answer,
+            attemptsTakenBack(all),
+            answer,
+          ),
         )
       }
       return answer
-    },
-
-    async newestOf(withdrawn) {
-      const view = withdrawn.length === 0 ? undefined : await input.runtime()?.read()
-      if (view === undefined) return []
-      return withdrawn.flatMap(({ id, attempt }) => (isNewest(view, id, attempt) ? [id] : []))
     },
 
     async notice(content, addressed, identity, session = input.identity.id) {

@@ -60,6 +60,8 @@ export interface MailHarnessWays
 
 export { isCommandBody as isCommand }
 
+export const noteText = (text: string): string => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`
+
 export function createMailHarness(
   host: MailHarnessHost,
   { card, carryOut, isUnread, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
@@ -101,8 +103,7 @@ export function createMailHarness(
       listed(message, placed)
       return placed
     },
-    note: ({ identity, text }) =>
-      line(identity, async () => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`),
+    note: ({ identity, text }) => line(identity, async () => noteText(text)),
     isCommand: isCommandBody,
     stopWords,
     async accept(delivery, signal, rendered) {

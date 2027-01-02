@@ -95,6 +95,19 @@ const calls = {
   wholeList: async (session: string) => await libraryOf(session).options.host.wholeList(),
   takeOff: (session: string, topic: string): Promise<void> =>
     libraryOf(session).save({ takenOff: [{ topic, reason: "not_allowed" }] }),
+  saveNews: (session: string, news: Parameters<StandInLibrary["save"]>[0]): Promise<void> =>
+    libraryOf(session).save(news),
+  loseMail: (session: string): Promise<void> =>
+    libraryOf(session).save({
+      knewList: true,
+      gap: {
+        gap_id: "f".repeat(32),
+        kind: "lost",
+        session,
+        mailbox_id: "mailbox-a",
+        since: clock.now(),
+      },
+    }),
   async moveTo(session: string, next: NativeSettings["path"]): Promise<void> {
     path = next
     tokens.clear()
