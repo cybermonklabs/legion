@@ -20,7 +20,12 @@ func DeclaredRoutes(routes []core.Route) []MountedRoute {
 	return mountedRoutes(composedRoutes(routes, nil))
 }
 
+func rowsAlone(routes []core.ApiRoute) []core.ApiRoute {
+	return slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.Ref.NamesOperation() })
+}
+
 func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
+	routes = rowsAlone(routes)
 	var out []MountedRoute
 	for _, route := range routes {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
@@ -38,7 +43,7 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 // request can only try what the route does.
 func DryRunRoutes(routes []core.Route) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range composedRoutes(routes, nil) {
+	for _, route := range rowsAlone(composedRoutes(routes, nil)) {
 		query, err := core.CompileV2Query(route.Query)
 		if err != nil {
 			query = routing.QueryKeys(reflect.TypeOf(route.Query))

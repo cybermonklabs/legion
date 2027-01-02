@@ -310,7 +310,7 @@ var undeclaredQueryKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, 
 // not state its types.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
-	if op.Policy.Versions != 0 && !op.Policy.Undecoded && !op.Policy.TestHook {
+	if op.Policy.Versions > 1000 && !op.Policy.Undecoded && !op.Policy.TestHook {
 		op.Policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredQueryKey}, op.Policy.Refusals)
 	}
 	op.module, op.defaults = set.module, set.defaults

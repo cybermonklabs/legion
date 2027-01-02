@@ -306,7 +306,7 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 		JSONSchemaBytes() ([]byte, error)
 		InlineJSONSchema()
 	})
-	if !ok {
+	if !ok || stated != nil {
 		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
 		case t.Kind() == reflect.Map && mapped:
 			member.AdditionalProperties = statedInPlace(values, t.Elem())

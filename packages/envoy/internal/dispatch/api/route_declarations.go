@@ -14,7 +14,7 @@ import (
 // caller-introspection routes, the routes that answer as_of and the routes whose key releases each
 // 4xx answer from the routes rather than from a list of its own.
 func RouteDeclarations(routes []core.Route) []requestkit.RouteDeclaration {
-	served := requestkit.ServedAt(core.ApiV2, composedRoutes(routes, nil))
+	served := requestkit.ServedAt(core.ApiV2, rowsAlone(composedRoutes(routes, nil)))
 	slices.SortFunc(served, func(left, right core.ApiRoute) int {
 		return cmp.Or(cmp.Compare(left.Pattern, right.Pattern), cmp.Compare(left.Method, right.Method))
 	})
