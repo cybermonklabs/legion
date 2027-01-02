@@ -14,11 +14,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -39,7 +39,7 @@ func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub
 	hub := &dispatchHub{token: unsignedServiceToken("dispatch-listener")}
 	hub.Granted = testnats.StartGranted(t, append(others, hub.users(t, natsgrant.DispatchListener(endpointsMachine, storeWords))...)...)
 	hub.admin = setupPublishTestClientOn(t, hub.AdminURL)
-	listenertest.Provision(t, hub.AdminURL, nil)
+	bustest.ProvisionURL(t, hub.AdminURL, 1)
 	hub.privateProjects = createSyncedBucket(t, hub.admin.JS())
 	return hub
 }
