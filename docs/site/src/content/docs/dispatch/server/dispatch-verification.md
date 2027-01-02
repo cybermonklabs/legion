@@ -22,11 +22,13 @@ An entry does not change the merge window's approval settings.
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request, and `dispatch verification --repo <owner/name> --pr <n>` prints it, with its `revision` on the first line.
 With no other key, the answer is the newest decision that the verification writer stored of the pull request, the one of the highest `revision`, as it was stored: its `head` is the head it was decided at, which can be an earlier head than the pull request's head now until the writer decides the new one.
 Where the writer stored no decision of the pull request, the route makes a decision for the read at the head that Dispatch stores for the pull request, and its `revision` is 0.
-`revision=<r>` (`--revision <r>`) answers the stored decision of that revision, and `404 NOT_FOUND` where that revision is no stored decision of this pull request.
+`revision=<r>` (`--revision <r>`) answers the stored decision of that revision whatever the pull request's state is now, closed included, so the link that a posted check run gives to it keeps answering.
+It answers `404 NOT_FOUND` only where no stored decision of this pull request has that revision, and it shows the stored decision as the caller may see that decision's own issue.
 `live=true` (`--live`) answers a decision made for the read, with `revision` 0, whatever the writer stored.
 A `revision` below 1, or `revision` beside `live=true`, answers `400 INVALID_QUERY`, and the command refuses both before it sends a request.
 Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived; the route stores nothing of it, so its next read decides again.
-The writer stores a decision only as the merge gate's rule for a write (`lockMergeEvidence`) holds it: it takes the locks of the owners of the decision's evidence, reads the workflow again under them, and writes only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+The writer takes no lock on the evidence of a decision: it decides each pull request at a head twice, in two separate reads, and where the two decisions differ it stores and posts nothing at that head.
+It keeps the marks of the head's issues and tries again later, after a wait that doubles with each failed try, up to five minutes.
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record, and no writer runs.
 Any other value refuses startup.
@@ -34,7 +36,7 @@ The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification
 
 The pull request's issue is the one that its stored head row names, else the least issue key of another repository that links the pull request, where that row was not read through another repository.
 The SQL function `verification_pr_issue(repo, number)` holds that rule, so each reader of the decision finds the same issue.
-A pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`, whether or not the writer stored a decision of it.
+A read with no `revision` of a pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`, whether or not the writer stored a decision of it.
 
 The decision passes when nothing is missing.
 Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
@@ -98,10 +100,14 @@ Each pass decides each owed issue's open pull requests of its repositories again
 A head passes only where every pull request that decides there passes.
 Where a pull request whose head branch is in the repository itself is open at a head (`pull_request_head_in_repo`, the rule the merge gate reads), the forks there decide nothing; where none is, every pull request there decides.
 Each deciding pull request is decided twice: where the two reads differ, the writer stores and posts nothing for that head and keeps its marks for a later pass.
-A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
+Just before it posts a success, the writer reads the open pull requests at that head again with the same rule.
+It posts the success only while the pull requests that decide there are the ones in the run, each with the issue the run decided it for, and each one's newest stored decision is the one in the run.
+Otherwise it posts nothing for that head and marks its issues owed again.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
-An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head.
-Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
+An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
+Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`; the publisher logs its own lines under `dispatch: check publisher:`.
+`dispatch: verification: posted the check run` is logged once for each post and each pull request that decides it, and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the `revision` of that pull request's own decision, which `dispatch verification --repo <repository> --pr <pr> --revision <revision>` reads (0 for a pull request of no issue, which has no decision); a run that no pull request decides gets one line with `pr` 0 and the run's revision.
+After each publish step the writer logs each run that the publisher's journal holds as posted for a head of the pass and that differs from the run it logged last at that head, which it keeps in `verification_logged_runs`, so a post whose read failed is logged once, by the pass that retries its head.
 
 ## Checks that prove no check
 
