@@ -52,7 +52,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
-     and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
+     and `+refs.VisibleKindGated("issue", "e.id", searchParam(seen))+`
      and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
@@ -60,7 +60,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
     join issues i on i.key = e.id
    where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + searchReadable("i.project_key") + `
-     and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
+     and ` + refs.VisibleKindGated("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
      and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
@@ -112,7 +112,7 @@ func searchMeaningJoinedIssues(name string, scope meaningProjectScope, window se
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
+     and `+refs.VisibleKindGated("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+also, "e.embedding <=> $9::vector", "$7")
 }
 
@@ -129,23 +129,9 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+searchMeaningPostLabel(scope)+`
-     and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
+     and `+refs.VisibleKindGated("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningOwnedAskProjection
-}
-
-func searchMeaningMessageArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_message", `
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+searchMeaningPostLabel(scope)+`
-     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
 }
 
 func searchMeaningPostLabel(scope meaningProjectScope) string {
@@ -195,7 +181,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
-     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
+     and `+searchPlanNeutral(refs.VisibleKindGated("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
 	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
@@ -284,20 +270,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
 			searchAsOfAskWindowProject(cut, scope))) + `,
 ` + searchMeaningAskProjection
-	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
-                select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m, q
-               where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
-                            and (select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <= `+cut+`
-                           then true
-                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut))) + `,
-` + searchMeaningMessageProjection
-	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
+	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask})
 }
 
 const (

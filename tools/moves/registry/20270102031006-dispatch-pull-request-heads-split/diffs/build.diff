@@ -1,0 +1,43 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+index 683b272a670692c5e040d41ac0a25544fbbe3622..0acf5888b66679548dbedf3d26d317f0512b9e05 100644
+--- a/packages/envoy/internal/dispatch/delivery/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+@@ -23,6 +23,7 @@ go_library(
+         "agents.go",
+         "app_coverage.go",
+         "applied_deliveries.go",
++        "attributed_heads.go",
+         "attribution.go",
+         "attribution_reason.go",
+         "attribution_testhooks.go",
+@@ -39,6 +40,7 @@ go_library(
+         "ci_record_marks.go",
+         "commit_held.go",
+         "commit_pull_reads.go",
++        "commit_pulls.go",
+         "containment.go",
+         "deploy_attribution.go",
+         "deploy_attribution_repair.go",
+@@ -56,6 +58,10 @@ go_library(
+         "github_prs.go",
+         "github_runs.go",
+         "groups_testhooks.go",
++        "head_answers.go",
++        "head_attribution.go",
++        "head_events.go",
++        "head_refresh.go",
+         "held_durable.go",
+         "held_durable_export.go",
+         "held_durable_takeover.go",
+@@ -90,9 +96,11 @@ go_library(
+         "reconcile_testhooks.go",
+         "repository_branches.go",
+         "settings_cache.go",
++        "stale_heads.go",
+         "store.go",
+         "store_testhooks.go",
+         "stored_attribution.go",
++        "stored_heads.go",
+         "takeover_start.go",
+         "task_pull_base_reads.go",
+         "task_pull_evidence.go",

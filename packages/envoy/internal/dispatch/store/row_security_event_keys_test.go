@@ -109,10 +109,6 @@ var eventKeyFamilies = []eventKeyFamily{
 		"ask.opened", eventBySession, `'{}'::jsonb`,
 		"'KEYCASE-1', k.key, 0, 100", []string{"written_on", "session_id", "after_id", "most"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
-	{"dispatch_person_words_event_keys", "text, timestamptz, timestamptz", "events_person_words_destinations",
-		"message.answered", eventByPerson, `'{}'::jsonb`,
-		"k.key, '-infinity', 'infinity'", []string{"topic", "since", "through"},
-		"t.published_destinations @>", "(t.published_destinations || '{}'::text[]) @>", "published_destinations @>"},
 }
 
 func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
@@ -140,18 +136,14 @@ var eventProtections = []struct{ label, columns string }{
 
 func (family eventKeyFamily) write(t *testing.T, database *Store, keys []string, columns string) []int64 {
 	t.Helper()
-	destinations, sent := "", ""
-	if family.function == "dispatch_person_words_event_keys" {
-		destinations, sent = ", published_destinations", ", array[k.key]"
-	}
 	var ids []int64
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "alter table public.events disable trigger user"); err != nil {
 			return err
 		}
-		rows, err := tx.Query(t.Context(), `insert into public.events (issue_key, seq, type, actor, payload, notify`+destinations+`)
+		rows, err := tx.Query(t.Context(), `insert into public.events (issue_key, seq, type, actor, payload, notify)
 			select 'KEYCASE-1', (select coalesce(max(seq), 0) from public.events where issue_key = 'KEYCASE-1') + k.n, $1::text,
-				`+family.actor+`, `+family.payload+`, false`+sent+`
+				`+family.actor+`, `+family.payload+`, false
 			from unnest($2::text[]) with ordinality k(key, n) order by k.n returning id`, family.kind, keys)
 		if err != nil {
 			return err
@@ -538,7 +530,6 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 		{"dispatch_issue_parent_event_keys", "KEYS, '2026-12-01T10:00:00Z'"},
 		{"dispatch_issue_blocker_event_keys", "k.key, '2026-12-01T10:00:00Z'"},
 		{"dispatch_session_failed_delivery_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
-		{"dispatch_person_words_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 	} {
 		family := eventKeyFamilyOf(t, bounded.function)
 		family.call = bounded.call

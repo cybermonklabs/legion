@@ -15,6 +15,7 @@ func StateDirLayout(stateDir string) []paneuser.LayoutDir {
 		{Path: runtime.SecretsDir(stateDir)},
 		{Path: workerbin.LauncherDir(stateDir)},
 		{Path: ClaudeConfigRoot(stateDir), PaneWrites: true},
+		{Path: agentStateRoot(stateDir), PaneWrites: true},
 		{Path: paneuser.PaneStateDir(stateDir), PaneWrites: true},
 		{Path: paneuser.CredentialsDir(stateDir), PaneWrites: true},
 		{Path: workspace.WorkspaceRoot(stateDir), PaneWrites: true},

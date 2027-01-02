@@ -63,5 +63,6 @@ Only their drivers apply these patches when they run:
 | `issue-create-clients.sh` | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only`, `settings-drops`, `signin-scopes` |
 | `issue-create-receiver.sh` | `no-person`, `other-project`, `owner`, `v1-only` |
 | `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
+| [`disk-sizes.sh`](disk-sizes.md) | `no-path-limit` |
 | `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
 | `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
