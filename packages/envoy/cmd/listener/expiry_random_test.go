@@ -253,7 +253,9 @@ func (s *randomSchedule) notKept(host *randomHost, sequence uint64) bool {
 func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *randomListener {
 	t.Helper()
 	l := &randomListener{misses: &missedReads{}, clock: clocktest.New(time.Now()), tokens: map[string]string{}}
-	l.letWritesTryAgain(t)
+	if !strings.Contains(t.Name(), "clock=still") && !strings.Contains(t.Name(), "clock=wound_in_awaitRead") {
+		l.letWritesTryAgain(t)
+	}
 	server := testnats.StartPublishRewriteRelayOn(t, url, storedReads, l.misses.rewrite)
 	server.ShiftTimes(at)
 	client := relayRigClient(t, server.URL(), bus.WithKeepInterval(backgroundReadsHeld))
@@ -686,6 +688,28 @@ func (s *randomSchedule) register(listener *randomListener, host *randomHost, re
 	s.caughtUp()
 }
 
+func (s *randomSchedule) losesTries(listener *randomListener) {
+	if strings.Contains(s.t.Name(), "no_write_lost") {
+		return
+	}
+	var mu sync.Mutex
+	lost := map[string]int{}
+	listener.probe.set(func() {
+		listener.probe.beforeSend = func(kind, key string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if kind != "Update" || isWalkPlace(key) || lost[key] == 3 {
+				return nil
+			}
+			lost[key]++
+			if lost[key] == 3 {
+				s.t.Logf("the record of %s lost its tries to another write", key)
+			}
+			return &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence"}
+		}
+	})
+}
+
 func (s *randomSchedule) permitted(host *randomHost) bool {
 	return host.damages == 0 && !slices.ContainsFunc(host.mail, func(mail *randomMail) bool { return !s.permits(mail) })
 }
@@ -736,6 +760,7 @@ func (s *randomSchedule) read(listener *randomListener) {
 	}
 	s.wind(listener)
 	s.logf("read at listener %d, finishing %v", slices.Index(s.listeners, listener), finishes)
+	s.losesTries(listener)
 	began := time.Now()
 	listener.rig.relays.setOwned(endlessTerm())
 	for _, host := range live {
@@ -809,6 +834,9 @@ func (s *randomSchedule) judge(listener *randomListener, host *randomHost) {
 func (s *randomSchedule) awaitRead(listener *randomListener, host *randomHost, last uint64, unfinished int) {
 	s.t.Helper()
 	testwait.Until(s.t, fmt.Sprintf("the consumer of %s to hand out its mail through %d and wait for %d answers", host.id, last, unfinished), func() (string, bool) {
+		if strings.Contains(s.t.Name(), "clock=wound_in_awaitRead") {
+			s.wind(listener)
+		}
 		info, err := listener.rig.consumers.Info(testwait.Context(s.t), host.id)
 		if err != nil {
 			s.t.Fatalf("read the consumer of %s: %v", host.id, err)
@@ -1015,8 +1043,17 @@ func TestARandomScheduleTellsEachLossOnceAndNothingElse(t *testing.T) {
 			}
 		}
 	}
-	for _, seed := range seeds {
-		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+	type course struct {
+		seed  uint64
+		clock string
+	}
+	courses := []course{{60208, "still"}, {9, "still"}, {60208, "wound in awaitRead"}, {9, "wound in awaitRead"}}
+	for _, seed := range append(seeds, 60208) {
+		courses = append(courses, course{seed, "repaired"}, course{seed, "repaired, no write lost"})
+	}
+	for _, course := range courses {
+		seed := course.seed
+		t.Run(fmt.Sprintf("seed=%d,clock=%s", seed, course.clock), func(t *testing.T) {
 			t.Parallel()
 			s := newRandomSchedule(t, seed)
 			s.cycle(s.listeners[0], false)
