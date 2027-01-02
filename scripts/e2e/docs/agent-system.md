@@ -96,6 +96,7 @@ A commit whose `legion-harness` has no `roles` command, or lacks one of its flag
   The copy starts no other enrolment or renewer.
   `roles` writes its ready file only once it is enrolled and serves, and removes it when it loses its lease.
   When the ready file goes, or `roles` ends, after the start, the stop is `UNKNOWN` and its notes give the last line of `roles`.
+  [`agent-system-harness-enrolment.sh`](agent-system-harness-enrolment.md), run as COMMAND, checks this enrolment and a lost lease against the copy's real broker.
 
 - The harness and the daemon's settings take the broker's one URL, and the harness's token has the broker's one audience, `agent-secrets`, as on staging ([`lib/agent-broker.ts`](lib/agent-broker.md)).
 
