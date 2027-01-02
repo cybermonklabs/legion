@@ -556,9 +556,9 @@ func TestPostgresExpectsAReaderToSeeRowsOfEveryTable(t *testing.T) {
 			t.Errorf("PostgreSQL expects %s to see %.2f%% of the rows under the rule of %v, want at least %.0f%%", reader.name, 100*share, rule.policies, 100*least)
 		}
 	}
-	control, projects := RowSecurityClasses["messages"], requestRowViewer.Projects+"::text[]"
+	control, projects := RowSecurityClasses["comments"], requestRowViewer.Projects+"::text[]"
 	contained := fmt.Sprintf("%q = any (%s) and %q <@ %s", control.KeyColumn(), projects, control.TargetColumn(), projects)
-	if share := expectedShare(t, database, reader, "messages", []string{contained}); share >= least {
-		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the messages, so this test would miss it", 100*share)
+	if share := expectedShare(t, database, reader, "comments", []string{contained}); share >= least {
+		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the comments, so this test would miss it", 100*share)
 	}
 }

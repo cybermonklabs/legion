@@ -4,12 +4,12 @@ import { screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import { useVersionPages } from "./useVersionPages";
+import { MoreVersions, useVersionPages } from "./useVersionPages";
 
 const NONE: readonly Version[] = [];
 
 function Versions(): ReactNode {
-  return useVersionPages("spec", 2, NONE, true).afterOptions;
+  return <MoreVersions older={useVersionPages("spec", 2, NONE, true).older} />;
 }
 
 test("older versions that Dispatch refuses are named, with no Retry", async () => {

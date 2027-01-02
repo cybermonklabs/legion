@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -413,7 +413,7 @@
- 	case native.MailboxStream,
+@@ -415,7 +415,7 @@
  		"KV_" + PrivateProjectsBucket,
  		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.TransfersBucket,
 -		"KV_" + native.FanoutBucket:
 +		native.FanoutBucket:
  		return true
  	}
- 	return false
+ 	return holdsRoleMail(s.Name())

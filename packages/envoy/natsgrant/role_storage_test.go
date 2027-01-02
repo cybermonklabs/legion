@@ -171,8 +171,8 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 	for bucket, writers := range map[string][]string{
 		bus.RoleLeasesBucket:     {"RoleStorage()", "Operator(held)"},
 		bus.RoleSuccessionBucket: {"RoleStorage()"},
-		bus.RoleGroupsBucket:     {"RoleStorage()"},
-		bus.RoleGroupsCopyBucket: {"RoleStorage()"},
+		bus.RoleGroupsBucket:     {"RoleStorage()", "Topology()"},
+		bus.RoleGroupsCopyBucket: {"RoleStorage()", "Topology()"},
 		bus.RoleOutcomesBucket:   {"RoleStorage()"},
 	} {
 		var publish []string
@@ -231,7 +231,7 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Dispatch": natsgrant.Dispatch(dotted, storeWords), "Listener": natsgrant.Listener(dotted, storeWords), "ListenerHost": natsgrant.ListenerHost(dotted, storeWords),
 		"WebhookListener": natsgrant.WebhookListener(dotted, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(dotted, storeWords),
-		"Host": natsgrant.Host(dotted), "Edge": edge(t, dotted, "PRIV"),
+		"Host": natsgrant.Host(dotted), "Edge": edge(t, dotted, "PRIV"), "DispatchListener": natsgrant.DispatchListener(dotted, storeWords),
 	} {
 		grants[name+"("+dotted+")"] = grant
 	}
@@ -244,7 +244,7 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 			chain, err := native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(id))
 			require.NoError(t, err)
 			require.Equal(t, function == "Dispatch" && own == id, serverPublishes(grant, holders), "%s publishes %s", name, holders)
-			listens := slices.Contains([]string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Edge"}, function)
+			listens := slices.Contains([]string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "DispatchListener"}, function)
 			require.Equal(t, listens && own == id, serverPublishes(grant, chain), "%s publishes %s", name, chain)
 		}
 	}

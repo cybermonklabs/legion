@@ -1706,16 +1706,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
       place: string,
       shows: "text" | "json" | "excerpted" | "none",
       run: (value: string) => Promise<{ code: number; stdout: string; stderr: string }>,
+      identifier?: "--project" | "--check" | "--commit",
     ])[] = [
       [
         "the project key",
         "none",
         (value) => runJob(withValue("--project", value), jobEnvironment()),
+        "--project",
       ],
       [
         "the check id, in a dry run",
         "json",
         (value) => runJob([...withValue("--check", value), "--dry-run"], jobEnvironment()),
+        "--check",
       ],
       [
         "the check id, in Dispatch's refusal",
@@ -1728,6 +1731,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
             );
           return runJob(withValue("--check", value), jobEnvironment());
         },
+        "--check",
       ],
       [
         "the commit, in Dispatch's refusal",
@@ -1740,6 +1744,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
             );
           return runJob(withValue("--commit", value), jobEnvironment());
         },
+        "--commit",
       ],
       [
         "the observed text, refused as a flag",
@@ -1834,9 +1839,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ];
     const defaults = { dispatchAnswer };
     const failed: string[] = [];
-    for (const [place, shows, run] of places) {
+    for (const [place, shows, run, identifier] of places) {
       for (const [name, value, text, json, excerpted] of values) {
         ({ dispatchAnswer } = defaults);
+        written.length = 0;
         const { code, stdout, stderr } = await run(value);
         const out = `${stdout}${stderr}`;
         const lines = out.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
@@ -1846,13 +1852,20 @@ describe("dispatch result --project, as a CI job writes it", () => {
         const unescaped = [...out.matchAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu)]
           .map(([character]) => character)
           .filter((character) => character !== "\n");
-        const shown =
-          shows === "none" ||
-          out.includes({ text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[shows]);
+        const refusedBefore = identifier !== undefined && /\p{Cc}/u.test(value);
+        const shown = refusedBefore
+          ? written.length === 0 &&
+            out.includes(`${identifier} is "${text}", which holds a control character`)
+          : shows === "none" ||
+            out.includes({ text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[shows]);
+        if (identifier !== undefined && shows === "text" && !refusedBefore) {
+          expect(written.length, `${place}, ${name}: Dispatch is asked`).toBeGreaterThan(0);
+        }
         if (commands.length > 0 || unescaped.length > 0 || !shown) {
           const characters = unescaped.map((character) => character.codePointAt(0)?.toString(16));
           failed.push(
-            `${place}, ${name}: exit ${code}, ${commands.length} workflow command lines, ` +
+            `${place}, ${name}${refusedBefore ? ", refused before a request" : ""}: exit ${code}, ` +
+              `${commands.length} workflow command lines, ` +
               `unescaped [${characters.join(" ")}], value shown ${shown}, printed ` +
               JSON.stringify(out.slice(0, 160))
           );

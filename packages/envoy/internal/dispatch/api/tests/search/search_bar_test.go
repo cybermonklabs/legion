@@ -95,19 +95,20 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	named := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
-	citing := apitest.CreateSearchIssue(t, handler, "SRCH", named+" follow-up", "")
+	citing := apitest.CreateSearchIssue(t, handler, "SRCH", named+" instruments follow-up", "")
+	text := named + " instruments"
 
-	var matchesItsOwnKey bool
+	var matches bool
 	if err := database.Pool.QueryRow(ctx,
 		`select search @@ websearch_to_tsquery('english', $2) from issues where key = $1`,
-		named, named).Scan(&matchesItsOwnKey); err != nil {
-		t.Fatalf("read whether %s's vector matches its own key: %v", named, err)
+		named, text).Scan(&matches); err != nil {
+		t.Fatalf("read whether %s's vector matches %q: %v", named, text, err)
 	}
-	if !matchesItsOwnKey {
-		t.Fatalf("%s's vector does not match its own key, so this query names the issue one way only", named)
+	if !matches {
+		t.Fatalf("%s's vector does not match %q, so this query names the issue one way only", named, text)
 	}
 
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {named}}.Encode())
+	body := apitest.SearchResponse(t, handler, url.Values{"q": {text}}.Encode())
 	listed := 0
 	for _, result := range body.Results {
 		if result.Kind == "issue" && result.ID == named {
