@@ -318,7 +318,7 @@ func (s *Server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyReplies(r, caller, myRepliesRead{
+	page, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
 		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: texttrees.Wanted(r),
 	})
@@ -326,6 +326,7 @@ func (s *Server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	response := page.MyRepliesResponse
 	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
 	routing.WriteJSON(w, http.StatusOK, response)
 }
@@ -369,10 +370,18 @@ type myRepliesRead struct {
 	issue        string
 	artifact     *string
 	labels       labelfold.Picks
+	issueLabels  bool
 	trees        bool
 }
 
-func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
+// myRepliesRows is a page of readMyReplies, and the labels of its rows' issues where the read asks
+// for them (issueLabels).
+type myRepliesRows struct {
+	displaymodel.MyRepliesResponse
+	labels map[string][]string
+}
+
+func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepliesRead) (myRepliesRows, error) {
 	ctx := r.Context()
 	limit, offset, from, after, state := read.limit, read.offset, read.from, read.after, read.state
 	forward := state == myRepliesStateDismissed && after != nil
@@ -388,7 +397,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
@@ -396,13 +405,13 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		var viewer model.Viewer
 		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+			return myRepliesRows{}, err
 		}
 		visibility = access.VisibilityArgument(viewer)
 	}
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+			return myRepliesRows{}, err
 		}
 	}
 	var first pgx.Batch
@@ -466,7 +475,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		})
 	}
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
-		return displaymodel.MyRepliesResponse{}, err
+		return myRepliesRows{}, err
 	}
 	response.Total = replyTotal + agentTotal
 	rows := append(replyRows, agentRows...)
@@ -500,11 +509,15 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
 	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now())
+	var labels map[string][]string
+	if read.issueLabels {
+		labels = queueIssueLabels(&second, rows)
+	}
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+		return myRepliesRows{}, fmt.Errorf("read my replies' page details: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
@@ -513,7 +526,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
-	return response, nil
+	return myRepliesRows{MyRepliesResponse: response, labels: labels}, nil
 }
 
 func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {
@@ -545,6 +558,32 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 		row := &rows[index]
 		row.SubjectPiece = row.SubjectPiece && len(row.SubjectTree) != 0
 	}
+}
+
+// queueIssueLabels reads, in one statement of b, the labels of the issues of the page's rows.
+func queueIssueLabels(b *pgx.Batch, page []displaymodel.MyReplyRow) map[string][]string {
+	labels := map[string][]string{}
+	var keys []string
+	for _, row := range page {
+		if row.Issue != nil {
+			keys = append(keys, row.Issue.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return labels
+	}
+	b.Queue(labelfold.IssueLabelsQuery, keys).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var key string
+			var carried []string
+			if err := rows.Scan(&key, &carried); err != nil {
+				return fmt.Errorf("read the labels of my replies' issues: %w", err)
+			}
+			labels[key] = carried
+		}
+		return rows.Err()
+	})
+	return labels
 }
 
 // withLabels keeps, of the threads a reply statement reads, those whose issue carries every picked

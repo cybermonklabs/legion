@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
 			"label=, repeatable, keeps the threads whose issue carries every label named, whatever its case, so an agent " +
 			"row or a thread of a document of no issue is then in no answer; an empty or too long label, or too many, is " +
-			"400 LABELS_INPUT. " +
+			"400 LABELS_INPUT. Each row carries labels, the labels its issue carries now, and an empty list on a row " +
+			"with no issue. " +
 			"limit 1 to 200 (default 50) and offset; total the exact " +
 			"count the filters keep, and null under state=dismissed, which is read a page at a time from a " +
 			"position, as the global event log is, rather than counted; as_of the database time of the one read-only " +

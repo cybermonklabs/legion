@@ -64,3 +64,16 @@ func (picks Picks) Picked() bool { return len(picks.Keys) > 0 }
 func CarriesEvery(labels, keys, from, to string) string {
 	return `(cardinality(` + labels + `) > 0 and translate(` + labels + `::text, ` + from + `, ` + to + `)::text[] @> ` + keys + `)`
 }
+
+// IssueLabelsQuery reads, in one statement, the key and the labels of each issue whose key $1 binds
+// as a text[]. A page reads it once for the issues of its rows.
+const IssueLabelsQuery = `select i.key, i.labels from issues i where i.key = any($1::text[])`
+
+// Carried is the labels that labels holds for issue, and an empty list for an issue it does not
+// hold, as a row with no issue shows.
+func Carried(labels map[string][]string, issue string) []string {
+	if carried := labels[issue]; carried != nil {
+		return carried
+	}
+	return []string{}
+}

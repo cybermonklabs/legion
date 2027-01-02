@@ -53,9 +53,28 @@ type labeledHistory struct {
 
 type labeledAnswers struct {
 	Items []struct {
-		AskID string `json:"ask_id"`
+		AskID  string   `json:"ask_id"`
+		Labels []string `json:"labels"`
 	} `json:"items"`
 	Total int `json:"total"`
+}
+
+type labeledThreads struct {
+	Items []struct {
+		ThreadID string   `json:"thread_id"`
+		Labels   []string `json:"labels"`
+	} `json:"items"`
+}
+
+// labelsOfExample is what an item of the example name carries: its issue's labels, and an empty
+// list for the document and the agent thread, which have no issue.
+func labelsOfExample(name string) []string {
+	for _, example := range labeledIssues {
+		if example.name == name {
+			return example.labels
+		}
+	}
+	return []string{}
 }
 
 // seedLabeledHistory gives alice, for each example issue, an answered ask and a dismissed thread,
@@ -171,6 +190,18 @@ func TestMyDismissedThreadsAndAnswersKeepWhatCarriesEveryPickedLabelWhateverItsC
 		}
 	}
 
+	threads := apitest.DispatchRequest(t, history.handler, http.MethodGet, "/api/v2/me/threads?kind=reply,agent&state=dismissed", nil, "alice")
+	for _, item := range apitest.DecodeBody[labeledThreads](t, threads).Items {
+		if name, want := history.nameOf(item.ThreadID), labelsOfExample(history.nameOf(item.ThreadID)); item.Labels == nil || !slices.Equal(item.Labels, want) {
+			t.Errorf("dismissed thread %s carries labels %#v, want %#v", name, item.Labels, want)
+		}
+	}
+	answered := apitest.DispatchRequest(t, history.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	for _, item := range apitest.DecodeBody[labeledAnswers](t, answered).Items {
+		if name, want := history.nameOf(item.AskID), labelsOfExample(history.nameOf(item.AskID)); item.Labels == nil || !slices.Equal(item.Labels, want) {
+			t.Errorf("answer %s carries labels %#v, want %#v", name, item.Labels, want)
+		}
+	}
 	if got := apitest.GetMyThreadsV2(t, history.handler, "alice", "?kind=agent&state=dismissed&label=ops"); len(got.Items) != 0 {
 		t.Errorf("agent threads under a label: %d rows, want none", len(got.Items))
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -37,8 +38,15 @@ type myThreadsV2Query struct {
 }
 
 type myThreadsV2 struct {
-	core.LogPage[displaymodel.MyReplyRow] `dispatch:"private"`
-	AsOf                                  time.Time `json:"as_of"`
+	core.LogPage[myThreadV2] `dispatch:"private"`
+	AsOf                     time.Time `json:"as_of"`
+}
+
+// myThreadV2 is a row of GET /api/v2/me/threads: the thread, and the labels its issue carries now,
+// an empty list where it has no issue.
+type myThreadV2 struct {
+	displaymodel.MyReplyRow `dispatch:"private"`
+	Labels                  []string `json:"labels" nullable:"false"`
 }
 
 func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +68,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	labels, err := issuekit.LabelFilter(query.Label)
+	picks, err := issuekit.LabelFilter(query.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,19 +93,27 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	limit := query.Limit
-	response, err := s.readMyReplies(r, caller, myRepliesRead{
+	page, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
-		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact, labels: labels,
-		trees:    texttrees.Wanted(r),
-		afterRaw: core.Deref(query.After),
+		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact, labels: picks,
+		issueLabels: true,
+		trees:       texttrees.Wanted(r),
+		afterRaw:    core.Deref(query.After),
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := myThreadsV2{LogPage: core.LogPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	items := make([]myThreadV2, len(page.Rows))
+	for index, row := range page.Rows {
+		items[index] = myThreadV2{MyReplyRow: row, Labels: []string{}}
+		if row.Issue != nil {
+			items[index].Labels = labelfold.Carried(page.labels, row.Issue.Key)
+		}
+	}
+	answer := myThreadsV2{LogPage: core.LogPage[myThreadV2]{Items: items, Limit: query.Limit, Offset: query.Offset}, AsOf: page.AsOf}
 	if query.State != myRepliesStateDismissed {
-		answer.Total = &response.Total
+		answer.Total = &page.Total
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
 }

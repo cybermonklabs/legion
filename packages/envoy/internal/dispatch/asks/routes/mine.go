@@ -184,7 +184,11 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 	answers := h.myAnswers(r, said, total, page)
 	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
 	for index, row := range answers.Rows {
-		items[index] = displaymodel.MyAnswerV2(row)
+		labels := said[index].Labels
+		if labels == nil {
+			labels = []string{}
+		}
+		items[index] = displaymodel.MyAnswerV2{MyAnswerRowV2: displaymodel.MyAnswerRowV2(row), Labels: labels}
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }

@@ -38,7 +38,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of such an issue answers as for an issue that does not exist. " + ownhistory.V2QueryDescription + " label=, repeatable, " +
 			"keeps the items whose issue (the ask's issue, or the issue of the ask's document) carries every label named, " +
 			"whatever its case, and so leaves out an item of a document of no issue; an empty or too long label, or too " +
-			"many, is 400 LABELS_INPUT. limit is an integer from 1 to 200 " +
+			"many, is 400 LABELS_INPUT. An item carries labels, the labels that its issue carries now, and an empty list " +
+			"where it has none. limit is an integer from 1 to 200 " +
 			"(default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. " +
 			"The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
