@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const mainAt4975SearchQuery = `
@@ -326,6 +327,12 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.MakeVersionWords(t, database)
+	drained := make(chan error, 1)
+	go func() {
+		_, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		drained <- err
+	}()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -378,6 +385,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}
 	if copies != 6*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and those of the messages' comments", copies, 6*searchResultsItems)
+	}
+	if err := <-drained; err != nil {
+		t.Fatalf("drain the search items queue beside the windows' write: %v", err)
 	}
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 }
