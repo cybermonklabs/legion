@@ -12,7 +12,6 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-reads-of-presence
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-records-of-ci-and-merges
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-spent-proofs
-# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-refusal-history
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-create-of-the-last-seen-records
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/dispatchs-replies
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-document-rooms

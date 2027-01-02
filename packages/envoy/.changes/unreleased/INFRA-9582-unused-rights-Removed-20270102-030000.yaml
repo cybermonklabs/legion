@@ -2,8 +2,11 @@ kind: Removed
 body: |-
   The listener's grants (`natsgrant.Listener`, `ListenerHost`, `WebhookListener`,
   `WebhookListenerHost` and `Edge`) hold the consumer PAUSE and RESET calls on `ENVOY_NOTIFICATIONS.*`
-  no longer, and no grant holds a call on the stores `envoy_consumer_repairs` and `envoy_refusals`.
-  `natslayout` declares neither store and crosses none of these calls into `CLIENTS`. The names
+  no longer, and no grant names the stores `envoy_consumer_repairs` and `envoy_refusals`. A login
+  that may ask for the state of any stream, or delete any, still reaches one that a hub has.
+  `natslayout` declares neither store and has no crossing of its own for any of these calls into
+  `CLIENTS`. At the first hold, where `CLIENTS` imports the whole JetStream API, the grants alone stop
+  them. The names
   `natsgrant.ConsumerRepairs` and `natsgrant.Refusals` are gone. No program read or wrote either
   store, no listener sent either call, and a hub that has a store keeps it. Every other grant that
   reaches a pause or a reset of a protected consumer keeps its deny, and so do those that reach the
@@ -14,8 +17,10 @@ body: |-
   `native` does not change. A `gcp:NatsHub` with a user of any of these sets replaces its VM once, and
   an `aws:NatsService` with one replaces the task of each server once, one after the other. A
   deployment that builds a listener's user itself from `natsgrant` changes that user when its Go module
-  moves: the user loses denies, so each server restarts once. Take the module and the component in
-  one update, which is then one restart.
+  moves. Each server restarts once where the deployment adds the denies itself, with
+  `natsgrant.FamilyDeny` or `ProtectedConsumers.Deny`, since the user then loses some of them. Take the
+  module and the component in one update, which is then one restart. A user that has
+  `natsgrant.Listener` alone never had these denies, so the hub reloads.
   Take this release in the order listeners, auth service, hub. Any order works, since no program sends
   a call that goes, but in this one the restart of the servers gives each connection the smaller
   grant. A connection that the auth service admitted keeps its grant until it connects again.

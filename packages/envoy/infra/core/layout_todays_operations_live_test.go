@@ -51,8 +51,8 @@ var todayStaticKinds = map[string]string{
 // each message of its batch and then its end, a pull delivers a message of its consumer, and an
 // acknowledgement is confirmed and takes its message from the consumer's pending count.
 // Each static user of the listener's kind also writes and reads back, as its grant admits,
-// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
-// refusal record among them, and is refused another machine's refusal record. Between two test
+// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys),
+// and is refused another machine's lease. Between two test
 // users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
 // that info, and an SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
