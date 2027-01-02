@@ -76,7 +76,7 @@ select found.kind, found.id, found.written_at, found.c
              left join dated d on d.key = m.issue_key
             where m.kind = ranked.kind
             order by m.c desc, updated_at desc, m.id
-           offset 0) s
+           limit 100) s
     where not ` + relatedMatchExcluded(seen+2) + `
       and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
       and (s.kind <> 'document' or exists (select from artifacts a where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'))
