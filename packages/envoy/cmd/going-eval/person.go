@@ -380,6 +380,22 @@ func (p person) stopRun(ctx context.Context, run, state string) string {
 	return state
 }
 
+// supersede ends run as the bar does before it sends the person's next words, under a plan that
+// waits: a run may be followed up only once it has ended, and its plan stays as it was.
+func (p person) supersede(ctx context.Context, run string) error {
+	var stopped goingrun.Run
+	status, err := p.call(ctx, http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]string{"state": "stopped", "reason": "superseded"}, &stopped)
+	switch {
+	case err != nil:
+		return err
+	case status != http.StatusOK:
+		return fmt.Errorf("end the run before its follow-up: HTTP %d", status)
+	case stopped.State != "stopped":
+		return fmt.Errorf("end the run before its follow-up: it is %s", stopped.State)
+	}
+	return nil
+}
+
 func (p person) finish(ctx context.Context, d driven) driven {
 	answer, blocks, frames, err := p.events(ctx, d.Run)
 	d.Frames = frames

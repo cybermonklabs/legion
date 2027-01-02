@@ -153,6 +153,17 @@ func TestAPersonWhoLeavesThePlanWaitingReviewsNothingAndReadsNoEvents(t *testing
 	}
 }
 
+func TestTheBarEndsARunWhosePlanWaitsAsSupersededBeforeItsFollowUp(t *testing.T) {
+	f, p := newFakeDispatch(t, "do")
+	if err := p.supersede(t.Context(), "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	stops := f.bodies["PUT /api/v2/going-runs/run-1/state"]
+	if len(stops) != 1 || stops[0]["state"] != "stopped" || stops[0]["reason"] != "superseded" {
+		t.Errorf("the person ended the run with %v, want one stop with the reason superseded", stops)
+	}
+}
+
 func TestThePersonRejectsAPlanTheTaskDoesNotWant(t *testing.T) {
 	f, p := newFakeDispatch(t, "do")
 	p.drive(t.Context(), asked(false))
