@@ -369,10 +369,15 @@ func (r *deliveryRoll) killDuringSend(t *testing.T, previous, current *dispatchP
 	untilWithin(t, rollWaitWithin, testwait.Poll, "the listener to hold back the answer to the "+r.previousName()+"'s send", func() (int, bool) {
 		return len(r.listener.held), len(r.listener.held) > 0
 	})
-	if err := previous.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("SIGKILL the %s: %v", r.previousName(), err)
+	r.kill(t, previous)
+}
+
+func (r *deliveryRoll) kill(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	if err := process.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("SIGKILL the %s: %v", r.buildName(process), err)
 	}
-	previous.WaitExit(t, "SIGKILL")
+	process.WaitExit(t, "SIGKILL")
 }
 
 func (r *deliveryRoll) ageAgentsRowsPastTheCleanUp(t *testing.T) {
@@ -859,7 +864,7 @@ func (r *deliveryRoll) requireWrites(t *testing.T, began time.Time) {
 			r.wantAtLeast(t, kind+build, r.load.besides[kind+build], 1)
 		}
 	}
-	r.wantNone(t, "writes_refused", "each write and each repeat is answered 201", r.load.faults)
+	r.wantNone(t, "writes_refused", "each write lands, and each repeat answers the write that it repeats", r.load.faults)
 
 	var slowest time.Duration
 	var late []string
