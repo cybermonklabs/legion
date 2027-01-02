@@ -51,6 +51,8 @@ def unmeasured(where, side, event, configuration):
         failures.append(f"{where}: not measured, since a process lost the hub or the kernel dropped a connection")
     if "ended_rows" in configuration:
         failures += [f"{where}: not measured, since {found}" for found in unlike(side, event, configuration)]
+    if side == "judged" and (took := sum(event.get("judged", {}).values())) < configuration["sessions"]:
+        failures.append(f"{where}: not measured, since the judges took {took} sign-ins of {configuration['sessions']} sessions")
     return failures
 
 
@@ -151,6 +153,7 @@ def judge_stops(configuration, events):
                     "refused": median([e["refused"] for e in each.values()]), "last_ms": median([e["last_ms"] for e in each.values()]),
                     "ratio": median(ratios(each, legacy)), "calm_ratio": median(ratios(each, legacy, calm=True)),
                     "slow_stretches": sum(e["slow_commits_ms"] > SLOW_STRETCH_MS for e in each.values()),
+                    "judged": " ".join(f"{answer}={count}" for answer, count in sorted(sum((collections.Counter(e.get("judged", {})) for e in each.values()), collections.Counter()).items())),
                     "connection_cut": " ".join(map(str, first.get("connection_cut", []))),
                     "ended_rows": " ".join(f"{table}={count}" for table, count in sorted(first.get("ended_rows", {}).items())),
                 } | services(each)
@@ -264,7 +267,7 @@ def show_table(columns, rows):
 
 
 def show(summary):
-    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_sign_ins", "service_refused", "service_ms", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_sign_ins", "service_refused", "service_ms", "slow_stretches", "judged", "connection_cut", "ended_rows"), summary["table"])
     if summary.get("services_judged") is False and any("service_refused" in row for row in summary["table"]):
         print("\nThe refusals of the service are told and not judged yet: a run that passes does not show that services get in")
     if summary.get("use"):

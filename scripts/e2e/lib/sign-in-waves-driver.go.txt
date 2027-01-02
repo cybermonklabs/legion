@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,7 +69,7 @@ type wavesSide struct {
 	mainURL, loginURL string
 	front, path       string
 	legacy, again     bool
-	brokers           []*brokerProcess
+	brokers, judges   []*brokerProcess
 	logged            []int
 	sessions          []wavesSession
 	renew             func(workers int, path string)
@@ -156,18 +157,21 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 	}
 	dispatch := projectaccesstest.NewServer(t, projects, kinds)
 	s.loss = &wavesLoss{side: s, cluster: cluster, key: key, dispatch: dispatch}
-	cutToken := filepath.Join(t.TempDir(), "nats-token")
-	s.hubToken = func(account string) string {
-		claims := cluster.Claims(account, "envoy-nats")
+	cutToken, judgeToken := filepath.Join(t.TempDir(), "nats-token"), filepath.Join(t.TempDir(), "judge-token")
+	tokenFor := func(account, audience string) string {
+		claims := cluster.Claims(account, audience)
 		claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(wavesTokenLasts-time.Minute).Unix()
 		return cluster.Mint(t, key, claims)
 	}
-	writeCutToken := func() {
-		if err := os.WriteFile(cutToken, []byte(s.hubToken(cutBroker)+"\n"), 0o600); err != nil {
-			t.Fatal(err)
+	s.hubToken = func(account string) string { return tokenFor(account, "envoy-nats") }
+	writeTokens := func() {
+		for path, token := range map[string]string{cutToken: s.hubToken(cutBroker), judgeToken: tokenFor(judgeAccount, enrolmentAudience)} {
+			if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	writeCutToken()
+	writeTokens()
 	env := append(append(exchangeEnv(t, size.database(t, s.mainURL), cluster, github, int(wavesTokenLasts.Seconds())), calloutSeedEnv(t, keys)...), giveUpLine(t),
 		"BROKER_NATS_URLS="+hub, "BROKER_NATS_K8S_AUDIENCE=envoy-nats", "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
 		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator connection-cut/-/*="+cutBroker+" daemon/-/*="+wavesServiceAccount,
@@ -179,6 +183,9 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 	} else {
 		s.loginURL = storetest.DatabaseURL(t)
 		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall, "BROKER_NATS_LOGIN_DATABASE_URL="+size.database(t, s.loginURL))
+	}
+	if name == wavesJudged {
+		env = append(env, "BROKER_NATS_LOGIN_ACCOUNT="+judgeAccount)
 	}
 	for name, value := range map[string]int{"GOMAXPROCS": size.processors, "BROKER_NATS_PATH_POOL_SIZE": size.pool} {
 		if value > 0 {
@@ -199,6 +206,9 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
 		broker.AwaitRecord(t, wavesCutTold, map[string]any{"state": "on"})
+	}
+	if name == wavesJudged {
+		s.startJudges(t, judgeToken, keys, env)
 	}
 	s.storeEndedRows(t, endedRows)
 
@@ -249,7 +259,7 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		s.sessions[i] = p
 	}
 	s.renew = func(workers int, path string) {
-		writeCutToken()
+		writeTokens()
 		var next atomic.Int64
 		var working sync.WaitGroup
 		var mu sync.Mutex
@@ -434,14 +444,20 @@ func TestSignInWaves(t *testing.T) {
 		name, _, _ := strings.Cut(more, "=")
 		names = append(names, name)
 	}
+	if os.Getenv("LEGION_WAVES_JUDGE") == "1" {
+		names = append(names, wavesJudged)
+	}
 	names = append(names, "candidate")
 	size.requireRoom(t, server, names)
 	var sides []*wavesSide
 	again := []string{}
 	for _, name := range names {
 		binary := name
-		if name == "legacy" {
+		switch name {
+		case "legacy":
 			binary = "main"
+		case wavesJudged:
+			binary = "candidate"
 		}
 		s := newWavesSide(t, name, filepath.Join(binaries, binary), count, endedRows, size)
 		if sides = append(sides, s); s.again && plan == "stops" {
@@ -456,8 +472,8 @@ func TestSignInWaves(t *testing.T) {
 	})
 	defer func() {
 		for _, s := range sides {
-			for i, broker := range s.brokers {
-				if err := os.WriteFile(filepath.Join(os.Getenv("LEGION_WAVES_EVIDENCE"), fmt.Sprintf("%s-process-%d.log", s.name, i)), []byte(broker.Log()), 0o600); err != nil {
+			for i, process := range slices.Concat(s.brokers, s.judges) {
+				if err := os.WriteFile(filepath.Join(os.Getenv("LEGION_WAVES_EVIDENCE"), fmt.Sprintf("%s-process-%d.log", s.name, i)), []byte(process.Log()), 0o600); err != nil {
 					t.Error(err)
 				}
 			}

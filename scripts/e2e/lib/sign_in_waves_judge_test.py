@@ -70,6 +70,17 @@ class Judge(unittest.TestCase):
         earlier = judge.judge(evidence())
         self.assertEqual((earlier["passed"], earlier["qualifies"], earlier["unlike_production"]), (True, False, ["nobody named how long a commit of production takes (--commit-us)"]))
 
+    def test_a_wave_beside_judges_is_measured_only_where_they_took_each_sign_in(self):
+        for took, fails in (({"admitted": 21600, "budget": 100}, False), ({"admitted": 21699}, True), (None, True)):
+            with self.subTest(took):
+                events = evidence(sides=list(LAST), hangs_ms=[0], rounds=1)
+                events[0]["sides"].append("judged")
+                events += [event | {"side": "judged", "last_ms": 9000, "ended_rows": {"nats_ended": 2000}} | ({"judged": took} if took else {}) for event in events if event.get("side") == "candidate"]
+                result = judge.judge(events)
+                self.assertEqual(result["passed"], not fails, result["failures"])
+                row = next(row for row in result["table"] if row["side"] == "judged")
+                self.assertEqual(row["judged"], "admitted=21600 budget=100" if not fails else "admitted=21699" if took else "")
+
     def test_a_run_qualifies_only_where_its_commits_take_as_long_as_productions(self):
         for production, changes, says in (
             (450, {}, []),

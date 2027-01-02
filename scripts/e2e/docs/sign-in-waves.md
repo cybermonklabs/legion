@@ -51,6 +51,10 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 - `--projects` is over how many projects the 40 people are spread, from 1, the default, to 40.
 
+- `--judge` adds the side `judged`.
+  It runs the candidate's program, and beside each of its processes `envoy-login` as the judge.
+  The judge decides about each sign-in too, answers none, and asks that process about the tokens.
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -278,6 +282,9 @@ It writes the verdict into the second file, prints the table and each missed lim
   `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   `service` tells of the service beside the wave: how often it signed in and was refused, what it was told then, and how long the slowest of its other sign-ins took.
   `refused_at_ms` has for each refusal when that sign-in began, from the start of the wave, and how long it waited for its answer.
+  `judged` says for the side `judged` how many sign-ins its judges would have let in, and how many not, by their reason.
+  A wave there is not measured where its judges took fewer sign-ins than it has sessions.
+  In `seconds` its judges come after its processes of the auth service.
   `service_reasons` has the auth service's own reasons for refusing services.
   It also counts its own sign-in for the cut of connections.
   A sign-in that it dropped unread stands with the sessions in `reasons`, since it does not know whose that was, so a refused service can lack its reason.

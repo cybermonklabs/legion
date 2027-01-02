@@ -21,6 +21,8 @@ They are not production source.
 
 - `sign-in-waves-service.go.txt` has the service that signs in beside each wave.
 
+- `sign-in-waves-judges.go.txt` has the judges of `--judge`: how they start, and what they decided in a wave.
+
 - `sign-in-waves-postgres.sh` starts and stops the PostgreSQL server of `--commit-us`, and divides the processors between it and all else.
 
 - `sync-floor.c` is the library that this server loads before its own.

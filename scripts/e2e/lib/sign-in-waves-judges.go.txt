@@ -1,0 +1,76 @@
+//go:build unix
+
+package main
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// wavesJudged is the side of --judge: the candidate's program, and beside each of its processes envoy-login as its
+// judge, which decides about each sign-in too and answers none.
+const wavesJudged = "judged"
+
+// startJudges starts a judge for each process of the side. It asks that process about the tokens, with the one in
+// the file token, and has the process's settings env.
+func (s *wavesSide) startJudges(t *testing.T, token string, keys testnats.CalloutKeys, env []string) {
+	t.Helper()
+	for _, broker := range s.brokers {
+		id := testwait.Until(t, "the process to log the id of the login's database", func() (id string, known bool) {
+			for _, record := range recordsWith(broker.Log(), "the NATS login's database", nil) {
+				if id, known = record["id"].(string); known {
+					break
+				}
+			}
+			return id, known
+		})
+		free, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := free.Addr().String()
+		if err := free.Close(); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(filepath.Join(os.Getenv("LEGION_WAVES_BINARIES"), "envoy-login"))
+		command.Env = slices.Concat(os.Environ(), env, []string{
+			"ENVOY_LOGIN_MODE=judge", "ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_CIPHER_TOKEN_FILE=" + token, "ENVOY_LOGIN_DATABASE_ID=" + id,
+			fmt.Sprintf("ENVOY_LOGIN_HUB_KEYS=user=%s,issuer=%s,xkey=%s", keys.ServicePublic, keys.IssuerPublic, keys.XKeyPublic),
+			"ENVOY_LOGIN_METRICS_LISTEN_ADDR=" + address,
+		})
+		s.judges = append(s.judges, &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command), metricsAddr: address})
+	}
+	for _, judge := range s.judges {
+		judge.AwaitRecord(t, "the judge listens in the hub's second queue, and answers nobody", nil)
+	}
+}
+
+// judged counts the sign-ins that the judges took since they began: those that they would let in, and the others by
+// their reason. One that a judge dropped unread counts too.
+func (s *wavesSide) judged(t *testing.T) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	for _, judge := range s.judges {
+		for metric, prefix := range map[string]string{"broker_nats_callout_decisions_total": "", "broker_nats_callout_dropped_total": "dropped_"} {
+			for labels, value := range scrapeMetric(t, judge.MetricsAddr(t), metric) {
+				if strings.Contains(labels, `outcome="admitted"`) {
+					counts["admitted"] += int(value)
+				} else if _, reason, found := strings.Cut(labels, `reason="`); found {
+					reason, _, _ = strings.Cut(reason, `"`)
+					counts[prefix+reason] += int(value)
+				}
+			}
+		}
+	}
+	return counts
+}

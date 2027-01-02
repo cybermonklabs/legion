@@ -183,9 +183,10 @@ func (s *wavesSide) watch(t *testing.T, server *wavesServer, began time.Time, in
 
 func (s *wavesSide) processorTimes(t *testing.T) []int64 {
 	t.Helper()
-	times := make([]int64, len(s.brokers))
-	for i, broker := range s.brokers {
-		used, err := wavesTime(broker.Cmd.Process.Pid, false)
+	processes := slices.Concat(s.brokers, s.judges)
+	times := make([]int64, len(processes))
+	for i, process := range processes {
+		used, err := wavesTime(process.Cmd.Process.Pid, false)
 		if err != nil {
 			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
 		}
@@ -448,6 +449,7 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	endedRows, cutStates := s.endedRows(t), s.cutStates()
 	drops, before := wavesListenDrops(t), server.counters(t)
 	reasons, serviceReasons := s.reasons(t)
+	judged := s.judged(t)
 	var beganAt time.Time
 	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
@@ -468,6 +470,9 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	after := server.counters(t)
 	row["reasons"], row["without_a_path"] = wavesMore(reasons, reasonsNow), s.withoutAPath(t)
 	row["service_reasons"] = wavesMore(serviceReasons, serviceReasonsNow)
+	if len(s.judges) > 0 {
+		row["judged"] = wavesMore(judged, s.judged(t))
+	}
 	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
 	if kind == wavesAgain {
 		var renewed int
