@@ -65,7 +65,7 @@ type AttemptSends struct{ Queued, Ended int64 }
 
 // CopyAttemptSends gives each attempt to deliver a post what delivery_intents and kept_delivery_expiries say of it: its place in
 // the queue and the ends of its kept copies, as the columns send_* of comment_deliveries hold them. The triggers of
-// 20270102045000_attempt_in_one_row_functions do so for each later write, so only what was stored before them is left, and no run is
+// 20270102071000_attempt_in_one_row_functions do so for each later write, so only what was stored before them is left, and no run is
 // needed after one that has ended.
 //
 // The server sends from these columns alone. So it may not serve before a run has ended, or a post that waited in the queue would

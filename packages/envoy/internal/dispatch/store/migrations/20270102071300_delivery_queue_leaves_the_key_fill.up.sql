@@ -1,4 +1,4 @@
--- 20270102060417_delivery_queue_leaves_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: delivery_intents, kept_delivery_expiries.
+-- 20270102071300_delivery_queue_leaves_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: delivery_intents, kept_delivery_expiries.
 -- A later release drops each of them. This file locks no table.
 --
 -- Their own triggers stay: a row that a server of the release before writes gets its keys with the write.

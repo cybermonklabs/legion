@@ -1,9 +1,9 @@
--- 20270102045010_attempt_in_one_row.up.sql
+-- 20270102071010_attempt_in_one_row.up.sql
 --
 -- Gives an attempt to deliver a post its place in the queue: the columns send_* of comment_deliveries hold what delivery_intents
 -- holds of the same attempt, and send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. The triggers keep
 -- the two sides the same while the build before serves beside this release, and after a rollback to it. The functions stand
--- in 20270102045000, which says what each one passes on.
+-- in 20270102071000, which says what each one passes on.
 --
 -- send_key is the key of the sending, and an attempt without one has none: an older attempt, or one between the two statements
 -- that store it. send_outcome is how the sending ended, and no value means that it waits.

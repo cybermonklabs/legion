@@ -628,7 +628,7 @@ func TestTheStatementsOfTheCopyFindWhatStopsTheMerge(t *testing.T) {
 
 func TestTheWayBackOfTheColumnsTakesTheReceiptOfTheCopy(t *testing.T) {
 	t.Parallel()
-	const down = "20270102045010_attempt_in_one_row.down.sql"
+	const down = "20270102071010_attempt_in_one_row.down.sql"
 	database := openTestStore(t)
 	oneRowExec(t, database.Pool, "record two passes", `insert into release_pass_receipts (pass, build) values ('attempt-sends-copy', 'a'), ('person-nodes-fill', 'a')`)
 	if err := runDownFile(t.Context(), connectForTest(t, t.Context(), database), down, readMigrationText(t, down)); err != nil {

@@ -26,7 +26,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. A value other than one true or false is 400 INVALID_QUERY. " +
 		targetedCommentsText +
 		" It reads the session's recipients in the window through the partial index event_recipients_session, by the session and the event's time (migration 20261223090100), " +
-		"and its pending deliveries through comment_deliveries_send_target, by the session's target and the delivery's time (migration 20270102045100)." +
+		"and its pending deliveries through comment_deliveries_send_target, by the session's target and the delivery's time (migration 20270102071100)." +
 		" A read of the present that names no max_chars carries cursor, opaque and versioned by its membership rules, at the event log's horizon, where it proves within a second that every event committed before the request is at or below that horizon; " +
 		"while an older transaction that wrote an event stays open past that second, it lists every item as the present holds it, a write committed behind that transaction among them, and carries no cursor. A client that gets no cursor waits before it reads again: a later read carries one once that transaction has ended. A read with max_chars, or at a cut, carries none. " +
 		"?after=<cursor> answers what changed since the read that answered it, {session_id, cursor, changed, removed}. After reads cover the session's list of the 7 days before each read, whatever since the first full read used: changed is each item a write since touched that this list renders at its current words, newest first, an item older than that since among them; " +
