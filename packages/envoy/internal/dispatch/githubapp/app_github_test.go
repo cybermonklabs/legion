@@ -35,15 +35,15 @@ type appGitHub struct {
 	server *httptest.Server
 	public *rsa.PublicKey
 
-	mu            sync.Mutex
-	now           func() time.Time
-	installations map[string]int64
-	grants        map[string]map[string]string
-	mintAnswer    func(answer map[string]any)
-	listAnswer    string
-	answer        map[string]http.HandlerFunc
-	mints         int
-	requests      []appRequest
+	mu           sync.Mutex
+	now          func() time.Time
+	installation int64
+	grant        map[string]string
+	mintAnswer   func(answer map[string]any)
+	listAnswer   string
+	answer       map[string]http.HandlerFunc
+	mints        int
+	requests     []appRequest
 }
 
 func startRevalidatingGitHub(t *testing.T) *appGitHub {
@@ -51,10 +51,10 @@ func startRevalidatingGitHub(t *testing.T) *appGitHub {
 	key, _ := githubtest.Key(t)
 	fake := &appGitHub{
 		t: t, public: &key.PublicKey, now: time.Now,
-		installations: map[string]int64{primaryTestClientID: primaryTestInstallation},
-		grants:        map[string]map[string]string{primaryTestClientID: {"actions": "read", "contents": "read", "metadata": "read"}},
-		listAnswer:    `{"total_count":1,"repositories":[{"id":11,"full_name":"acme/web"}]}`,
-		answer:        map[string]http.HandlerFunc{},
+		installation: primaryTestInstallation,
+		grant:        map[string]string{"actions": "read", "contents": "read", "metadata": "read"},
+		listAnswer:   `{"total_count":1,"repositories":[{"id":11,"full_name":"acme/web"}]}`,
+		answer:       map[string]http.HandlerFunc{},
 	}
 	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		answer := httptest.NewRecorder()
@@ -107,15 +107,15 @@ func (f *appGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		line: line + " " + signer, ifNoneMatch: r.Header.Get("If-None-Match"), body: string(body),
 	})
 	override := f.answer[route]
-	installation, grant, list := f.installations[issuer], f.grants[issuer], f.listAnswer
+	installation, grant, list := f.installation, f.grant, f.listAnswer
 	f.mu.Unlock()
 	app := "/app/installations/" + strconv.FormatInt(installation, 10)
 	switch {
 	case override != nil:
 		override(w, r)
-	case issuer != "" && r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/web/installation" || r.URL.Path == app):
+	case issuer == primaryTestClientID && r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/web/installation" || r.URL.Path == app):
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": installation, "permissions": grant})
-	case issuer != "" && r.Method == http.MethodPost && r.URL.Path == app+"/access_tokens":
+	case issuer == primaryTestClientID && r.Method == http.MethodPost && r.URL.Path == app+"/access_tokens":
 		f.mint(w, installation, body)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
 		if _, err := fmt.Fprint(w, list); err != nil {

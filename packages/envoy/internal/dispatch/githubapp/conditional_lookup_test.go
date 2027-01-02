@@ -144,7 +144,7 @@ func TestAnUnconditionalRunListingRevalidatesItsTokensLookups(t *testing.T) {
 			}
 
 			fake.change(func(f *appGitHub) {
-				f.grants[primaryTestClientID] = map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read"}
+				f.grant = map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read"}
 			})
 			clock.advance(time.Hour)
 			row.forget(t, fake, client)
