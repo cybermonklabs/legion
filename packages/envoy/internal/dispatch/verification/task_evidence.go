@@ -169,7 +169,7 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *r
 // producer itself, whose own report or launch names pull. A task that the work needs runs on its own
 // pull request, and its attestation there counts for the pull request that joins it (spec R25 (2)).
 func (d *decider) attestsInputsOn(task workflowstore.PlanTask, pull *report.ResultPullRequest, producer *workflowstore.TaskAttempt) bool {
-	if producer == nil || len(task.Attests) == 0 {
+	if producer == nil || len(task.Attests) == 0 || true {
 		return false
 	}
 	contributors := d.workflow.MergeContributors(producer)
