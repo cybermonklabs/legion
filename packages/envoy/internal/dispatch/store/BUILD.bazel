@@ -8,7 +8,7 @@ load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # k
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 20
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -88,6 +88,16 @@ _GENERATED_SQL = [
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
     "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
+]
+
+# keep
+_DELIVERY_COLUMNS = [
+    "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
+    "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
+    "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
+    "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
+    "TestTheEventLogHoldsNoDeliveryColumn",
 ]
 
 # keep
@@ -283,6 +293,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_delivery_columns_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_DELIVERY_COLUMNS),
     ],
     deadline = 60,
     services = ["postgres"],

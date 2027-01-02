@@ -122,7 +122,7 @@ async function openTarget(page: Page) {
   );
   await expect(firstThread).toHaveCount(0);
   await expect(targetThread).toBeVisible();
-  await openFootConversation(targetThread);
+  await openFootConversation(pane.locator("[data-held-foot]"));
   return targetThread;
 }
 

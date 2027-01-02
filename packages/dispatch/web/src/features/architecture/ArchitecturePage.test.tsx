@@ -1,4 +1,10 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeIssue,
+  ArchitectureTreeSource,
+} from "@legion/contracts/dispatch-api-v2";
 import { Chip } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -12,7 +18,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
-
 import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -26,16 +31,10 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureTree,
-  ArchitectureTreeIssue,
-  ArchitectureTreeSource,
-} from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ArchitecturePage } from "./ArchitecturePage";
@@ -262,9 +261,9 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
   }
 });
 
-test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+test("the scope line's counts are the package's chips that wrap, with no dot between them, and a press marks one chosen", async () => {
   const user = userEvent.setup();
-  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone wrap />);
   const resting = probe.getByRole("button").className;
   probe.unmount();
   const pane = renderPane(fixture());
