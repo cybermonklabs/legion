@@ -42,6 +42,11 @@ type SuggestionsOnlyAdvice struct {
 	Suggestions *Suggestions `json:"suggestions"`
 }
 
+// ClaimAdvice tells the writer of a claim whether the Legion daemon owns the status of the issue.
+type ClaimAdvice struct {
+	LegionManagedStatus bool `json:"legion_managed_status"`
+}
+
 type DocumentBlocks struct {
 	DecisionBlocks  int              `json:"decision_blocks"`
 	UnparsedOpeners *UnparsedOpeners `json:"unparsed_openers,omitempty"`

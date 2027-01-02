@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/issues/{key}` claims an issue with `claim: {}` and releases it with `claim: null`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10468
