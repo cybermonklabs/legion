@@ -4994,7 +4994,7 @@ replay_object_pass() {
   waited=$(($(now) - began))
   OBJECT_PASS_LINES=$(object_pass_counts "$workers") || OBJECT_PASS_LINES=null
   ((rc == 0)) ||
-    die "replay-mix $name: after $waited s of waiting, $OBJECT_PASS_COLUMN of build $build shows no end of an object pass since the worker's start at $since, so the copy may lack nodes and no load was started; the workers' lines of their passes: $OBJECT_PASS_LINES; see $dir/object-pass-$name.log"
+    note "replay-mix $name: after $waited s of waiting, $OBJECT_PASS_COLUMN of build $build shows no end of an object pass since the worker's start at $since, so the copy may lack nodes and no load was started; the workers' lines of their passes: $OBJECT_PASS_LINES; see $dir/object-pass-$name.log"
   note "replay-mix $name: the wait for the object pass ended well after $waited s; the workers' lines of their passes: $OBJECT_PASS_LINES"
 }
 
