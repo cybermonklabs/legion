@@ -20,6 +20,11 @@ const (
 	daemonStreamGet      = jsAPI + "STREAM.MSG.GET." + bus.Stream
 )
 
+var (
+	daemonStateLane  = contracts.LegionStateSubject("*")
+	daemonWorkerLane = contracts.LegionWorkerSubject("*")
+)
+
 var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
@@ -112,6 +117,7 @@ func InboxPrefix(account string) string {
 // WithinProjects narrows the daemon grant using the account's exchange projects. For each project it adds
 // the daemon's own rights at the role service, which a daemon with an entry for every project does not get:
 // the publish of its role send and of its question who holds a role, and the subscribe of its replies.
+// It narrows the state lane and the worker lane to the projects' own.
 // Recognize every input entry so a wider grant cannot silently enter this path.
 // A source deny that a narrowed row still reaches must stay a deny of the result, or the
 // narrowing would allow what the source refuses. built() adds its own denies wherever a row
@@ -147,6 +153,18 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case githubRateLane:
 			pub(entry)
+		case daemonStateLane, daemonWorkerLane:
+			of := contracts.LegionStateSubject
+			if entry == daemonWorkerLane {
+				of = contracts.LegionWorkerSubject
+			}
+			for _, project := range projects {
+				token, err := listenerwire.LegionProjectToken(project)
+				if err != nil {
+					return Permissions{}, err
+				}
+				pub(of(token))
+			}
 		case daemonStreamInfo, daemonStreamGet:
 		case daemonConsumerAPI + "CREATE." + bus.Stream + ".>":
 			for _, c := range consumers {

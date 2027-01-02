@@ -83,7 +83,7 @@ func startStatesDoneFront(t *testing.T, base, personToken string) *statesDoneFro
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
-			if res.Request.Method != http.MethodPost || !strings.HasSuffix(res.Request.URL.Path, "/status-change") {
+			if res.Request.Method != http.MethodPatch || !strings.HasPrefix(res.Request.URL.Path, "/api/v2/issues/") {
 				return nil
 			}
 			defer res.Body.Close()
@@ -164,13 +164,13 @@ func (d *statesDoneRun) create(title string) *statesIssue {
 		Key      string `json:"key"`
 		Assignee string `json:"assignee"`
 	}
-	d.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{
+	d.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": d.cfg.Project, "title": title, "repo": liveRepo, "force": true, "assignee": handoffRecordsUser,
 	}, http.StatusCreated, &created)
 	if created.Key == "" || created.Assignee != handoffRecordsUser {
 		d.t.Fatalf("Dispatch created %q as %q with assignee %q, want a key and %q", title, created.Key, created.Assignee, handoffRecordsUser)
 	}
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	return &statesIssue{key: created.Key, title: title, branch: "legion/" + created.Key}
 }
 
@@ -240,7 +240,7 @@ func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
 	if token := document.documentToken(issue.key, "verification.md"); token != "" {
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
+	d.dispatch.user(http.MethodPost, "/api/v2/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
 }
 
 type statesDoneIssueStatus struct {
@@ -251,13 +251,13 @@ type statesDoneIssueStatus struct {
 
 func (d *statesDoneRun) issueStatus(issue *statesIssue) statesDoneIssueStatus {
 	var got statesDoneIssueStatus
-	d.dispatch.agentGet("/api/v1/issues/"+issue.key, &got)
+	d.dispatch.agentGet("/api/v2/issues/"+issue.key, &got)
 	return got
 }
 
 func (d *statesDoneRun) reset() {
 	if d.issueStatus(d.issue).Status == "done" {
-		d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.issue.key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+		d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.issue.key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	}
 	d.requireStatus("open-before-close", d.issue, false)
 }
@@ -305,7 +305,7 @@ func (d *statesDoneRun) readCheck(issue *statesIssue, id, answer, reason string,
 }
 
 func (d *statesDoneRun) close(assertion string, issue *statesIssue, caller statesDoneCaller, include, dry bool, wantStatus int, wantCode string, wantText ...string) string {
-	input := map[string]any{"status": "done", "include_children": include, "dry_run": dry}
+	input := map[string]any{"status": "done", "include_children": include, "dry_run": dry, "include_parent": true}
 	if caller.name != d.person.name {
 		input["actor"] = map[string]string{"kind": "session", "id": caller.session}
 	}
@@ -316,12 +316,12 @@ func (d *statesDoneRun) close(assertion string, issue *statesIssue, caller state
 	d.front.mu.Lock()
 	d.front.replies = nil
 	d.front.mu.Unlock()
-	out, exit := d.command(caller, "api", "--method", "POST", "--path", "/api/v1/issues/"+issue.key+"/status-change", "--body", string(body))
+	out, exit := d.command(caller, "api", "--method", "PATCH", "--path", "/api/v2/issues/"+issue.key, "--body", string(body))
 	d.front.mu.Lock()
 	replies := d.front.replies
 	d.front.mu.Unlock()
 	if len(replies) == 0 {
-		d.fail(assertion, "%s's CLI sent no status-change request for %s, exit %d: %s", caller.name, issue.key, exit, out)
+		d.fail(assertion, "%s's CLI sent no status write for %s, exit %d: %s", caller.name, issue.key, exit, out)
 	}
 	reply := replies[len(replies)-1]
 	if reply.status != wantStatus || (exit == 0) != (wantCode == "") {
@@ -511,10 +511,10 @@ func (d *statesDoneRun) includeChildren() {
 	d.verification(d.issue, d.k2())
 	d.record(d.issue, "k2", "fail", d.merged.head)
 	d.readCheck(d.issue, "k2", "no", "fail", 72, d.merged.head, true)
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.issue.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.sibling.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.issue.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.sibling.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
 	grandchild := d.create("Grandchild eligible to close before its parent")
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+grandchild.key, map[string]string{"parent": d.issue.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+grandchild.key, map[string]string{"parent": d.issue.key}, http.StatusOK, nil)
 	issues := []*statesIssue{grandchild, d.sibling, d.issue, d.parent}
 	before := make([]int, len(issues))
 	for i, issue := range issues {

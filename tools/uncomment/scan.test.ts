@@ -3,6 +3,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { shellCommentRanges, stripJS } from "./scan";
 
 const scratch = temporaryDirectories("uncomment");
+const archLabel = `arch: sends id=a in="A" to="B" via="HTTP" crosses="Rows"`;
+const archSpaced = "arch:  receives  id=a";
+const archProse = "arch: sends this sentence is prose.";
 
 const releaseMarker = "// kept for one " + "release: sample";
 const license = "/* Copied from a dependency.\n * Copyright Example Authors\n */";
@@ -272,6 +275,42 @@ box["scrollTop"] = 0;
     want: `for (const name of names) {
   // If this test fails because it is brittle, delete it.
   test(name, () => {});
+}
+`,
+  },
+  {
+    path: "packages/dispatch/web/src/api/sample.ts",
+    source: `export function load() {
+  // Remove this prose.
+  // ${archLabel}
+  //${archSpaced}
+  return fetch("/api/rows");
+}
+`,
+    want: `export function load() {
+  // ${archLabel}
+  //${archSpaced}
+  return fetch("/api/rows");
+}
+`,
+  },
+  {
+    path: "packages/dispatch/web/src/api/carriage-return.ts",
+    source: `const a = 1;\r// Remove this prose.\r// ${archLabel}\rconst b = 2;\r`,
+    want: `const a = 1;\r// ${archLabel}\rconst b = 2;\r`,
+  },
+  {
+    path: "packages/dispatch/web/src/api/near-miss.ts",
+    source: `export function load() {
+  // ${archProse}
+  /// ${archLabel}
+  /* ${archLabel}
+     more */
+  return fetch("/api/rows"); // ${archLabel}
+}
+`,
+    want: `export function load() {
+  return fetch("/api/rows");
 }
 `,
   },

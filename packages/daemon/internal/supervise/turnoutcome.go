@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 type TurnOutcome struct {
@@ -42,6 +43,36 @@ func (m *Machine) recordTurnOutcome(o TurnOutcome) bool {
 		kept = kept && at >= extra
 	}
 	return kept
+}
+
+type capacityReport struct {
+	turn    TurnOutcome
+	refusal wakepace.CapacityRefusal
+}
+
+func (m *Machine) noteCapacityRefusal(o TurnOutcome, status int) {
+	if m.deps.WakePace.Pacer == nil || !o.Refused || !wakepace.RefusesCapacity(status) {
+		return
+	}
+	m.capacityRefusals = append(m.capacityRefusals, capacityReport{
+		turn:    TurnOutcome{Generation: o.Generation, Sequence: o.Sequence},
+		refusal: wakepace.CapacityRefusal{Claim: string(m.claim.Token), Status: status, At: m.deps.Clock.Now()},
+	})
+}
+
+func (m *Machine) capacityStored(written []TurnOutcome) {
+	if len(m.capacityRefusals) == 0 {
+		return
+	}
+	var waiting []capacityReport
+	for _, r := range m.capacityRefusals {
+		if _, stored := slices.BinarySearchFunc(written, r.turn, compareTurnOutcomes); stored {
+			m.deps.WakePace.Pacer.ReportReceivedCapacityRefusal(r.refusal)
+		} else if _, held := slices.BinarySearchFunc(m.claim.TurnOutcomes, r.turn, compareTurnOutcomes); held {
+			waiting = append(waiting, r)
+		}
+	}
+	m.capacityRefusals = waiting
 }
 
 func (c Claim) RefusedRun() int {
@@ -87,6 +118,9 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	kept := m.recordTurnOutcome(o)
+	if kept {
+		m.noteCapacityRefusal(o, r.HTTPStatus)
+	}
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 		"refusedRun", m.claim.RefusedRun())

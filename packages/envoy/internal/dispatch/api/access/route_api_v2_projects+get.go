@@ -10,8 +10,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "List the projects the caller can read, by key: " +
 			"open_asks the open asks on its open issues and its documents, gated_steps " +
 			"the design-gate steps the Legion deployment that serves it gates, in the order it gates them ([] for " +

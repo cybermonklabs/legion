@@ -23,6 +23,23 @@ import (
 const leavingDecisionSpec = "Context\n\n" +
 	":::ask{#leaving-decision urgency=\"med\" multiple=\"false\"}\nWill it stay?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
+func deleteLeavingDecision(t *testing.T, database *store.Store, peer *apitest.SyncedPeer, spec string) {
+	t.Helper()
+	stored := apitest.StoredUpdateCount(t, database, spec)
+	peer.Edit(t, func(tree *pmdoc.Node) error {
+		held := len(tree.Children)
+		tree.Children = slices.DeleteFunc(tree.Children, func(child *pmdoc.Node) bool {
+			return child.ID() == "leaving-decision"
+		})
+		if len(tree.Children) == held {
+			return fmt.Errorf("the document holds no block under %q", "leaving-decision")
+		}
+		return nil
+	})
+	peer.Barrier(t)
+	apitest.AwaitStoredUpdates(t, database, spec, stored+1)
+}
+
 func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := testserver.NewClosedSettlementHandler(t)
@@ -38,19 +55,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	testserver.RequireWithdrawn(t, handler, issue.Key, ask, alice)
 
 	apitest.SettleNow(t, documentService, database, spec, settles)
-	stored := apitest.StoredUpdateCount(t, database, spec)
-	peer.Edit(t, func(tree *pmdoc.Node) error {
-		held := len(tree.Children)
-		tree.Children = slices.DeleteFunc(tree.Children, func(child *pmdoc.Node) bool {
-			return child.ID() == "leaving-decision"
-		})
-		if len(tree.Children) == held {
-			return fmt.Errorf("the document holds no block under %q", "leaving-decision")
-		}
-		return nil
-	})
-	peer.Barrier(t)
-	apitest.AwaitStoredUpdates(t, database, spec, stored+1)
+	deleteLeavingDecision(t, database, peer, spec)
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlements: %v", err)
 	}
@@ -75,9 +80,6 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 		t.Fatal("the reopen left the document owing no settlement, so nothing retracts the restored ask whose block left it")
 	}
 
-	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
-	}
 	retracted := apitest.AwaitSettledOn(t, fmt.Sprintf("the reopened issue's settlement to retract ask %s, whose block left its document (the ask)", ask), func() (model.Ask, bool) {
 		read := testserver.ReadBlockAsk(t, handler, ask)
 		return read, read.State != "open"
@@ -93,19 +95,42 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	}
 }
 
+func TestAReopenSettlesTheDocumentThatAQuestionLeftBeforeTheClose(t *testing.T) {
+	t.Parallel()
+	handler, database, documentService, settles := testserver.NewClosedSettlementHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask whose block leaves before the close", leavingDecisionSpec)
+	spec := issue.PrimaryArtifactID
+	apitest.SettleNow(t, documentService, database, spec, settles)
+	apitest.AwaitIndexedAskBlock(t, handler, spec, "leaving-decision", "Will it stay?")
+	ask := apitest.RequireBlockAsk(t, handler, issue.Key, spec, "leaving-decision")
+	peer := apitest.ConnectBrowserPeer(t, documentService, spec)
+	deleteLeavingDecision(t, database, peer, spec)
+	apitest.AwaitOwingNothingOn(t, database, spec, settles)
+	if got := testserver.ReadBlockAsk(t, handler, ask); got.Resolution == nil || got.Resolution.Kind != "retracted" {
+		t.Fatalf("ask %s reads %s %+v once its block left the open issue's document, want retracted", ask, got.State, got.Resolution)
+	}
+	apitest.CloseArtifactIssue(t, handler, issue.Key)
+	apitest.AwaitOwingNothingOn(t, database, spec, settles)
+
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
+	if !apitest.DocumentOwesSettlement(t, database, spec) {
+		t.Fatal("the reopen left the document owing no settlement, so this test shows nothing of when it settles")
+	}
+	apitest.AwaitOwingNothingOn(t, database, spec, settles)
+	if got := testserver.ReadBlockAsk(t, handler, ask); got.Resolution == nil || got.Resolution.Kind != "retracted" {
+		t.Fatalf("ask %s reads %s %+v after the reopen, want it still retracted", ask, got.State, got.Resolution)
+	}
+}
+
 const rewordedDecisionSpec = "Context\n\n" +
 	":::ask{#rewording-decision urgency=\"med\" multiple=\"false\"}\nShip it on Friday?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
 func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
-	ctx := context.Background()
 	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "alice")
 	if !apitest.DocumentOwesSettlement(t, f.database, f.spec) {
 		t.Fatal("the reopen left the document owing no settlement, so nothing takes the block's question into the restored ask")
-	}
-	if err := f.documents.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}
 	awaitRewordedAsk(t, f)
 	version := testserver.AwaitSettledVersionHolding(t, f.handler, f.database, f.spec, rewordedQuestion, f.settles)
@@ -119,13 +144,9 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
-	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seq := apitest.LatestIssueSeq(t, f.database, f.issue)
 	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "bob")
-	if err := f.documents.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
-	}
 	awaitRewordedAsk(t, f)
 	var edits []apitest.LoggedEvent
 	for _, event := range apitest.IssueEventsAfter(t, f.database, f.issue, seq) {
@@ -142,13 +163,12 @@ func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) 
 const askedQuestion, rewordedQuestion = "Ship it on Friday?", "Ship it on Monday instead?"
 
 type rewordedWhileClosed struct {
-	handler   http.Handler
-	database  *store.Store
-	documents *docs.Service
-	settles   *clocktest.Fake
-	issue     string
-	spec      string
-	ask       string
+	handler  http.Handler
+	database *store.Store
+	settles  *clocktest.Fake
+	issue    string
+	spec     string
+	ask      string
 }
 
 func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
@@ -195,7 +215,7 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	if got := testserver.ReadBlockAsk(t, handler, ask); got.Question != askedQuestion {
 		t.Fatalf("the withdrawn ask asks %q on the closed issue, want %q, the question it was asked", got.Question, askedQuestion)
 	}
-	return rewordedWhileClosed{handler: handler, database: database, documents: documentService, settles: settles, issue: issue.Key, spec: spec, ask: ask}
+	return rewordedWhileClosed{handler: handler, database: database, settles: settles, issue: issue.Key, spec: spec, ask: ask}
 }
 
 func awaitRewordedAsk(t *testing.T, f rewordedWhileClosed) {

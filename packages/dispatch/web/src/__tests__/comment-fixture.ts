@@ -1,6 +1,7 @@
 import type {
   AgentConversationRead,
   Comment,
+  CommentRead,
   CommentThreadPage,
   CommentWithTrees,
   MessageRead,
@@ -9,7 +10,6 @@ import type {
 } from "@legion/contracts";
 
 import type { AgentCommentRow } from "../api/read-shapes";
-import type { CommentRead } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 

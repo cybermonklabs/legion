@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Where one Claude Code or Codex session runs in two processes, an unsubscribe that waits for an earlier save no longer ends a topic that the agent asked for in the other one meanwhile.'
+time: 2027-01-02T05:20:00.000000000Z
+custom:
+    Issue: INFRA-9352
