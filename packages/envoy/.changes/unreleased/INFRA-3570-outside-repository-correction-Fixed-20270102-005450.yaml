@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   After an issue's repository is corrected, an outside team can take its original task again once the old launch has ended. Dispatch keeps the old launch and accepted results. A review of an already reported pull request stays with that pull request and its revision.
+  If Dispatch records a refusal for a request that names the former repository, sending the same request again returns that refusal even if the issue's repository changes back.
 time: 2027-01-02T00:54:50Z
 custom:
   Issue: INFRA-3570
