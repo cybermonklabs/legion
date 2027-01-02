@@ -479,22 +479,8 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	fact.Type = "issue.closed"
-	// A listing shows no close disposition. Events after a close, such as a comment or the end of a task,
-	// put the record behind the listing while the issue's newest close is still one the record took.
-	// Where the record took that close as verified, the listed close is the same verified close: as an
-	// ordinary close it would erase the record's verified close, so the person's later todo would
-	// readmit the root as a new issue instead of starting its next change, and the automatic close would
-	// not wait for the reopened architect's turn (reopenedRootCloseWaits). A newer close that the record
-	// missed stays an ordinary close.
-	if fact.VerifiedCloseAt == nil && snapshot.Lifecycle != nil && snapshot.Lifecycle.CloseSeq > 0 {
-		local, err := w.recordOf(ctx, fact.Key)
-		if err != nil {
-			return err
-		}
-		if local != nil && local.Status == record.DoneStatus && local.ClosedOnChecksAt != nil &&
-			snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq {
-			fact.VerifiedCloseAt = local.ClosedOnChecksAt
-		}
+	if err := w.takeListedVerifiedClose(ctx, snapshot, &fact); err != nil {
+		return err
 	}
 	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
 		return err
@@ -508,6 +494,37 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	}
 	_, err = intake.ApplyFact(ctx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
 	return err
+}
+
+// takeListedVerifiedClose gives a listed close the verified close that Dispatch shows as the issue's
+// newest close. A listing shows no close disposition, and events after a close, such as a comment or
+// the end of a task, put the record behind the listing. As an ordinary close, the listed close would
+// erase the verified close the record took, or take the close without it when the record has not
+// taken the close event yet. The person's later todo would then readmit the root as a new issue
+// instead of starting its next change, and the automatic close would not wait for the reopened
+// architect's turn (reopenedRootCloseWaits). The stored close event decides, as its delivery does, so
+// the outcome does not depend on when the record takes that event. A newer close that is not verified
+// stays an ordinary close.
+func (w *workflowRuntime) takeListedVerifiedClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact *intake.DispatchIssue) error {
+	readmission := intake.TaskReadmissionFact(snapshot)
+	if fact.VerifiedCloseAt != nil || readmission == nil || readmission.Close == nil ||
+		readmission.Close.Seq != snapshot.Lifecycle.CloseSeq {
+		return nil
+	}
+	receipt := *readmission.Close
+	observed, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent,
+		intake.IssueHint{Issue: fact.Key, Event: receipt.ID, Revision: receipt.Seq, Kind: "issue.closed"})
+	if err != nil {
+		return fmt.Errorf("read the newest close of %s at revision %d: %w", fact.Key, receipt.Seq, err)
+	}
+	closed, ok := observed.(intake.DispatchIssue)
+	if !ok || closed.Key != fact.Key || closed.Status != record.DoneStatus || closed.VerifiedCloseAt == nil {
+		return nil
+	}
+	fact.VerifiedCloseAt = closed.VerifiedCloseAt
+	w.log.Info("workflow: a listed close takes the verified close that Dispatch shows as the issue's newest close",
+		"issue", fact.Key, "close", receipt.Seq, "sequence", fact.Seq)
+	return nil
 }
 
 // taskStatusReadSource is the source of a close the daemon took from a read of Dispatch's current facts.
