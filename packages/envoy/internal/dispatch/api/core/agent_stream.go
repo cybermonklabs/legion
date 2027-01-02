@@ -6,6 +6,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const TooManyAgentViews = "too many live views are open in Dispatch at the moment, so nothing was sent. Try again."
+
 func AgentStreamSessionID(raw string) (string, string) {
 	id := strings.TrimSpace(raw)
 	if id == "" {
