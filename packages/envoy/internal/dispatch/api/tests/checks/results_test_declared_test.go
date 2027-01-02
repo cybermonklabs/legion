@@ -221,70 +221,111 @@ func TestAnAgentResultIsKeptButNotCountedWhileDeclared(t *testing.T) {
 	}
 }
 
-// The results read of a check that a test declares takes its answer from the report at each
-// head and names the run, its workflow and publisher, and the tests that decided it. A later head
+// reportNaming is what a results read says of the run that decided a check: where and what it
+// decided, and the run, attempt, tested commit, calling workflow and publisher that the stored
+// report took from the results token that sent it.
+type reportNaming struct {
+	Commit                                             string
+	PullRequest                                        int
+	State                                              string
+	RunID                                              int64
+	RunAttempt                                         int
+	RunKind, TestedCommit, Workflow, Publisher, RunURL string
+}
+
+func namingOf(report declaredReport) reportNaming {
+	return reportNaming{
+		Commit: report.Commit, PullRequest: report.PullRequest, State: report.State, RunID: report.RunID, RunAttempt: report.RunAttempt,
+		RunKind: report.RunKind, TestedCommit: report.TestedCommit, Workflow: report.Workflow, Publisher: report.Publisher, RunURL: report.RunURL,
+	}
+}
+
+// The results read of a check that a test declares takes its answer from the report at each head
+// and names the run that decided it: its attempt, the commit it tested, the calling workflow and
+// the publisher, all as the results token that sent the report through
+// POST /api/v2/projects/{key}/test-reports claimed them, and the tests it decided by. A later head
 // that no report reached yet keeps the earlier head's declaration list and has no answer of its
 // own, and its agent pass does not count; the earlier head keeps its own report's answer. A test
 // that fails at the revision before the check's current one still fails the check: the read names
 // it with outcome fail and freshness stale, and the check state names the failure as test_fail.
 func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 	t.Parallel()
-	r := testserver.NewCarryRig(t, apitest.MarksVerification)
-	revision := revisionOfK1(t, r)
-	seedDeclaringReport(t, r.Database, apitest.FormerA, 301, revision, "pass")
-	fail := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "fail", apitest.FormerA, map[string]any{"failed": 1}))
-	if fail.NotCounted == "" {
-		t.Errorf("the agent's fail of a declared check answers no not_counted")
-	}
-	wantPass := declaredReport{
-		Commit: apitest.FormerA, PullRequest: 70, State: "pass", RunID: 301, RunAttempt: 1, RunKind: "pull_request",
-		Workflow: declaringWorkflow, Publisher: declaringPublisher, TestedCommit: testReportMerge,
-		RunURL: "https://github.com/" + apitest.MarksOwnRepo + "/actions/runs/301/attempts/1",
-		Tests:  []declaredTest{{TestID: declaringTest, Outcome: "pass", Revision: revision, Freshness: "fresh"}},
-	}
-	requirePassFromReport := func(t *testing.T, path string) {
-		t.Helper()
-		k1 := declaredCheckAt(t, r.Handler, path, "k1")
-		if k1.PassStands.Answer != "yes" || !slices.Equal(k1.PassStands.Roles, []string{"ci"}) {
-			t.Errorf("%s: k1 answers pass_stands %+v, want yes from the report", path, k1.PassStands)
+	t.Run("a GitHub Actions report sent through the route", func(t *testing.T) {
+		t.Parallel()
+		rig := newTestReportRig(t)
+		issue, revision := rig.issueWithCheck(t)
+		apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+		rig.pullRequestReport(t, apitest.TestReportTree, provesK1(issue, revision, "pass"))
+		want := reportNaming{
+			Commit: apitest.SpecResultsCommit, PullRequest: testReportPull, State: "pass", RunID: 7, RunAttempt: 1, RunKind: "pull_request",
+			TestedCommit: testReportMerge, Workflow: apitest.TestReportProducer, Publisher: apitest.TestReportPublisher,
+			RunURL: "https://github.com/" + apitest.SpecResultsRepository + "/actions/runs/7/attempts/1",
 		}
-		if k1.Report == nil {
-			t.Fatalf("%s: k1 has no report, want %+v", path, wantPass)
+		wantTests := []declaredTest{{TestID: declaringTest, Outcome: "pass", Revision: revision, Freshness: "fresh"}}
+		for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+			k1 := rig.readCheck(t, path, "k1")
+			if k1.PassStands.Answer != "yes" || !slices.Equal(k1.PassStands.Roles, []string{"ci"}) {
+				t.Errorf("%s: k1 answers pass_stands %+v, want yes from the report", path, k1.PassStands)
+			}
+			if k1.Report == nil {
+				t.Errorf("%s: k1 has no report, want one that names %+v", path, want)
+				continue
+			}
+			if got := namingOf(*k1.Report); got != want {
+				t.Errorf("%s: k1's report names %+v, want %+v", path, got, want)
+			}
+			if !slices.Equal(k1.Report.Tests, wantTests) || len(k1.Report.MissingTests) != 0 {
+				t.Errorf("%s: k1's report names the tests %+v and misses %v, want %+v and none missing", path, k1.Report.Tests, k1.Report.MissingTests, wantTests)
+			}
 		}
-		got := *k1.Report
-		if got.Commit != wantPass.Commit || got.PullRequest != wantPass.PullRequest || got.State != wantPass.State || got.RunID != wantPass.RunID ||
-			got.RunAttempt != wantPass.RunAttempt || got.RunKind != wantPass.RunKind || got.Workflow != wantPass.Workflow ||
-			got.Publisher != wantPass.Publisher || got.TestedCommit != wantPass.TestedCommit || got.RunURL != wantPass.RunURL ||
-			!slices.Equal(got.Tests, wantPass.Tests) || len(got.MissingTests) != 0 {
-			t.Errorf("%s: k1's report is %+v, want %+v", path, got, wantPass)
+	})
+	t.Run("a later head that no report reached", func(t *testing.T) {
+		t.Parallel()
+		r := testserver.NewCarryRig(t, apitest.MarksVerification)
+		revision := revisionOfK1(t, r)
+		seedDeclaringReport(t, r.Database, apitest.FormerA, 301, revision, "pass")
+		fail := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "fail", apitest.FormerA, map[string]any{"failed": 1}))
+		if fail.NotCounted == "" {
+			t.Errorf("the agent's fail of a declared check answers no not_counted")
 		}
-	}
-	v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
-	for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
-		requirePassFromReport(t, path)
-	}
+		wantTests := []declaredTest{{TestID: declaringTest, Outcome: "pass", Revision: revision, Freshness: "fresh"}}
+		requirePassFromReport := func(t *testing.T, path string) {
+			t.Helper()
+			k1 := declaredCheckAt(t, r.Handler, path, "k1")
+			if k1.PassStands.Answer != "yes" || !slices.Equal(k1.PassStands.Roles, []string{"ci"}) {
+				t.Errorf("%s: k1 answers pass_stands %+v, want yes from the report", path, k1.PassStands)
+			}
+			if k1.Report == nil || k1.Report.Commit != apitest.FormerA || k1.Report.PullRequest != 70 || k1.Report.State != "pass" ||
+				!slices.Equal(k1.Report.Tests, wantTests) || len(k1.Report.MissingTests) != 0 {
+				t.Errorf("%s: k1's report is %+v, want the pass at A of pull request 70 with tests %+v", path, k1.Report, wantTests)
+			}
+		}
+		v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+		for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
+			requirePassFromReport(t, path)
+		}
 
-	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
-	pass := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "pass", apitest.FormerB, nil))
-	if !strings.Contains(pass.NotCounted, declaringTest) {
-		t.Errorf("the agent's pass at the new head answers not_counted %q, want a reason that names %s, which the earlier head's list declares", pass.NotCounted, declaringTest)
-	}
-	for _, path := range []string{v1, v2} {
-		k1 := declaredCheckAt(t, r.Handler, path, "k1")
-		if k1.PassStands.Answer != "no" {
-			t.Errorf("%s: after the push, k1 answers pass_stands %+v, want no: no report reached the new head", path, k1.PassStands)
+		r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		pass := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "pass", apitest.FormerB, nil))
+		if !strings.Contains(pass.NotCounted, declaringTest) {
+			t.Errorf("the agent's pass at the new head answers not_counted %q, want a reason that names %s, which the earlier head's list declares", pass.NotCounted, declaringTest)
 		}
-		if k1.Report == nil || k1.Report.Commit != apitest.FormerB || k1.Report.State != "none" || !slices.Equal(k1.Report.MissingTests, []string{declaringTest}) {
-			t.Errorf("%s: after the push, k1's report is %+v, want none at the new head, missing %s", path, k1.Report, declaringTest)
+		for _, path := range []string{v1, v2} {
+			k1 := declaredCheckAt(t, r.Handler, path, "k1")
+			if k1.PassStands.Answer != "no" {
+				t.Errorf("%s: after the push, k1 answers pass_stands %+v, want no: no report reached the new head", path, k1.PassStands)
+			}
+			if k1.Report == nil || k1.Report.Commit != apitest.FormerB || k1.Report.State != "none" || !slices.Equal(k1.Report.MissingTests, []string{declaringTest}) {
+				t.Errorf("%s: after the push, k1's report is %+v, want none at the new head, missing %s", path, k1.Report, declaringTest)
+			}
+			if kept := resultOf(t, k1, fail.ID); !strings.Contains(kept.NotCounted, declaringTest) {
+				t.Errorf("%s: after the push, the agent's fail at the earlier head answers not_counted %q, want a reason that names %s, as a read at that head gives", path, kept.NotCounted, declaringTest)
+			}
 		}
-		if kept := resultOf(t, k1, fail.ID); !strings.Contains(kept.NotCounted, declaringTest) {
-			t.Errorf("%s: after the push, the agent's fail at the earlier head answers not_counted %q, want a reason that names %s, as a read at that head gives", path, kept.NotCounted, declaringTest)
+		for _, path := range []string{v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
+			requirePassFromReport(t, path)
 		}
-	}
-	for _, path := range []string{v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
-		requirePassFromReport(t, path)
-	}
-
+	})
 	t.Run("a failing test bound at the revision before the check's", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
@@ -312,10 +353,8 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 		v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
 		for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
 			k1 := declaredCheckAt(t, r.Handler, path, "k1")
-			if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.RunID != 311 ||
-				k1.Report.Workflow != declaringWorkflow || k1.Report.Publisher != declaringPublisher || !slices.Equal(k1.Report.Tests, wantTests) {
-				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no pass, and run 311's fail by %s and %s with tests %+v",
-					path, k1.PassStands, k1.Report, declaringWorkflow, declaringPublisher, wantTests)
+			if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "fail" || !slices.Equal(k1.Report.Tests, wantTests) {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no pass, and run 311's fail with tests %+v", path, k1.PassStands, k1.Report, wantTests)
 			}
 		}
 	})
