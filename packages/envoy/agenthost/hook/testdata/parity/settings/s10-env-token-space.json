@@ -1,0 +1,27 @@
+{
+  "name": "s10-env-token-space",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "a b",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S10: DISPATCH_TOKEN with a space",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN holds whitespace or a control character\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
