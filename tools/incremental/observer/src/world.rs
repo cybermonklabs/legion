@@ -22,6 +22,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
+use crate::news::News;
 use crate::opens::{self, Opens};
 use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Before, Doer, Found, Owned, Owner, below, join, number_of, split, ups};
@@ -314,6 +315,8 @@ pub struct World {
     order: Order,
     met: Mutex<Met>,
     pub doings: Arc<Doings>,
+    /// The changes of the network that the kernel tells of.
+    news: OnceLock<News>,
 }
 
 /// The directories that the work met. A process holds the one in which it is and each one that it has open, also when somebody moves it.
@@ -434,6 +437,7 @@ impl World {
             order: Order::default(),
             met: Mutex::default(),
             doings,
+            news: OnceLock::new(),
         }
     }
 
@@ -520,6 +524,11 @@ impl World {
         self.host_of(target, what.into());
     }
 
+    /// How many changes of this fact the kernel told of. It tells only of the network, and somebody listens from the first question on.
+    fn told_of(&self, what: &str) -> u64 {
+        if what == "interfaces" { self.news.get_or_init(News::listen).count() } else { 0 }
+    }
+
     fn host_of(&self, target: usize, what: Cow<'static, str>) {
         let mut state = self.state();
         // Which processors there are stays the same, and that question takes long where they are many.
@@ -527,8 +536,9 @@ impl World {
         let is_known = state.spans.targets[target].hosts.contains_key(&what);
         state.spans.note(target, Item::Host(what.clone()), UNKNOWN);
         if !is_steady && !is_known {
+            let told = self.told_of(&what);
             let now = answer::host(&what);
-            state.spans.targets[target].hosts.insert(what, Some(now));
+            state.spans.targets[target].hosts.insert(what, Some((now, told)));
         }
     }
 
@@ -1786,6 +1796,10 @@ impl World {
         // The file can be read by its real name afterwards, so by what the path leads there is asked for too.
         let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let Some(who) = state.does(tid, &name) else { return };
+        if [&b"/proc/sys/"[..], b"/sys/"].iter().any(|dir| name.starts_with(dir)) {
+            state.spans.gap(who.span, "host", b"", format!("{SETS}: {}", answer::text(&name)));
+            state.spans.breaks();
+        }
         let mut names = vec![name.clone()];
         state.closing = Some(Vec::new());
         let there = file_at(&name).map(|there| (there, (there.st_dev, there.st_ino)));
@@ -1939,9 +1953,6 @@ impl World {
         }
         let reads = flags & O_ACCMODE != O_WRONLY;
         let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
-        if writes && [&b"/proc/sys/"[..], b"/sys/"].iter().any(|dir| path.starts_with(dir)) {
-            self.changes(tid, "host", format!("{SETS}: {}", answer::text(path)));
-        }
         if flags & O_NOFOLLOW != 0 {
             self.look_at(tid, path);
         }
@@ -3856,8 +3867,10 @@ impl World {
             let (place, kind) = match item {
                 Item::Host(what) => {
                     if !self.accepts("host", what) {
-                        let (had, now) = (state.spans.targets[target].hosts.get(what), answer::host(what));
-                        if had.is_some_and(|had| had.as_ref().is_some_and(|had| *had != now)) {
+                        let now = answer::host(what);
+                        let told = self.told_of(what);
+                        let had = state.spans.targets[target].hosts.get(what).and_then(Option::as_ref);
+                        if had.is_some_and(|(was, told_then)| *was != now || *told_then != told) {
                             let what = format!("{what}: it changed while the work ran");
                             moved.push(Gap { kind: "host", at: Vec::new(), what });
                         }

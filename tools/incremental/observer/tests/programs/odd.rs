@@ -1201,15 +1201,44 @@ unsafe fn received_fd(over: c_int) -> c_int {
     }
 }
 
+/// Takes the loopback interface up or down, by a request that names no address: it goes to the kernel all the same.
+unsafe fn sets_the_interface(is_up: bool) {
+    unsafe {
+        let mut request = [0_u32; 8];
+        request[0] = 32;
+        request[1] = u32::from(RTM_NEWLINK) | ((NLM_F_REQUEST | NLM_F_ACK) as u32) << 16;
+        (request[5], request[6], request[7]) = (1, if is_up { IFF_UP as u32 } else { 0 }, IFF_UP as u32);
+        let over = must(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) as _, "socket");
+        must(send(over, request.as_ptr().cast(), 32, 0) as _, "send");
+        let mut answer = [0_i32; 64];
+        must(recv(over, answer.as_mut_ptr().cast(), 256, 0) as _, "recv");
+        if answer[4] != 0 {
+            println!("the kernel refuses it: {}", std::io::Error::from_raw_os_error(-answer[4]));
+            std::process::exit(3);
+        }
+        close(over);
+    }
+}
+
+/// Whether the loopback interface is up, as the C library says.
+unsafe fn is_interface_up() -> bool {
+    unsafe {
+        let mut first: *mut ifaddrs = std::ptr::null_mut();
+        must(getifaddrs(&raw mut first) as _, "getifaddrs");
+        (*first).ifa_flags as c_int & IFF_UP != 0
+    }
+}
+
 /// Gives the machine the name that it has, or asks for the network in a way in which it can be changed too.
 unsafe fn changes_the_machine(what: &str) {
     unsafe {
         let mut is: utsname = std::mem::zeroed();
         uname(&raw mut is);
         match what {
-            "name" => drop(sethostname(is.nodename.as_ptr(), strlen(is.nodename.as_ptr()))),
-            "domain" => drop(setdomainname(is.domainname.as_ptr(), strlen(is.domainname.as_ptr()))),
+            "sethostname" => drop(sethostname(is.nodename.as_ptr(), strlen(is.nodename.as_ptr()))),
+            "setdomainname" => drop(setdomainname(is.domainname.as_ptr(), strlen(is.domainname.as_ptr()))),
             "setting" => drop(std::fs::OpenOptions::new().write(true).open("/proc/sys/kernel/hostname")),
+            "setting-by-link" => drop(std::fs::OpenOptions::new().write(true).open("setting")),
             // An interface that is not there.
             "ioctl" | "ioctl-asks" => {
                 let mut of: ifreq = std::mem::zeroed();
@@ -1372,32 +1401,65 @@ unsafe fn world(how: &str, port: u16) {
                 mark("end", "one");
                 show("/x");
             }
+            // The first time the interface gets its address, and keeps that.
+            "interface-once" => [true, false].iter().for_each(|is_up| sets_the_interface(*is_up)),
             // One child changes the machine itself, in a unit of its own, while the unit of another child is open, which then asks. Without the
-            // right to do that it only tries, and with it nothing is another one after the call.
+            // right to do that it only tries, and with it nothing is another one after the call. The interface goes up and down again by
+            // requests without an address, and the other one looks before, in between and after that.
             _ if let Some(what) = how.strip_prefix("beside-") => {
                 let mut pair = [0; 2];
                 must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
                 let says = |over: c_int| must(write(over, c"1".as_ptr().cast(), 1) as _, "write");
                 let waits = |over: c_int| must(read(over, [0_u8; 1].as_mut_ptr().cast(), 1) as _, "read");
+                let is_sent = what == "sent";
+                if what == "setting-by-link" {
+                    let to = "/sys/class/net/lo/mtu";
+                    must(access(c(to).as_ptr(), F_OK) as _, to);
+                    std::os::unix::fs::symlink(to, "setting").unwrap();
+                }
                 if fork() == 0 {
+                    close(pair[0]);
                     waits(pair[1]);
                     mark("begin", "one");
-                    changes_the_machine(what);
+                    if is_sent {
+                        sets_the_interface(true);
+                        says(pair[1]);
+                        waits(pair[1]);
+                        sets_the_interface(false);
+                    } else {
+                        changes_the_machine(what);
+                    }
                     mark("end", "one");
                     says(pair[1]);
                     _exit(0);
                 }
+                close(pair[1]);
                 if fork() == 0 {
                     mark("begin", "two");
+                    if is_sent {
+                        is_interface_up();
+                    }
                     says(pair[0]);
                     waits(pair[0]);
-                    let mut is: utsname = std::mem::zeroed();
-                    must(uname(&raw mut is) as _, "uname");
-                    println!("two");
+                    if is_sent {
+                        println!("two: up {}", is_interface_up());
+                        says(pair[0]);
+                        waits(pair[0]);
+                    } else {
+                        let mut is: utsname = std::mem::zeroed();
+                        must(uname(&raw mut is) as _, "uname");
+                        println!("two");
+                    }
                     mark("end", "two");
                     _exit(0);
                 }
-                while wait(std::ptr::null_mut()) > 0 {}
+                close(pair[0]);
+                let mut ended = 0;
+                while wait(&raw mut ended) > 0 {
+                    if WEXITSTATUS(ended) != 0 {
+                        std::process::exit(WEXITSTATUS(ended));
+                    }
+                }
             }
             // The same where the child does it in a unit of its own, beside the one that gets the directory.
             "units-beside" => {
@@ -1949,6 +2011,7 @@ pub fn main() {
             }
             println!("{}", heard.join(" "));
         },
+        "machine" => unsafe { changes_the_machine(s(1)) },
         // Asks for the routes, which are no interfaces.
         "netlink" | "netlink-list" | "netlink-send" => unsafe {
             let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
