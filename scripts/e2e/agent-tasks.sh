@@ -799,10 +799,10 @@ another_pod() { keep pod pod-now && jq -e --slurpfile pods "$dir/pods.json" '.ui
 silence() { keep published published && keep conversation last && works_now && wrong=$(judge_silence "$dir" "$mark" "$issue") && [[ $wrong != nobody* && $wrong != *"its second turn" && $wrong != *"no message" ]]; }
 third_turn() { silence && [ -z "$wrong" ]; }
 
-# told_to_start: writes to the implementer that it starts its task, and is true once Dispatch does not call the message failed.
+# told_to_start [AGENT]: writes to the implementer, or to AGENT, that it starts its task, and is true once Dispatch does not call the message failed.
 told_to_start() {
   local text='Run the command dispatch task start now, and do the task that it gives you.'
-  staging "do" "$issue" say "$text" >/dev/null && sleep 20 && staging read "$issue" comments >"$dir/told.json" &&
+  staging "do" "$issue" say "$text" "$@" >/dev/null && sleep 20 && staging read "$issue" comments "$@" >"$dir/told.json" &&
     jq -e --arg text "$text" 'any(.[]; .text == $text and .state != null and .state != "failed")' "$dir/told.json" >/dev/null
 }
 gathered() { works_now && keep published published && keep conversation last && task_starts <"$dir/last.json" >"$dir/starts.json"; }

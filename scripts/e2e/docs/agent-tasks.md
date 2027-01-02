@@ -74,6 +74,8 @@ The run sends the late message itself, so the sender that the agent sees is the 
 The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.
 The daemon's own message cannot come this late: Envoy gives it only to a session that is live, and it refuses a request whose proof of identity is old.
 
+In `idle-dropped`, Envoy refuses the held message after the five minutes for the same reason, so the run tells `one` to start its first task.
+
 In `told-by-others`, a branch that `legion working-copy` made at the head of `main` has no new commit.
 
 In `no-report`, only the launcher may ask the implementer for its open task.
