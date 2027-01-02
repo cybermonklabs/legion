@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1017,5 +1018,62 @@ func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions: a request names the spec
+// and its Verification document, and its approval records a review of each. The read names both
+// with their versions. After a new Verification version is handed back, a review that sends the
+// documents it read before is 409 REVIEW_VERSION_MOVED and records nothing; one that sends the
+// documents the read names now records each at its version.
+func TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Review both documents", "A spec")
+	owner := "/api/v1/issues/" + issue.Key
+	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+	apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)
+	documents := func() []map[string]any {
+		t.Helper()
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read the spec: status=%d body=%s", read.Code, read.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Approval struct {
+				Documents []map[string]any `json:"documents"`
+			} `json:"approval"`
+		}](t, read).Approval.Documents
+	}
+	before := documents()
+	if len(before) != 2 {
+		t.Fatalf("the read names the documents %v, want the spec and the Verification document", before)
+	}
+	apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nTwo.\n")
+	if handed := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		map[string]any{"actor": apitest.SessionActor(), "summary": "Adds the second check."}); handed.Code != http.StatusCreated {
+		t.Fatalf("hand the request of both back: status=%d body=%s", handed.Code, handed.Body.String())
+	}
+	reviewed := func() []int {
+		t.Helper()
+		var versions []int
+		for _, id := range []string{issue.PrimaryArtifactID, verification} {
+			for _, review := range apitest.ListReviews(t, handler, id) {
+				versions = append(versions, review.Version)
+			}
+		}
+		return versions
+	}
+	review := func(documents []map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+			map[string]any{"state": "approved", "version": 1, "documents": documents}, "alice")
+	}
+	if moved := review(before); moved.Code != http.StatusConflict || !strings.Contains(moved.Body.String(), apicode.ReviewVersionMoved.Name()) || len(reviewed()) != 0 {
+		t.Fatalf("a review of the documents as read before the new version: status=%d body=%s, reviews %v; want 409 %s and none",
+			moved.Code, moved.Body.String(), reviewed(), apicode.ReviewVersionMoved.Name())
+	}
+	if recorded := review(documents()); recorded.Code != http.StatusCreated || !slices.Equal(reviewed(), []int{1, 2}) {
+		t.Fatalf("a review of the documents the read names now: status=%d body=%s, reviews %v; want 201 and the spec at 1, the Verification document at 2",
+			recorded.Code, recorded.Body.String(), reviewed())
 	}
 }
