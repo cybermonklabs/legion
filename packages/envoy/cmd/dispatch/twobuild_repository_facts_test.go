@@ -1,0 +1,362 @@
+//go:build twobuild && testhooks
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var (
+	repositoryFactsFor = flag.Duration("repository-facts-for", 2*time.Second,
+		"how long both builds write together in each part of TestBothBuildsShareTheFactsOfARepository that runs both")
+	repositoryFactsControl = flag.String("repository-facts-control", "",
+		"the trigger to take out, one of repositoryFactsTriggers, so that TestBothBuildsShareTheFactsOfARepository must fail")
+)
+
+// repositoryFactsTriggers names the table of each trigger that brings the earlier build's writes to the place that stays.
+var repositoryFactsTriggers = map[string]string{
+	"github_repository_decision_from_old": "github_repository_visibility",
+}
+
+const (
+	repositoryFactsWithin = 3 * time.Second
+	repositoryFactsPath   = "facts.txt"
+	repositoryFactsLine   = "the one line of the file"
+)
+
+var repositoryFactsCommit = strings.Repeat("c", 40)
+
+var repositoryFactsIDs = map[string]int64{"acme/facts-a": 3131, "acme/facts-b": 3132, "acme/facts-c": 3133, "acme/facts-d": 3134}
+
+// TestBothBuildsShareTheFactsOfARepository runs an earlier build and this tree's on one database, as a
+// release and a return to the earlier build do. In each round GitHub changes its answer about a
+// repository, and every running build is asked for lines of a file there. The first build asks GitHub
+// and stores what follows from the answer. The second must answer by what the first stored, without a
+// question of its own, whichever of the two comes first.
+func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
+	t.Parallel()
+	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
+		t.Parallel()
+		if !build.earlier {
+			t.Skip("this lane uses the head as both builds, and the case needs an earlier one")
+		}
+		bothBuildsShareTheFactsOfARepository(t, build)
+	})
+}
+
+func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
+	t.Helper()
+	b := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))
+	dispatchSlots.reserve(t, 2)
+	facts := openRepositoryFacts(t, b.database)
+	env := facts.env(t)
+	deadlocks := rollDeadlocks(t, b.database)
+
+	previous := b.startPrevious(t, env)
+	facts.during(t, "the earlier build alone", []*dispatchProcess{previous}, func() {})
+
+	var current *dispatchProcess
+	facts.during(t, "the earlier build while this one migrates and starts", []*dispatchProcess{previous}, func() {
+		page := lanePage(t)
+		requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil))
+		if *repositoryFactsControl != "" {
+			facts.takeOut(t, *repositoryFactsControl)
+		}
+		current = b.startCurrent(t, env)
+		facts.migrated = true
+	})
+	both := func() []*dispatchProcess { return []*dispatchProcess{previous, current} }
+	together := func() {
+		testwait.Span(t, *repositoryFactsFor, "a wrong answer shows only in a round that meets it, so more rounds find more")
+	}
+	facts.during(t, "both builds", both(), together)
+
+	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build while the earlier one comes back", []*dispatchProcess{current}, func() { previous = b.startPrevious(t, env) })
+	facts.during(t, "both builds after the return", both(), together)
+
+	facts.during(t, "the earlier build while this one stops", []*dispatchProcess{previous}, func() { stop(t, current) })
+	facts.during(t, "the earlier build while this one comes forward again", []*dispatchProcess{previous}, func() { current = b.startCurrent(t, env) })
+	facts.during(t, "this build while the earlier one stops for good", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build alone", []*dispatchProcess{current}, func() {})
+	if ended := rollDeadlocks(t, b.database) - deadlocks; ended != 0 {
+		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended)
+	}
+	t.Logf("%d rounds, the slowest answer after %v", facts.rounds, facts.slowest)
+}
+
+type repositoryFacts struct {
+	database *store.Store
+	github   *repositoryFactsGitHub
+	migrated bool
+
+	mu      sync.Mutex
+	rounds  int
+	next    map[string]int
+	slowest time.Duration
+	faults  []error
+}
+
+func openRepositoryFacts(t *testing.T, database *store.Store) *repositoryFacts {
+	t.Helper()
+	for at, repository := range slices.Sorted(maps.Keys(repositoryFactsIDs)) {
+		if _, err := database.Pool.Exec(testwait.Context(t), `insert into projects (key, name, default_assignee, default_repo) values ($1, $1, 'alice', $2)`,
+			fmt.Sprintf("FACT%d", at), repository); err != nil {
+			t.Fatalf("make the project of %s: %v", repository, err)
+		}
+	}
+	return &repositoryFacts{database: database, next: map[string]int{},
+		github: &repositoryFactsGitHub{readable: map[string]bool{}, asked: map[string]int{}}}
+}
+
+func (f *repositoryFacts) env(t *testing.T) map[string]string {
+	t.Helper()
+	_, pemText := githubtest.Key(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("GitHub requests that the double does not know: %q", f.github.unknownRequests())
+		}
+	})
+	return map[string]string{
+		"DISPATCH_GITHUB_API_BASE": githubtest.Server(t, githubtest.Spec{Handle: f.github.serve}),
+		"DISPATCH_APP_CLIENT_ID":   "Iv1.repository-facts",
+		"DISPATCH_APP_PEM_B64":     pemText,
+		"DISPATCH_PPROF_PORT":      "0",
+	}
+}
+
+func (f *repositoryFacts) takeOut(t *testing.T, trigger string) {
+	t.Helper()
+	table, known := repositoryFactsTriggers[trigger]
+	if !known {
+		t.Fatalf("-repository-facts-control names %q, want one of %q", trigger, slices.Sorted(maps.Keys(repositoryFactsTriggers)))
+	}
+	if _, err := f.database.Pool.Exec(testwait.Context(t), `drop trigger `+trigger+` on `+table); err != nil {
+		t.Fatalf("take out the trigger that serves the earlier build: %v", err)
+	}
+}
+
+// during writes to every repository at once, round after round, until act ends. Each repository has at least one round.
+func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchProcess, act func()) {
+	t.Helper()
+	ctx, ended := testwait.Context(t), make(chan struct{})
+	var writers sync.WaitGroup
+	for repository := range repositoryFactsIDs {
+		writers.Go(func() {
+			for {
+				if err := f.round(ctx, repository, builds); err != nil {
+					f.mu.Lock()
+					f.faults = append(f.faults, fmt.Errorf("%s: %s: %w", phase, repository, err))
+					f.mu.Unlock()
+					return
+				}
+				select {
+				case <-ended:
+					return
+				default:
+				}
+			}
+		})
+	}
+	endWriters := sync.OnceFunc(func() { close(ended); writers.Wait() })
+	defer endWriters()
+	act()
+	endWriters()
+	if err := errors.Join(f.faults...); err != nil {
+		t.Fatal(err)
+	}
+	if f.migrated {
+		f.requireStored(t, phase)
+	}
+}
+
+func (f *repositoryFacts) round(ctx context.Context, repository string, builds []*dispatchProcess) error {
+	f.mu.Lock()
+	round := f.next[repository]
+	f.next[repository]++
+	f.rounds++
+	f.mu.Unlock()
+	readable := round%2 == 0
+	before := f.github.answerFrom(repository, readable)
+	if err := pgx.BeginFunc(ctx, f.database.Pool, func(tx pgx.Tx) error {
+		_, err := dispatchgithub.EndAuthority(ctx, tx, dispatchgithub.AuthorityChange{Repositories: []string{repository}})
+		return err
+	}); err != nil {
+		return fmt.Errorf("end the authority over the repository: %w", err)
+	}
+	for at := range builds {
+		build := builds[(round/2+at)%len(builds)]
+		if err := f.ask(ctx, build, repository, readable); err != nil {
+			return fmt.Errorf("round %d, answer %d of %d: %w", round, at+1, len(builds), err)
+		}
+		if asked := f.github.questions(repository) - before; asked != 1 {
+			return fmt.Errorf("round %d: GitHub was asked %d times after %d answers, want once: the next build answers by the decision that the first one stored",
+				round, asked, at+1)
+		}
+	}
+	return nil
+}
+
+func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repository string, readable bool) error {
+	name := "this build"
+	if build.earlierBuild {
+		name = "the earlier build"
+	}
+	path := "/api/v2/repositories/" + repository + "/snippet?blob=" + repositoryFactsCommit + "/" + repositoryFactsPath + "&from=1"
+	started := time.Now()
+	answer, err := build.trySendWithin(ctx, http.MethodGet, path, "", asUser(dispatchTestLogin))
+	took := time.Since(started)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	f.mu.Lock()
+	f.slowest = max(f.slowest, took)
+	f.mu.Unlock()
+	var body struct {
+		Snippet *struct {
+			Lines []string `json:"lines"`
+		} `json:"snippet"`
+	}
+	if answer.status != http.StatusOK {
+		return fmt.Errorf("%s: %s", name, answer)
+	}
+	if err := json.Unmarshal(answer.body, &body); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if took > repositoryFactsWithin {
+		return fmt.Errorf("%s answered after %v, want at most %v", name, took, repositoryFactsWithin)
+	}
+	if got := body.Snippet != nil && slices.Equal(body.Snippet.Lines, []string{repositoryFactsLine}); got != readable {
+		return fmt.Errorf("%s gave the line %t, want %t, as GitHub lets Dispatch read the repository: %s", name, got, readable, answer)
+	}
+	if id, want := answer.header.Get(contracts.GitHubSnippetRepositoryIDHeader), strconv.FormatInt(repositoryFactsIDs[repository], 10); readable && id != want {
+		return fmt.Errorf("%s names repository %q, want %s", name, id, want)
+	}
+	return nil
+}
+
+// requireStored compares the place that stays with what GitHub said last.
+func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
+	t.Helper()
+	for repository, id := range repositoryFactsIDs {
+		want := fmt.Sprintf("PUBLIC of repository %d", id)
+		if !f.github.reads(repository) {
+			want = " of repository 0"
+		}
+		var got string
+		if err := f.database.Pool.QueryRow(testwait.Context(t), `select coalesce(visibility, 'no decision') || ' of repository ' || coalesce(repository_id, 0)
+			from github_repository_generations where repository = $1`, repository).Scan(&got); err != nil {
+			t.Fatalf("%s: read the decision on %s: %v", phase, repository, err)
+		}
+		if got != want {
+			t.Errorf("%s: the stored decision on %s is %q, want %q", phase, repository, got, want)
+		}
+	}
+}
+
+// repositoryFactsGitHub lets the App read a repository or not, and counts the questions about each. It answers a request
+// that it does not know with 404 and records it, since an earlier build can read more than this one does.
+type repositoryFactsGitHub struct {
+	mu       sync.Mutex
+	readable map[string]bool
+	asked    map[string]int
+	unknown  []string
+}
+
+func (g *repositoryFactsGitHub) answerFrom(repository string, readable bool) (asked int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.readable[repository] = readable
+	return g.asked[repository]
+}
+
+func (g *repositoryFactsGitHub) questions(repository string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.asked[repository]
+}
+
+func (g *repositoryFactsGitHub) reads(repository string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.readable[repository]
+}
+
+func (g *repositoryFactsGitHub) unknownRequests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.unknown)
+}
+
+func (g *repositoryFactsGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	status, body := g.answer(r)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (g *repositoryFactsGitHub) answer(r *http.Request) (status int, body any) {
+	permissions := map[string]string{"contents": "read", "metadata": "read"}
+	unknown := func(what string) (int, any) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.unknown = append(g.unknown, what)
+		return http.StatusNotFound, map[string]string{"message": "Not Found"}
+	}
+	switch request := r.Method + " " + r.URL.Path; {
+	case request == "GET /app/installations", request == "GET /app/hook/deliveries":
+		return http.StatusOK, []any{}
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
+		return http.StatusOK, map[string]any{"id": 1, "app_slug": "repository-facts", "permissions": permissions}
+	case request == "POST /app/installations/1/access_tokens":
+		return http.StatusCreated, map[string]any{"token": "ghs_repository_facts", "expires_at": time.Now().Add(time.Hour), "permissions": permissions}
+	case request == "POST /graphql":
+		var query struct {
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&query); err != nil || !strings.HasPrefix(query.Query, "query GitHubSnippet") {
+			return unknown(fmt.Sprintf("%s %.80q (%v)", request, query.Query, err))
+		}
+		return http.StatusOK, g.repository(query.Variables)
+	default:
+		return unknown(request)
+	}
+}
+
+func (g *repositoryFactsGitHub) repository(variables map[string]string) any {
+	repository := variables["owner"] + "/" + variables["name"]
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked[repository]++
+	if !g.readable[repository] {
+		return map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{
+			"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository with the name '" + repository + "'."}}}
+	}
+	found := map[string]any{"databaseId": repositoryFactsIDs[repository], "visibility": "PUBLIC"}
+	if variables["e0"] == repositoryFactsCommit && variables["p0"] == repositoryFactsPath {
+		text := repositoryFactsLine + "\n"
+		found["c0"] = map[string]any{"oid": repositoryFactsCommit, "file": map[string]any{
+			"object": map[string]any{"byteSize": len(text), "isBinary": false, "isTruncated": false, "text": text}}}
+	}
+	return map[string]any{"data": map[string]any{"repository": found}}
+}
