@@ -1665,7 +1665,7 @@ func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
 	for _, c := range group {
 		left := podOf(c.AwaitsPod)
 		round := supervise.PodRound(left)
-		if c.Locator != nil || left == "" || left == live || memberOf(c, round) || supervise.IsGone(c.State) {
+		if c.Locator != nil || left == "" || left == live || supervise.IsGone(c.State) {
 			continue
 		}
 		if _, held := s.supervisor.Machine(c.Token); held {

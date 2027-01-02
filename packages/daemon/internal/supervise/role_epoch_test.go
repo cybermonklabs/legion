@@ -532,11 +532,13 @@ func TestAReplacedTaskSessionKeepsOnlyTheUnsentMessageThatItsLaunchTakesOver(t *
 func TestATaskStartsInItsOwnRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		kept string
-		role claim.Role
+		name   string
+		kept   string
+		role   claim.Role
+		notice bool
 	}{
 		{name: "a worker with no session", role: claim.RoleTester},
+		{name: "a recovery with no session", role: claim.RoleTester, notice: true},
 		{name: "a worker that kept the session of its last role", kept: session, role: claim.RoleTester},
 		{name: "a worker that kept a session of the task's role", kept: session, role: claim.RoleImplementer},
 	} {
@@ -551,7 +553,14 @@ func TestATaskStartsInItsOwnRole(t *testing.T) {
 			if before.Role != claim.RoleImplementer || before.Session != tc.kept || before.Locator != nil {
 				t.Fatalf("setup: the worker runs as role %s with session %q and locator %v", before.Role, before.Session, before.Locator)
 			}
-			if err := h.m.StartTaskProcessInRole(h.ctx, tc.role, "", false, EndsWithIssue, nil); err != nil {
+			start := func() error { return h.m.StartTaskProcessInRole(h.ctx, tc.role, "", false, EndsWithIssue, nil) }
+			if tc.notice {
+				start = func() error {
+					return h.m.StartTaskProcessWithRecoveryNotice(h.ctx, tc.role, "", false, EndsWithIssue,
+						func(Claim) bool { return true }, func(context.Context, string) error { return nil }, nil)
+				}
+			}
+			if err := start(); err != nil {
 				t.Fatal(err)
 			}
 			started := append(h.calls("Spawn")[spawns:], h.calls("Resume")[resumes:]...)

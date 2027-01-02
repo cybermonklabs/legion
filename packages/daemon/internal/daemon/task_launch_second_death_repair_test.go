@@ -486,6 +486,31 @@ func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testi
 	}
 }
 
+// TestARecoveryWithNoSessionStartsInTheRoleOfItsTask: a retry in a fresh session leaves the worker of the dead recovery
+// process with the notice, no session and the role of the work before. The task starts in its own role.
+func TestARecoveryWithNoSessionStartsInTheRoleOfItsTask(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	spawns, resumes := f.spawns(), f.resumes()
+	if err := f.m.Handle(f.ctx, supervise.RequestAskedRetry{Claim: f.second.Claim, FreshSession: true, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || c.Pending == nil || c.Pending.ID != f.notice || f.starts() != spawns+resumes {
+		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message %+v, after %d starts; want role %s, no session, the recovery notice and no start",
+			c.State, c.Role, c.Session, c.Locator, c.Pending, f.starts()-spawns-resumes, claim.RoleImplementer)
+	}
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if c := f.persisted(); len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner || c.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message %+v, want one process as role %s",
+			len(started), started, f.resumes()-resumes, c.State, c.Role, c.Pending, claim.RolePlanner)
+	}
+}
+
 type recoveryProcessLookup struct {
 	*fake.Runtime
 	calls      int
