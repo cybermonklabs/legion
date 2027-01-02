@@ -350,6 +350,18 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	})
 }
 
+func waitForEveryOrderPublished(t *testing.T, database *store.Store) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the publisher to have stored the event of each project order that a write asked for (the orders last counted)", func() (string, bool) {
+		var waiting int
+		if err := database.Pool.QueryRow(reading, `select count(*) from delivery_rank_order_wakes`).Scan(&waiting); err != nil {
+			return fmt.Sprintf("count the orders asked for: %v", err), false
+		}
+		return fmt.Sprint(waiting), waiting == 0
+	})
+}
+
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
 	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
