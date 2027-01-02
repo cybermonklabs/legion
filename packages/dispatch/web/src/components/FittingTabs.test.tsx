@@ -11,8 +11,6 @@ type Name = (typeof NAMES)[number];
 const TABS = NAMES.map((id) =>
   id === "Charlie" ? { count: 7, id, label: id } : { id, label: id }
 );
-const LAST_TWO: ReadonlySet<Name> = new Set(["Delta", "Echo"]);
-const NONE: ReadonlySet<Name> = new Set();
 
 const TAB = 100;
 const MORE = 40;
@@ -50,13 +48,7 @@ afterEach(() => {
   sizes.restore();
 });
 
-function Row({
-  asMenu = false,
-  chosen = (_: Name) => {},
-  end = false,
-  inMenu = LAST_TWO,
-  left = () => {},
-}) {
+function Row({ asMenu = false, chosen = (_: Name) => {}, end = false, left = () => {} }) {
   const [active, setActive] = useState<Name>("Alpha");
   return (
     <>
@@ -65,7 +57,6 @@ function Row({
         ariaLabel="Views"
         asMenu={asMenu}
         idPrefix="view"
-        inMenu={inMenu}
         onBeforeTabChange={left}
         onSelect={(tab) => {
           chosen(tab);
@@ -117,7 +108,7 @@ test("tabs that do not fit leave from the end of the row into More, and come bac
 
 test("the tabs fit in the room a control at the row's end leaves them", () => {
   room = 3 * TAB + BARE_BUTTON + MORE + END;
-  render(<Row end inMenu={NONE} />);
+  render(<Row end />);
   expect(tabNames()).toEqual(["Alpha", "Bravo", "Charlie 7"]);
   expect(menuButton()).toHaveTextContent("More");
 
@@ -125,9 +116,9 @@ test("the tabs fit in the room a control at the row's end leaves them", () => {
   expect(tabNames()).toEqual(["Alpha", "Bravo", "Charlie 7", "Delta"]);
 });
 
-test("a row with no tab kept for the menu draws no More while every tab fits", () => {
+test("the row draws no More while every tab fits", () => {
   room = NAMES.length * TAB;
-  render(<Row inMenu={NONE} />);
+  render(<Row />);
   expect(tabNames()).toHaveLength(NAMES.length);
   expect(menuButton()).toBeNull();
 

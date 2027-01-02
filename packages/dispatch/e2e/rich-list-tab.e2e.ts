@@ -1,9 +1,9 @@
 /** @stack real
- * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
- * an issue-page row, and serves that Markdown again when each editor reopens. An Undo in a
- * priority description takes back the reader's own edits and never a load of the stored text, and
- * there and in an issue-page row a list key is an Undo step of its own. In a document, the words
- * typed after Tab nests a new empty item land in that item, and the editor carries no help text. */
+ * Dispatch stores the Markdown that the list keys leave in a document and a priority description,
+ * and serves that Markdown again when each editor reopens. An Undo in a priority description takes
+ * back the reader's own edits and never a load of the stored text, and there a list key is an Undo
+ * step of its own. In a document, the words typed after Tab nests a new empty item land in that
+ * item, and the editor carries no help text. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
@@ -11,16 +11,12 @@ import {
   createIssue,
   createPriority,
   createProject,
-  getArtifact,
   getArtifactText,
   listPriorities,
   patchPriority,
 } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { expectNoHelpText } from "./help-text";
-import { gotoIssue } from "./issue-page";
-import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { pauseClock } from "./page-clock";
@@ -31,7 +27,7 @@ async function storedDescription(id: string): Promise<string> {
   return (await listPriorities()).find((row) => row.id === id)?.description ?? "";
 }
 
-for (const surface of ["document", "priority description", "issue-page row"] as const) {
+for (const surface of ["document", "priority description"] as const) {
   for (const kind of ["bullet", "numbered", "task"] as const) {
     // SLOW(>=2s): Drives the real editor, its undo managers and keyboard exit, then reads its saved Markdown.
     test(`${surface}: ${kind} subtree, boundary no-ops, empty item and native undo`, async ({
@@ -45,7 +41,6 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       const indent = " ".repeat(width);
       const markdown = `${marker} Parent\n${indent}${child} Child\n${ordered ? "11." : marker} Target\n${indent}${child} Descendant\n${ordered ? "12." : marker} Tail\n\nPlain paragraph\n`;
       let editor: Locator;
-      let row: Locator | undefined;
       let stored: () => Promise<string>;
       if (surface === "priority description") {
         const priority = await createPriority({
@@ -58,24 +53,14 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         stored = () => storedDescription(priority.id);
       } else {
         await createProject({ key: "CORE", name: "Core" });
-        const spec =
-          surface === "document"
-            ? markdown
-            : `:::callout{#summary kind="note"}\nSummary.\n:::\n\n:::callout{#row-list kind="note"}\n${markdown}:::\n`;
-        const issue = await createIssue({ project: "CORE", spec, title: "List undo and exit" });
+        const issue = await createIssue({
+          project: "CORE",
+          spec: markdown,
+          title: "List undo and exit",
+        });
         stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-        if (surface === "document") {
-          await openSpec(page, issue.key, "Target");
-          editor = documentEditor(page);
-        } else {
-          const { slug } = await getArtifact(issue.primary_artifact_id);
-          await withIssuePage(page.context(), "alice");
-          await gotoIssue(page, `/issues/${issue.key}/conversation`);
-          await expectOpeningLanded(page);
-          row = await focusRow(page, blockNode(slug, "row-list"));
-          await page.keyboard.press("Enter");
-          editor = row.getByRole("textbox", { name: "Document editor" });
-        }
+        await openSpec(page, issue.key, "Target");
+        editor = documentEditor(page);
       }
       await expect(editor).toContainText("Target");
       const place = (text: string, offset = 3) =>
@@ -131,10 +116,6 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         await page.keyboard.press("Control+m");
         await page.keyboard.press(key);
         await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-        if (row !== undefined) {
-          await row.focus();
-          await page.keyboard.press("Enter");
-        }
         await expect(editor).toContainText("Target");
       }
 
@@ -142,10 +123,6 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       await page.keyboard.press("Control+m");
       await page.keyboard.press("Shift+Tab");
       await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-      if (row !== undefined) {
-        await expect(row).toBeFocused();
-        await page.keyboard.press("Enter");
-      }
       await expect(editor).toContainText("Target");
       await place("Target");
       await page.keyboard.press("Tab");
@@ -465,21 +442,6 @@ async function openDescription(page: Page, title: string, description: string, s
   return { editor, id, landed, leave, settle };
 }
 
-async function openRowList(page: Page): Promise<Locator> {
-  await createProject({ key: "CORE", name: "Core" });
-  const spec = `:::callout{#summary kind="note"}\nSummary.\n:::\n\n:::callout{#row-list kind="note"}\n${LIST}:::\n`;
-  const issue = await createIssue({ project: "CORE", spec, title: "List keys and Undo" });
-  const { slug } = await getArtifact(issue.primary_artifact_id);
-  await withIssuePage(page.context(), "alice");
-  await gotoIssue(page, `/issues/${issue.key}/conversation`);
-  await expectOpeningLanded(page);
-  const row = await focusRow(page, blockNode(slug, "row-list"));
-  await page.keyboard.press("Enter");
-  const editor = row.getByRole("textbox", { name: "Document editor" });
-  await expect(editor).toContainText("Gamma");
-  return editor;
-}
-
 async function useMyTextOverTheirs(page: Page, editor: Locator, id: string): Promise<void> {
   await placeCaretIn(editor, "after", "Gamma");
   await pauseClock(page);
@@ -638,49 +600,37 @@ test("U8: an Undo after a newer description loads over Use my text keeps the new
   expect(await leave(), "the stored description").toBe(NEWER);
 });
 
-for (const surface of ["priority description", "issue-page row"] as const) {
-  // SLOW(>=2s): Opens a real list editor, types, presses Enter and Undo, and reads a priority description's saved Markdown.
-  test(`L1: ${surface}: one Undo right after words typed at the end of a list item and Enter takes back the Enter and keeps the words`, async ({
-    page,
-  }) => {
-    const { editor, leave } =
-      surface === "priority description"
-        ? await openDescription(page, "L1 Enter after words", LIST, "Gamma")
-        : { editor: await openRowList(page), leave: undefined };
-    await placeCaretIn(editor, "after", "Beta");
-    await page.keyboard.type(" more");
-    await page.keyboard.press("Enter");
-    expect(await listItems(editor), "the item Enter made").toEqual(
-      flatItems(["Alpha", "Beta more", "", "Gamma"])
-    );
-    await page.keyboard.press("ControlOrMeta+z");
-    const undone = flatItems(["Alpha", "Beta more", "Gamma"]);
-    expect(await listItems(editor), "the list after the Undo").toEqual(undone);
-    if (leave !== undefined) {
-      expect(markdownItems(await leave()), "the stored list").toEqual(undone);
-    }
-  });
+// SLOW(>=2s): Opens a real list editor, types, presses Enter and Undo, and reads a priority description's saved Markdown.
+test("L1: priority description: one Undo right after words typed at the end of a list item and Enter takes back the Enter and keeps the words", async ({
+  page,
+}) => {
+  const { editor, leave } = await openDescription(page, "L1 Enter after words", LIST, "Gamma");
+  await placeCaretIn(editor, "after", "Beta");
+  await page.keyboard.type(" more");
+  await page.keyboard.press("Enter");
+  expect(await listItems(editor), "the item Enter made").toEqual(
+    flatItems(["Alpha", "Beta more", "", "Gamma"])
+  );
+  await page.keyboard.press("ControlOrMeta+z");
+  const undone = flatItems(["Alpha", "Beta more", "Gamma"]);
+  expect(await listItems(editor), "the list after the Undo").toEqual(undone);
+  expect(markdownItems(await leave()), "the stored list").toEqual(undone);
+});
 
-  // SLOW(>=2s): Opens a real list editor, types, presses Enter, Backspace and Undo, and reads a priority description's saved Markdown.
-  test(`L2: ${surface}: one Undo right after words typed at the end of a list item, Enter and Backspace brings the new item back and keeps the words`, async ({
-    page,
-  }) => {
-    const { editor, leave } =
-      surface === "priority description"
-        ? await openDescription(page, "L2 Backspace after Enter", LIST, "Gamma")
-        : { editor: await openRowList(page), leave: undefined };
-    await placeCaretIn(editor, "after", "Beta");
-    await page.keyboard.type(" more");
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("Backspace");
-    expect(await listItems(editor), "the list after Backspace").toEqual(
-      flatItems(["Alpha", "Beta more", "Gamma"])
-    );
-    await page.keyboard.press("ControlOrMeta+z");
-    const undone = flatItems(["Alpha", "Beta more", "", "Gamma"]);
-    expect(await listItems(editor), "the list after the Undo").toEqual(undone);
-    if (leave !== undefined) {
-      expect(markdownItems(await leave()), "the stored list").toEqual(undone);
-    }
-  });
-}
+// SLOW(>=2s): Opens a real list editor, types, presses Enter, Backspace and Undo, and reads a priority description's saved Markdown.
+test("L2: priority description: one Undo right after words typed at the end of a list item, Enter and Backspace brings the new item back and keeps the words", async ({
+  page,
+}) => {
+  const { editor, leave } = await openDescription(page, "L2 Backspace after Enter", LIST, "Gamma");
+  await placeCaretIn(editor, "after", "Beta");
+  await page.keyboard.type(" more");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Backspace");
+  expect(await listItems(editor), "the list after Backspace").toEqual(
+    flatItems(["Alpha", "Beta more", "Gamma"])
+  );
+  await page.keyboard.press("ControlOrMeta+z");
+  const undone = flatItems(["Alpha", "Beta more", "", "Gamma"]);
+  expect(await listItems(editor), "the list after the Undo").toEqual(undone);
+  expect(markdownItems(await leave()), "the stored list").toEqual(undone);
+});

@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
@@ -22,7 +23,6 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
@@ -32,7 +32,6 @@ import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";

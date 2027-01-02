@@ -55,6 +55,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { precedes } from "../../__tests__/document-order";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
@@ -95,7 +96,6 @@ import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";
@@ -107,7 +107,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
   AgentConversationPage,
@@ -205,6 +205,25 @@ const conversation: AgentConversationRead[] = [
 ];
 
 const spies: { mockRestore: () => void }[] = [];
+
+function answerAgentPictures(): void {
+  spies.push(
+    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) => ({
+      created_at: "2026-09-27T21:00:00Z",
+      created_by: { id: session, kind: "session" },
+      id: `artifact-${slug}`,
+      issue_key: null,
+      kind: "image",
+      name: slug,
+      primary: false,
+      project: "",
+      ref_key: `agent/${session}/${slug}`,
+      session_id: session,
+      slug,
+      versions: [],
+    }))
+  );
+}
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 
@@ -2995,6 +3014,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
 });
 
 test("a streamed turn that adds a picture of its own hides nothing", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const forged = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-red96-png@v1";
   renderLiveView({
@@ -3078,6 +3098,7 @@ function pictureTurn(seq: number, at: number, dispatchMessageId: string, text: s
 }
 
 test("a person's message embedding a picture shows once, with or without the markdown in the row", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
   renderLiveView({
@@ -7531,6 +7552,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
 });
 
 test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  answerAgentPictures();
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();

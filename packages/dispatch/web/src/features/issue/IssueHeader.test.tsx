@@ -11,7 +11,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -27,7 +27,13 @@ import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import {
+  ApiError,
+  api,
+  NetworkError,
+  type SubscriberList,
+  type WriteBounds,
+} from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -40,14 +46,13 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
 import type { StepEntry } from "./gated-steps";
@@ -161,7 +166,7 @@ function header(
   });
   client.setQueryData(issueQuery(base.key).queryKey, drawn);
   const restoreReads = mockHeaderReads();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const patches = answerIssuePatches().mockImplementation(async (_key, input) => ({
     ...base,
     title: input.title ?? base.title,
@@ -203,7 +208,7 @@ test.each([
     });
     client.setQueryData(issueQuery(base.key).queryKey, details);
     const restoreReads = mockHeaderReads();
-    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     const fetch = globalThis.fetch;
     const patches: { body: unknown; key: string | null }[] = [];
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
@@ -648,7 +653,9 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const restoreReads = mockHeaderReads();
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue(initialSubscribers);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: initialSubscribers,
+  });
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<UserState>();
@@ -883,7 +890,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     topics: [],
   };
   const saved = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<Subscriber[]>();
+  const read = Promise.withResolvers<SubscriberList>();
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(saved.promise);
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = renderHeader(
@@ -914,7 +921,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     await waitFor(() => expect(view.subscribers).toHaveBeenCalledTimes(readsBefore + 1));
     await afterFrameAndTasks();
     notifications = holdNotifications();
-    await act(async () => read.resolve([]));
+    await act(async () => read.resolve({ rows: [] }));
     notifications.tell();
     await afterFrameAndTasks();
     expect(opener).not.toBeInTheDocument();
@@ -923,7 +930,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     notifications?.tell();
     await act(async () => {
       saved.resolve();
-      read.resolve([]);
+      read.resolve({ rows: [] });
     });
     stopFixup();
     view.unmount();
@@ -971,7 +978,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
-    view.subscribers.mockResolvedValue([]);
+    view.subscribers.mockResolvedValue({ rows: [] });
     await pauseRead(client, key);
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
@@ -1024,7 +1031,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
     expect(unsubscribe).toHaveBeenCalled();
     expect(document.activeElement).toBe(opener);
     await tick(SEND_DEADLINE_MS + 1_000);
-    view.subscribers.mockResolvedValue([]);
+    view.subscribers.mockResolvedValue({ rows: [] });
     const [late] = writesOf(client).rows();
     expect(late?.status).toBe("late");
     act(() => {
@@ -1049,7 +1056,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
 test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on when its landing's read takes Unsubscribe away", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const saved = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<Subscriber[]>();
+  const read = Promise.withResolvers<SubscriberList>();
   const unsubscribe = spyOn(api, "unsubscribeIssueSession")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }))
     .mockReturnValueOnce(saved.promise);
@@ -1079,7 +1086,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
     view.subscribers.mockReturnValue(read.promise);
     await act(async () => saved.resolve());
     await afterFrameAndTasks();
-    await act(async () => read.resolve([]));
+    await act(async () => read.resolve({ rows: [] }));
     await afterFrameAndTasks();
     expect(opener).not.toBeInTheDocument();
     expect(
@@ -1089,7 +1096,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
   } finally {
     await act(async () => {
       saved.resolve();
-      read.resolve([]);
+      read.resolve({ rows: [] });
     });
     stopFixup();
     view.unmount();

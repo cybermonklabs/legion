@@ -5,14 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadList } from "./ThreadList";

@@ -1,6 +1,0 @@
--- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:7a59c02be3c6bad02cd9e80bb3cc05a5f905b3559d278c62b4580b2bcbe3e03e
--- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:27ba5dc89ef3be8bf591f25ef1f45ff802e236ee4497a1af81a8c793d37e03b0
--- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:8358c4ba0bc3c3fa52fcaaac0de04f5b4c2bbc1a6b12e011e9a287bae74f673c
-alter table search_term_totals
-  add column snapshot pg_snapshot,
-  add column snapshot_at timestamptz;

@@ -34,7 +34,7 @@ export function canHoldFocus(
   );
 }
 
-export const FOCUS_ATTRIBUTES = ["disabled", "hidden", "inert"] as const;
+const FOCUS_ATTRIBUTES = ["disabled", "hidden", "inert"] as const;
 
 const LOSSES: MutationObserverInit = {
   attributeFilter: [...FOCUS_ATTRIBUTES],

@@ -128,7 +128,7 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (s
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
 	} else if marked, opening := u.added[askID]; opening {
-		settled, err = planSettle(askID, change, heldAnswer{marked: marked, state: StateOpen})
+		settled, err = planSettle(askID, change, heldAnswer{marked: marked})
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.planSettle(change)

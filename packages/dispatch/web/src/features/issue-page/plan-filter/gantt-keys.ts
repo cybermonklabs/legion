@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../shell/keymap";
-import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
+import { moveToRow, treeEnterKey, useTreeEntry } from "./chart-focus";
 import type { GanttLine } from "./plan-order";
 
 /**

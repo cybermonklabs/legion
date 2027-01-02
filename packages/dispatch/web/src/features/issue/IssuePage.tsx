@@ -24,6 +24,7 @@ import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { useKeptElement } from "../../components/useKeptElement";
@@ -74,7 +75,7 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
-import type { IssueHead, IssuePageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
@@ -184,8 +185,6 @@ const TAB_CHORDS: readonly TabChord[] = [
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
-/** One distance below the tab row for the first line of a panel: the room that the row's second
- *  line gave before the row became one. */
 const BELOW_THE_TABS = "pt-2";
 const DOCUMENT_PANEL = `space-y-6 ${BELOW_THE_TABS}`;
 const PAGE_ERROR = "issue-page-error";
@@ -260,7 +259,6 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   besideTree: boolean;
   issueKey: string;
-  /** The form of the coverage that the rest of the page reads. */
   trees: boolean;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, trees));
@@ -330,6 +328,7 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
 }
 
 function IssueDetail({
+  Decisions,
   Frame,
   OverPanels,
   TabRow,
@@ -364,16 +363,18 @@ function IssueDetail({
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const threadsLanding = useThreadsLanding(
+  const { to: threadsLanding, waits: waitsOnHistory } = useThreadsLanding(
     route,
     landing,
     conversationPage.threads === true,
     search,
-    asksForDocument(navigation)
+    asksForDocument(navigation),
+    detailsHoldHistory
   );
   const waitsOnThreads =
-    conversationPage.threads === undefined &&
-    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
+    waitsOnHistory ||
+    (conversationPage.threads === undefined &&
+      (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route)));
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -510,7 +511,6 @@ function IssueDetail({
     </WholeIssueRead.Provider>
   );
 
-  // The head and Details read the issue with its files, under a key of its own.
   const withFiles = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
   const readAgain = () =>
     Promise.all([
@@ -530,7 +530,7 @@ function IssueDetail({
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return framed(<p className={textMutedOnCanvas}>Loading issue…</p>);
+    return framed(<LoadingLine>Loading issue…</LoadingLine>);
   }
   if (issue.data === undefined) {
     return framed(
@@ -614,6 +614,15 @@ function IssueDetail({
     ) : null;
 
   const decisionsInTree = treeView("decisions");
+  const decisionsPanel = (parts?: DecisionsParts) => (
+    <DecisionsPanel
+      besideTree={treeViews !== "today"}
+      artifacts={issue.data?.artifacts ?? []}
+      isClosed={isClosed}
+      issueKey={issueKey}
+      parts={parts}
+    />
+  );
 
   return framed(
     <>
@@ -666,6 +675,7 @@ function IssueDetail({
                 isClosed={isClosed}
                 issueKey={issueKey}
                 target={treeRowOf(search)}
+                {...(isItemRoute(route) ? { turn: route } : {})}
                 visible={activeTab === "conversation"}
               />
             </React.Suspense>
@@ -779,12 +789,11 @@ function IssueDetail({
       >
         {decisionsInTree}
         {activatedTabs.decisions && treeViews !== "wait" ? (
-          <DecisionsPanel
-            besideTree={treeViews !== "today"}
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
+          Decisions === undefined ? (
+            decisionsPanel()
+          ) : (
+            <Decisions issueKey={issueKey}>{decisionsPanel}</Decisions>
+          )
         ) : null}
       </KeptPanel>
       {activatedTabs.threads ? (

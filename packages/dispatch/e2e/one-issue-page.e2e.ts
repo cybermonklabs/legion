@@ -362,8 +362,9 @@ function watchTheRow(): void {
   Object.assign(window, { __rowPlaces: places });
   const read = () => {
     const row = document.querySelector("[data-testid=issue-tabs]");
-    if (row !== null) places.add(Math.round(row.getBoundingClientRect().y + window.scrollY));
-    else if (places.size > 0) places.add(-1);
+    const top = row?.getBoundingClientRect().y;
+    if (top !== undefined && top > 0) places.add(Math.round(top + window.scrollY));
+    if (row === null && places.size > 0) places.add(-1);
     requestAnimationFrame(read);
   };
   requestAnimationFrame(read);
@@ -398,6 +399,7 @@ for (const width of [1280, 390]) {
     await pane.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
     await expect(waits).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, 0));
     await nextFrames(page);
     await expectTheRowStill(page);
   });
@@ -517,14 +519,14 @@ test("a choice of page made in another tab of the browser leaves the line being 
 
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
   const kept = treeTab(page).locator("[data-same-field]");
-  await expect(kept).toHaveText("Half a line");
+  await expect(kept).toHaveValue("Half a line");
   await expect(kept).toBeFocused();
   expect(Math.abs((await topOf(kept)) - before)).toBeLessThanOrEqual(1);
 
   await choice.click();
   await expect(choice).not.toBeChecked();
   await expect(issuePage(page)).toHaveCount(0);
-  await expect(kept).toHaveText("Half a line");
+  await expect(kept).toHaveValue("Half a line");
   await settings.close();
 });
 
@@ -801,6 +803,8 @@ test("on a touch screen the control of the tabs, Outline and the quiet line's Re
       await patchIssue(key, { title: "A title nobody reads" });
       const retry = quietLine(page).locator("..").getByRole("button", { name: "Retry" });
       await expect(retry).toBeVisible();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await nextFrames(page);
       for (const [what, control] of [
         ["the tabs' control", tabsMenu(page)],
         ["Outline", page.getByTestId("issue-tabs").getByRole("button", { name: "Outline" })],

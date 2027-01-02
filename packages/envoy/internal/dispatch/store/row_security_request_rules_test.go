@@ -80,13 +80,9 @@ func matchOtherPolicies(t *testing.T) {
 	}
 }
 
-const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
-	create table public.project_privacy_preparations (project_key text, revision integer, state text);
-	`
-
 func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	ctx := t.Context()
 	changeRow(t, database, `create table public.retention_parent (id text);
 		create table public.required_content (id text)`)
@@ -110,14 +106,6 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
-	}
-	changeRow(t, database, viewerFunctionTables)
-	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
-		body, err := migrationFiles.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, string(body))
 	}
 	changeRow(t, database, "create table public.retired_content (id text)")
 	present, err := rowSecurityPolicySQL(classes, "retired_content")

@@ -28,6 +28,7 @@ import { HttpResponse, http } from "msw";
 import { type ReactNode, use } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { issueCheckIn } from "../../__tests__/check-in-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -42,8 +43,9 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
+import { issueCheckInQuery } from "../../api/check-ins";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -246,6 +248,32 @@ test("a first page whose threads the daemon started still offers the next page, 
   );
   expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
   expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
+});
+
+test("the list draws the issue's check-in on the thread that holds it, and on no other", () => {
+  const [first, second] = COMMENTS;
+  if (first === undefined || second === undefined) throw new Error("the page holds two threads");
+  const client = seededClient({ comments: [first, second] });
+  client.setQueryData(issueCheckInQuery(ISSUE.key).queryKey, {
+    check_in: issueCheckIn(second.comment.id),
+  });
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(
+    screen.getAllByRole("img", { name: "Check-ins" }).map((icon) => {
+      return icon.closest("[data-inbox-row]")?.getAttribute("data-inbox-row");
+    })
+  ).toEqual([expect.stringContaining(second.comment.id)]);
 });
 
 test("Waiting on me draws an unread reply's ask and comment from their own records", () => {
@@ -1574,7 +1602,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   return client;
 }
 
@@ -2687,7 +2715,7 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     const row = await rowDrawn(`reply:${message.message.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
@@ -2716,7 +2744,7 @@ test("under Agents, an open handoff leaves the list with the others when the con
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
     expect(list.current.pending).toBe(false);
 
@@ -2769,7 +2797,7 @@ for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.e
       drawThreads(client, `&section=agents${search}`);
       await rowDrawn("handoff:handoff-5");
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
       expect(screen.queryByText("Loading threads…")).toBeVisible();
       expect(screen.queryByText(empty)).toBeNull();
@@ -2823,7 +2851,7 @@ const ACCESS_GROUP_CHANGED = {
 } as DispatchEvent;
 
 const ACCESS_CHANGES = {
-  "the connection is lost": accessSensitiveReads,
+  "the connection is lost": lostConnectionReads,
   "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
 };
 
@@ -2962,7 +2990,7 @@ test("under Agents, when the connection is lost and the open handoff's text cann
     await handoffSays("Written before");
     const head = paneHead();
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
     expect(paneHead()).toBe(head);
     expect(screen.queryByText("Written before")).toBeNull();
@@ -2985,7 +3013,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   try {
     await handoffSays("Written before");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText("Written before")).toBeNull();
   } finally {
@@ -3005,7 +3033,7 @@ test("under Agents, while the page has no connection after a gap, the open hando
     const head = paneHead();
 
     act(() => onlineManager.setOnline(false));
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
     await afterFrameAndTasks();
     expect(screen.getByText("Loading handoff…")).toBeVisible();
@@ -3331,7 +3359,7 @@ async function drawKeyedThreads(
     key: ISSUE.key,
     title: ISSUE.title,
   } as unknown as IssueDetails);
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   const readThread = (id: string) => {
     const read = commentBody as unknown as CommentRead;
     client.setQueryData(commentQuery(id).queryKey, {
@@ -4364,7 +4392,7 @@ for (const lost of ["read again", "not read again"] as const) {
       await waitFor(() => expect(handoffShown()).toBe(true));
 
       reads.mockImplementation(() => again.promise);
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() =>
         expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
       );

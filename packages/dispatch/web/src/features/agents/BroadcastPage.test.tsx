@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -23,7 +24,6 @@ import type {
   MessageDelivery,
   UserAgentStates,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";

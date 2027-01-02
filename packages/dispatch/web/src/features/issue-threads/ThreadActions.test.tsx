@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -25,7 +26,6 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
 import commentBody from "./fixtures/comment-head.json";
@@ -61,7 +61,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function turnOf(comment: Comment): ThreadTurn {
+function turnOf(comment: Comment, kind: ThreadTurn["kind"] = "comment"): ThreadTurn {
   return {
     author: comment.author,
     body: comment.body,
@@ -70,7 +70,7 @@ function turnOf(comment: Comment): ThreadTurn {
     edited: null,
     id: comment.id,
     issue: ISSUE,
-    kind: "comment",
+    kind,
     questionDocument: null,
   };
 }
@@ -355,7 +355,7 @@ test("a reply offers no action, and the root of a closed issue's thread or of a 
   ]);
   cleanup();
 
-  drawActions(seeded(ROOT), { ...turnOf(ROOT), id: "m-1", kind: "message" }, {
+  drawActions(seeded(ROOT), turnOf({ ...ROOT, id: "m-1" }, "message"), {
     kind: "message",
     thread_id: "m-1",
   } as MyReplyRow);

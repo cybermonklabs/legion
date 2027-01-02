@@ -735,7 +735,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, read, dedupe.Attempt{})
+			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, target, read, dedupe.Attempt{})
 			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -757,7 +757,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Fatalf("control's next delivery = %+v, want redelivery of stream sequence %d", second, first.Sequence.Stream)
 				}
-				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, read, dedupe.Attempt{})
+				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, target, read, dedupe.Attempt{})
 			}
 			copies := storedWakeCopies(t, client, wakeKindAgent, target)
 			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {

@@ -3,7 +3,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { afterFrameAndTasks } from "./frames";
 
 export function focusedName(control: Element, name: string): string | undefined {

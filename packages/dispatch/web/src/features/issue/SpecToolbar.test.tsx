@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { focusedName, tabComesBackTo } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
@@ -21,7 +21,6 @@ import { pressIsArmedOwn } from "../../components/focus-place";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

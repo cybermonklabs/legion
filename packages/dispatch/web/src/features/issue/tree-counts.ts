@@ -29,7 +29,7 @@ export function treeCountsOf(read: ConversationPages): TreeCounts {
   return treeCounts(read.pages.flatMap((page) => page.nodes));
 }
 
-export const drawsTree = (views: TreeViewsDrawn): boolean => views === "tree" || views === "both";
+const drawsTree = (views: TreeViewsDrawn): boolean => views === "tree" || views === "both";
 export const drawsWritten = (views: TreeViewsDrawn): boolean =>
   views === "today" || views === "both";
 

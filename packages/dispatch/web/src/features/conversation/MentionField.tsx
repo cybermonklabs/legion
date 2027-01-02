@@ -50,7 +50,7 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
+import { textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
 const ON_PAGE = {
@@ -149,7 +149,6 @@ export function MentionField({
   listKeys = true,
   look,
   maxLength,
-  newlineKey = "Enter",
   onBlur,
   onChange,
   onDatePickerOpenChange,
@@ -165,7 +164,6 @@ export function MentionField({
   readOnly = false,
   sharedDraft,
   start = "note",
-  targets,
   textarea: Textarea = GrowingTextarea,
   textareaDataAttributes,
   writing,
@@ -186,7 +184,6 @@ export function MentionField({
   readonly listKeys?: boolean;
   readonly look?: string;
   readonly maxLength?: number;
-  readonly newlineKey?: NewlineKey;
   readonly onBlur?: () => void;
   readonly onChange: (change: MentionFieldChange) => void;
   readonly onDatePickerOpenChange?: (open: boolean) => void;
@@ -202,10 +199,6 @@ export function MentionField({
   readonly readOnly?: boolean;
   readonly sharedDraft?: SharedDraft;
   readonly start?: keyof typeof STARTS;
-  readonly targets?: {
-    readonly label: string;
-    readonly nameOf: (target: string) => string;
-  };
   readonly textarea?: ComponentType<GrowingTextareaProps>;
   readonly textareaDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly writing: DispatchWritingBoxRow;
@@ -423,7 +416,7 @@ export function MentionField({
               }}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 onKeyDown?.(event);
-                if (listKeys) textareaListNewline(event, event.currentTarget, newlineKey);
+                if (listKeys) textareaListNewline(event, event.currentTarget, "Enter");
               }}
               onPaste={onPaste}
               onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
@@ -441,7 +434,7 @@ export function MentionField({
       </div>
       {parties.length === 0 ? null : (
         <ul
-          aria-label={targets?.label ?? "Mention targets"}
+          aria-label="Mention targets"
           className={
             look === undefined
               ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
@@ -453,7 +446,7 @@ export function MentionField({
               className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
               key={target}
             >
-              {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
+              <code>{target}</code>
             </li>
           ))}
         </ul>

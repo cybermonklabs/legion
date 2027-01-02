@@ -59,9 +59,7 @@ import { nextFrames } from "./frames";
 import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
-import { gotoIssue, marginShell, phase } from "./issue-page";
-import { blockNode, focusRow, nodeRow } from "./issue-page-g";
-import { composerField } from "./issue-page-l";
+import { marginShell, phase } from "./issue-page";
 import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -192,7 +190,7 @@ function marksTheIssueRead(request: Request): boolean {
   return request.postDataJSON().last_read_seq !== undefined;
 }
 
-const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
+const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"]';
 
 async function changesNothing(page: Page, key: string, act: () => Promise<void>): Promise<void> {
   await nextFrames(page);
@@ -495,19 +493,6 @@ async function openRowSpec() {
   await requestApproval(issue.primary_artifact_id, { summary: "Read it." });
   const { slug } = await getArtifact(issue.primary_artifact_id);
   return { artifactId: issue.primary_artifact_id, key: issue.key, slug };
-}
-
-async function typeInTheRow(
-  page: Page,
-  { artifactId, key, slug }: Awaited<ReturnType<typeof openRowSpec>>
-): Promise<DocumentTransport> {
-  const transport = await documentTransport(page);
-  await gotoIssue(page, `/issues/${key}/conversation`);
-  await focusRow(page, blockNode(slug, "note"));
-  await page.keyboard.press("Enter");
-  await expect(documentEditor(page)).toBeFocused();
-  await typeInTheText(page, artifactId, "Last line.");
-  return transport;
 }
 
 // SLOW(>=2s): the Spec tab opens with a request for approval, and the connection closes.
@@ -940,52 +925,6 @@ test("in one column the keys act after the person's own Back from the answer box
   } finally {
     await alice.close();
   }
-});
-
-// SLOW(>=2s): the outline page opens with a row's editor, and somebody else deletes the row's block.
-test("a sentence typed on after somebody else deleted the block of the row changes nothing, and a line at the head of the page says so", async ({
-  browser,
-}) => {
-  await phase(browser, openRowSpec, async (page, seeded) => {
-    await typeInTheRow(page, seeded);
-    const row = nodeRow(page, blockNode(seeded.slug, "note"));
-    await editArtifact(
-      seeded.artifactId,
-      { ops: [{ block: "note", op: "delete" }] },
-      { as: "agent" }
-    );
-    await expect(row).toHaveCount(0);
-    await expect(documentEditor(page)).toHaveCount(0);
-    await changesNothing(page, seeded.key, () => page.keyboard.type(SENTENCE));
-    await expectLine(page, lineWords.closed);
-    await page.keyboard.press("Control+m");
-    await page.keyboard.press("Tab");
-    await expect(heldLine(page)).toHaveCount(0);
-  });
-});
-
-// SLOW(>=2s): the outline page loads twice, the first time with a row's editor.
-test("a person who reloads by the line in a row of an issue's page reads why the keys do nothing, and a click lets them act", async ({
-  browser,
-}) => {
-  await phase(browser, openRowSpec, async (page, seeded) => {
-    const transport = await typeInTheRow(page, seeded);
-    await fallBehind(page, transport);
-    await page.keyboard.press("c");
-    await expectLine(page, lineWords.retired);
-    await reloadByTheLine(page, transport);
-    const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
-    await expect(row).toBeVisible();
-    await expect(documentEditor(page)).toHaveCount(0);
-    await page.keyboard.press("c");
-    await expectLine(page, lineWords.closed);
-    const create = page.getByRole("dialog", { name: "Create issue" });
-    await expect(create).toHaveCount(0);
-    await row.click();
-    await expect(heldLine(page)).toHaveCount(0);
-    await page.keyboard.press("c");
-    await expect(create).toBeVisible();
-  });
 });
 
 // SLOW(>=2s): an open decision is drawn in the document, and the connection closes.
@@ -1436,13 +1375,17 @@ async function takeTextAgain(
 }
 
 // SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
-test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
+test("a picture that a person opens from a document that turned read-only closes with Escape or a click, and the hold goes on after it", async ({
   page,
 }) => {
   const { artifactId, key, large } = await openPictureReadOnly(page);
   const before = await issueValues(key);
   await page.keyboard.press("2");
   await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
+  await changesNothing(page, key, () => page.keyboard.press("2"));
+  await documentEditor(page).getByRole("img", { name: "Plan" }).click();
+  await large.click({ position: { x: 4, y: 4 } });
   await expect(large).toHaveCount(0);
   await changesNothing(page, key, async () => {
     await page.keyboard.press("2");
@@ -1457,8 +1400,8 @@ test("the cursor is back once the person has closed the picture over a document 
   page,
 }) => {
   const { artifactId, large, transport } = await openPictureReadOnly(page);
-  await takeTextAgain(page, transport);
-  await expect(connectedDot(page)).toHaveText("connected");
+  await takeTextAgain(page, transport, { behindDialog: true });
+  await expect(connectedDot(page, { behindDialog: true })).toHaveText("connected");
   await page.keyboard.press("Escape");
   await expect(large).toHaveCount(0);
   await typesOnInTheText(page, artifactId, "Last line. Typed.");
@@ -1604,23 +1547,6 @@ test("a person who picks another issue by Ctrl+K from the text finds its keys fr
   await expect(page).toHaveURL(new RegExp(`/issues/${other.key}(?:/|$)`, "u"));
   await page.keyboard.press("c");
   await expect(page.getByRole("dialog", { name: "Create issue" })).toBeVisible();
-});
-
-// SLOW(>=2s): the outline page opens, and the document's connection closes.
-test("a person who writes in the reply box beside a document goes on there while it is gone", async ({
-  browser,
-}) => {
-  await phase(browser, openRowSpec, async (page, seeded) => {
-    const transport = await typeInTheRow(page, seeded);
-    const field = composerField(page);
-    await field.click();
-    await page.keyboard.type("A reply");
-    await switchTheSchema(transport);
-    await page.keyboard.type(" that goes on, 2 lines.");
-    await expect(field).toBeFocused();
-    await expect(field).toHaveValue("A reply that goes on, 2 lines.");
-    await expect(heldLine(page)).toHaveCount(0);
-  });
 });
 
 declare global {
@@ -1782,30 +1708,6 @@ test("Tab or Shift+Tab that can move no item and no cell stays in the text, wher
       return places.map(([, line]) => line).filter((line) => !markdown.includes(`${line}${WORDS}`));
     }, "the places whose words are not stored")
     .toEqual([]);
-});
-
-// SLOW(>=2s): the outline page opens with a request for approval, and a row's editor.
-test("Tab and Shift+Tab stay in a row of an issue's page, and Control+M and then Shift+Tab goes to the row", async ({
-  browser,
-}) => {
-  await phase(browser, openRowSpec, async (page, seeded) => {
-    await typeInTheRow(page, seeded);
-    await changesNothing(page, seeded.key, async () => {
-      for (const pressed of ["Tab", "Shift+Tab"]) {
-        await page.keyboard.press(pressed);
-        await expect(wayOutLine(page)).toBeVisible();
-        await page.keyboard.type(WORDS);
-      }
-    });
-    await expect
-      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
-      .toContain(`Last line. Typed.${WORDS}${WORDS}`);
-    await page.keyboard.press("Control+m");
-    await page.keyboard.press("Shift+Tab");
-    const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
-    await expect(row).toBeFocused();
-    await expect(row.locator('[contenteditable="true"]')).toHaveCount(0);
-  });
 });
 
 test("Tab stays in a priority's description, and Control+M and then Tab leads out", async ({

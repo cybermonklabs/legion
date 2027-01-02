@@ -6,14 +6,18 @@ import {
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
 import { Button } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
-import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
+import { checkHistoryQuery, heldIssueQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
+import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
+import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -31,6 +35,7 @@ import {
 } from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
+import { buildIssuePath } from "../refs/page-routes";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import type { ItemReference } from "../refs/routes";
@@ -362,7 +367,12 @@ function Check({
           {check.surface}
         </Fact>
         <Fact label="Run" testId="verification-check-run">
-          {check.run}
+          {check.run === "" ? undefined : (
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0">{check.run}</span>
+              <CopyButton label="Copy the command" value={check.run} what="command" />
+            </span>
+          )}
         </Fact>
         {check.ci === undefined ? null : (
           <Fact label="CI check" testId="verification-check-ci">
@@ -465,41 +475,122 @@ function Checks({
     enabled: active,
     staleTime: 0,
   });
+  const holder = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const leftRetry = useRef(false);
+  const line = useCallback(
+    (element: HTMLDivElement | null) =>
+      element === null
+        ? undefined
+        : () => {
+            leftRetry.current = element.contains(document.activeElement);
+          },
+    []
+  );
+  const failed = results.isError || (results.isPending && results.errorUpdateCount > 0);
+  const owed = useRef(false);
+  useLayoutEffect(() => {
+    owed.current = active;
+  }, [active]);
+  useLayoutEffect(() => {
+    if (failed || !leftRetry.current) return;
+    leftRetry.current = false;
+    const landing = list.current?.firstElementChild ?? holder.current;
+    if (landing instanceof HTMLElement && focusLost()) focusOwnStop(landing);
+  });
+  useLayoutEffect(() => {
+    if (!owed.current || results.isPending) return;
+    owed.current = false;
+    const first = list.current?.firstElementChild;
+    const hidden = document.activeElement?.closest("[hidden]") ?? null;
+    if (first instanceof HTMLElement && (focusLost() || hidden !== null)) focusOwnStop(first);
+  });
 
-  if (results.isPending) {
+  if (results.isPending && !failed) {
     return (
       <p className={textMutedOnCanvas} data-testid="verification-loading">
         Loading checks…
       </p>
     );
   }
-  if (results.isError) {
-    return (
-      <p className={dangerText} data-testid="verification-error">
-        Could not load the checks.
-      </p>
-    );
-  }
-  if ((results.data.checks ?? []).length === 0) {
-    return (
-      <div data-testid="verification-no-checks">
-        <EmptyState
-          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          key={markEmpty ? "marked" : "unmarked"}
-          label="Verification checks empty state"
-          message="This Verification document marks no checks."
-        />
-      </div>
-    );
-  }
-
+  const read = results.data;
+  const checks = read?.checks ?? [];
   return (
-    <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
-        <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
-      ))}
-    </ul>
+    <div className="space-y-3" ref={holder}>
+      {failed ? (
+        <div data-testid="verification-error" ref={line}>
+          <QueryError
+            error={results.error}
+            failure={results.errorUpdateCount}
+            message={
+              read === undefined ? "Could not load the checks." : "Could not refresh the checks."
+            }
+            onRetry={() => results.refetch()}
+            retrying={results.fetchStatus !== "idle"}
+          />
+        </div>
+      ) : null}
+      {read === undefined ? null : checks.length === 0 ? (
+        <div data-testid="verification-no-checks">
+          <EmptyState
+            elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+            key={markEmpty ? "marked" : "unmarked"}
+            label="Verification checks empty state"
+            message="This Verification document marks no checks."
+          />
+        </div>
+      ) : (
+        <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={list}>
+          {checks.map((check) => (
+            <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
+          ))}
+        </ul>
+      )}
+    </div>
   );
+}
+
+function ChildChecks({ active, childKey }: { active: boolean; childKey: string }): ReactNode {
+  const results = useQuery({ ...standingResultsQuery(childKey, true), enabled: active });
+  const checks = results.data?.checks ?? [];
+  if (checks.length === 0 && !results.isError) return null;
+  return (
+    <div className="space-y-3" data-testid="verification-child">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <Link
+          className={`dispatch-inline-link text-xs font-medium ${textMutedOnCanvas}`}
+          data-testid="verification-child-key"
+          to={buildIssuePath({ key: childKey, kind: "verification" })}
+        >
+          {childKey}
+        </Link>
+      </div>
+      {results.isError ? (
+        <QueryError
+          error={results.error}
+          failure={results.errorUpdateCount}
+          message={`Could not load the checks of ${childKey}.`}
+          onRetry={() => results.refetch()}
+          retrying={results.fetchStatus !== "idle"}
+        />
+      ) : null}
+      {checks.length === 0 ? null : (
+        <ul aria-label={`Checks of ${childKey}`} className="space-y-3">
+          {checks.map((check) => (
+            <Check active={active} check={check} issueKey={childKey} key={check.block_id} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ChildrenChecks({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
+  const client = useQueryClient();
+  const children = useQuery({ ...heldIssueQuery(client, issueKey), enabled: false }).data?.children;
+  return (children ?? []).map((child) => (
+    <ChildChecks active={active} childKey={child.key} key={child.key} />
+  ));
 }
 
 export function VerificationTab({
@@ -511,15 +602,18 @@ export function VerificationTab({
 }: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
-      <div data-testid="verification-empty">
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Verification empty state"
-          message={`${issueKey} has no Verification document. Make one with:`}
-        >
-          <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
-          <ReplacingUploadNote />
-        </EmptyState>
+      <div className="space-y-4">
+        <div data-testid="verification-empty">
+          <EmptyState
+            elementTiming="issue-panel-empty"
+            label="Verification empty state"
+            message={`${issueKey} has no Verification document. Make one with:`}
+          >
+            <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
+            <ReplacingUploadNote />
+          </EmptyState>
+        </div>
+        <ChildrenChecks active={active} issueKey={issueKey} />
       </div>
     );
   }
@@ -528,6 +622,7 @@ export function VerificationTab({
     <section className="space-y-4" data-testid="verification-tab">
       {children}
       <Checks active={active} issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <ChildrenChecks active={active} issueKey={issueKey} />
     </section>
   );
 }

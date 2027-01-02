@@ -10,8 +10,9 @@ import type {
   StepTask,
 } from "@legion/contracts";
 
+import { planOrder } from "../../../lib/plan-order";
 import { stepRecord } from "../../steps/step-record-fixture";
-import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
+import { artifact, issueDetails, node } from "../issue-read-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, PLAN_WORDS } from "../page-words";
 import { blockNodeId } from "../statement-rules";
@@ -30,7 +31,6 @@ import {
   type GanttRow,
   type GanttSpan,
   planChart,
-  planOrder,
 } from "./plan-order";
 
 /**

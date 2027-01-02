@@ -653,5 +653,5 @@ func upTo(t *testing.T, m *mover, length int) []string {
 }
 
 func inPieces(m *mover, topics []string) store.Interest {
-	return store.Interest{SessionID: m.ID, MachineID: "moves-a", Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
+	return store.Interest{SessionID: m.ID, MachineID: livetest.Machine, Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
 }

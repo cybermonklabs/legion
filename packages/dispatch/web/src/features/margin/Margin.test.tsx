@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -37,7 +38,6 @@ import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { pinnedItemMarker } from "../issue/pins";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -465,6 +465,58 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
   } finally {
     view.unmount();
     restoreMatchMedia();
+  }
+});
+
+test("the phone's Review button counts each open suggestion beside the open asks, and its name says so", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const suggested: Comment = {
+    ...comment,
+    anchor: { ...comment.anchor, mark_id: "m-3" } as Comment["anchor"],
+    body: "Suggested replacement.",
+    id: "comment-suggested",
+    suggestion: { accepted: null, replace_with: "red" },
+  };
+  const rejected: Comment = {
+    ...suggested,
+    id: "comment-rejected",
+    resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "alice", kind: "user" },
+    suggestion: { accepted: false, replace_with: "blue" },
+  };
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, [anchoredAsk]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+    comment,
+    suggested,
+    rejected,
+  ]);
+  const getAsk = answerAskThreads(anchoredAsk);
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const toggle = await screen.findByRole("button", { name: /review panel/ });
+    await waitFor(() =>
+      expect(toggle).toHaveAccessibleName("Open review panel (1 open ask, 1 open suggestion)")
+    );
+    expect(toggle).toHaveTextContent("Review (2)");
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    getAsk.mockRestore();
   }
 });
 

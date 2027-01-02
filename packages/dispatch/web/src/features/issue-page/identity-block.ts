@@ -6,8 +6,6 @@ export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
-export const DETAILS_IN_VIEW_ROW_QUERY = "(max-width: 479px)";
-
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 const CONDENSED_AFTER = 40;
@@ -190,9 +188,8 @@ function stickyAncestor(element: Element | null): Element | null {
   return null;
 }
 
-export const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
+const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
 
-/** Publishes the row's height as `--issue-view-row-height` while the row sticks at the top. */
 export function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const row = ref.current;

@@ -21,18 +21,20 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
   handoffsQuery,
   issueAsksQuery,
+  issueCommentsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -69,10 +71,9 @@ import {
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
@@ -636,7 +637,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="flex self-start" {...listFocus}>
+        <div className={`flex self-start ${pressLine}`} {...listFocus}>
           <Button
             onClick={(event) => {
               const control = event.currentTarget;

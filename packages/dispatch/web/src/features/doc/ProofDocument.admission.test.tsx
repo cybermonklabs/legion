@@ -20,6 +20,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -44,7 +45,6 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { MarginProvider } from "../margin/margin-context";
 import { anchoredAsk, comment } from "../margin/margin-fixture";
@@ -1817,7 +1817,7 @@ test.each(lateEndings)(
       })
     );
     const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
-      new NetworkError("/api/v1/artifacts/rebuild", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/artifacts/artifact-1/rebuilds", new TypeError("Failed to fetch"))
     );
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     const queryClient = createQueryClient();
@@ -2088,7 +2088,7 @@ for (const opening of [
     client.setQueryData(["references", "questions", "ask", card.id], map);
     client.setQueryData(["references", "questions", "artifact", artifact.id], map);
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     let replies = ["First reply on the card."];
     const reads = spyOn(api, "getReferenceReads").mockImplementation(
       async (paths) =>

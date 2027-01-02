@@ -5,12 +5,12 @@ import type { RouteCount } from "./traffic";
  *  reads the rows with the other. */
 const PAGE_LOAD: readonly RouteCount[] = [
   { count: 3, route: "/api/v1/issues/:id/asks" },
-  { count: 2, route: "/api/v1/issues/:id" },
   { count: 2, route: "/api/v1/issues/:id/decisions" },
   { count: 2, route: "/api/v1/me/documents/:id/read" },
   { count: 2, route: "/api/v2/me/inbox" },
   { count: 1, route: "/api/v1/artifacts/:id/text" },
   { count: 1, route: "/api/v1/credential-requests" },
+  { count: 1, route: "/api/v1/issues/:id" },
   { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
   { count: 1, route: "/api/v1/issues/:id/events" },
@@ -21,6 +21,7 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/projects" },
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
   { count: 1, route: "/api/v2/artifacts/:id" },
+  { count: 1, route: "/api/v2/issues/:id" },
 ];
 
 /**

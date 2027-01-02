@@ -22,6 +22,7 @@ import {
   showColumnEnd,
 } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
@@ -67,7 +68,6 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -688,12 +688,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
         pageParams: [0],
       });
       queryClient.setQueryData(updated, {
         pages: [
-          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+          {
+            items: [issue({ labels, status: "in_progress" })],
+            limit: 50,
+            offset: 0,
+            total: 1,
+            next: null,
+          },
         ],
         pageParams: [0],
       });

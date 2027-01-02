@@ -1,4 +1,3 @@
-import { artifactVersionPath } from "../web/src/api/client";
 import { buildProjectPath } from "../web/src/features/refs/page-routes";
 import {
   createIssue,
@@ -10,7 +9,7 @@ import {
   patchIssue,
 } from "./api";
 import { documentEditor, type PageReading, placeCaret } from "./editor";
-import { settingsDrawn } from "./settings-drawn";
+import { versionPath } from "./file-kinds";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -131,22 +130,11 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
     await patchIssue(document.owner.issue, { status: "done" });
     return document;
   },
-  newIssuePage: async (page: Page, markdown: string) => {
-    const document = await seedSpec(markdown);
-    await page.goto("/settings");
-    await settingsDrawn(page);
-    await page
-      .getByRole("region", { name: "Preview" })
-      .getByRole("checkbox", { exact: true, name: "New issue page" })
-      .check();
-    return { ...document, path: `/issues/${document.owner.issue}/conversation` };
-  },
 };
 
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
-  const path = artifactVersionPath(document.owner, document.slug, version);
-  const response = await page.request.get(`${path}?download=true`);
+  const response = await page.request.get(`${versionPath(document, version)}?download=true`);
   await expect(response).toBeOK();
   return response.text();
 }

@@ -1,4 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Anchor,
+  ApprovalGateLine,
+  Artifact,
+  ArtifactVersionText,
+  Ask,
+  AskAnchorArtifact,
+  AskRead,
+  Comment,
+  DisplayTree,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+  Version,
+} from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -7,8 +27,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -38,32 +58,11 @@ import {
   myInboxKey,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS } from "../../api/query-client";
-import type {
-  Agent,
-  Anchor,
-  ApprovalGateLine,
-  Artifact,
-  ArtifactV2,
-  ArtifactVersionText,
-  Ask,
-  AskAnchorArtifact,
-  AskRead,
-  Comment,
-  DisplayTree,
-  InboxRow,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  Version,
-} from "../../api/types";
 import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";

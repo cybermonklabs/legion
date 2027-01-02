@@ -7,7 +7,7 @@
  	switch {
  	case why != "":
  		return Run{Stop: Waits, Why: why, At: at}
--	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
+-	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < RowWithin:
 -		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
  	}
  	q.Whole, q.Misfit = whole, whole || ended.found != Here

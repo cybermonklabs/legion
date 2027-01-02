@@ -117,7 +117,7 @@ export function standsAsEvidence(result: CheckResult): boolean {
   return result.retracted === undefined && countsForSomething(result);
 }
 
-export function standingResults(check: CheckStateReads): readonly CheckResult[] {
+function standingResults(check: CheckStateReads): readonly CheckResult[] {
   const answer = check.pass_stands;
   return (check.results ?? []).filter((result) => {
     if (!standsAsEvidence(result)) return false;

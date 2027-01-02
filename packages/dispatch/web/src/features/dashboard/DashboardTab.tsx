@@ -48,6 +48,8 @@ function threadReads(
   };
 }
 
+const RESULTS_JUST_READ_MS = 10_000;
+
 export default function DashboardTab({
   active = true,
   issueKey,
@@ -65,6 +67,7 @@ export default function DashboardTab({
     ...standingResultsQuery(issueKey, false),
     ...EVENT_FRESH,
     enabled: active,
+    refetchOnMount: ({ state }) => Date.now() - state.dataUpdatedAt > RESULTS_JUST_READ_MS,
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
@@ -138,7 +141,7 @@ export default function DashboardTab({
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             data-dashboard={trees ? "" : undefined}
             ref={walkRoot}
           >

@@ -29,7 +29,7 @@ paths:
   - packages/envoy/cmd/dispatch/signin.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_identity.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/identity.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_identity_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_identity_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_identity_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_identity_test.go
   - packages/envoy/internal/dispatch/apptest/callerfixture/module_identity.go

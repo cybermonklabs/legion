@@ -56,7 +56,7 @@ import type {
   Agent,
   AgentPodRow,
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   IssueSummary,
   Message,
   MessageDelivery,
@@ -71,7 +71,7 @@ import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
@@ -3348,7 +3348,7 @@ interface BroadcastSpy {
   };
 }
 
-function posted(page: BroadcastSpy, index: number): CreateBroadcastInput {
+function posted(page: BroadcastSpy, index: number): CreateBroadcastV2Input {
   const call = page.createBroadcast.mock.calls[index];
   if (call === undefined) throw new Error(`no broadcast request ${index}`);
   return call[0];
@@ -4081,7 +4081,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
   before.createBroadcast
     .mockImplementationOnce(refuseBroadcast)
     .mockReturnValueOnce(Promise.withResolvers<BroadcastCreated>().promise);
-  let out: CreateBroadcastInput | undefined;
+  let out: CreateBroadcastV2Input | undefined;
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     for (const body of ["Refused.", "Out."]) {

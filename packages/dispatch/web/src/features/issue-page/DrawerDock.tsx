@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { clampMarginWidth, useMarginWidth } from "../margin/margin-width";
 import { useMarginDrawer } from "./margin-slot";
 
-export const DOCK_TOP_PROPERTY = "--issue-dock-top";
+const DOCK_TOP_PROPERTY = "--issue-dock-top";
 
 export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
 

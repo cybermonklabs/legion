@@ -1,4 +1,4 @@
-import { IconButton, PaletteScope, TextButton } from "@legion/design/ui";
+import { IconButton, PaletteScope, TextButton, TooltipsOff } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -400,16 +400,18 @@ function DetailsDrawer({
                 {page.words.details}
               </h2>
               <PaletteScope name="page">
-                <div className="flex shrink-0">
-                  <TextButton
-                    data-testid="details-close"
-                    onClick={() => setOpen(false, "reader")}
-                    ref={closeButton}
-                    {...page.chrome}
-                  >
-                    {page.words.close}
-                  </TextButton>
-                </div>
+                <TooltipsOff>
+                  <div className="flex shrink-0">
+                    <TextButton
+                      data-testid="details-close"
+                      onClick={() => setOpen(false, "reader")}
+                      ref={closeButton}
+                      {...page.chrome}
+                    >
+                      {page.words.close}
+                    </TextButton>
+                  </div>
+                </TooltipsOff>
               </PaletteScope>
             </div>
           )}

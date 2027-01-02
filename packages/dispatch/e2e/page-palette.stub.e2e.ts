@@ -2,14 +2,14 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
-  pageField,
+  pageHairBorder,
   pagePaperBg,
   pageRowHoverBg,
-  pageSend,
   pageStateText,
   pageWaitingChip,
 } from "../web/src/theme/classes";
 import {
+  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -43,11 +43,11 @@ async function readPalettes(page: Page): Promise<Palettes> {
     action: `${pageRowHoverBg} ${pageInkText}`,
     details: `border ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     failed: pageStateText.failed,
-    field: `border ${pageField}`,
+    field: `border ${pageHairBorder}`,
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,
-    send: pageSend,
+    send: pageInkFill,
     waiting: `border ${pageWaitingChip}`,
   };
   const palettes = await page.evaluate(

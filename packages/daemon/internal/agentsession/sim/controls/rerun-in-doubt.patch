@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -36,8 +36,12 @@ func (s *session) do(eff core.Effect) error {
+@@ -40,8 +40,12 @@ func (s *session) do(eff core.Effect) error {
  		}
  		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
  	case core.MarkMayHaveRun:

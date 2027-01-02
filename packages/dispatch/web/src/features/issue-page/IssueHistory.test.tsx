@@ -41,6 +41,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
@@ -57,7 +58,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
@@ -74,7 +75,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
@@ -4975,7 +4975,7 @@ test("after the connection is lost, the history draws no entry read before, keep
 
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
@@ -5008,7 +5008,7 @@ test("after the connection is lost, an entry that the read again does not bring 
     gap.first = pageOf(PAGE_SIZE, 600);
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
 
     await act(async () => answer());
@@ -5033,7 +5033,7 @@ test("after the connection is lost with the focus on Show more, the focus moves 
     expect(more).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
       name: CONTROL_LABELS.history,
@@ -5067,7 +5067,7 @@ test("after the connection is lost with the focus on the Retry of a page that fa
     expect(retry).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);
