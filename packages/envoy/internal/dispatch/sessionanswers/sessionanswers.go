@@ -100,10 +100,15 @@ const Window = 72 * time.Hour
 // answer, decline and replies to its followers; the session route, the claimant route and a credit
 // on the issue's primary document each deliver some of them to sessions that do not own the ask.
 // List reads the list the current state decides (queries); a read that hands out a cursor reads it
-// as of its position instead (ListAsOf).
+// as of its position instead (ListAsOf). At the present it runs under its generic plan (listPlan).
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes, targetedComments bool) ([]model.SessionAnswer, error) {
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, atCut := asof.CutFrom(ctx); !atCut {
+			if _, err := tx.Exec(ctx, listPlan); err != nil {
+				return err
+			}
+		}
 		var err error
 		items, err = list(ctx, tx, viewer, session, since, nil, readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments})
 		return err
@@ -122,7 +127,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // read names it from its event. floor is the earliest start an after read renders (PositionAt).
 // The position carries no window: the next after read reaches the list as of it whatever since
 // gave this list (Changes). The posts that receipts after the position name (movedAfter) and the
-// list are read in the same snapshot, under their generic plans (listAsOfPlan). A session out of
+// list are read in the same snapshot, under their generic plans (listPlan). A session out of
 // viewer's sight (OutOfSight) lists nothing, and its position is the one any other session gets.
 func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes, targetedComments bool) (Position, []model.SessionAnswer, error) {
 	var position Position
@@ -132,7 +137,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
+		if _, err = tx.Exec(ctx, listPlan); err != nil {
 			return err
 		}
 		moved, err := movedAfter(ctx, tx, position.ID)
@@ -148,13 +153,16 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 	return position, items, nil
 }
 
-// listAsOfPlan holds the rest of ListAsOf's transaction, movedAfter and the list, to their generic
-// plans (plan_cache_mode force_generic_plan), which a connection then plans once. The list's plan
-// reads the moved posts as an array, whatever the log holds above the position, and over a session
-// of tens of thousands of deliveries ran in 81 ms against 111 ms for the plan made for the values.
-// Under Postgres's default mode the plans for the values stay cheaper while the array is empty, as
-// it is at the horizon, so it would plan the list afresh on every run, about 16 ms.
-const listAsOfPlan = `set local plan_cache_mode = force_generic_plan`
+// listPlan holds the rest of a transaction, List's at the present and ListAsOf's with movedAfter, to
+// the generic plans of its statements (plan_cache_mode force_generic_plan), which a connection then
+// plans once. The plan of ListAsOf's list reads the moved posts as an array, whatever the log holds
+// above the position, and over a session of tens of thousands of deliveries ran in 81 ms against
+// 111 ms for the plan made for the values. Under Postgres's default mode the plans for the values
+// stay cheaper by its estimate: in ListAsOf while that array is empty, as it is at the horizon, and
+// in List because it takes the two bounds on an event's time (recipientsArm) for independent of each
+// other. So it would plan the list afresh on every run, 11 to 16 ms, where a list of 25 items runs
+// in 4 ms.
+const listPlan = `set local plan_cache_mode = force_generic_plan`
 
 // asOfPosition is the position a list is read as of (asOfQueries): its event id, and the posts that
 // receipts after it name (movedAfter).

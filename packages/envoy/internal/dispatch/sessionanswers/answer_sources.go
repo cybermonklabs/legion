@@ -206,7 +206,7 @@ func movedAttempts(posts, bound string) string {
 // movedPostsQuery reads the posts that receipts after the event id $1 name, as they carry them
 // (receiptPost), along events_pkey from $1 to the newest event the snapshot sees: at a full read's
 // position, the horizon api proved after the request began (SinceHorizon), they are the few events
-// committed while the read ran. ListAsOf runs it under its generic plan (listAsOfPlan), and both
+// committed while the read ran. ListAsOf runs it under its generic plan (listPlan), and both
 // ends bound the range so that plan prices it as a small share of the log and reads events_pkey:
 // bounded below alone, it would price a third of the log. The receipt tests sit outside the scan,
 // whose offset keeps them there: inside it they name the predicate of events_delivery_receipts,
