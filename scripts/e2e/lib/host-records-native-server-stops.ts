@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { watchesTheAnswers } from "./host-records-native-answers";
 import { A_LOSS, judged, lossesIn, type NativeSession, relayFrames, told } from "./host-records-native-checks";
 import { SESSION_RECORDS } from "./host-records-native-loss";
 import { marker, servicesOf } from "./host-records-pi-real-native";
@@ -76,7 +77,16 @@ function lateIn(order: readonly string[], placeOf: ReadonlyMap<string, number>):
  * measure: where the sender has to send again, its second message is a message of its own. Each message of the log shows once, and in the log's order.
  */
 export async function keepsItsOrder(session: NativeSession, path: "native" | "relay", store: "mailboxes" | "log"): Promise<void> {
-  const services = servicesOf(session) as ReturnType<typeof servicesOf> & { readonly stopsServers?: boolean };
+  const watches: (() => Promise<Json>)[] = [];
+  try {
+    await playsTheStops(session, path, store, watches);
+  } finally {
+    for (const ends of watches.splice(0)) await ends();
+  }
+}
+
+async function playsTheStops(session: NativeSession, path: "native" | "relay", store: "mailboxes" | "log", watches: (() => Promise<Json>)[]): Promise<void> {
+  const services = servicesOf(session) as ReturnType<typeof servicesOf> & { readonly stopsServers?: boolean; readonly clientsSeedFile?: string };
   if (services.nativeServers === undefined || services.stopsServers !== true) throw new Refusal("This case needs services whose NATS servers it can stop");
   const isOnNative = path === "native";
   if (!isOnNative) session.onRelay(true);
@@ -87,6 +97,7 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
   const { streams } = manager;
   const target = store === "log" ? LOG : MAIL;
   const mark = marker("in-order").slice(0, -28);
+  if (isOnNative) watches.push(await watchesTheAnswers(services, id, join(session.dir, "native-answers.jsonl"), new RegExp(`${mark}-r\\d+-n\\d{4}-t\\d+`)));
   const clusterOf = async (stream: string): Promise<Json> => ((await streams.info(stream)) as unknown as Json).cluster ?? {};
   const areAllCurrent = async (): Promise<true | undefined> => {
     for (const stream of [LOG, MAIL, SESSION_RECORDS]) {
@@ -261,6 +272,7 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
   }
   await session.capture("final-native");
   const lines = await told(session, id);
+  const answers = await watches.pop()?.();
   const sum = (of: (each: Json) => number): number => rounds.reduce((all, each) => all + of(each), 0);
   const found = {
     path,
@@ -279,6 +291,7 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     failedSends: sum((each) => each.failed),
     storedAgain: sum((each) => each.storedAgain),
     longestWaitMs: Math.max(...rounds.map((each) => each.longestWaits[0]?.ms ?? 0)),
+    answers: answers ?? null,
     frames: relayFrames(session, [id], [mark]),
     losses: lossesIn(A_LOSS, lines),
     otherLines: lines.filter((line) => !A_LOSS.test(line)).map((line) => line.slice(0, 300)),
