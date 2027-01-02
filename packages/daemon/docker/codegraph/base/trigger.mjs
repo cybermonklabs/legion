@@ -47,14 +47,10 @@ const SCRATCH = "/scratch";
 const AMOUNTS = { cpu: "4", memory: "16Gi", "ephemeral-storage": "60Gi" };
 const WITHDRAW_DEADLINE = 1800;
 const WITHDRAW_AMOUNTS = { cpu: "500m", memory: "1Gi", "ephemeral-storage": "1Gi" };
-const WITHDRAWAL_KEYS = new Set([
-  "repositoryId",
-  "engine",
-  "generation",
-  "commit",
-  "reason",
-  "requestedBy",
-]);
+// The keys of a withdrawal item beside its one target, generation or commit.
+const WITHDRAWAL_KEYS = ["repositoryId", "engine", "reason", "requestedBy"];
+// The most UTF-8 bytes of an item's reason and of its requester.
+const WITHDRAWAL_TEXT_BYTES = 1024;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REPOSITORY_ID = /^[1-9][0-9]*$/;
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+(?<![./])$/;
@@ -273,39 +269,57 @@ export function withdrawalJob({ source, item, attempt, productionBuckets, image 
   });
 }
 
-// One withdrawal item from its JSON: { repositoryId, engine, generation | commit, reason, requestedBy }.
+// One withdrawal item from its JSON: an object of exactly { repositoryId, engine, generation | commit, reason,
+// requestedBy }. repositoryId is a JSON number written as a positive safe integer; engine is 64 lowercase hex, generation
+// a generation UUID and commit 40 lowercase hex; reason and requestedBy are UTF-8 text of at most
+// WITHDRAWAL_TEXT_BYTES bytes, neither blank nor holding NUL.
 export function parseWithdrawal(text) {
   const refuse = () => {
     throw new Error(
       "trigger: --withdrawal takes one JSON object {repositoryId, engine, generation or commit, reason, requestedBy}"
     );
   };
+  // The source text of each repositoryId, so that a number JSON.parse rounds is refused, not read as another.
+  const idText = new WeakMap();
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text, function (key, parsed, context) {
+      if (key === "repositoryId") idText.set(this, context?.source);
+      return parsed;
+    });
   } catch {
     refuse();
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) refuse();
-  if (!Object.keys(value).every((key) => WITHDRAWAL_KEYS.has(key))) refuse();
-  const repositoryId = String(value.repositoryId ?? "");
-  const filled = (field) => typeof field === "string" && field.trim() !== "";
+  const target = Object.hasOwn(value, "generation") ? "generation" : "commit";
+  const keys = [...WITHDRAWAL_KEYS, target];
+  if (Object.keys(value).length !== keys.length || !keys.every((key) => Object.hasOwn(value, key)))
+    refuse();
+  const readable = (field) =>
+    typeof field === "string" &&
+    field.trim() !== "" &&
+    !field.includes("\0") &&
+    field.isWellFormed() &&
+    Buffer.byteLength(field, "utf8") <= WITHDRAWAL_TEXT_BYTES;
+  const id = value.repositoryId;
+  const targetForm = target === "generation" ? validGeneration : (commit) => COMMIT.test(commit);
   if (
-    !REPOSITORY_ID.test(repositoryId) ||
-    !ENGINE_HASH.test(value.engine ?? "") ||
-    (value.generation === undefined) === (value.commit === undefined) ||
-    (value.generation !== undefined && !validGeneration(value.generation)) ||
-    (value.commit !== undefined && !COMMIT.test(value.commit)) ||
-    !filled(value.reason) ||
-    !filled(value.requestedBy)
+    typeof id !== "number" ||
+    !Number.isSafeInteger(id) ||
+    id < 1 ||
+    !REPOSITORY_ID.test(idText.get(value) ?? "") ||
+    typeof value.engine !== "string" ||
+    !ENGINE_HASH.test(value.engine) ||
+    typeof value[target] !== "string" ||
+    !targetForm(value[target]) ||
+    !readable(value.reason) ||
+    !readable(value.requestedBy)
   )
     refuse();
   return {
-    repositoryId,
+    repositoryId: String(id),
     engine: value.engine,
-    ...(value.generation !== undefined
-      ? { generation: value.generation }
-      : { commit: value.commit }),
+    [target]: value[target],
     reason: value.reason,
     requestedBy: value.requestedBy,
   };
@@ -612,8 +626,10 @@ export function parseArgs(args) {
   }
   if (!flags.has("--once")) throw new Error("trigger runs one pass and exits: pass --once");
   const pair = (values["--production-buckets"] ?? "").split(",");
-  if (pair.length !== 2 || pair.some((name) => !BUCKET.test(name))) {
-    throw new Error("trigger: --production-buckets takes <us-west1 bucket>,<us-central1 bucket>");
+  if (pair.length !== 2 || pair.some((name) => !BUCKET.test(name)) || pair[0] === pair[1]) {
+    throw new Error(
+      "trigger: --production-buckets takes <us-west1 bucket>,<us-central1 bucket>: two buckets"
+    );
   }
   const engines = Object.entries(
     pairs(

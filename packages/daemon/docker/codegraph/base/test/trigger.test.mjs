@@ -1082,6 +1082,14 @@ describe("arguments", () => {
     );
   });
 
+  // The JSON of genItem() and commitItem() as a deployment writes it: the repository ID a JSON number.
+  const genJson = (extra = {}) => ({ ...genItem(), repositoryId: LEGION.repositoryId, ...extra });
+  const commitJson = (extra = {}) => ({
+    ...commitItem(),
+    repositoryId: INFRA.repositoryId,
+    ...extra,
+  });
+
   test("takes withdrawal items as JSON, one per --withdrawal, with the image their Jobs run", () => {
     const parsed = parseArgs([
       ...base,
@@ -1090,8 +1098,8 @@ describe("arguments", () => {
       "--withdraw-image",
       WITHDRAW_IMAGE,
       "--withdrawal",
-      JSON.stringify({ ...genItem(), repositoryId: LEGION.repositoryId }),
-      `--withdrawal=${JSON.stringify(commitItem())}`,
+      JSON.stringify(genJson()),
+      `--withdrawal=${JSON.stringify(commitJson())}`,
     ]);
     assert.deepEqual(parsed.withdrawals, [genItem(), commitItem()]);
     assert.equal(parsed.withdrawImage, WITHDRAW_IMAGE);
@@ -1102,13 +1110,33 @@ describe("arguments", () => {
     );
   });
 
+  test("takes an item at the bounds: a 1024-byte reason, any other text, one target under two engines", () => {
+    const reason = "é".repeat(512);
+    const requestedBy = `--who $ $$ $(POD_UID) "q" 'q'\n${"é".repeat(400)}`;
+    const parsed = parseArgs([
+      ...base,
+      "--engine",
+      `${E1.hash}=${E1.image}`,
+      "--withdraw-image",
+      WITHDRAW_IMAGE,
+      "--withdrawal",
+      JSON.stringify(genJson({ reason })),
+      "--withdrawal",
+      JSON.stringify(genJson({ engine: E2.hash, requestedBy })),
+    ]);
+    assert.deepEqual(parsed.withdrawals, [
+      genItem({ reason }),
+      genItem({ engine: E2.hash, requestedBy }),
+    ]);
+  });
+
   test("refuses a withdrawal that is not one whole, single item, or has no image to run on", () => {
     const engine = ["--engine", `${E1.hash}=${E1.image}`, "--withdraw-image", WITHDRAW_IMAGE];
     const item = (value) => [...base, ...engine, "--withdrawal", JSON.stringify(value)];
-    const { generation, ...noTarget } = genItem();
+    const { generation, ...noTarget } = genJson();
     const refused = [
       [
-        [...base, engine[0], engine[1], "--withdrawal", JSON.stringify(genItem())],
+        [...base, engine[0], engine[1], "--withdrawal", JSON.stringify(genJson())],
         /--withdraw-image/,
       ],
       [
@@ -1116,23 +1144,79 @@ describe("arguments", () => {
         /--withdraw-image/,
       ],
       [[...base, ...engine, "--withdrawal", "{not json"], /--withdrawal/],
-      [item([genItem()]), /--withdrawal/],
+      [item([genJson()]), /--withdrawal/],
       [item(noTarget), /--withdrawal/],
-      [item(genItem({ commit: C })), /--withdrawal/],
-      [item(genItem({ generation: "G1" })), /--withdrawal/],
-      [item(commitItem({ commit: "HEAD" })), /--withdrawal/],
-      [item(genItem({ engine: "abc" })), /--withdrawal/],
-      [item(genItem({ repositoryId: "0" })), /--withdrawal/],
-      [item(genItem({ reason: " " })), /--withdrawal/],
-      [item(genItem({ requestedBy: "" })), /--withdrawal/],
-      [item(genItem({ extra: 1 })), /--withdrawal/],
+      [item(genJson({ commit: C })), /--withdrawal/],
+      [item(genJson({ generation: "G1" })), /--withdrawal/],
+      [item(commitJson({ commit: "HEAD" })), /--withdrawal/],
+      [item(genJson({ engine: "abc" })), /--withdrawal/],
+      [item(genJson({ repositoryId: 0 })), /--withdrawal/],
+      [item(genJson({ reason: " " })), /--withdrawal/],
+      [item(genJson({ requestedBy: "" })), /--withdrawal/],
+      [item(genJson({ extra: 1 })), /--withdrawal/],
       [
-        [...item(genItem()), "--withdrawal", JSON.stringify(genItem({ reason: "again" }))],
+        [...item(genJson()), "--withdrawal", JSON.stringify(genJson({ reason: "again" }))],
+        /--withdrawal/,
+      ],
+      [
+        [...item(commitJson()), "--withdrawal", JSON.stringify(commitJson({ requestedBy: "x" }))],
         /--withdrawal/,
       ],
     ];
     for (const [args, message] of refused)
       assert.throws(() => parseArgs(args), message, args.join(" "));
+  });
+
+  test("refuses an item whose fields are not their exact JSON types and forms, and a pair that names one bucket twice", () => {
+    const engine = ["--engine", `${E1.hash}=${E1.image}`, "--withdraw-image", WITHDRAW_IMAGE];
+    const json = (value) => JSON.stringify(value);
+    const id = LEGION.repositoryId;
+    // genJson()'s text with the repository ID written as idText.
+    const withId = (idText) =>
+      json(genJson()).replace(`"repositoryId":${id}`, `"repositoryId":${idText}`);
+    const { requestedBy, ...noRequester } = genJson();
+    const cases = {
+      "a quoted repositoryId": json(genJson({ repositoryId: String(id) })),
+      "a repositoryId in an array": json(genJson({ repositoryId: [id] })),
+      "a repositoryId whose fraction JSON rounds away": withId(`${id}.0000000000000001`),
+      "a repositoryId written as a decimal": withId(`${id}.0`),
+      "a repositoryId written with an exponent": withId("1.146927990e9"),
+      "a repositoryId past the safe integers": withId("9007199254740993"),
+      "a negative repositoryId": json(genJson({ repositoryId: -id })),
+      "an engine in an array": json(genJson({ engine: [E1.hash] })),
+      "a generation in an array": json(genJson({ generation: [G1] })),
+      "a commit in an array": json(commitJson({ commit: [C] })),
+      "no requestedBy": json(noRequester),
+      "a __proto__ key": json(genJson()).replace("{", '{"__proto__":{},'),
+      "a reason that is a number": json(genJson({ reason: 5 })),
+      "a reason that holds NUL": json(genJson({ reason: "a\u0000b" })),
+      "a reason of 1025 UTF-8 bytes": json(genJson({ reason: `${"é".repeat(512)}a` })),
+      "a reason that is not UTF-8 text": json(genJson({ reason: "a\ud800b" })),
+      "a requester that holds NUL": json(genJson({ requestedBy: "a\u0000" })),
+      "a requester of 1025 UTF-8 bytes": json(genJson({ requestedBy: "x".repeat(1025) })),
+    };
+    const accepted = [];
+    for (const [label, text] of Object.entries(cases)) {
+      try {
+        parseArgs([...base, ...engine, "--withdrawal", text]);
+        accepted.push(label);
+      } catch (error) {
+        assert.match(error.message, /--withdrawal/, label);
+      }
+    }
+    assert.deepEqual(accepted, []);
+    assert.throws(
+      () =>
+        parseArgs([
+          "--once",
+          "--production-buckets",
+          "w,w",
+          "--manager-cluster",
+          CLUSTER,
+          ...engine,
+        ]),
+      /--production-buckets/
+    );
   });
 
   test("refuses a bad pair, engine, image, manager, profile or broker, a repeated key, a loop and an unknown flag", () => {
