@@ -76,22 +76,16 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.ListRefusals(slices.Concat(core.EnvoyListenerRefusals(
+	return core.PagedListRefusals(slices.Concat(core.EnvoyListenerRefusals(
 		apiissues.PriorityInvalidRefusal, core.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
 		core.ValueInvalidRefusal,
 		apicode.Refusal{Condition: apicode.CheckInBesideChangedAfter, Code: apicode.InvalidQuery},
-	), continuationRefusals, more)...)
-}
-
-var continuationRefusals = []apicode.Refusal{
-	{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
-	{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
-	{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
-	{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
-	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+		apicode.Refusal{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
+		apicode.Refusal{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
+	), more)...)
 }
 
 var IssuePinnedAuthority = routing.AuthorityRule{

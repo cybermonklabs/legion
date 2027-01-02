@@ -45,11 +45,14 @@ type sessionPage struct {
 	Next *string `json:"next"`
 }
 
-func (page sessionPage) following(first, last string) string {
-	if page.Next != nil {
-		return *page.Next
+func (page sessionPage) following(first string, ids []string) *string {
+	if strings.HasPrefix(first, "/api/v2/agents?") {
+		return page.Next
 	}
-	return first + "&after=" + last
+	if len(ids) < page.Limit {
+		return nil
+	}
+	return new(first + "&after=" + ids[len(ids)-1])
 }
 
 func (lists sessionLists) page(t *testing.T, target string) (page sessionPage, ids []string) {
@@ -125,23 +128,16 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, read to its end in pages of %d", resource, limit), func(t *testing.T) {
 				var held []string
 				first := fmt.Sprintf("/api/v2%s?sort=session_id&limit=%d", path, limit)
-				target, more := first, true
-				for pages := 0; more && pages <= len(byID); pages++ {
-					page, ids := lists.page(t, target)
+				target := &first
+				for pages := 0; target != nil && pages <= len(byID); pages++ {
+					page, ids := lists.page(t, *target)
 					if rows := min(limit, len(byID)-len(held)); len(ids) != rows {
-						t.Errorf("GET %s holds %v behind %v, want %d rows", target, ids, held, rows)
+						t.Errorf("GET %s holds %v behind %v, want %d rows", *target, ids, held, rows)
 					}
-					held = append(held, ids...)
-					if resource == "agents" {
-						if more = page.Next != nil; more {
-							target = *page.Next
-						}
-						continue
-					}
-					target, more = first+"&after="+held[len(held)-1], len(ids) == limit
+					held, target = append(held, ids...), page.following(first, ids)
 				}
-				if !slices.Equal(held, byID) || more {
-					t.Errorf("the pages hold %v and another one follows %t, want %v and none", held, more, byID)
+				if !slices.Equal(held, byID) || target != nil {
+					t.Errorf("the pages hold %v and another one follows %t, want %v and none", held, target != nil, byID)
 				}
 			})
 		}
@@ -195,8 +191,8 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 				}
 				first := "/api/v2" + lists.paths[index] + read.query
 				var held []string
-				for target := first; len(held) < 5; {
-					page, ids := lists.page(t, target)
+				for target := &first; target != nil && len(held) < 5; {
+					page, ids := lists.page(t, *target)
 					if len(ids) == 0 {
 						break
 					}
@@ -204,9 +200,9 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 						lists.beat(read.beats, 6)
 					}
 					held = append(held, ids...)
-					target = page.following(first, held[len(held)-1])
+					target = page.following(first, ids)
 					if read.byOffset {
-						target = fmt.Sprintf("%s&offset=%d", first, len(held))
+						target = new(fmt.Sprintf("%s&offset=%d", first, len(held)))
 					}
 				}
 				if !slices.Equal(held, read.want) {
@@ -220,19 +216,28 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 			for at, session := range []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"} {
 				lists.beat(session, int64(at+1))
 			}
-			target := "/api/v2" + lists.paths[index] + "?sort=session_id&limit=2"
-			page, ids := lists.page(t, target)
-			if !slices.Equal(ids, []string{"ses_a", "ses_b"}) {
-				t.Fatalf("the first page holds %v, want ses_a and ses_b", ids)
+			first := "/api/v2" + lists.paths[index] + "?sort=session_id&limit=2"
+			target := &first
+			for at, want := range []struct {
+				ids   []string
+				total int
+			}{{[]string{"ses_a", "ses_b"}, 5}, {[]string{"ses_c", "ses_d"}, 4}, {[]string{"ses_e"}, 4}} {
+				if target == nil {
+					t.Fatalf("no page follows the first %d, want one with %v", at, want.ids)
+				}
+				page, ids := lists.page(t, *target)
+				if !slices.Equal(ids, want.ids) || page.Total != want.total {
+					t.Errorf("page %d holds %v of %d, want %v of %d", at+1, ids, page.Total, want.ids, want.total)
+				}
+				if at == 0 {
+					lists.leave("ses_a")
+					lists.leave("ses_b")
+					lists.beat("ses_0", 7)
+				}
+				target = page.following(first, ids)
 			}
-			lists.leave("ses_a")
-			lists.leave("ses_b")
-			lists.beat("ses_0", 7)
-			if page, ids = lists.page(t, page.following(target, "ses_b")); !slices.Equal(ids, []string{"ses_c", "ses_d"}) || page.Total != 4 {
-				t.Errorf("the page after ses_b holds %v of %d, want ses_c and ses_d of 4", ids, page.Total)
-			}
-			if page, ids = lists.page(t, page.following(target, "ses_d")); !slices.Equal(ids, []string{"ses_e"}) || page.Total != 4 {
-				t.Errorf("the page after ses_d holds %v of %d, want ses_e, the last of 4", ids, page.Total)
+			if target != nil {
+				t.Errorf("the page with the last session names a next page, %s", *target)
 			}
 		})
 	}

@@ -40,7 +40,8 @@ type RouteRoster struct {
 }
 
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
-// read until the next fetch shares the roster.
+// read until the next fetch shares the roster. A caller of keyset.Sort asks for the order of its page,
+// since a list that is in order costs that sort one pass.
 func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
 	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {

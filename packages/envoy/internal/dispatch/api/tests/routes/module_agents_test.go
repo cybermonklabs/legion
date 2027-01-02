@@ -42,6 +42,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"GET /api/v2/agents": {
-		{Name: "an after outside the order of session_id", Change: refusalAfterInTheOrderOfHeartbeats, Code: apicode.InvalidInput},
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
 	},
 })

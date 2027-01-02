@@ -8,8 +8,8 @@ body: |-
   - the pod of each session: `GET /api/v2/agents/pods`.
   - how many open asks of a session wait on you and on an agent: `GET /api/v2/me/asks/by-session`.
 
-  The order by `session_id` without `sort`, `after`, `limit=0` and the count of `open_asks` stay. In the
-  OpenAPI document of `/api/v2`, the schemas are named `Agent` and `PageOfAgentResponse` again.
+  The order by `session_id` without `sort`, `limit=0` and the count of `open_asks` stay. In the
+  OpenAPI document of `/api/v2`, the schema of a row is named `Agent` again.
 time: 2027-01-01T19:00:00Z
 custom:
   Issue: INFRA-10471

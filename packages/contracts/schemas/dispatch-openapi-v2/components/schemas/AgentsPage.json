@@ -13,6 +13,13 @@
     "limit": {
       "type": "integer"
     },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands, or null on the last page and with limit=0.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "offset": {
       "type": "integer"
     },
@@ -24,7 +31,8 @@
     "items",
     "total",
     "limit",
-    "offset"
+    "offset",
+    "next"
   ],
   "type": "object"
 }

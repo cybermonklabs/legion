@@ -150,7 +150,7 @@ var (
 // ContinuationOfAnotherCaller are met at the two lists of issues alone (GET /api/v2/issues and GET
 // /api/v2/projects/{key}/issues), whose page_token can name a continuation that the server holds.
 var (
-	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
+	// OffsetBesideContinuation is a query that holds the key offset, with any valid value, beside
 	// page_token or beside continuation=true.
 	OffsetBesideContinuation = shared("offset beside a continuation", PageTokenOffset)
 	// PageTokenUnreadable is a page_token that does not decode or whose version is not this

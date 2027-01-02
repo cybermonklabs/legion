@@ -46,14 +46,19 @@ func newAgentsListRig(t *testing.T, options testserver.TestServerOptions, sessio
 	return agentsListRig{&statesRig{handler: handler, served: served, listener: listener}, database}
 }
 
-func agentsListOf(t *testing.T, what string, response *httptest.ResponseRecorder) statesAnswer {
+type agentsListAnswer struct {
+	statesAnswer
+	Next *string `json:"next"`
+}
+
+func agentsListOf(t *testing.T, what string, response *httptest.ResponseRecorder) agentsListAnswer {
 	t.Helper()
 	apitest.WantStatus(t, what, response, http.StatusOK)
 	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents"), response)
-	return apitest.DecodeBody[statesAnswer](t, response)
+	return apitest.DecodeBody[agentsListAnswer](t, response)
 }
 
-func (rig agentsListRig) list(t *testing.T, query string) statesAnswer {
+func (rig agentsListRig) list(t *testing.T, query string) agentsListAnswer {
 	t.Helper()
 	return agentsListOf(t, "GET /api/v2/agents?"+query, rig.Read(t, "/api/v2/agents?"+query, ""))
 }
@@ -202,14 +207,22 @@ func TestTheAgentsListCutsAPageAndCountsWithoutRows(t *testing.T) {
 
 func TestTheAgentsListRefusesABadQuery(t *testing.T) {
 	t.Parallel()
-	rig := newAgentsListRig(t, testserver.TestServerOptions{}, apitest.StatesSession(listRunning, apitest.StatesSeen))
+	rig := newAgentsListRig(t, testserver.TestServerOptions{},
+		apitest.StatesSession(listRunning, apitest.StatesSeen), apitest.StatesSession("ses-list-second", apitest.StatesSeen))
+	next := rig.list(t, "limit=1").Next
+	if next == nil {
+		t.Fatal("the first of two pages names no next page")
+	}
+	_, second, _ := strings.Cut(*next, "?")
 	for query, want := range map[string]apicode.Code{
-		"ids=" + listRunning: apicode.QueryKeyUnknown,
-		"id=" + listRunning:  apicode.QueryKeyUnknown,
-		"role=" + listRole:   apicode.QueryKeyUnknown,
-		"include=asks":       apicode.QueryKeyUnknown,
-		"include=pod":        apicode.QueryKeyUnknown,
-		"limit=201":          apicode.InvalidLimit,
+		"ids=" + listRunning:         apicode.QueryKeyUnknown,
+		"id=" + listRunning:          apicode.QueryKeyUnknown,
+		"role=" + listRole:           apicode.QueryKeyUnknown,
+		"include=asks":               apicode.QueryKeyUnknown,
+		"include=pod":                apicode.QueryKeyUnknown,
+		"limit=201":                  apicode.InvalidLimit,
+		second + "&offset=0":         apicode.PageTokenOffset,
+		second + "&sort=-session_id": apicode.PageTokenFilters,
 	} {
 		response := rig.Read(t, "/api/v2/agents?"+query, "")
 		if response.Code != http.StatusBadRequest {
@@ -299,11 +312,13 @@ func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder(t *testing.T) {
 	}
 	b, a, c := string(rows[0]), string(rows[1]), string(rows[2])
 	for query, want := range map[string]string{
-		"limit=200&offset=0&sort=-last_seen":      `{"items":[` + b + `,` + a + `,` + c + `],"total":3,"limit":200,"offset":0}`,
-		"limit=2&offset=2&sort=-last_seen":        `{"items":[` + c + `],"total":3,"limit":2,"offset":2}`,
-		"limit=200&offset=0":                      `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0}`,
-		"limit=2&offset=2":                        `{"items":[` + c + `],"total":3,"limit":2,"offset":2}`,
-		"sort=session_id&limit=1&after=ses-old-a": `{"items":[` + b + `],"total":3,"limit":1,"offset":0}`,
+		"limit=200&offset=0&sort=-last_seen": `{"items":[` + b + `,` + a + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
+		"limit=2&offset=2&sort=-last_seen":   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
+		"limit=200&offset=0":                 `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
+		"limit=2&offset=2":                   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
+		"limit=0":                            `{"items":[],"total":3,"limit":0,"offset":0,"next":null}`,
+		"limit=1&offset=9223372036854775806": `{"items":[],"total":3,"limit":1,"offset":9223372036854775806,"next":null}`,
+		"limit=1&offset=9223372036854775807": `{"items":[],"total":3,"limit":1,"offset":9223372036854775807,"next":null}`,
 	} {
 		if response := rig.Read(t, "/api/v2/agents?"+query, ""); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
 			t.Errorf("GET /api/v2/agents?%s: %d %s, want 200 %s", query, response.Code, response.Body, want)

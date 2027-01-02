@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session the caller may read. Project-based visibility fails closed while private projects exist and the session-project backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding matches it and there is no project evidence for the session. A stored session owner takes precedence over the owner attested by the pod. Each session as the listener describes it (live or unresponsive), with open_asks, the open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it reminds), null for none. from_record is true on a session that the listener knows by its stored record alone, with no registration, and is left out of every other row; such a session takes every delivery mode where its capabilities are empty. held_messages: {count, reason}, the number of messages the session holds because its own message records do not answer, and why, as the session last reported them (PATCH /api/v2/agents/{session_id}); left out while it holds none, and while the session is not live. A session that has ended is not in the list: GET /api/v2/known-sessions says whether Dispatch knows it. sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in that order or with offset can miss a session. In the order of session_id, after=\u003cthe last session_id of a page\u003e starts the next page: it keeps the sessions whose session_id is above it, and it may name a session that has left or never was. after with another sort, or with an offset above 0, is 400 INVALID_INPUT. limit 0 to 200 (default 50) and offset; limit=0 answers the count alone. total is the number of sessions in the list, also with after. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
+    "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session the caller may read. Project-based visibility fails closed while private projects exist and the session-project backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding matches it and there is no project evidence for the session. A stored session owner takes precedence over the owner attested by the pod. Each session as the listener describes it (live or unresponsive), with open_asks, the open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it reminds), null for none. from_record is true on a session that the listener knows by its stored record alone, with no registration, and is left out of every other row; such a session takes every delivery mode where its capabilities are empty. held_messages: {count, reason}, the number of messages the session holds because its own message records do not answer, and why, as the session last reported them (PATCH /api/v2/agents/{session_id}); left out while it holds none, and while the session is not live. A session that has ended is not in the list: GET /api/v2/known-sessions says whether Dispatch knows it. sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, then by session_id; sort=-session_id and sort=last_seen reverse every term of those. next is the address of the next page, to be sent as it stands, and null on the last page. In the order of session_id, a reader that follows next gets each session that is in the list from the first page to the last once, whatever joins or leaves. A heartbeat moves a session in the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in that order or with offset can miss a session. limit 0 to 200 (default 50) and offset; limit=0 answers the count alone. total is the number of sessions in the list, on each page. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
     "operationId": "getApiV2Agents",
     "parameters": [
       {
@@ -23,6 +23,13 @@
         }
       },
       {
+        "name": "page_token",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
         "name": "sort",
         "in": "query",
         "schema": {
@@ -33,13 +40,6 @@
             "session_id",
             "-session_id"
           ],
-          "type": "string"
-        }
-      },
-      {
-        "name": "after",
-        "in": "query",
-        "schema": {
           "type": "string"
         }
       },
@@ -86,7 +86,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfAgentResponse"
+              "$ref": "#/components/schemas/AgentsPage"
             }
           }
         }
@@ -150,7 +150,6 @@
       "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_INPUT": 400,
       "INVALID_LIMIT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
@@ -159,6 +158,9 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PAGE_TOKEN_FILTERS": 400,
+      "PAGE_TOKEN_INVALID": 400,
+      "PAGE_TOKEN_OFFSET": 400,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
