@@ -99,18 +99,6 @@ func checkProjects(projects []string) error {
 	return nil
 }
 
-var (
-	ownerToken = regexp.MustCompile(`^[a-z0-9-]{0,64}$`)
-	markID     = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-)
-
-func checkOwner(owner string) error {
-	if !ownerToken.MatchString(owner) {
-		return fmt.Errorf("%q is no owner of a session", owner)
-	}
-	return nil
-}
-
 func checkSession(session, process string) error {
 	_, err := native.PresenceKey(session, process)
 	return err

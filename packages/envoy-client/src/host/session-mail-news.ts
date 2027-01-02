@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
-import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
+import type { ListAt, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -39,7 +39,7 @@ export type NativeStep =
 
 interface NewsWriter {
   readonly newId: () => string;
-  readonly wordsOfGap: (gap: SessionGap) => string;
+  readonly gapText: string | undefined;
 }
 
 const listGapNotice = (gapId: string, at?: ListAt): string =>
@@ -192,16 +192,16 @@ function noticesOf(
   next: ReadonlySet<string> | undefined,
   staysFollowed: (topic: string) => boolean,
   news: SessionNews,
-  { newId, wordsOfGap }: NewsWriter
+  { newId, gapText }: NewsWriter
 ): readonly Notice[] {
   const { native } = view;
   const notices: Notice[] = [];
   const add = (text: string, id = newId()): void => {
     notices.push({ id, text });
   };
-  if (news.gap !== undefined) {
+  if (news.gap !== undefined && gapText !== undefined) {
     const { gap_id: gapId } = news.gap;
-    notices.push({ id: listGapNotice(gapId, news.list?.at), text: wordsOfGap(news.gap), gapId });
+    notices.push({ id: listGapNotice(gapId, news.list?.at), text: gapText, gapId });
   }
   if (news.followsGone === true) add(FOLLOWS_GONE);
   const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
@@ -392,6 +392,7 @@ export function stepOfNews(
       : {}),
     ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+    ...(news.gap === undefined || writer.gapText !== undefined ? {} : { gaps: [news.gap.gap_id] }),
     ...(notices.length === 0 ? {} : { notices }),
   };
   const follows =
