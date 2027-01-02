@@ -107,8 +107,8 @@ export const queueActions = [
 const queueAction = `kind = 'pr' AND action IN (${queueActions.map((action) => `'${action}'`).join(", ")})`;
 
 function names(table: string, range: string, repos = "(SELECT repo FROM pulls)") {
-  return `repository IN (SELECT DISTINCT repository FROM ${table}
-      WHERE ${range} AND lower(repository) IN ${repos})`;
+  return `repository IN (SELECT repository FROM ${table}
+      WHERE ${range} AND lower(repository) IN ${repos} GROUP BY repository)`;
 }
 
 const checkDetail = {
@@ -412,10 +412,11 @@ export const queries = {
       )})
       WHERE (${changedStart}) OR (repo, check_id) IN (SELECT repo, job_id FROM fresh_jobs)
     ), github_pulls AS (
-      SELECT DISTINCT lower(repository) AS repo, number FROM events.github_deliveries_public
+      SELECT lower(repository) AS repo, number FROM events.github_deliveries_public
       WHERE ${names("events.github_deliveries_public", `received_at <= ${observed} AND (${fresh} OR (${changedStart}))`)}
         AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed}
         AND (${fresh} OR (kind != 'checks' AND (${changedStart})))
+      GROUP BY repo, number
     )
     SELECT * FROM (
       SELECT DISTINCT 'pull' AS kind, repo, number, '' AS id, toUInt32(0) AS attempt FROM (
