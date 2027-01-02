@@ -25,7 +25,6 @@ import (
 
 const nativeRoleName = "probe-state-native-role"
 
-// roleSide is the role service on stores in memory, and what a listener answers about the probe's role beside it.
 type roleSide struct {
 	t      *testing.T
 	rig    *nativeRig
@@ -114,8 +113,6 @@ func (s *roleSide) saysHolder(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(holder)
 }
 
-// takes answers a send as a listener does: it keeps or drops a message to a role that it serves itself, and says
-// in both cases that it took it.
 func (s *roleSide) takes(w http.ResponseWriter, body listenerwire.PublishRequest) {
 	s.texts = append(s.texts, body.Message)
 	if s.listenerServes {
@@ -143,7 +140,6 @@ func (s *roleSide) serves(side roleservice.Side) {
 	s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side, Number: 2}, Rest: roleservice.Group{Side: side, Number: 2}})
 }
 
-// isTaken has another session take the role.
 func (s *roleSide) isTaken(session string) {
 	s.t.Helper()
 	s.world.Seen(session, "process-9")
