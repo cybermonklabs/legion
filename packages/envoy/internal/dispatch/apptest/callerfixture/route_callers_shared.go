@@ -42,6 +42,13 @@ func (CallerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
 
 func (CallerDocumentService) RefuseHiddenDocument(http.ResponseWriter) {}
 
+var comparedSecondAddresses = map[string]bool{
+	"PUT /api/internal/projects/{key}/controller":   true,
+	"PUT /api/internal/projects/{key}/fence":        true,
+	"POST /api/internal/projects/{key}/outages":     true,
+	"GET /api/internal/repositories/{owner}/{repo}": true,
+}
+
 func CallerMounts(t *testing.T) []CallerMount {
 	t.Helper()
 	lifetime, end := context.WithCancel(context.Background())
@@ -60,7 +67,7 @@ func CallerMounts(t *testing.T) []CallerMount {
 		if testserver.MadeUp(route) {
 			continue
 		}
-		if route.AtSecondAddress() {
+		if route.AtSecondAddress() && !comparedSecondAddresses[name] {
 			continue
 		}
 		for _, mount := range CallerMountsOf(route) {
