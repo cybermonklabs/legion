@@ -50,7 +50,7 @@ func TestTheNativePathBringsTheMailWithoutTheListener(t *testing.T) {
 	present := h.awaitPresent(t)
 	require.Equal(t, "INFRA-12 implementer", present.Title)
 	require.Equal(t, "/work", present.Dir)
-	require.Equal(t, []string{"steer", "aside"}, present.Capabilities)
+	require.Equal(t, abilities, present.Capabilities)
 
 	h.brings(t, toThisSession("m1", "one"))
 	p.awaitWaiting(t, 1)
