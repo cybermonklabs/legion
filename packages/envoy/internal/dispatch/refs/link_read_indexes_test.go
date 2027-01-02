@@ -35,10 +35,16 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	document := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "artifact" })].out
 	post := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "message" })].in
 	if _, err := fixture.database.Pool.Exec(t.Context(), `
-		insert into refs (from_kind, from_id, to_kind, to_id, kind, excerpt_text, excerpt_version)
-		values ('artifact', $1, 'issue', $2, 'mentions', 'An excerpt.', 1), ('artifact', $1, 'message', $3, 'mentions', 'An excerpt.', 1)`,
+		with excerpted as (
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select id, 'excerpted', ref_key || '#excerpted', 'paragraph', 's', 'An excerpt.', 1, now() from artifacts where id = $1::uuid
+			returning artifact_id, block_id
+		)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select 'artifact', artifact_id, block_id, 'mentions', to_kind, to_id, now(), 1
+		from excerpted cross join (values ('issue', $2), ('message', $3)) target (to_kind, to_id)`,
 		document, fixture.issue, post); err != nil {
-		t.Fatalf("mention the issue and a former message in a whole document: %v", err)
+		t.Fatalf("mention the issue and a former message in a block of a document: %v", err)
 	}
 	request := storetest.Request(t, fixture.database)
 	judged, sent := storetest.WithOwnRequestStatements(t.Context())

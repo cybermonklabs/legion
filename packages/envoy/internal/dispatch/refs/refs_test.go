@@ -529,16 +529,8 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-	insertReference(t, tx, "comment", "c1", "invented_future", "x#y")
-	insertReference(t, tx, "comment", "c1", "issue", "CORE-9")
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-	insertReference(t, tx, "comment", "c1", "future", "x#y")
-	insertReference(t, tx, "comment", "c1", "issue", "CORE-9")
-=======
-	insertReference(t, tx, "comment", replacedComment, "future", "x#y")
+	insertReference(t, tx, "comment", replacedComment, "invented_future", "x#y")
 	insertReference(t, tx, "comment", replacedComment, "issue", "CORE-9")
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
@@ -625,20 +617,10 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	commentID := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", commentID, "issue", "CORE-1")
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
 	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
 	insertReference(t, tx, "comment", commentID, "invented_future", "x#y")
 	insertReference(t, tx, "invented_future", "x#y", "issue", "OPS-1")
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
-	insertReference(t, tx, "comment", commentID, "future", "x#y")
-	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
-=======
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
-	insertReference(t, tx, "comment", commentID, "future", "x#y")
-	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
 	stateTheLinks(t, tx)
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 
 	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {

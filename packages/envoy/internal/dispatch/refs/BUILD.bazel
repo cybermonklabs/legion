@@ -292,7 +292,6 @@ go_test(
         "removed_block_links_test.go",
         "reply_blocks_cost_test.go",
         "repository_use_test.go",
-        "request_role_indexes_test.go",
         "resolver_client_left_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",

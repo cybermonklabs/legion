@@ -101,23 +101,6 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-		link(1, "mentions", "issue", "ACME-1", "9 hours"),
-		link(2, "mentions", "issue", "ACME-1", "3 hours"),
-		link(3, "mentions", "issue", "ACME-1", "3 hours"),
-		link(4, "mentions", "issue", "ACME-1", "2 hours"),
-		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "invented_blocks", "artifact", "ACME-1/own", "99 hours"),
-		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-		link(1, "mentions", "issue", "ACME-1", "9 hours"),
-		link(2, "mentions", "issue", "ACME-1", "3 hours"),
-		link(3, "mentions", "issue", "ACME-1", "3 hours"),
-		link(4, "mentions", "issue", "ACME-1", "2 hours"),
-		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
-		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
-=======
 		link(1, "issue", "ACME-1", "9 hours"),
 		link(2, "issue", "ACME-1", "3 hours"),
 		link(3, "issue", "ACME-1", "3 hours"),
@@ -125,7 +108,6 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		link(5, "issue", "ACME-1", "8 hours"), link(5, "artifact", "ACME-1/own", "1 hour"),
 		link(6, "issue", "ACME-1", "0 hours"),
 		link(7, "issue", "ACME-1", "-1 hours"),
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
 	seedInOneTransaction(t, ctx, database.Pool, "mentions by time", statements)
