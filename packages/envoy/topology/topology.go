@@ -93,8 +93,6 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
-	// LastSeenBucket holds each session's last-seen record (internal/bus.LastSeenPrefix).
-	LastSeenBucket = "envoy_last_seen"
 	// SessionConsumersBucket records each listener session's consumer name on Stream
 	// (consumernames.SessionBucket). The table declares no row for it.
 	SessionConsumersBucket = "envoy_session_consumers"
@@ -336,7 +334,7 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA7051(),
 		rowsINFRA7056(),
 		intake[:],
-		rowsINFRA557(inputs),
+		rowsINFRA557(),
 		rowsINFRA9386(),
 		rowsINFRA8376(),
 		rowsINFRA8494(),

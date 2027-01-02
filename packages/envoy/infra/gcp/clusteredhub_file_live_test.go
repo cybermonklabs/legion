@@ -394,7 +394,7 @@ func withOtherFile(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
 func fileHubsWithAccounts(t *testing.T, websocket *gcp.ClusteredHubWebsocketArgs) (a, b fileHubRender) {
 	t.Helper()
 	argsA, argsB := hubWithAccounts(), withOtherFile(hubWithAccounts())
-	argsA.MaxFileStoreGb, argsB.MaxFileStoreGb = pulumi.IntRef(4), pulumi.IntRef(5)
+	argsA.DiskSizeGb, argsB.DiskSizeGb = pulumi.IntRef(5), pulumi.IntRef(6)
 	argsA.Websocket, argsB.Websocket = websocket, websocket
 	a, b = renderFileHub(t, argsA), renderFileHub(t, argsB)
 	require.NotEmpty(t, a.accounts)

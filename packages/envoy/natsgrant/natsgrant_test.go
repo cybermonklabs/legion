@@ -1229,9 +1229,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	)
 	want := map[string]string{"Operator(held)": kept}
 	for _, name := range listenerStreamOwners() {
-		if !strings.HasPrefix(name, "DispatchListener(") {
-			want[name] = cut
-		}
+		want[name] = cut
 	}
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]

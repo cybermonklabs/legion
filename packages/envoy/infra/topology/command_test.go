@@ -670,11 +670,8 @@ func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
 		require.NoError(t, err)
 		require.Equal(t, topology.InputsDigest(inputs), info.Config.Metadata[topology.InputsMetadataKey], store.Name())
 		require.Equal(t, topology.Version, info.Config.Metadata[topology.VersionMetadataKey], store.Name())
-		switch store.Name() {
-		case "KV_" + topology.SessionBucket:
+		if store.Name() == "KV_"+topology.SessionBucket {
 			require.Equal(t, 4*time.Hour, info.Config.MaxAge)
-		case "KV_" + topology.LastSeenBucket:
-			require.Equal(t, 8*time.Hour+15*time.Minute, info.Config.MaxAge, "a last-seen record outlives the sessions of the input's age")
 		}
 	}
 	stdout.Reset()
@@ -966,11 +963,21 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		return applyRun{err: &reconcile.UnansweredWrite{Changes: []reconcile.Change{raised(from)}, Err: fmt.Errorf("update stream %s: %w", topology.CIEventsStream,
 			&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: "no suitable peers for placement, peer offline"})}}
 	}
+	owedLane := func(lane string) reconcile.Change {
+		return reconcile.Change{Stream: topology.Stream, Field: "subjects", From: "absent", To: lane, Owed: "a run adds it where it is named", Owing: reconcile.OwedLane}
+	}
+	laneAdded := reconcile.Change{Stream: topology.Stream, Field: "subjects", From: `"a"`, To: `"a", "b"`}
+	laneUnanswered := &reconcile.UnansweredWrite{Changes: []reconcile.Change{laneAdded}, Err: unansweredCreate.Err}
 	for _, row := range []struct {
 		name string
 		runs []applyRun
 		want []reconcile.Change
 	}{
+		{"a lane owed, then a run that adds it and still owes another", []applyRun{{made: []reconcile.Change{owedLane("b"), owedLane("c")}, err: peerOffline}, {made: []reconcile.Change{owedLane("c"), laneAdded}}},
+			[]reconcile.Change{owedLane("c"), laneAdded}},
+		{"a lane owed beside its unanswered update, then a run that finds it", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: laneUnanswered}, {}}, []reconcile.Change{laneAdded}},
+		{"a lane owed, then a run that adds it beside a refusal", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: peerOffline}, {made: []reconcile.Change{laneAdded}, err: refusal}}, []reconcile.Change{laneAdded}},
+		{"a lane owed, then a run that fails before it reads the log", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: peerOffline}, {err: failure}}, []reconcile.Change{owedLane("b")}},
 		{"an unanswered create, then a run taken", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}}}, []reconcile.Change{events, durable}},
 		{"an unanswered create, then a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}, err: refusal}}, []reconcile.Change{durable}},
 		{"an unanswered create, made by the run that ends on a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{events, durable}, err: refusal}}, []reconcile.Change{events, durable}},

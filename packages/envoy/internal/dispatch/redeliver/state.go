@@ -56,10 +56,6 @@ func (b bucket) Put(key string, value []byte) (uint64, error) {
 	return overReconnects(b, connectionLost, func() (uint64, error) { return b.KeyValue.Put(key, value) })
 }
 
-func (b bucket) Create(key string, value []byte) (uint64, error) {
-	return overReconnects(b, neverSent, func() (uint64, error) { return b.KeyValue.Create(key, value) })
-}
-
 func (b bucket) Update(key string, value []byte, last uint64) (uint64, error) {
 	return overReconnects(b, neverSent, func() (uint64, error) { return b.KeyValue.Update(key, value, last) })
 }

@@ -44,7 +44,7 @@ func TestARowStandsUntil144HoursAfterItsLastWrite(t *testing.T) {
 		if at < 0 {
 			t.Fatal("topology declares no bucket of fan-out")
 		}
-		config := *stores[at].Stream
+		config := stores[at].Config()
 		config.Storage, config.Replicas, config.MaxBytes = nats.MemoryStorage, 1, -1
 		if _, err := js.AddStream(&config); err != nil {
 			t.Fatal(err)

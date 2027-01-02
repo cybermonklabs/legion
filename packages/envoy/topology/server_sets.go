@@ -64,7 +64,6 @@ func ServersOf(stream string) (ServerSet, error) {
 		"KV_" + CIStateBucket,
 		"KV_" + InterestBucket,
 		"KV_" + KnownSessionBucket,
-		"KV_" + LastSeenBucket,
 		"ENVOY_KEPT_NOTICES",
 		"KV_" + ListenerStateBucket,
 		"KV_" + MergeStateBucket,

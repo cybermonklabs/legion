@@ -36,7 +36,7 @@ body: |-
 
   **The first run on a hub that may not lose a store** names the stores that this release adds. Set
   `ENVOY_COPIED_BUCKET_REPAIR` on its topology job for that deploy, and take it back afterwards:
-  - with `--set today`, `create:envoy_ci_evidence,envoy_last_seen,envoy_transfers`;
+  - with `--set today`, `create:envoy_ci_evidence,envoy_transfers`;
   - with `--set native`, `create:ENVOY_MAILBOXES,envoy_fanout,envoy_fanout_liveness,envoy_session_records`;
   - with `--set one`, the names of both lists.
 
@@ -72,7 +72,7 @@ body: |-
   The listener reads `ENVOY_COPIED_BUCKET_REPAIR` too and names that repair in its log and on `/healthz`.
   Any value but `create` and `restore` stops its start.
 
-  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.57 GiB on each server with
+  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.64 GiB on each server with
   `streamMaxBytes`. An explicit `maxFileStoreGb` below the need is refused. With `streamMaxBytes` or
   `maxFileStoreGb`, `natsMemory` must hold the message ids and the subject index, with
   `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, which makes its default

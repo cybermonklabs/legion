@@ -847,40 +847,9 @@
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
-        "max_bytes": 67108864,
+        "max_bytes": 201326592,
         "discard": "new",
         "max_age": 1200000000000,
-        "max_msgs_per_subject": 1,
-        "max_msg_size": -1,
-        "storage": "file",
-        "num_replicas": 3,
-        "duplicate_window": 120000000000,
-        "deny_delete": true,
-        "allow_rollup_hdrs": true,
-        "compression": "none",
-        "allow_direct": true,
-        "mirror_direct": false,
-        "consumer_limits": {},
-        "metadata": {
-          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "6"
-        },
-        "allow_msg_ttl": false
-      }
-    },
-    {
-      "name": "KV_envoy_last_seen",
-      "config": {
-        "name": "KV_envoy_last_seen",
-        "subjects": [
-          "$KV.envoy_last_seen.\u003e"
-        ],
-        "retention": "limits",
-        "max_consumers": -1,
-        "max_msgs": -1,
-        "max_bytes": 67108864,
-        "discard": "new",
-        "max_age": 15300000000000,
         "max_msgs_per_subject": 1,
         "max_msg_size": -1,
         "storage": "file",

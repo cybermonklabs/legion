@@ -165,7 +165,7 @@ func added(got, base []string) []string {
 }
 
 var keyedBuckets = []string{
-	topology.ListenerStateBucket, topology.LastSeenBucket, topology.PrivateProjectsBucket, "legion_tasks",
+	topology.ListenerStateBucket, topology.PrivateProjectsBucket, "legion_tasks",
 	topology.FanoutStateBucket, topology.FanoutLivenessBucket, topology.MergeStateBucket, topology.PresenceBucket,
 }
 
@@ -279,7 +279,7 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	}{
 		{"its rate's source dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Source = "" }, proofs + ": the rate of spent proofs names no source"},
 		{"its rate's basis dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, proofs + ": the rate of spent proofs names no basis, today or ten times"},
-		{"its last count's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of ledger keys and hand-back marks names no source"},
+		{"its last count's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of ledger keys names no source"},
 		{"an owed count's source dropped", presence, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Source = "" }, presence + ": the count of presence records states no value and no source that says what is owed"},
 	} {
 		changed := topology.Declared()
@@ -350,8 +350,9 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 		if !held[name] {
 			switch {
 			case owed && keyed(store):
-				if limit != floorBytes {
-					fault("byte limit %d while a number of its input is owed, want the 64 MiB floor, %d", limit, int64(floorBytes))
+				want := max(int64(floorBytes), store.StatedLimit())
+				if limit < want || want == floorBytes && limit != want {
+					fault("byte limit %d while a number of its input is owed, want the 64 MiB floor or, where its stated terms need more than that, at least what they need: %d", limit, want)
 				}
 			case owed:
 				fault("byte limit %d while a number of its input is owed: such a row declares none", limit)
@@ -431,7 +432,9 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		{"at ten times its 7-day maximum ÷ 0.7", "KV_" + topology.CIStateBucket, func(int64) int64 { return 16_231 * mib }},
 		{"a MiB below twice its input", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
 		{"halved", "KV_" + topology.LegionAgentBucket, func(limit int64) int64 { return limit / 2 }},
-		{"halved", "KV_" + topology.LastSeenBucket, func(limit int64) int64 { return limit / 2 }},
+		{"a MiB below what its stated terms need", "KV_" + topology.ListenerStateBucket, func(int64) int64 { return 183 * mib }},
+		{"a MiB above the floor while its input is owed", "KV_" + topology.PresenceBucket, func(limit int64) int64 { return limit + mib }},
+		{"halved", "KV_" + topology.PrivateProjectsBucket, func(limit int64) int64 { return limit / 2 }},
 		{"taken away while its input owes nothing", "KV_" + topology.InterestBucket, func(int64) int64 { return 0 }},
 	} {
 		changed := topology.Declared()

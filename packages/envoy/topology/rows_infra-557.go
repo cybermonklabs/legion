@@ -13,14 +13,27 @@ const keyedRowsDecision = "dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679
 
 const listenerStateDecision = "dispatch://INFRA-6725/comment/62aaf842-7f7f-404a-93db-a2bb24f1034a (dispatch://INFRA-7052/artifact/plan-md@v126, decision 74 (2))"
 
-const partFBranch = "cybermonklabs/legion#6206 at 0e2fb846"
+// maxHostName is the longest host name that Linux takes.
+const maxHostName = 64
 
-const maxSessionToken = 128
+// The largest record of each kind of mark whose machine id and instance are host names.
+var (
+	handBackMarkBytes = StoredRecordBytes(len("$KV."+ListenerStateBucket+".handback.listener-.")+maxHostName+20, 0, len(`{"instance":"","boot":"","revision":}`)+maxHostName+16+20)
+	standbyMarkBytes  = StoredRecordBytes(len("$KV."+ListenerStateBucket+".standby.listener-.")+maxHostName+16, 0, len(`{"instance":"","boot":"","holder_boot":""}`)+maxHostName+16+16)
+)
 
-var lastSeenRecordBytes = StoredRecordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSessionToken, 0, len(`{"at":`)+20+len(`}`))
+// listenerLedgerKeys is how many keys of the delivery ledger the bucket holds at ten times today's load.
+func listenerLedgerKeys() *Number {
+	return &Number{
+		Value:       "84780",
+		Source:      "ten times the 8,478 delivery outcomes that can write a ledger key, one key for each (internal/dedupe/kv.go), in the busiest 20 minutes, the bucket's age (ListenerStateMaxAge), of 35 days: an outcome skipped or dedupe writes none",
+		Query:       `max_over_time(sum(increase(envoy_messages_delivered_total{delivery_status!~"skipped|dedupe"}[20m]))[35d:10m])`,
+		EvaluatedAt: time.Date(2027, time.January, 1, 22, 16, 10, 0, time.UTC),
+	}
+}
 
 func listenerStateSizing() *Sizing {
-	const none = "no code of this build writes a delivery-ledger key or a hand-back mark: the listener writes its lease (cmd/listener/lease.go) and its shared renewal failures (internal/store/role_renewal_shared.go) alone, until " + partFBranch + " merges, which brings their bound (" + listenerStateDecision + ")"
+	const markNames = ", with a machine id and an instance of at most 64 bytes each, the longest host name, in nats-server's file store record (StoredRecordBytes)"
 	return &Sizing{
 		Terms: []Term{
 			{
@@ -36,45 +49,21 @@ func listenerStateSizing() *Sizing {
 				History: oneRecordPerKey(),
 			},
 			{
-				What:    "ledger keys and hand-back marks",
-				Size:    Number{Value: "0", Source: none},
-				Count:   &Number{Value: "0", Source: none},
+				What:    "hand-back marks",
+				Size:    Number{Value: strconv.Itoa(handBackMarkBytes), Source: "cmd/listener/lease_handback.go, handBackMark" + markNames},
+				Count:   &Number{Source: "not known yet (dispatch://INFRA-7052): ten times the most listener processes that stop in one 20-minute age (ListenerStateMaxAge), one mark for each"},
 				History: oneRecordPerKey(),
 			},
-		},
-		Source: keyedSizingSource,
-	}
-}
-
-// lastSeenAge is how long LastSeenBucket keeps a record after its last write: the listener's last-seen
-// window, two session ages, and its interest reaper's 15 minutes. A shorter one would lose the time of a
-// session that the listener still answers for.
-func lastSeenAge(inputs Inputs) time.Duration { return 2*inputs.SessionMaxAge + 15*time.Minute }
-
-func lastSeenSizing(age time.Duration) *Sizing {
-	window := 2 * time.Hour
-	hold := (age + window - 1) / window * window
-	return &Sizing{
-		Terms: []Term{
 			{
-				What: "last-seen records",
-				Size: Number{
-					Value:  strconv.Itoa(lastSeenRecordBytes),
-					Source: partFBranch + ", internal/session/lastseen.go recordSeen: a plain put of {\"at\":<int64 Unix milliseconds>}, at most 27 bytes, on seen.<session token>, the token at most 128 bytes (internal/dedupe/kv.go SessionToken: a plain id of at most 128 bytes, else = and 32 hex); in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
-				},
-				Rate: &Rate{
-					Number: Number{
-						Value:       "3155/7200",
-						Source:      "testdata/measured-2026-12-10.json, the subjects reading: KV_envoy_sessions held at most 3,155 keys in the 7 days. Every session whose registration was written in the 2 hours before an instant holds a key of the session bucket then, whose age is 2 hours (internal/bus.SessionBucketMaxAge), and each registration write makes or rewrites its session's one seen. key (" + partFBranch + ", internal/session/lastseen.go recordSeen), so at most 3,155 keys are made in any 2 hours",
-						Query:       `max by (stream_name) (max_over_time(nats_stream_subject_count{namespace="envoy"}[7d]))`,
-						EvaluatedAt: subjectsReadAt,
-					},
-					Basis: Today,
-				},
-				Hold: &Number{
-					Value:  strconv.Itoa(int(hold / time.Second)),
-					Source: "nothing deletes a key, and the bucket's age, twice the session age and 15 minutes, 4 h 15 min at the default, removes it after its last write (" + partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenAge: the last-seen window and the interest reaper's 15 minutes); rounded up to the whole 2-hour windows the rate is read over",
-				},
+				What:    "standby marks",
+				Size:    Number{Value: strconv.Itoa(standbyMarkBytes), Source: "cmd/listener/lease_standby.go, standbyMark" + markNames},
+				Count:   &Number{Source: "not known yet (dispatch://INFRA-7052): ten times the most listener processes that join a held lease in one 20-minute age (ListenerStateMaxAge), one mark for each"},
+				History: oneRecordPerKey(),
+			},
+			{
+				What:    "ledger keys",
+				Size:    Number{Value: "1133", Source: "internal/dedupe/kv.go, kvRecord: the plan's largest delivery record (dispatch://INFRA-7052/artifact/plan-md, decision 49, item 5)"},
+				Count:   listenerLedgerKeys(),
 				History: oneRecordPerKey(),
 			},
 		},
@@ -82,35 +71,22 @@ func lastSeenSizing(age time.Duration) *Sizing {
 	}
 }
 
-func rowsINFRA557(inputs Inputs) []Store {
+func rowsINFRA557() []Store {
 	return []Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
 				TTL:      ListenerStateMaxAge,
-				MaxBytes: floorMaxBytes,
+				MaxBytes: 192 << 20,
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
 			Writer:    "each machine's listener pods (internal/bus)",
-			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks, its delivery ledger and the failed renewals of role claims that its pods share, each expiring with the bucket's TTL",
-			Source:    "cmd/listener/lease_bucket.go, openListenerState, at ListenerStateMaxAge; the byte limit is Sizing's 64 MiB floor until the size and count of its leases and of its shared renewal failures stand (" + listenerStateDecision + ")",
+			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks, its waiting pods' standby marks, its delivery ledger and the failed renewals of role claims that its pods share, each expiring with the bucket's TTL",
+			Source:    "cmd/listener/lease_bucket.go, openListenerState, at ListenerStateMaxAge; the byte limit is ⌈84,780 ledger keys × 1,133 B ÷ 0.5⌉ = 184 MiB and 8 MiB for the leases, the marks and the shared renewal failures, whose numbers are owed (" + listenerStateDecision + ")",
 			Sizing:    listenerStateSizing(),
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   LastSeenBucket,
-				History:  1,
-				TTL:      lastSeenAge(inputs),
-				MaxBytes: floorMaxBytes,
-				Storage:  nats.FileStorage,
-				Replicas: Replicas,
-			},
-			Writer:    "every listener pod of the fleet (internal/bus)",
-			WriteRule: "one seen.<session token> key per session, outliving the session's last-seen window, two session ages (Inputs.SessionMaxAge), by the interest reaper's 15 minutes",
-			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's at that age, ⌈94,650 keys × 210 B ÷ 0.5⌉ = 38 MiB, so the 64 MiB floor",
-			Sizing:    lastSeenSizing(lastSeenAge(inputs)),
+			Subjects:  listenerLedgerKeys(),
 		},
 	}
 }

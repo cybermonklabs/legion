@@ -230,6 +230,14 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 		require.Equal(t, store, s.MaxFileStoreGb, "diskSizeGb %d", disk)
 	}
 
+	for _, set := range []string{"today", "native", "one"} {
+		args := clusteredArgs()
+		args.TopologySet, args.DiskSizeGb, args.NatsMemory = &set, pulumi.IntRef(10), pulumi.StringRef("960Mi")
+		s, err := gcp.ResolveClusteredNatsHub(args)
+		require.NoError(t, err, "topologySet %s: a small hub whose stores the topology Job caps", set)
+		require.Equal(t, []any{9, "960Mi", "768MiB"}, []any{s.MaxFileStoreGb, s.NatsMemory, s.GoMemLimit}, "topologySet %s", set)
+	}
+
 	args := clusteredArgs()
 	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+7), pulumi.IntRef(tableStoreGiB)
 	args.NatsCpu, args.NatsMemory = pulumi.StringRef(sizedCPU), pulumi.StringRef("45Gi")
@@ -271,7 +279,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "43Gi"},
 		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(4000) }, 4000, tableStoreGiB, "43Gi"},
 		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("45100Mi") }, tableDiskGiB, tableStoreGiB, "45100Mi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("43436Mi") }, tableDiskGiB, tableStoreGiB, "43436Mi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("43334Mi") }, tableDiskGiB, tableStoreGiB, "43334Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -338,7 +346,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 	}
 	owed := []string{
 		at("KV_envoy_presence", 64<<20, 1),
-		at("KV_envoy_listener", 64<<20, 4),
+		at("KV_envoy_listener", 192<<20, 6),
 	}
 	for _, row := range []struct {
 		name           string
@@ -408,7 +416,7 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 			subjects += count
 		}
 	}
-	require.EqualValues(t, 21_906_491, subjects, "the subject counts of every declared store but envoy_webhook_handled")
+	require.EqualValues(t, 21_671_704, subjects, "the subject counts of every declared store but envoy_webhook_handled")
 	require.EqualValues(t, 15_099_203, counts["KV_"+topology.CIEvidenceBucket], "envoy_ci_evidence: its byte limit ÷ its mean message size")
 	require.EqualValues(t, 12_120, counts[topology.CIEventsStream], "ENVOY_CI_EVENTS: the census model's count its row states")
 	require.EqualValues(t, 255_686, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: one for each key its terms count")
@@ -430,9 +438,9 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 		floor, refusal string
 		above48        bool
 	}{
-		{"streamMaxBytes unset", nil, declared, "45545630637.6", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "45545630637.6", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(150_000_000_000), 150_000_000_000, "52742982769.5", "49.13 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 150000000000", true},
+		{"streamMaxBytes unset", nil, declared, "45438261885.3", "42.32 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "45438261885.3", "42.32 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(150_000_000_000), 150_000_000_000, "52635614017.2", "49.03 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 150000000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			floor, owed, err := gcp.ClusteredHubMemoryFloor(row.streamMaxBytes)
@@ -446,7 +454,7 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 			}
 			require.Equal(t, []string{
 				"ENVOY_CI_COPIES at 0 subjects", "ENVOY_CI_RECEIPTS at 0 subjects",
-				"KV_envoy_presence at 0 subjects", "KV_envoy_listener at 0 subjects",
+				"KV_envoy_presence at 0 subjects", "KV_envoy_listener at 84780 subjects",
 			}, owedCounts)
 
 			for memory, cpu := range map[string]string{"5Gi": "1", "33Gi": sizedCPU} {

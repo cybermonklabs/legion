@@ -768,11 +768,6 @@ envoy_store_full_refusals_total{store="KV_envoy_known_sessions",method="delete"}
 envoy_store_full_refusals_total{store="KV_envoy_known_sessions",method="purge"}
 envoy_store_full_refusals_total{store="KV_envoy_known_sessions",method="put"}
 envoy_store_full_refusals_total{store="KV_envoy_known_sessions",method="update"}
-envoy_store_full_refusals_total{store="KV_envoy_last_seen",method="create"}
-envoy_store_full_refusals_total{store="KV_envoy_last_seen",method="delete"}
-envoy_store_full_refusals_total{store="KV_envoy_last_seen",method="purge"}
-envoy_store_full_refusals_total{store="KV_envoy_last_seen",method="put"}
-envoy_store_full_refusals_total{store="KV_envoy_last_seen",method="update"}
 envoy_store_full_refusals_total{store="KV_envoy_listener",method="create"}
 envoy_store_full_refusals_total{store="KV_envoy_listener",method="delete"}
 envoy_store_full_refusals_total{store="KV_envoy_listener",method="purge"}
@@ -887,11 +882,6 @@ envoy_store_full_refusals{store="KV_envoy_known_sessions",method="delete"}
 envoy_store_full_refusals{store="KV_envoy_known_sessions",method="purge"}
 envoy_store_full_refusals{store="KV_envoy_known_sessions",method="put"}
 envoy_store_full_refusals{store="KV_envoy_known_sessions",method="update"}
-envoy_store_full_refusals{store="KV_envoy_last_seen",method="create"}
-envoy_store_full_refusals{store="KV_envoy_last_seen",method="delete"}
-envoy_store_full_refusals{store="KV_envoy_last_seen",method="purge"}
-envoy_store_full_refusals{store="KV_envoy_last_seen",method="put"}
-envoy_store_full_refusals{store="KV_envoy_last_seen",method="update"}
 envoy_store_full_refusals{store="KV_envoy_listener",method="create"}
 envoy_store_full_refusals{store="KV_envoy_listener",method="delete"}
 envoy_store_full_refusals{store="KV_envoy_listener",method="purge"}

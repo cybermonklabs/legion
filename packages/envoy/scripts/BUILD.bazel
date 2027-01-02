@@ -359,7 +359,6 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-6",
     "login-level-7",
     "login-level-8",
-    "login-level-9",
     "login-level-none",
     "login-level-none-queued",
     "no-callout-before-timeout",
@@ -660,7 +659,7 @@ go_srcs(
     deps = [
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/topology:topology_test",
+        "//packages/envoy/internal/topology:topology_test_shard_1",
     ],
 )
 

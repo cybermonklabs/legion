@@ -801,6 +801,12 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 		}
 		answer := withoutRefusals(err)
 		if !reconcile.IsMomentary(answer) {
+			if answer == nil {
+				// This run read every store, so what only an earlier run left owed is done.
+				changes = slices.DeleteFunc(changes, func(change reconcile.Change) bool {
+					return change.Owed != "" && !slices.Contains(made, change)
+				})
+			}
 			if err != nil && momentary != nil && ctx.Err() != nil {
 				return finish(errors.Join(momentary, err))
 			}

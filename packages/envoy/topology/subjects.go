@@ -18,10 +18,10 @@ func (s Store) SubjectCount() (count Number, whole bool) {
 	if config.MaxMsgs > 0 {
 		return Number{Value: big.NewInt(config.MaxMsgs).String(), Source: name + "'s message-count limit, max_msgs"}, true
 	}
-	if s.Subjects != nil {
-		return *s.Subjects, true
-	}
 	totals := s.Sizing.totals()
+	if s.Subjects != nil {
+		return *s.Subjects, !totals.owes
+	}
 	if m := s.Measured; m != nil {
 		measured := new(big.Int).Mul(new(big.Int).SetUint64(m.Subjects), big.NewInt(10))
 		count = Number{

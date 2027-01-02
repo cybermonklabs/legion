@@ -3,8 +3,9 @@ package topology
 import "slices"
 
 // RetiredStream is a stream the table declared once, which no build reads or writes any more. A hub
-// can still hold it, so each server's file store keeps room for it, while no apply and no check
-// touches it. A change of the table takes the name off once every stack that held it has deleted it.
+// can still hold it, so each server's file store keeps room for it. No apply makes or changes it, and
+// the only one that an apply deletes is LeftoverStream, where it was never used. A change of the
+// table takes the name off once every stack that held it has deleted it.
 type RetiredStream struct {
 	Name string
 	// MaxBytes and Replicas are the last that its row declared.

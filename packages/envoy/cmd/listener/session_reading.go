@@ -445,8 +445,7 @@ func (d *listenerDeps) soughtAway(ctx context.Context, hold *privateHold, sessio
 	return sought, nats.ErrKeyNotFound
 }
 
-func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, readRecord func(session.KnownLook, string) (session.KnownSession, bool, error)) (soughtSession, error) {
-	records := d.known.Look()
+func (d *listenerDeps) sought(records session.KnownLook, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, readRecord func(session.KnownLook, string) (session.KnownSession, bool, error)) (soughtSession, error) {
 	if err == nil {
 		unseen := hold.unseen(sessionID, entryScope(entry))
 		switch {
@@ -477,7 +476,8 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 // record, the bucket's leader is asked for one. It is asked the same of a session the private rule
 // hides, so that the reads do not tell a hidden session from a missing one.
 func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
-	sought, soughtErr := d.sought(hold, sessionID, entry, state, err, copiedRecord)
+	records := d.known.Look()
+	sought, soughtErr := d.sought(records, hold, sessionID, entry, state, err, copiedRecord)
 	if !errors.Is(soughtErr, nats.ErrKeyNotFound) || sought.recorded {
 		sought.copied = sought.recorded
 		return sought, soughtErr
@@ -489,7 +489,7 @@ func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, s
 	if sought.unseen != nil {
 		return sought, soughtErr
 	}
-	return d.sought(hold, sessionID, entry, state, err, func(session.KnownLook, string) (session.KnownSession, bool, error) {
+	return d.sought(records, hold, sessionID, entry, state, err, func(session.KnownLook, string) (session.KnownSession, bool, error) {
 		return record, recorded, unread
 	})
 }

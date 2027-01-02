@@ -246,7 +246,7 @@ func applyNamesWhatMakesSomethingSmallerAndPasses(t *testing.T, h *commandHub) {
 // line on stdout stays as it is: the deployment's reader of check's output knows a missing row by that
 // whole line. The break it catches is a store made again, empty, with nobody told.
 func applyNamesOrMakesAMissingStore(t *testing.T, h *commandHub) {
-	missing := []string{"KV_" + topology.InterestBucket, "KV_" + topology.RoleClaimBucket, topology.MeasureStream, "KV_" + topology.LastSeenBucket}
+	missing := []string{"KV_" + topology.InterestBucket, "KV_" + topology.RoleClaimBucket, topology.MeasureStream, "KV_" + topology.ListenerStateBucket}
 	requireNamed := func(t *testing.T, stderr string) {
 		t.Helper()
 		named := lines(stderr)

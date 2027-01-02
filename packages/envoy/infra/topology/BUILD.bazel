@@ -181,7 +181,7 @@ go_control_run_test(
     name = "control_lost_store_made_unasked",
     size = "small",
     timeout = "short",
-    env = _CALLOUTD_ENV,
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "1"},
     filter = "TestALostStoreComesBackOnceByItsNameAlone",
     library = "//packages/envoy/internal/topology",
     message = "a run without the word made the stores that the hub lacks",

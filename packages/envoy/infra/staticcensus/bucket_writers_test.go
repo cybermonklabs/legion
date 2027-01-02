@@ -37,12 +37,11 @@ func TestEachDeclaredBucketHasTheseWritersAlone(t *testing.T) {
 		"KV_" + topology.WebhookHandledBucket:    {"WebhookListener", "WebhookListenerHost"},
 		"OBJ_" + topology.IntakeBodiesBucket:     {"IntakeReceiver"},
 		"KV_" + topology.ListenerStateBucket:     with(serving, "Dispatch", "DispatchListener", "Host"),
-		"KV_" + topology.LastSeenBucket:          with(serving, "Dispatch", "Host"),
 		"KV_" + topology.PrivateProjectsBucket:   {"Dispatch"},
 		"KV_" + topology.CIEvidenceBucket:        nil,
 		"KV_" + topology.MergeStateBucket:        machines,
 		"KV_" + topology.SessionRecordsBucket:    {"kind:catchup-store"},
-		"KV_" + topology.FanoutStateBucket:       {"kind:fanout"},
+		"KV_" + topology.FanoutStateBucket:       {"kind:fanout", "Operator(prepare)", held, "Operator(released)"},
 		"KV_" + topology.FanoutLivenessBucket:    {"kind:fanout"},
 	}
 	staticListeners := []string{"static:listener", "static:listenermachineid"}
@@ -59,7 +58,6 @@ func TestEachDeclaredBucketHasTheseWritersAlone(t *testing.T) {
 		"KV_" + topology.CIStateBucket:           staticMachines,
 		"KV_" + topology.WebhookRedeliveryBucket: {"static:dispatchmachineid"},
 		"KV_" + topology.ListenerStateBucket:     staticServing,
-		"KV_" + topology.LastSeenBucket:          staticServing,
 		"KV_" + topology.MergeStateBucket:        staticMachines,
 	}
 

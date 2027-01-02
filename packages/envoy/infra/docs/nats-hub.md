@@ -2823,7 +2823,7 @@ A small hub whose stores are capped with `--max-store-bytes` leaves `maxFileStor
 - `GOMEMLIMIT` is 70% of `natsMemory` less 2,271 MiB, the most memory measured outside nats-server's heap, so resident memory stays at or under 70% of the container's limit.
 - `natsMemory` must hold the message ids of the duplicate windows and the subject index of every declared store but `KV_envoy_webhook_handled`, with `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, 104,854 MiB.
   That floor in whole Gi is the default, and the hub refuses a smaller value and names the floor, which of the two limits counted, and each count its owner still owes.
-  With `topologySet` unset and `streamMaxBytes` unset or at most 104,854 MiB, the floor is 42.42 GiB, so the default is `43Gi`.
+  With `topologySet` unset and `streamMaxBytes` unset or at most 104,854 MiB, the floor is 42.32 GiB, so the default is `43Gi`.
   GKE Autopilot runs `43Gi` only with a `natsCpu` of at least `6545m`, or with `natsComputeClassName`.
 - `KV_envoy_webhook_handled` needs 27.23 GiB more, and the hub does not check that: `envoy-infra topology apply` makes the bucket only with `--webhook-intake`.
   The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and not for ten times today's.

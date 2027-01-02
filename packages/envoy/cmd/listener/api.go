@@ -1596,7 +1596,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	sought, err := d.sought(hold, sessionID, found, session.Gone, err, knownRecordOf)
+	sought, err := d.sought(d.known.Look(), hold, sessionID, found, session.Gone, err, knownRecordOf)
 	entry := sought.entry
 	_, needsList := sought.withAgent(legionEntryRead{}, hold)
 	switch {
@@ -1859,7 +1859,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, sessionID, found, foundState, err, knownRecordOf)
+		sought, err := d.sought(d.known.Look(), hold, sessionID, found, foundState, err, knownRecordOf)
 		entry, state := sought.entry, sought.state
 		switch {
 		case errors.Is(err, bus.ErrRefused):
