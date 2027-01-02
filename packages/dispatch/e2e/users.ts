@@ -1,7 +1,11 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
-import { type ConversationChoice, keepTodaysConversation } from "./conversation-option";
+import {
+  type ConversationChoice,
+  keepTodaysConversation,
+  rowsConversation,
+} from "./conversation-option";
 import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
@@ -9,7 +13,7 @@ import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 export async function signIn(
   context: BrowserContext,
   login: string,
-  { conversation = "today" }: { conversation?: ConversationChoice } = {}
+  { conversation = rowsConversation() }: { conversation?: ConversationChoice } = {}
 ): Promise<void> {
   await measured("sign-in", async () => {
     if (harnessSignIn === "oidc") {

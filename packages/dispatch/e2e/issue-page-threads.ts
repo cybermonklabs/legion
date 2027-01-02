@@ -419,6 +419,7 @@ export async function seedThreads(
 
   const post = await createComment(key, {
     body: "The list reads three routes.\n\nEach route answers twenty threads at a time.",
+    under: `dispatch://${key}`,
   });
   const postReply = await createComment(
     key,
@@ -629,6 +630,7 @@ export async function seedThreads(
   const quoting = await createComment(key, {
     body: "The row draws its first line.\n\nThe line is cut at a word with an ellipsis.",
     delivery: "aside",
+    under: `dispatch://${key}`,
     mentions: [{ target: "role:tester" }],
   });
   const quotingReply = await replyToCommentBlock(

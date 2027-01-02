@@ -98,6 +98,8 @@ import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).ask.waiting_on_person;
 }
@@ -3166,8 +3168,7 @@ test("a key typed into Request changes in its first frame presses no Approve beh
   });
 });
 
-// SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
-// while the review is held, and the page loaded again.
+// SLOW(>=2s): an issue page load after an approval request, a saved edit while the review is held, and a reload
 test("a written review refused for a newer version keeps its reason in Pending changes when that version takes Details' review actions away", async ({
   browser,
 }) => {

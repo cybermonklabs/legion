@@ -244,10 +244,9 @@ test("on a touch screen Retry and Save of an edited comment that cannot be read 
       await expect(documentEditor(page)).toContainText(quote);
       const card = await openMarginCard(page, id);
       await card.getByRole("button", { exact: true, name: "Edit" }).click();
-      const retry = card
-        .getByRole("alert")
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      const retry = card.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
       const save = card.getByRole("button", { exact: true, name: "Save" });
+      await expect(card.getByRole("alert")).toBeVisible();
       await expect(retry).toBeVisible();
       await expect(save).toBeVisible();
       await expectClearPresses(retry.or(save), "in the card of the edited comment");
