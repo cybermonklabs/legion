@@ -1,0 +1,14 @@
+Fault: the troubleshooting guide no longer says that, if the task has an undelivered work report, the archive's commit is that report's commit
+Expect: \+   "docs/site/src/content/docs/legion/troubleshooting\.md: if the task has an undelivered work report, the archive's commit is that report's commit",
+diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
+index e2437f822b22..618fd0531bff 100644
+--- a/docs/site/src/content/docs/legion/troubleshooting.md
++++ b/docs/site/src/content/docs/legion/troubleshooting.md
+@@ -1586,7 +1586,6 @@ The new version can have no tasks, and the issue still owes its existing verific
+ Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
+ Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.
+ The tag must also reach the head of the task's pull request.
+-If the task has an undelivered work report, the archive's `commit` is that report's commit.
+ Otherwise, the archive's `commit` is the head of the task's pull request.
+ Use the workflow task key in `archives[].task`.
+ The workflow read, `dispatch api --path /api/v2/issues/<key>/workflow`, gives that key as `tasks[].key`.

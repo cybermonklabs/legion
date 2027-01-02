@@ -1,0 +1,16 @@
+Fault: the worker boundary gives the branch by start order: the first task of the issue to start gets the issue's branch, later tasks the branch of their id
+Expect: the agent of task [ab] resolved the branch legion/[A-Z0-9]+-[0-9]+, want legion/[A-Z0-9]+-[0-9]+\.[ab], the branch of its id
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -72,5 +72,10 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+ 		return nil, err
+ 	}
+ 	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
++	if !slices.ContainsFunc(launches, func(l taskbranch.Launch) bool {
++		return l.TaskKey != attempt.TaskKey && l.Branch != nil && *l.Branch != ""
++	}) {
++		chosen.Branch = claim.IssueBranch(launch.Issue)
++	}
+ 	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+ }
