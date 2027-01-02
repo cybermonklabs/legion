@@ -124,6 +124,9 @@ func TestOnlyAWriteThatTheBrokerDidEndsTheBoundOfItsRequest(t *testing.T) {
 					if got, want := accesslog.TimingOf(r.Context()).Unbounded(), done && call.writes; got != want {
 						t.Errorf("the later waits of the request have no bound: %t, want %t", got, want)
 					}
+					if !accesslog.TimingOf(r.Context()).CalledOutside() {
+						t.Error("the call to the broker is not noted")
+					}
 				}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/broker", nil))
 			})
 		}
