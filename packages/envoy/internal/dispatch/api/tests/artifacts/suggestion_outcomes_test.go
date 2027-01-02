@@ -390,6 +390,73 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+func TestAFullPageJudgesTheWritesMadeWithinItsSettle(t *testing.T) {
+	t.Parallel()
+	const settle = time.Minute
+	for name, later := range map[string]struct {
+		by   time.Duration
+		want string
+	}{
+		"moments later":     {settle / 2, "acted_on"},
+		"a settle and more": {2 * settle, "overridden"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			srv := testserver.DirectServer(deps)
+			apitest.CreateSuggestionProject(t, handler, "OPAIR")
+			target := apitest.CreateOutcomeIssue(t, handler, "OPAIR", "Target issue")
+			source := apitest.CreateOutcomeIssue(t, handler, "OPAIR", "Source issue")
+			seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
+			if err := sweepSuggestionOutcomes(t, srv); err != nil {
+				t.Fatalf("first sweep: %v", err)
+			}
+			postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
+			onSource := apitest.LastEventID(t, database)
+			postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
+			onTarget := apitest.LastEventID(t, database)
+			appendUnrelatedEvents(t, database, deps, target, 1)
+			if _, err := database.Pool.Exec(ctx, `
+				with log as (
+					update events set created_at = now() - interval '1 hour'
+						+ case when id > $2 then $4::float8 when id > $1 then $3::float8 else 0 end * interval '1 second'
+				)
+				update write_suggestions set created_at = now() - interval '2 hours'
+			`, onSource, onTarget, later.by.Seconds(), (10 * settle).Seconds()); err != nil {
+				t.Fatalf("set the two writes %s apart, and another write later: %v", later.by, err)
+			}
+
+			if _, err := apiasks.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, testserver.SafeHorizon(t, srv), 1, settle); err != nil {
+				t.Fatalf("sweep a page of one event at a time: %v", err)
+			}
+			if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != later.want {
+				t.Fatalf("outcome = %+v with the target's update %s after the source's comment; want %s", row, later.by, later.want)
+			}
+		})
+	}
+}
+
+func appendUnrelatedEvents(t *testing.T, database *store.Store, deps core.Deps, issue string, count int) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the unrelated event writes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for range count {
+		event := core.OwnerEventForTest(core.IssueOwnerForTest(issue), "message.created", model.Actor{Kind: "user", ID: "bob"}, model.MessageEventPayload{Message: model.Message{Body: "Unrelated progress."}})
+		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
+			t.Fatalf("append an unrelated event: %v", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the unrelated events: %v", err)
+	}
+}
+
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(t.Context())
@@ -403,20 +470,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the unrelated event writes: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	for range 4 {
-		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, model.MessageEventPayload{Message: model.Message{Body: "Unrelated progress."}})
-		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
-			t.Fatalf("append an unrelated event: %v", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the unrelated events: %v", err)
-	}
+	appendUnrelatedEvents(t, database, deps, noise, 4)
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 
 	const page = 2
@@ -698,5 +752,50 @@ func TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent(t *testing.T) {
 	case *cursor != newest:
 		t.Fatalf("cursor = %d after the first pass of a just-started process; want %d, the newest event id, so the passes after it read the log from there rather than from the start",
 			*cursor, newest)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACrowdedIssueCostsAPassOnlyItsNewEvents(t *testing.T) {
+	t.Parallel()
+	const project, history, open = "OCROWD", 400, 200
+	ctx := t.Context()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	srv := testserver.DirectServer(deps)
+	apitest.CreateSuggestionProject(t, handler, project)
+	target := apitest.CreateOutcomeIssue(t, handler, project, "Target issue")
+	crowded := apitest.CreateOutcomeIssue(t, handler, project, "Crowded issue")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into write_suggestions
+			(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
+		select 'issue', $1::text, 'user', 'carol', 'related', 0, 'issue', $1::text || '-' || n, $1::text
+		  from generate_series(1, $2::int) n
+	`, crowded, open); err != nil {
+		t.Fatalf("seed the crowded issue's open suggestions: %v", err)
+	}
+	appendUnrelatedEvents(t, database, deps, crowded, history)
+	if err := sweepSuggestionOutcomes(t, srv); err != nil {
+		t.Fatalf("first sweep: %v", err)
+	}
+	seedOutcomeSuggestion(t, database, crowded, target, model.Actor{Kind: "user", ID: "alice"})
+	postOutcomeMessage(t, handler, crowded, "bob", "One more note here.")
+	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze events, write_suggestions`); err != nil {
+		t.Fatalf("vacuum the tables: %v", err)
+	}
+
+	cost := measureTouchedPass(t, database.Pool, testserver.SafeHorizon(t, srv), crowded, target)
+	t.Logf("a pass over new events of an issue with %d older ones and %d open suggestions: %+v", history, open, cost)
+	if !cost.resolvedAsWanted {
+		t.Fatal("the page did not mark the new suggestion acted_on")
+	}
+	if cost.suggestionRows < open {
+		t.Fatalf("the page read %d write_suggestions rows, want the %d open ones it has to judge", cost.suggestionRows, open)
+	}
+	if cost.eventRows >= history {
+		t.Errorf("the page read %d events rows, want fewer than one read of the %d that earlier passes judged", cost.eventRows, history)
+	}
+	if cost.sequentialReads != 0 {
+		t.Errorf("the page read %d rows sequentially; want none", cost.sequentialReads)
 	}
 }
